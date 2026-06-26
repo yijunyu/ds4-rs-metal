@@ -1,4 +1,4 @@
-//! M4 #330o — Phase C.3f attn_output_proj_impl single-cmdbuf smoke tests.
+//! Phase C.3f attn_output_proj_impl single-cmdbuf smoke tests.
 //!
 //! `attn_output_proj_impl` now packs (`n_groups` grouped matvecs) +
 //! (one dense matvec) into ONE `MTLCommandBuffer`. These tests assert
@@ -65,15 +65,8 @@ fn run_both_and_assert_bit_identical(
     let out_low_dim = n_groups * n_lora_o;
 
     // Path A: packed.
-    let packed = dispatcher.attn_output_proj(
-        p,
-        heads,
-        w_o_a,
-        w_o_b,
-        cur_hc,
-        hc_split_post,
-        hc_split_comb,
-    );
+    let packed =
+        dispatcher.attn_output_proj(p, heads, w_o_a, w_o_b, cur_hc, hc_split_post, hc_split_comb);
 
     // Path B: sequential matvec_f32 reproduction.
     let mut attn_low = vec![0.0f32; out_low_dim];

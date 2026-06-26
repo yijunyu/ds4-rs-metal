@@ -1,0 +1,3 @@
+# These GLM-5.2 oracle fixtures are deterministic + required for the offline
+# parity test; un-ignore them despite the repo-wide *.bin rule.
+!*.bin

@@ -5,12 +5,16 @@
 //!
 //! Usage:
 //!
-//!     let r = crate::op_timer::time!("moe_routed_step", { k.moe_routed_step(...) });
+//! ```text
+//! let r = crate::op_timer::time!("moe_routed_step", { k.moe_routed_step(...) });
+//! ```
 //!
 //! At end of decode loop, call `crate::op_timer::report_and_reset()` to
 //! print a CSV-ish summary to stderr:
 //!
-//!     OP_TIME_TOTAL,op_name,calls,total_ms,avg_us,share_pct
+//! ```text
+//! OP_TIME_TOTAL,op_name,calls,total_ms,avg_us,share_pct
+//! ```
 //!
 //! The aggregator is global (`Mutex<HashMap<...>>`) because decode_step is
 //! single-threaded and we want layer×op aggregation across the whole token.
@@ -79,7 +83,11 @@ pub fn report_and_reset() {
         );
     }
     let total_ms = (total_ns as f64) / 1.0e6;
-    eprintln!("OP_TIME_TOTAL,_total,1,{:.3},{:.1},100.00", total_ms, total_ms * 1000.0);
+    eprintln!(
+        "OP_TIME_TOTAL,_total,1,{:.3},{:.1},100.00",
+        total_ms,
+        total_ms * 1000.0
+    );
 }
 
 /// Time `$body`; record under `$name` when enabled. Returns the body's value.

@@ -34,8 +34,8 @@ use ds4_engine::mtp::MtpWeights;
 
 #[cfg(target_os = "macos")]
 use crate::deferred::{
-    BatchScope, DeferredBuf,
-    MtpDraftInputMix, MtpDraftLayerWeights, MtpDraftOutputHead, MtpDraftShape,
+    BatchScope, DeferredBuf, MtpDraftInputMix, MtpDraftLayerWeights, MtpDraftOutputHead,
+    MtpDraftShape,
 };
 
 /// CPU-side bundle of all MTP drafter weights, ready to upload to a scope.
@@ -44,42 +44,42 @@ use crate::deferred::{
 pub struct MtpDraftBundle {
     // Input mix.
     pub enorm_gamma: Vec<f32>,
-    pub e_proj_q8:   Vec<u8>,
+    pub e_proj_q8: Vec<u8>,
     pub hnorm_gamma: Vec<f32>,
-    pub h_proj_q8:   Vec<u8>,
+    pub h_proj_q8: Vec<u8>,
 
     // Layer block — attn half.
-    pub hc_attn_fn:   Vec<f32>,
+    pub hc_attn_fn: Vec<f32>,
     pub hc_attn_scale: Vec<f32>,
     pub hc_attn_base: Vec<f32>,
-    pub attn_norm:    Vec<f32>,
-    pub attn_q_a_q8:  Vec<u8>,
-    pub gamma_q:      Vec<f32>,   // = attn_q_a_norm
-    pub attn_q_b_q8:  Vec<u8>,
-    pub attn_kv_q8:   Vec<u8>,
-    pub gamma_kv:     Vec<f32>,   // = attn_kv_a_norm
-    pub attn_sinks:   Vec<f32>,   // [n_head] per-head softmax sink logits
-    pub w_o_a_q8:     Vec<u8>,
-    pub w_o_b_q8:     Vec<u8>,
+    pub attn_norm: Vec<f32>,
+    pub attn_q_a_q8: Vec<u8>,
+    pub gamma_q: Vec<f32>, // = attn_q_a_norm
+    pub attn_q_b_q8: Vec<u8>,
+    pub attn_kv_q8: Vec<u8>,
+    pub gamma_kv: Vec<f32>,   // = attn_kv_a_norm
+    pub attn_sinks: Vec<f32>, // [n_head] per-head softmax sink logits
+    pub w_o_a_q8: Vec<u8>,
+    pub w_o_b_q8: Vec<u8>,
 
     // Layer block — FFN half.
-    pub hc_ffn_fn:    Vec<f32>,
+    pub hc_ffn_fn: Vec<f32>,
     pub hc_ffn_scale: Vec<f32>,
-    pub hc_ffn_base:  Vec<f32>,
-    pub ffn_norm:     Vec<f32>,
-    pub w_router:     Vec<f32>,   // = ffn_gate_inp
-    pub router_bias:  Vec<f32>,   // = ffn_exp_probs_b
+    pub hc_ffn_base: Vec<f32>,
+    pub ffn_norm: Vec<f32>,
+    pub w_router: Vec<f32>,    // = ffn_gate_inp
+    pub router_bias: Vec<f32>, // = ffn_exp_probs_b
     pub sh_w_gate_q8: Vec<u8>,
-    pub sh_w_up_q8:   Vec<u8>,
+    pub sh_w_up_q8: Vec<u8>,
     pub sh_w_down_q8: Vec<u8>,
 
     // Output head.
-    pub mtp_norm:        Vec<f32>,
-    pub hc_head_fn:      Vec<f32>,
-    pub hc_head_scale:   Vec<f32>,
-    pub hc_head_base:    Vec<f32>,
-    pub unit_gamma_hc:   Vec<f32>,  // [hc_dim] all-ones, for plain-RMS step
-    pub base_lm_head_q8: Vec<u8>,   // base.output (LM head); shared with verifier
+    pub mtp_norm: Vec<f32>,
+    pub hc_head_fn: Vec<f32>,
+    pub hc_head_scale: Vec<f32>,
+    pub hc_head_base: Vec<f32>,
+    pub unit_gamma_hc: Vec<f32>,  // [hc_dim] all-ones, for plain-RMS step
+    pub base_lm_head_q8: Vec<u8>, // base.output (LM head); shared with verifier
 
     // Shape + scalar params bundled for encode_mtp_draft.
     pub shape: MtpDraftShape,
@@ -101,12 +101,12 @@ impl MtpDraftBundle {
     ) -> Result<Self> {
         // Dimensions from MtpWeights are the source of truth — they match
         // the MTP architecture (DS4 V4 Flash constants).
-        let n_embd = mtp.enorm.n_elements() as usize;     // 4096
+        let n_embd = mtp.enorm.n_elements() as usize; // 4096
         let n_hc = mtp.hc_head_base.n_elements() as usize; // 4
-        let n_lora_q = mtp.attn_q_a_norm.n_elements() as usize;  // 128
+        let n_lora_q = mtp.attn_q_a_norm.n_elements() as usize; // 128
         let head_dim = mtp.attn_kv_a_norm.n_elements() as usize; // 512
-        let n_head = mtp.attn_sinks.n_elements() as usize;       // 64
-        let kv_row = head_dim;                            // MLA: n_lora_kv = head_dim
+        let n_head = mtp.attn_sinks.n_elements() as usize; // 64
+        let kv_row = head_dim; // MLA: n_lora_kv = head_dim
         let n_experts = mtp.n_experts as usize;
         let d_ffn = mtp.d_ffn as usize;
         // Shared-expert intermediate width from ffn_gate_shexp shape [n_embd, n_ff_exp].
@@ -115,15 +115,26 @@ impl MtpDraftBundle {
         // Output-projection geometry — DS4 V4 Flash uses n_out_group=8 +
         // n_lora_o=1024 (per antirez ds4.c:91-93). group_dim is the per-group
         // input dim for the per-group matmul = head_dim × (n_head/n_groups).
-        let n_groups = 8;                                          // DS4_N_OUT_GROUP
-        let n_lora_o = 1024;                                       // DS4_N_LORA_O
-        let out_low_dim = n_groups * n_lora_o;                     // 8192
-        let group_dim = head_dim * (n_head / n_groups);            // 512 * 8 = 4096
+        let n_groups = 8; // DS4_N_OUT_GROUP
+        let n_lora_o = 1024; // DS4_N_LORA_O
+        let out_low_dim = n_groups * n_lora_o; // 8192
+        let group_dim = head_dim * (n_head / n_groups); // 512 * 8 = 4096
 
         let shape = MtpDraftShape {
-            n_embd, n_hc, n_lora_q, n_head, head_dim, kv_row,
-            n_groups, n_lora_o, group_dim, out_low_dim,
-            n_experts, d_ffn, shared_dim, vocab,
+            n_embd,
+            n_hc,
+            n_lora_q,
+            n_head,
+            head_dim,
+            kv_row,
+            n_groups,
+            n_lora_o,
+            group_dim,
+            out_low_dim,
+            n_experts,
+            d_ffn,
+            shared_dim,
+            vocab,
             // DS4 V4 Flash hc_collapse sinkhorn iteration count (antirez
             // DS4_N_SINKHORN / ds4_v4_flash defaults = 20). MUST match the base
             // model's hc_sinkhorn_iter: with too few iterations the COMB section
@@ -141,41 +152,41 @@ impl MtpDraftBundle {
         Ok(Self {
             // Input mix.
             enorm_gamma: mtp.enorm.dequant_f32(mtp_bytes)?,
-            e_proj_q8:   mtp.e_proj.raw_bytes(mtp_bytes)?.to_vec(),
+            e_proj_q8: mtp.e_proj.raw_bytes(mtp_bytes)?.to_vec(),
             hnorm_gamma: mtp.hnorm.dequant_f32(mtp_bytes)?,
-            h_proj_q8:   mtp.h_proj.raw_bytes(mtp_bytes)?.to_vec(),
+            h_proj_q8: mtp.h_proj.raw_bytes(mtp_bytes)?.to_vec(),
 
             // Layer attn half.
-            hc_attn_fn:    mtp.hc_attn_fn.dequant_f32(mtp_bytes)?,
+            hc_attn_fn: mtp.hc_attn_fn.dequant_f32(mtp_bytes)?,
             hc_attn_scale: mtp.hc_attn_scale.dequant_f32(mtp_bytes)?,
-            hc_attn_base:  mtp.hc_attn_base.dequant_f32(mtp_bytes)?,
-            attn_norm:     mtp.attn_norm.dequant_f32(mtp_bytes)?,
-            attn_q_a_q8:   mtp.attn_q_a.raw_bytes(mtp_bytes)?.to_vec(),
-            gamma_q:       mtp.attn_q_a_norm.dequant_f32(mtp_bytes)?,
-            attn_q_b_q8:   mtp.attn_q_b.raw_bytes(mtp_bytes)?.to_vec(),
-            attn_kv_q8:    mtp.attn_kv.raw_bytes(mtp_bytes)?.to_vec(),
-            gamma_kv:      mtp.attn_kv_a_norm.dequant_f32(mtp_bytes)?,
-            attn_sinks:    mtp.attn_sinks.dequant_f32(mtp_bytes)?,
-            w_o_a_q8:      mtp.attn_output_a.raw_bytes(mtp_bytes)?.to_vec(),
-            w_o_b_q8:      mtp.attn_output_b.raw_bytes(mtp_bytes)?.to_vec(),
+            hc_attn_base: mtp.hc_attn_base.dequant_f32(mtp_bytes)?,
+            attn_norm: mtp.attn_norm.dequant_f32(mtp_bytes)?,
+            attn_q_a_q8: mtp.attn_q_a.raw_bytes(mtp_bytes)?.to_vec(),
+            gamma_q: mtp.attn_q_a_norm.dequant_f32(mtp_bytes)?,
+            attn_q_b_q8: mtp.attn_q_b.raw_bytes(mtp_bytes)?.to_vec(),
+            attn_kv_q8: mtp.attn_kv.raw_bytes(mtp_bytes)?.to_vec(),
+            gamma_kv: mtp.attn_kv_a_norm.dequant_f32(mtp_bytes)?,
+            attn_sinks: mtp.attn_sinks.dequant_f32(mtp_bytes)?,
+            w_o_a_q8: mtp.attn_output_a.raw_bytes(mtp_bytes)?.to_vec(),
+            w_o_b_q8: mtp.attn_output_b.raw_bytes(mtp_bytes)?.to_vec(),
 
             // Layer FFN half.
-            hc_ffn_fn:    mtp.hc_ffn_fn.dequant_f32(mtp_bytes)?,
+            hc_ffn_fn: mtp.hc_ffn_fn.dequant_f32(mtp_bytes)?,
             hc_ffn_scale: mtp.hc_ffn_scale.dequant_f32(mtp_bytes)?,
-            hc_ffn_base:  mtp.hc_ffn_base.dequant_f32(mtp_bytes)?,
-            ffn_norm:     mtp.ffn_norm.dequant_f32(mtp_bytes)?,
-            w_router:     mtp.ffn_gate_inp.dequant_f32(mtp_bytes)?,
-            router_bias:  mtp.ffn_exp_probs_b.dequant_f32(mtp_bytes)?,
+            hc_ffn_base: mtp.hc_ffn_base.dequant_f32(mtp_bytes)?,
+            ffn_norm: mtp.ffn_norm.dequant_f32(mtp_bytes)?,
+            w_router: mtp.ffn_gate_inp.dequant_f32(mtp_bytes)?,
+            router_bias: mtp.ffn_exp_probs_b.dequant_f32(mtp_bytes)?,
             sh_w_gate_q8: mtp.ffn_gate_shexp.raw_bytes(mtp_bytes)?.to_vec(),
-            sh_w_up_q8:   mtp.ffn_up_shexp.raw_bytes(mtp_bytes)?.to_vec(),
+            sh_w_up_q8: mtp.ffn_up_shexp.raw_bytes(mtp_bytes)?.to_vec(),
             sh_w_down_q8: mtp.ffn_down_shexp.raw_bytes(mtp_bytes)?.to_vec(),
 
             // Output head.
-            mtp_norm:        mtp.norm.dequant_f32(mtp_bytes)?,
-            hc_head_fn:      mtp.hc_head_fn.dequant_f32(mtp_bytes)?,
-            hc_head_scale:   mtp.hc_head_scale.dequant_f32(mtp_bytes)?,
-            hc_head_base:    mtp.hc_head_base.dequant_f32(mtp_bytes)?,
-            unit_gamma_hc:   vec![1.0; hc_dim],
+            mtp_norm: mtp.norm.dequant_f32(mtp_bytes)?,
+            hc_head_fn: mtp.hc_head_fn.dequant_f32(mtp_bytes)?,
+            hc_head_scale: mtp.hc_head_scale.dequant_f32(mtp_bytes)?,
+            hc_head_base: mtp.hc_head_base.dequant_f32(mtp_bytes)?,
+            unit_gamma_hc: vec![1.0; hc_dim],
             base_lm_head_q8: base_lm_head_q8_bytes,
 
             shape,
@@ -211,35 +222,35 @@ impl MtpDraftBundle {
             bundle: self,
             // Input mix DeferredBufs.
             d_enorm_gamma: f32_buf(&self.enorm_gamma),
-            d_e_proj_q8:   q8_proj(&self.e_proj_q8, shape.n_embd * shape.n_embd),
+            d_e_proj_q8: q8_proj(&self.e_proj_q8, shape.n_embd * shape.n_embd),
             d_hnorm_gamma: f32_buf(&self.hnorm_gamma),
-            d_h_proj_q8:   q8_proj(&self.h_proj_q8, shape.n_embd * shape.n_embd),
+            d_h_proj_q8: q8_proj(&self.h_proj_q8, shape.n_embd * shape.n_embd),
             // Layer attn-half DeferredBufs.
-            d_hc_attn_fn:    f32_buf(&self.hc_attn_fn),
+            d_hc_attn_fn: f32_buf(&self.hc_attn_fn),
             d_hc_attn_scale: f32_buf(&self.hc_attn_scale),
-            d_hc_attn_base:  f32_buf(&self.hc_attn_base),
-            d_attn_norm:     f32_buf(&self.attn_norm),
-            d_attn_q_a_q8:   q8_proj(&self.attn_q_a_q8, shape.n_lora_q * shape.n_embd),
-            d_gamma_q:       f32_buf(&self.gamma_q),
-            d_attn_q_b_q8:   q8_proj(&self.attn_q_b_q8, q_dim * shape.n_lora_q),
-            d_attn_kv_q8:    q8_proj(&self.attn_kv_q8, shape.kv_row * shape.n_embd),
-            d_gamma_kv:      f32_buf(&self.gamma_kv),
-            d_attn_sinks:    f32_buf(&self.attn_sinks),
-            d_w_o_a_q8:      q8_proj(&self.w_o_a_q8, shape.out_low_dim * shape.group_dim),
-            d_w_o_b_q8:      q8_proj(&self.w_o_b_q8, shape.n_embd * shape.out_low_dim),
+            d_hc_attn_base: f32_buf(&self.hc_attn_base),
+            d_attn_norm: f32_buf(&self.attn_norm),
+            d_attn_q_a_q8: q8_proj(&self.attn_q_a_q8, shape.n_lora_q * shape.n_embd),
+            d_gamma_q: f32_buf(&self.gamma_q),
+            d_attn_q_b_q8: q8_proj(&self.attn_q_b_q8, q_dim * shape.n_lora_q),
+            d_attn_kv_q8: q8_proj(&self.attn_kv_q8, shape.kv_row * shape.n_embd),
+            d_gamma_kv: f32_buf(&self.gamma_kv),
+            d_attn_sinks: f32_buf(&self.attn_sinks),
+            d_w_o_a_q8: q8_proj(&self.w_o_a_q8, shape.out_low_dim * shape.group_dim),
+            d_w_o_b_q8: q8_proj(&self.w_o_b_q8, shape.n_embd * shape.out_low_dim),
             // Layer FFN-half DeferredBufs.
-            d_hc_ffn_fn:    f32_buf(&self.hc_ffn_fn),
+            d_hc_ffn_fn: f32_buf(&self.hc_ffn_fn),
             d_hc_ffn_scale: f32_buf(&self.hc_ffn_scale),
-            d_hc_ffn_base:  f32_buf(&self.hc_ffn_base),
-            d_ffn_norm:     f32_buf(&self.ffn_norm),
-            d_w_router:     f32_buf(&self.w_router),
-            d_router_bias:  f32_buf(&self.router_bias),
+            d_hc_ffn_base: f32_buf(&self.hc_ffn_base),
+            d_ffn_norm: f32_buf(&self.ffn_norm),
+            d_w_router: f32_buf(&self.w_router),
+            d_router_bias: f32_buf(&self.router_bias),
             // Output head DeferredBufs.
-            d_mtp_norm:        f32_buf(&self.mtp_norm),
-            d_hc_head_fn:      f32_buf(&self.hc_head_fn),
-            d_hc_head_scale:   f32_buf(&self.hc_head_scale),
-            d_hc_head_base:    f32_buf(&self.hc_head_base),
-            d_unit_gamma_hc:   f32_buf(&self.unit_gamma_hc),
+            d_mtp_norm: f32_buf(&self.mtp_norm),
+            d_hc_head_fn: f32_buf(&self.hc_head_fn),
+            d_hc_head_scale: f32_buf(&self.hc_head_scale),
+            d_hc_head_base: f32_buf(&self.hc_head_base),
+            d_unit_gamma_hc: f32_buf(&self.unit_gamma_hc),
             d_base_lm_head_q8: q8_proj(&self.base_lm_head_q8, hc_dim / shape.n_hc * shape.vocab),
         }
     }
@@ -254,38 +265,38 @@ pub struct MtpDraftUploaded<'a> {
 
     // Input mix.
     pub d_enorm_gamma: DeferredBuf,
-    pub d_e_proj_q8:   DeferredBuf,
+    pub d_e_proj_q8: DeferredBuf,
     pub d_hnorm_gamma: DeferredBuf,
-    pub d_h_proj_q8:   DeferredBuf,
+    pub d_h_proj_q8: DeferredBuf,
 
     // Layer attn-half.
-    pub d_hc_attn_fn:    DeferredBuf,
+    pub d_hc_attn_fn: DeferredBuf,
     pub d_hc_attn_scale: DeferredBuf,
-    pub d_hc_attn_base:  DeferredBuf,
-    pub d_attn_norm:     DeferredBuf,
-    pub d_attn_q_a_q8:   DeferredBuf,
-    pub d_gamma_q:       DeferredBuf,
-    pub d_attn_q_b_q8:   DeferredBuf,
-    pub d_attn_kv_q8:    DeferredBuf,
-    pub d_gamma_kv:      DeferredBuf,
-    pub d_attn_sinks:    DeferredBuf,
-    pub d_w_o_a_q8:      DeferredBuf,
-    pub d_w_o_b_q8:      DeferredBuf,
+    pub d_hc_attn_base: DeferredBuf,
+    pub d_attn_norm: DeferredBuf,
+    pub d_attn_q_a_q8: DeferredBuf,
+    pub d_gamma_q: DeferredBuf,
+    pub d_attn_q_b_q8: DeferredBuf,
+    pub d_attn_kv_q8: DeferredBuf,
+    pub d_gamma_kv: DeferredBuf,
+    pub d_attn_sinks: DeferredBuf,
+    pub d_w_o_a_q8: DeferredBuf,
+    pub d_w_o_b_q8: DeferredBuf,
 
     // Layer FFN-half.
-    pub d_hc_ffn_fn:    DeferredBuf,
+    pub d_hc_ffn_fn: DeferredBuf,
     pub d_hc_ffn_scale: DeferredBuf,
-    pub d_hc_ffn_base:  DeferredBuf,
-    pub d_ffn_norm:     DeferredBuf,
-    pub d_w_router:     DeferredBuf,
-    pub d_router_bias:  DeferredBuf,
+    pub d_hc_ffn_base: DeferredBuf,
+    pub d_ffn_norm: DeferredBuf,
+    pub d_w_router: DeferredBuf,
+    pub d_router_bias: DeferredBuf,
 
     // Output head.
-    pub d_mtp_norm:        DeferredBuf,
-    pub d_hc_head_fn:      DeferredBuf,
-    pub d_hc_head_scale:   DeferredBuf,
-    pub d_hc_head_base:    DeferredBuf,
-    pub d_unit_gamma_hc:   DeferredBuf,
+    pub d_mtp_norm: DeferredBuf,
+    pub d_hc_head_fn: DeferredBuf,
+    pub d_hc_head_scale: DeferredBuf,
+    pub d_hc_head_base: DeferredBuf,
+    pub d_unit_gamma_hc: DeferredBuf,
     pub d_base_lm_head_q8: DeferredBuf,
 }
 
@@ -295,52 +306,52 @@ impl<'a> MtpDraftUploaded<'a> {
     pub fn input_mix(&'a self) -> MtpDraftInputMix<'a> {
         MtpDraftInputMix {
             enorm_gamma: &self.d_enorm_gamma,
-            e_proj_q8:   &self.d_e_proj_q8,
+            e_proj_q8: &self.d_e_proj_q8,
             hnorm_gamma: &self.d_hnorm_gamma,
-            h_proj_q8:   &self.d_h_proj_q8,
+            h_proj_q8: &self.d_h_proj_q8,
         }
     }
 
     /// Construct the layer-weights reference struct from the uploaded DeferredBufs.
     pub fn layer(&'a self) -> MtpDraftLayerWeights<'a> {
         MtpDraftLayerWeights {
-            hc_attn_fn:    &self.d_hc_attn_fn,
+            hc_attn_fn: &self.d_hc_attn_fn,
             hc_attn_scale: &self.d_hc_attn_scale,
-            hc_attn_base:  &self.d_hc_attn_base,
-            attn_norm:     &self.d_attn_norm,
-            attn_q_a_q8:   &self.d_attn_q_a_q8,
-            gamma_q:       &self.d_gamma_q,
-            attn_q_b_q8:   &self.d_attn_q_b_q8,
-            attn_kv_q8:    &self.d_attn_kv_q8,
-            gamma_kv:      &self.d_gamma_kv,
-            attn_sinks:    &self.d_attn_sinks,
-            w_o_a_q8:      &self.d_w_o_a_q8,
-            w_o_b_q8:      &self.d_w_o_b_q8,
-            hc_ffn_fn:     &self.d_hc_ffn_fn,
-            hc_ffn_scale:  &self.d_hc_ffn_scale,
-            hc_ffn_base:   &self.d_hc_ffn_base,
-            ffn_norm:      &self.d_ffn_norm,
-            w_router:      &self.d_w_router,
-            router_bias:   &self.d_router_bias,
+            hc_attn_base: &self.d_hc_attn_base,
+            attn_norm: &self.d_attn_norm,
+            attn_q_a_q8: &self.d_attn_q_a_q8,
+            gamma_q: &self.d_gamma_q,
+            attn_q_b_q8: &self.d_attn_q_b_q8,
+            attn_kv_q8: &self.d_attn_kv_q8,
+            gamma_kv: &self.d_gamma_kv,
+            attn_sinks: &self.d_attn_sinks,
+            w_o_a_q8: &self.d_w_o_a_q8,
+            w_o_b_q8: &self.d_w_o_b_q8,
+            hc_ffn_fn: &self.d_hc_ffn_fn,
+            hc_ffn_scale: &self.d_hc_ffn_scale,
+            hc_ffn_base: &self.d_hc_ffn_base,
+            ffn_norm: &self.d_ffn_norm,
+            w_router: &self.d_w_router,
+            router_bias: &self.d_router_bias,
             // F32 shared-expert vecs are empty — the q8 path
             // (DS4_Q8_PROJ default true) handles MTP shared experts.
-            sh_w_gate:     &[],
-            sh_w_up:       &[],
-            sh_w_down:     &[],
-            sh_w_gate_q8:  &self.bundle.sh_w_gate_q8,
-            sh_w_up_q8:    &self.bundle.sh_w_up_q8,
-            sh_w_down_q8:  &self.bundle.sh_w_down_q8,
+            sh_w_gate: &[],
+            sh_w_up: &[],
+            sh_w_down: &[],
+            sh_w_gate_q8: &self.bundle.sh_w_gate_q8,
+            sh_w_up_q8: &self.bundle.sh_w_up_q8,
+            sh_w_down_q8: &self.bundle.sh_w_down_q8,
         }
     }
 
     /// Construct the output-head reference struct from the uploaded DeferredBufs.
     pub fn output_head(&'a self) -> MtpDraftOutputHead<'a> {
         MtpDraftOutputHead {
-            unit_gamma_hc:   &self.d_unit_gamma_hc,
-            hc_head_fn:      &self.d_hc_head_fn,
-            hc_head_scale:   &self.d_hc_head_scale,
-            hc_head_base:    &self.d_hc_head_base,
-            mtp_norm:        &self.d_mtp_norm,
+            unit_gamma_hc: &self.d_unit_gamma_hc,
+            hc_head_fn: &self.d_hc_head_fn,
+            hc_head_scale: &self.d_hc_head_scale,
+            hc_head_base: &self.d_hc_head_base,
+            mtp_norm: &self.d_mtp_norm,
             base_lm_head_q8: &self.d_base_lm_head_q8,
         }
     }
@@ -393,7 +404,8 @@ pub fn run_mtp_chain_drafts(
     anyhow::ensure!(
         initial_prev_hc.len() == hc_dim,
         "run_mtp_chain_drafts: initial_prev_hc {} != hc_dim {}",
-        initial_prev_hc.len(), hc_dim,
+        initial_prev_hc.len(),
+        hc_dim,
     );
 
     // Upload the initial prev_hc into a stand-alone scope, then keep the
@@ -415,7 +427,8 @@ pub fn run_mtp_chain_drafts(
         anyhow::ensure!(
             token_embed.len() == bundle.shape.n_embd,
             "extract_embed returned {} elems, expected n_embd={}",
-            token_embed.len(), bundle.shape.n_embd,
+            token_embed.len(),
+            bundle.shape.n_embd,
         );
 
         // Wrap the persistent prev_hc buffer as a DeferredBuf for this scope.
@@ -433,10 +446,18 @@ pub fn run_mtp_chain_drafts(
         // per-q causal mask gives q=0 a window of attn_base_pos+1.
         let attn_base_pos = initial_mtp_n_raw + draft_iter as u32;
         let (out_hc, logits) = scope.encode_mtp_draft_with_out_hc(
-            &prev_hc_db, &token_embed_db,
-            dbufs.input_mix(), dbufs.layer(), dbufs.output_head(),
-            bundle.shape, layer_params,
-            mtp_layer_idx, raw_cap, slot, pos, attn_base_pos,
+            &prev_hc_db,
+            &token_embed_db,
+            dbufs.input_mix(),
+            dbufs.layer(),
+            dbufs.output_head(),
+            bundle.shape,
+            layer_params,
+            mtp_layer_idx,
+            raw_cap,
+            slot,
+            pos,
+            attn_base_pos,
         )?;
 
         // Capture the out_hc buffer BEFORE flush_and_read consumes scope.
@@ -444,12 +465,16 @@ pub fn run_mtp_chain_drafts(
         let out_hc_elems = out_hc.len();
 
         let logits_vec = scope.flush_and_read(&logits);
+        crate::single_buffer_encoder::guard_cb_nonzero(&logits_vec, "MTP draft logits")?;
 
         // argmax → next draft token.
         let mut top_idx = 0usize;
         let mut top_v = f32::NEG_INFINITY;
         for (i, &v) in logits_vec.iter().enumerate() {
-            if v > top_v { top_v = v; top_idx = i; }
+            if v > top_v {
+                top_v = v;
+                top_idx = i;
+            }
         }
         let next_token = top_idx as i32;
         drafts.push(next_token);
@@ -466,4 +491,4 @@ pub fn run_mtp_chain_drafts(
 }
 
 #[cfg(not(target_os = "macos"))]
-pub struct MtpDraftBundle;  // placeholder for non-macOS builds
+pub struct MtpDraftBundle; // placeholder for non-macOS builds

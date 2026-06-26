@@ -210,6 +210,20 @@ pub const KERNELS: &[KernelSpec] = &[
         note: "M132: q2_K sum-over-6-fixed-experts per token",
     },
     KernelSpec {
+        name: "mul_mv_id_mxfp4_pair_swiglu_f32",
+        metal_fn: "ds4_kernel_mul_mv_id_mxfp4_pair_swiglu_f32",
+        bufs: &[ConstIn, ConstIn, ConstIn, Writable, Writable, Writable, ConstIn, ConstIn],
+        uniforms: UniformLayout::Scalars(14),
+        note: "MXFP4 paired gate+up SwiGLU tri-out — same shell as M131, FP4 codebook + e8m0 scale",
+    },
+    KernelSpec {
+        name: "mul_mv_id_mxfp4_sum6_f32",
+        metal_fn: "ds4_kernel_mul_mv_id_mxfp4_sum6_f32",
+        bufs: &[ConstIn, ConstIn, Writable, ConstIn],
+        uniforms: UniformLayout::Scalars(8),
+        note: "MXFP4 sum-over-6-fixed-experts — same shell as M133, FP4 codebook + e8m0 scale",
+    },
+    KernelSpec {
         name: "mul_mv_id_q4_K_sum6_f32",
         metal_fn: "ds4_kernel_mul_mv_id_q4_K_sum6_f32",
         bufs: &[ConstIn, ConstIn, Writable, ConstIn],
@@ -364,6 +378,130 @@ pub const KERNELS: &[KernelSpec] = &[
         bufs: &[Writable, Writable],
         uniforms: UniformLayout::Scalars(1),
         note: "KV ratio-4 recurrent-state shift over two buffers",
+    },
+
+    // ── Laguna S 2.1 decode forward (GQA + routed Q2_K/Q3_K MoE + Q8_0) ──────
+    // Emitted by mlir_to_msl into benchmarks/ds4_msl/emitted/laguna.metal (baked
+    // into KERNEL_SOURCES); metal_fn = the emitted `laguna_*` symbol. Each is
+    // numeric-gated on-device in mlir_to_msl (laguna_ondevice module).
+    KernelSpec {
+        name: "laguna_head_rms_norm_rope_neox",
+        metal_fn: "laguna_head_rms_norm_rope_neox",
+        bufs: &[Writable, ConstIn], // x (in/out), weight
+        uniforms: UniformLayout::Scalars(13),
+        note: "Per-head Qwen RMSNorm + NeoX/YaRN RoPE (partial via n_rot)",
+    },
+    KernelSpec {
+        name: "laguna_q8_0_matvec_f32",
+        metal_fn: "laguna_q8_0_matvec_f32",
+        bufs: &[ConstIn, ConstIn, Writable], // weight(q8_0), x, out
+        uniforms: UniformLayout::Scalars(4), // in_dim,out_dim,n_tokens,row_bytes(ulong)
+        note: "Dense Q8_0 matvec: attn q/k/v/o, attn_gate, shared-expert, dense@L0, lm_head",
+    },
+    KernelSpec {
+        name: "laguna_attention_decode_gqa_f16",
+        metal_fn: "laguna_attention_decode_gqa_f16",
+        bufs: &[ConstIn, ConstIn, ConstIn, ConstIn, Writable], // q, gate, key_cache, value_cache, out
+        uniforms: UniformLayout::Scalars(7),
+        note: "GQA decode attention: online softmax + split-K + softplus gate",
+    },
+    KernelSpec {
+        name: "laguna_attn_output_residual_f32",
+        metal_fn: "laguna_attn_output_residual_f32",
+        bufs: &[ConstIn, ConstIn, ConstIn, Writable], // weight(f16), x, residual, dst
+        uniforms: UniformLayout::Scalars(2),
+        note: "Dense f16 attn-output matvec + residual add",
+    },
+    KernelSpec {
+        name: "laguna_qkvg_f16_f32",
+        metal_fn: "laguna_qkvg_f16_f32",
+        bufs: &[ConstIn, ConstIn, ConstIn, ConstIn, ConstIn, Writable, Writable, Writable, Writable],
+        uniforms: UniformLayout::Scalars(4), // in_dim,q_dim,kv_dim,gate_dim
+        note: "Fused f16 Q/K/V/gate projection (unused if q/k/v are Q8_0)",
+    },
+    KernelSpec {
+        name: "laguna_q2_K_pair_swiglu_f32",
+        metal_fn: "laguna_q2_K_pair_swiglu_f32",
+        bufs: &[ConstIn, ConstIn, ConstIn, ConstIn, ConstIn, Writable], // gate,up,x,selected,weights,mid
+        uniforms: UniformLayout::Struct(1), // GlmRoutedMoeArgs
+        note: "Routed-MoE gate+up SwiGLU, Q2_K (layers 1-20)",
+    },
+    KernelSpec {
+        name: "laguna_q2_K_routed_down_f32",
+        metal_fn: "laguna_q2_K_routed_down_f32",
+        bufs: &[ConstIn, ConstIn, ConstIn, Writable], // down,selected,mid,out
+        uniforms: UniformLayout::Struct(1),
+        note: "Routed-MoE down projection, Q2_K (layers 1-20)",
+    },
+    KernelSpec {
+        name: "laguna_q3_K_pair_swiglu_f32",
+        metal_fn: "laguna_q3_K_pair_swiglu_f32",
+        bufs: &[ConstIn, ConstIn, ConstIn, ConstIn, ConstIn, Writable],
+        uniforms: UniformLayout::Struct(1),
+        note: "Routed-MoE gate+up SwiGLU, Q3_K (layers 21-47)",
+    },
+    KernelSpec {
+        name: "laguna_q3_K_routed_down_f32",
+        metal_fn: "laguna_q3_K_routed_down_f32",
+        bufs: &[ConstIn, ConstIn, ConstIn, Writable],
+        uniforms: UniformLayout::Struct(1),
+        note: "Routed-MoE down projection, Q3_K (layers 21-47)",
+    },
+    KernelSpec {
+        name: "laguna_q5_K_matvec_f32",
+        metal_fn: "laguna_q5_K_matvec_f32",
+        bufs: &[ConstIn, ConstIn, Writable], // weight, x, out
+        uniforms: UniformLayout::Scalars(4), // in_dim, out_dim, n_tokens, row_bytes
+        note: "Non-expert matvec, Q5_K — stock Laguna GGUFs put attn_output here",
+    },
+    KernelSpec {
+        name: "laguna_q6_K_routed_down_f32",
+        metal_fn: "laguna_q6_K_routed_down_f32",
+        bufs: &[ConstIn, ConstIn, ConstIn, Writable], // down, selected, mid, out
+        uniforms: UniformLayout::Struct(1),
+        note: "Routed-MoE down projection, Q6_K — stock Laguna GGUFs put down at q6_K while gate/up stay q4_K",
+    },
+    KernelSpec {
+        name: "laguna_q4_K_matvec_f32",
+        metal_fn: "laguna_q4_K_matvec_f32",
+        bufs: &[ConstIn, ConstIn, Writable], // weight, x, out
+        uniforms: UniformLayout::Scalars(4), // in_dim, out_dim, n_tokens, row_bytes
+        note: "Non-expert matvec, Q4_K — the 4-bit attention path for stock Laguna GGUFs",
+    },
+    // The Q6_K non-expert matvec. Emitted by tile-rs and present in
+    // laguna.metal from the start, but unregistered -- so the pipeline map
+    // (built from KERNELS) never had it and `laguna_pipeline` returned None,
+    // which is why every Laguna weight had to be Q8_0. Same shape and same
+    // 3-buffer + 4-scalar signature as the Q8_0 matvec; the LAUNCH GEOMETRY
+    // differs (2 rows/simd x 2 simdgroups = 4 rows / 64 threads, against the
+    // q8_0 kernel's 16 rows / 128 threads), which the caller selects on.
+    KernelSpec {
+        name: "laguna_q6_K_matmul_f32",
+        metal_fn: "laguna_q6_K_matmul_f32",
+        bufs: &[ConstIn, ConstIn, Writable], // weight, x, out
+        uniforms: UniformLayout::Scalars(4), // in_dim, out_dim, n_tokens, row_bytes
+        note: "Non-expert matvec, Q6_K (attention / dense FFN / shared experts / lm_head)",
+    },
+    // Q4_K experts. Laguna S 2.1 as WE quantize it has no Q4_K routed layer, so
+    // these went unregistered even though the emitter has always produced them
+    // and `laguna.metal` has always shipped them. Stock upstream Laguna GGUFs
+    // (poolside Q4_K_M, bartowski Q4_K_L/Q4_K_M) DO use Q4_K experts, and
+    // without these entries the engine rejects them at prefill with
+    // "unsupported routed expert quant Q4_K" — a missing table row presenting
+    // as a missing capability.
+    KernelSpec {
+        name: "laguna_q4_K_pair_swiglu_f32",
+        metal_fn: "laguna_q4_K_pair_swiglu_f32",
+        bufs: &[ConstIn, ConstIn, ConstIn, ConstIn, ConstIn, Writable],
+        uniforms: UniformLayout::Struct(1),
+        note: "Routed-MoE gate+up SwiGLU, Q4_K (stock upstream Laguna GGUFs)",
+    },
+    KernelSpec {
+        name: "laguna_q4_K_routed_down_f32",
+        metal_fn: "laguna_q4_K_routed_down_f32",
+        bufs: &[ConstIn, ConstIn, ConstIn, Writable],
+        uniforms: UniformLayout::Struct(1),
+        note: "Routed-MoE down projection, Q4_K (stock upstream Laguna GGUFs)",
     },
 ];
 
@@ -558,6 +696,14 @@ mod tests {
             evidence: &["synthetic quantized expert oracle"],
         },
         KernelCoverage {
+            name: "mul_mv_id_mxfp4_pair_swiglu_f32",
+            evidence: &["mlir_to_msl mxfp4_pair_swiglu_numeric_ab vs CPU oracle (f64 reference), M1 Ultra 2026-08-02: gate=6.899e-6 up=1.200e-5 mid=1.202e-5"],
+        },
+        KernelCoverage {
+            name: "mul_mv_id_mxfp4_sum6_f32",
+            evidence: &["mlir_to_msl mxfp4_sum6_numeric_ab vs CPU oracle (f64 reference), M1 Ultra 2026-08-02: max_abs=6.104e-5 max_rel=6.645e-7"],
+        },
+        KernelCoverage {
             name: "argsort_f32_i32_desc_full",
             evidence: &["engine router synthetic reference"],
         },
@@ -657,6 +803,71 @@ mod tests {
             name: "dsv4_ratio4_shift",
             evidence: &["engine attention compressor synthetic reference"],
         },
+        KernelCoverage {
+            name: "laguna_head_rms_norm_rope_neox",
+            evidence: &["mlir_to_msl laguna_ondevice numeric gate vs ggml oracle (real GGUF header-verified config)"],
+        },
+        KernelCoverage {
+            name: "laguna_q8_0_matvec_f32",
+            evidence: &["mlir_to_msl laguna_ondevice numeric gate vs ggml oracle (real GGUF header-verified config)"],
+        },
+        KernelCoverage {
+            name: "laguna_attention_decode_gqa_f16",
+            evidence: &["mlir_to_msl laguna_ondevice numeric gate vs ggml oracle (real GGUF header-verified config)"],
+        },
+        KernelCoverage {
+            name: "laguna_attn_output_residual_f32",
+            evidence: &["mlir_to_msl laguna_ondevice numeric gate vs ggml oracle (real GGUF header-verified config)"],
+        },
+        KernelCoverage {
+            name: "laguna_qkvg_f16_f32",
+            evidence: &["mlir_to_msl laguna_ondevice numeric gate vs ggml oracle (real GGUF header-verified config)"],
+        },
+        KernelCoverage {
+            name: "laguna_q2_K_pair_swiglu_f32",
+            evidence: &["mlir_to_msl laguna_ondevice numeric gate vs ggml oracle (real GGUF header-verified config)"],
+        },
+        KernelCoverage {
+            name: "laguna_q2_K_routed_down_f32",
+            evidence: &["mlir_to_msl laguna_ondevice numeric gate vs ggml oracle (real GGUF header-verified config)"],
+        },
+        KernelCoverage {
+            name: "laguna_q3_K_pair_swiglu_f32",
+            evidence: &["mlir_to_msl laguna_ondevice numeric gate vs ggml oracle (real GGUF header-verified config)"],
+        },
+        KernelCoverage {
+            name: "laguna_q3_K_routed_down_f32",
+            evidence: &["mlir_to_msl laguna_ondevice numeric gate vs ggml oracle (real GGUF header-verified config)"],
+        },
+        KernelCoverage {
+            name: "laguna_q5_K_matvec_f32",
+            evidence: &["mlir_to_msl laguna_ondevice laguna_q5k_matvec_numeric_ab vs ggml CPU oracle (f64 reference): max_abs=4.101e-5 max_rel=9.283e-6"],
+        },
+        KernelCoverage {
+            name: "laguna_q6_K_routed_down_f32",
+            evidence: &["mlir_to_msl laguna_ondevice laguna_q6k_routed_down_numeric_ab vs ggml oracle (f64 reference): max_abs=4.530e-6 max_rel=6.988e-6"],
+        },
+        KernelCoverage {
+            name: "laguna_q4_K_matvec_f32",
+            evidence: &["mlir_to_msl laguna_ondevice laguna_q4k_matvec_numeric_ab vs ggml CPU oracle: max_abs=6.866e-5 max_rel=3.024e-5"],
+        },
+        KernelCoverage {
+            name: "laguna_q6_K_matmul_f32",
+            evidence: &["mlir_to_msl laguna_ondevice laguna_q6k_matmul_numeric_ab vs ggml CPU oracle: max_abs=4.578e-5 max_rel=4.569e-6"],
+        },
+        // Run on an M1 Ultra 2026-08-02 (cargo test -p rustc_codegen_tile
+        // --features ondevice-metal laguna_q4k -- --ignored), NOT inherited from
+        // the Q2_K/Q3_K rows: these two kernels shipped in laguna.metal for a
+        // long time without ever being registered, so citing the siblings'
+        // evidence would have asserted a gate that had never been run for them.
+        KernelCoverage {
+            name: "laguna_q4_K_pair_swiglu_f32",
+            evidence: &["mlir_to_msl laguna_ondevice laguna_q4k_pair_swiglu_numeric_ab vs ggml+silu oracle: max_abs=1.717e-5 max_rel=4.598e-5"],
+        },
+        KernelCoverage {
+            name: "laguna_q4_K_routed_down_f32",
+            evidence: &["mlir_to_msl laguna_ondevice laguna_q4k_routed_down_numeric_ab vs ggml oracle: max_abs=6.676e-6 max_rel=7.476e-6"],
+        },
     ];
 
     #[test]
@@ -721,6 +932,21 @@ mod tests {
     /// no longer claims antirez parity — the dispatcher consumes tile-rs's
     /// emitted names directly.
     const EMITTED_KERNEL_SYMBOLS: &[&str] = &[
+        "laguna_head_rms_norm_rope_neox",
+        "laguna_q8_0_matvec_f32",
+        "laguna_attention_decode_gqa_f16",
+        "laguna_attn_output_residual_f32",
+        "laguna_qkvg_f16_f32",
+        "laguna_q2_K_pair_swiglu_f32",
+        "laguna_q2_K_routed_down_f32",
+        "laguna_q3_K_pair_swiglu_f32",
+        "laguna_q3_K_routed_down_f32",
+        "laguna_q5_K_matvec_f32",
+        "laguna_q6_K_routed_down_f32",
+        "laguna_q4_K_matvec_f32",
+        "laguna_q6_K_matmul_f32",
+        "laguna_q4_K_pair_swiglu_f32",
+        "laguna_q4_K_routed_down_f32",
         "ds4_argsort_f32_i32_desc",
         "ds4_argsort_merge_f32_i32_desc",
         "ds4_attention",
@@ -912,6 +1138,8 @@ mod tests {
         "ds4_rms_norm",
         "ds4_rope",
         "ds4_rope_dsv4",
+        "ds4_kernel_mul_mv_id_mxfp4_pair_swiglu_f32",
+        "ds4_kernel_mul_mv_id_mxfp4_sum6_f32",
         "ds4_set_rows",
         "ds4_softmax",
         "ds4_sum_rows",

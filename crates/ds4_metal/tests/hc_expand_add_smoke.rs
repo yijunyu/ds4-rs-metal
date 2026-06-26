@@ -1,4 +1,4 @@
-//! Phase E M1 (M4 #330p) — `BatchScope::hc_expand_add` smoke test.
+//! `BatchScope::hc_expand_add` smoke test.
 //!
 //! GPU equivalent of `ds4_engine::attn_dispatch::hc_expand_add_only`.
 //! Uses antirez's `kernel_dsv4_hc_expand` via the bridge. Compares to
@@ -39,10 +39,7 @@ fn tiny_params(n_hc: u32, d_embd: u32) -> LayerParams {
     }
 }
 
-fn build_inputs(
-    n_hc: usize,
-    d_embd: usize,
-) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+fn build_inputs(n_hc: usize, d_embd: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
     let shared: Vec<f32> = (0..d_embd)
         .map(|i| ((i as f32 * 0.017).sin() * 0.4 - 0.05).clamp(-2.0, 2.0))
         .collect();
@@ -52,8 +49,7 @@ fn build_inputs(
     let after_attn: Vec<f32> = (0..n_hc * d_embd)
         .map(|i| ((i as f32 * 0.011).sin() * 0.25))
         .collect();
-    let hc_split_post: Vec<f32> =
-        (0..n_hc).map(|i| 0.5 + (i as f32) * 0.125).collect();
+    let hc_split_post: Vec<f32> = (0..n_hc).map(|i| 0.5 + (i as f32) * 0.125).collect();
     let hc_split_comb: Vec<f32> = (0..n_hc * n_hc)
         .map(|i| 0.25 + (i as f32 * 0.05) - ((i % 3) as f32) * 0.1)
         .collect();
@@ -64,10 +60,7 @@ fn assert_close(got: &[f32], want: &[f32], tol: f32, label: &str) {
     assert_eq!(got.len(), want.len(), "{label}: length mismatch");
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         let abs = (g - w).abs();
-        assert!(
-            abs < tol,
-            "{label} at i={i}: gpu={g} cpu={w} |diff|={abs}"
-        );
+        assert!(abs < tol, "{label} at i={i}: gpu={g} cpu={w} |diff|={abs}");
     }
 }
 
@@ -87,7 +80,9 @@ fn hc_expand_add_matches_cpu_small() {
     let ab = scope.upload_f32(&after_attn);
     let pb = scope.upload_f32(&hc_post);
     let cb = scope.upload_f32(&hc_comb);
-    let out = scope.hc_expand_add(&sb, &rb, &ab, &pb, &cb, n_hc, d_embd).unwrap();
+    let out = scope
+        .hc_expand_add(&sb, &rb, &ab, &pb, &cb, n_hc, d_embd)
+        .unwrap();
     let got = scope.flush_and_read(&out);
 
     // Bit-identity is the goal — fp32 fma vs scalar mac may differ at the
@@ -113,7 +108,9 @@ fn hc_expand_add_matches_cpu_ds4_shape() {
     let ab = scope.upload_f32(&after_attn);
     let pb = scope.upload_f32(&hc_post);
     let cb = scope.upload_f32(&hc_comb);
-    let out = scope.hc_expand_add(&sb, &rb, &ab, &pb, &cb, n_hc, d_embd).unwrap();
+    let out = scope
+        .hc_expand_add(&sb, &rb, &ab, &pb, &cb, n_hc, d_embd)
+        .unwrap();
     let got = scope.flush_and_read(&out);
 
     assert_close(&got, &want, 1e-5, "hc_expand_add ds4 shape");
@@ -133,7 +130,9 @@ fn hc_expand_add_produces_nonzero() {
     let ab = scope.upload_f32(&after_attn);
     let pb = scope.upload_f32(&hc_post);
     let cb = scope.upload_f32(&hc_comb);
-    let out = scope.hc_expand_add(&sb, &rb, &ab, &pb, &cb, n_hc, d_embd).unwrap();
+    let out = scope
+        .hc_expand_add(&sb, &rb, &ab, &pb, &cb, n_hc, d_embd)
+        .unwrap();
     let got = scope.flush_and_read(&out);
 
     let nonzero = got.iter().filter(|&&v| v != 0.0).count();

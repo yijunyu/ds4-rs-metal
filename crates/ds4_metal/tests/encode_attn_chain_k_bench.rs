@@ -1,4 +1,4 @@
-//! Phase 2 — encode_attn_chain_k K-amortization benchmark.
+//! encode_attn_chain_k K-amortization benchmark.
 //!
 //! Measures wall-clock per `encode_attn_chain_k` invocation at K∈{1,2,4,8} on
 //! production-scale dims (n_embd=4096, head_dim=512, kv_row=512, n_lora_q=128).

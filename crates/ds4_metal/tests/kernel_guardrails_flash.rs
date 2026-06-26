@@ -24,17 +24,30 @@ const NEG: u16 = 0xFC00; // f16 -inf (mask: skip); 0x0000 = attend.
 /// shares K=V so the attended row is also the value. Additive mask: 0 attend,
 /// else skip. Per-head sink (score only, no value).
 fn oracle_row(
-    q: &[f32], kv: &[f32], mask_row: &[u16], n_rows: usize, dk: usize, scale: f32, sink: f32,
+    q: &[f32],
+    kv: &[f32],
+    mask_row: &[u16],
+    n_rows: usize,
+    dk: usize,
+    scale: f32,
+    sink: f32,
 ) -> Vec<f32> {
     let qh: Vec<f32> = q.iter().map(|&x| f16_round(x)).collect();
     let (mut m, mut s) = (f32::MIN / 2.0, 0.0f32);
     let mut o = vec![0.0f32; dk];
     let attend = |k: &[f32], m: &mut f32, s: &mut f32, o: &mut [f32]| {
-        let score: f32 = qh.iter().zip(k).map(|(&a, &b)| a * f16_round(b)).sum::<f32>() * scale;
+        let score: f32 = qh
+            .iter()
+            .zip(k)
+            .map(|(&a, &b)| a * f16_round(b))
+            .sum::<f32>()
+            * scale;
         let nm = m.max(score);
         let (os, rs) = ((*m - nm).exp(), (score - nm).exp());
         *s = *s * os + rs;
-        for (oi, &ki) in o.iter_mut().zip(k) { *oi = *oi * os + f16_round(ki) * rs; }
+        for (oi, &ki) in o.iter_mut().zip(k) {
+            *oi = *oi * os + f16_round(ki) * rs;
+        }
         *m = nm;
     };
     for r in 0..n_rows {
@@ -46,7 +59,9 @@ fn oracle_row(
     let nm = m.max(sink);
     let (os, rs) = ((m - nm).exp(), (sink - nm).exp());
     s = s * os + rs;
-    for oi in o.iter_mut() { *oi *= os; }
+    for oi in o.iter_mut() {
+        *oi *= os;
+    }
     let inv = if s == 0.0 { 0.0 } else { 1.0 / s };
     o.iter().map(|&v| v * inv).collect()
 }
@@ -55,7 +70,10 @@ fn oracle_row(
 fn flash_attn_k_mla_comp_masked_guardrails() {
     let disp = match MetalDispatcher::new() {
         Ok(d) => d,
-        Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {e}"); return; }
+        Err(e) => {
+            eprintln!("skip: MetalDispatcher::new failed: {e}");
+            return;
+        }
     };
     let (n_head, dk, n_cache, n_comp, k) = (8usize, 512usize, 8usize, 4usize, 8usize);
     let n_rows = n_cache + n_comp;
@@ -70,9 +88,13 @@ fn flash_attn_k_mla_comp_masked_guardrails() {
     // attended col per query and exercises the additive-mask path.
     let mut mask = vec![NEG; k * n_rows];
     for t in 0..k {
-        for c in 0..=(t.min(n_cache - 1)) { mask[t * n_rows + c] = 0; }
+        for c in 0..=(t.min(n_cache - 1)) {
+            mask[t * n_rows + c] = 0;
+        }
         let cvis = (t / 2 + 1).min(n_comp);
-        for c in 0..cvis { mask[t * n_rows + n_cache + c] = 0; }
+        for c in 0..cvis {
+            mask[t * n_rows + n_cache + c] = 0;
+        }
     }
 
     let run = |k_pos: usize, q_in: &[f32], mask_in: &[u16]| -> Vec<f32> {
@@ -81,10 +103,22 @@ fn flash_attn_k_mla_comp_masked_guardrails() {
         let kv_db = s.upload_f32(&raw);
         let comp_db = s.upload_f32(&comp);
         let sink_db = s.upload_f32(&sinks);
-        let out = s.flash_attn_k_mla_comp_masked(
-            &q_db, &kv_db, comp_db.buffer(), n_comp as u32, mask_in,
-            n_head, dk, dk, n_cache, k_pos, scale, &sink_db,
-        ).expect("flash_attn_k_mla_comp_masked");
+        let out = s
+            .flash_attn_k_mla_comp_masked(
+                &q_db,
+                &kv_db,
+                comp_db.buffer(),
+                n_comp as u32,
+                mask_in,
+                n_head,
+                dk,
+                dk,
+                n_cache,
+                k_pos,
+                scale,
+                &sink_db,
+            )
+            .expect("flash_attn_k_mla_comp_masked");
         s.flush_and_read(&out)
     };
 
@@ -112,7 +146,9 @@ fn flash_attn_k_mla_comp_masked_guardrails() {
     let row_dim = n_head * dk;
     assert_k_batch_equiv(
         "flash_attn_k_mla_comp_masked",
-        k, row_dim, Equiv::Close { rel_tol: 1e-3 },
+        k,
+        row_dim,
+        Equiv::Close { rel_tol: 1e-3 },
         || gpu.clone(),
         |r| {
             let qr = q[r * row_dim..(r + 1) * row_dim].to_vec();

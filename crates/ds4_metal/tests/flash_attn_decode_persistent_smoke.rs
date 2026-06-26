@@ -1,4 +1,4 @@
-//! Phase E M5.2.3 — `flash_attn_decode_metal_persistent` smoke test.
+//! `flash_attn_decode_metal_persistent` smoke test.
 //!
 //! Verifies that reading KV from the persistent buffer pool produces
 //! the same output as passing the same data as a `&[f32]` slice
@@ -57,7 +57,17 @@ fn flash_attn_decode_persistent_matches_inline_kv() {
 
     // Reference: pass kv_raw as a slice via the existing surface.
     let ref_out = disp.flash_attn_decode(
-        &params, &q, &kv_raw, n_raw, raw_cap, 0, None, 0, None, 0, &attn_sinks,
+        &params,
+        &q,
+        &kv_raw,
+        n_raw,
+        raw_cap,
+        0,
+        None,
+        0,
+        None,
+        0,
+        &attn_sinks,
     );
 
     // Persistent path: stage the same kv_raw into the persistent
@@ -66,14 +76,19 @@ fn flash_attn_decode_persistent_matches_inline_kv() {
     let byte_size = (raw_cap as usize) * row * std::mem::size_of::<f32>();
     let buf = disp.kv_buffer_or_alloc(13, byte_size);
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            kv_raw.as_ptr(),
-            buf.contents() as *mut f32,
-            kv_raw.len(),
-        );
+        std::ptr::copy_nonoverlapping(kv_raw.as_ptr(), buf.contents() as *mut f32, kv_raw.len());
     }
     let pers_out = disp.flash_attn_decode_metal_persistent(
-        13, &params, &q, n_raw, raw_cap, None, 0, None, 0, &attn_sinks,
+        13,
+        &params,
+        &q,
+        n_raw,
+        raw_cap,
+        None,
+        0,
+        None,
+        0,
+        &attn_sinks,
     );
 
     // Bit-identical: same kernel, same dispatch, same data, same Q.

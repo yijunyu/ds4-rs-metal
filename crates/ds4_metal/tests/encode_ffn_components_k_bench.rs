@@ -1,4 +1,4 @@
-//! Phase 2 — encode_ffn_chain_k component-by-component K-amortization bench.
+//! encode_ffn_chain_k component-by-component K-amortization bench.
 //!
 //! Measures every FFN-half primitive EXCEPT the MoE expert chain (which
 //! requires real GGUF expert weights, not synthesizable from a test-only
@@ -51,7 +51,9 @@ fn rand_q8(d_out: usize, d_in: usize, seed: u32) -> Vec<u8> {
 #[test]
 fn encode_ffn_components_k_bench() {
     if std::env::var("DS4_BENCH_FFN_K").ok().as_deref() != Some("1") {
-        eprintln!("DS4_BENCH_FFN_K unset — skipping FFN component K bench. Set DS4_BENCH_FFN_K=1 to run.");
+        eprintln!(
+            "DS4_BENCH_FFN_K unset — skipping FFN component K bench. Set DS4_BENCH_FFN_K=1 to run."
+        );
         return;
     }
 
@@ -189,8 +191,19 @@ fn encode_ffn_components_k_bench() {
                 .expect("hc_expand_attn_split_k");
             let (_split_k, _cur_k, _normed_k) = scope
                 .hc_collapse_norm_k(
-                    &cur_hc_db, &hcfn_db, &hcsc_db, &hcb_db, &hcg_db,
-                    n_hc, n_embd, sinkhorn_iters, hc_eps, rms_eps, &unit_db, k, false,
+                    &cur_hc_db,
+                    &hcfn_db,
+                    &hcsc_db,
+                    &hcb_db,
+                    &hcg_db,
+                    n_hc,
+                    n_embd,
+                    sinkhorn_iters,
+                    hc_eps,
+                    rms_eps,
+                    &unit_db,
+                    k,
+                    false,
                 )
                 .expect("hc_collapse_norm_k");
             let _probs_k = scope
@@ -200,7 +213,16 @@ fn encode_ffn_components_k_bench() {
                 .encode_router_finalize_k(&probs_fin_db, &bias_db, k)
                 .expect("router_finalize_k");
             let _shared_out = scope
-                .encode_shared_chain_q8_k(&normed_router_db, &wg_db, &wu_db, &wd_db, d_embd, shared_dim, k)
+                .encode_shared_chain_q8_k(
+                    &normed_router_db,
+                    &wg_db,
+                    &wu_db,
+                    &wd_db,
+                    d_embd,
+                    shared_dim,
+                    k,
+                    0.0
+                )
                 .expect("shared_chain_q8_k");
             let after_ffn = scope
                 .hc_expand_add_split_k(&sh_add_db, &rt_add_db, &aa_add_db, &sp_db, n_hc, d_embd, k)
@@ -227,7 +249,10 @@ fn encode_ffn_components_k_bench() {
     for (c, name) in component_names.iter().enumerate() {
         let v = &per_component_ms[c];
         if v[0] < 0.0 {
-            eprintln!("{:<26}  (per-component not measured in single-scope mode)", name);
+            eprintln!(
+                "{:<26}  (per-component not measured in single-scope mode)",
+                name
+            );
         } else {
             eprintln!(
                 "{:<26}  {:>10.3}  {:>10.3}  {:>10.3}  {:>10.3}",

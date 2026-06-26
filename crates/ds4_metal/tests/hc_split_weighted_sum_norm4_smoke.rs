@@ -1,4 +1,4 @@
-//! Phase E M2 (M4 #330p) — `BatchScope::hc_split_weighted_sum_norm4` smoke test.
+//! `BatchScope::hc_split_weighted_sum_norm4` smoke test.
 //!
 //! Implements the split+sinkhorn+weighted_sum+rms_norm-with-γ tail of
 //! `hc_collapse_norm` via antirez's `kernel_dsv4_hc_split_weighted_sum_norm4`.
@@ -16,9 +16,7 @@
 
 #![cfg(target_os = "macos")]
 
-use ds4_engine::attn_dispatch::{
-    AttentionDispatcher, CpuAttentionDispatcher, HcKind, LayerParams,
-};
+use ds4_engine::attn_dispatch::{AttentionDispatcher, CpuAttentionDispatcher, HcKind, LayerParams};
 use ds4_metal::MetalDispatcher;
 
 fn ds4_params() -> LayerParams {
@@ -58,9 +56,7 @@ fn build_inputs(p: &LayerParams) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec
         .map(|i| ((i as f32 * 0.0011).sin()) * 0.05)
         .collect();
     let hc_scale: Vec<f32> = vec![1.0, 0.5, 2.0];
-    let hc_base: Vec<f32> = (0..mix_hc)
-        .map(|i| 0.1 + (i as f32) * 0.01)
-        .collect();
+    let hc_base: Vec<f32> = (0..mix_hc).map(|i| 0.1 + (i as f32) * 0.01).collect();
     let hc_norm_gamma: Vec<f32> = (0..d_embd)
         .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
         .collect();
@@ -86,10 +82,7 @@ fn assert_close(got: &[f32], want: &[f32], tol: f32, label: &str) {
     assert_eq!(got.len(), want.len(), "{label}: length mismatch");
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         let abs = (g - w).abs();
-        assert!(
-            abs < tol,
-            "{label} at i={i}: gpu={g} cpu={w} |diff|={abs}"
-        );
+        assert!(abs < tol, "{label} at i={i}: gpu={g} cpu={w} |diff|={abs}");
     }
 }
 
@@ -186,7 +179,12 @@ fn hc_split_weighted_sum_norm4_produces_nonzero() {
     let nz_split = outs[0].iter().filter(|&&v| v != 0.0).count();
     let nz_cur = outs[1].iter().filter(|&&v| v != 0.0).count();
     let nz_normed = outs[2].iter().filter(|&&v| v != 0.0).count();
-    assert!(nz_split > 0, "split is all zero ({}/{})", nz_split, outs[0].len());
+    assert!(
+        nz_split > 0,
+        "split is all zero ({}/{})",
+        nz_split,
+        outs[0].len()
+    );
     assert!(
         nz_cur > outs[1].len() / 2,
         "cur mostly zero ({}/{})",

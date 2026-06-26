@@ -1,4 +1,4 @@
-//! Phase E M5.4.1 — `BatchScope::encode_layer_attn_half` smoke test.
+//! `BatchScope::encode_layer_attn_half` smoke test.
 //!
 //! Composes 4 BatchScope sub-chains into one named building block:
 //! hc_collapse_norm + encode_attn_qkv_chain + rms_norm_mul(kv) +
@@ -97,12 +97,29 @@ fn encode_layer_attn_half_matches_sequential() {
 
     let outs_buf = scope
         .encode_layer_attn_half(
-            &prev_hc_b, &hc_fn_b, &scale_b, &base_b, &hc_gamma_b, &unit_gamma_b,
+            &prev_hc_b,
+            &hc_fn_b,
+            &scale_b,
+            &base_b,
+            &hc_gamma_b,
+            &unit_gamma_b,
             false,
-            &attn_q_a_b, &gamma_q_b, &attn_q_b_b, &attn_kv_b, &gamma_kv_b,
-            n_hc, d_embd, n_lora_q, n_head, head_dim, kv_row,
-            p.hc_sinkhorn_iter as i32, p.hc_eps, p.rms_eps,
-            &p, pos,
+            &attn_q_a_b,
+            &gamma_q_b,
+            &attn_q_b_b,
+            &attn_kv_b,
+            &gamma_kv_b,
+            n_hc,
+            d_embd,
+            n_lora_q,
+            n_head,
+            head_dim,
+            kv_row,
+            p.hc_sinkhorn_iter as i32,
+            p.hc_eps,
+            p.rms_eps,
+            &p,
+            pos,
         )
         .expect("encode_layer_attn_half");
     let outs = scope.flush_and_read_multi(&[
@@ -126,9 +143,17 @@ fn encode_layer_attn_half_matches_sequential() {
     let unit_gamma_b2 = scope_b.upload_f32(&unit_gamma);
     let (_split_b, _cur_b, normed_buf_b) = scope_b
         .hc_collapse_norm(
-            &prev_hc_b2, &hc_fn_b2, &scale_b2, &base_b2, &hc_gamma_b2,
-            n_hc, d_embd, p.hc_sinkhorn_iter as i32,
-            p.hc_eps, p.rms_eps, &unit_gamma_b2,
+            &prev_hc_b2,
+            &hc_fn_b2,
+            &scale_b2,
+            &base_b2,
+            &hc_gamma_b2,
+            n_hc,
+            d_embd,
+            p.hc_sinkhorn_iter as i32,
+            p.hc_eps,
+            p.rms_eps,
+            &unit_gamma_b2,
             false,
         )
         .expect("hc_collapse_norm (B)");
@@ -136,14 +161,13 @@ fn encode_layer_attn_half_matches_sequential() {
 
     let (qr_normed_b, q_heads_b, kv_raw_row_b) = disp
         .attn_qkv_chain_batched(
-            &normed_b, &attn_q_a, &gamma_q, n_lora_q,
-            &attn_q_b, n_head, head_dim, p.rms_eps,
+            &normed_b, &attn_q_a, &gamma_q, n_lora_q, &attn_q_b, n_head, head_dim, p.rms_eps,
             &attn_kv, kv_row,
         )
         .expect("attn_qkv_chain_batched (B)");
-    let kv_rotated_b = disp.kv_norm_rope_chain(
-        &kv_raw_row_b, &qkv_gamma_kv, &p, pos, p.rms_eps,
-    ).expect("kv_norm_rope_chain (B)");
+    let kv_rotated_b = disp
+        .kv_norm_rope_chain(&kv_raw_row_b, &qkv_gamma_kv, &p, pos, p.rms_eps)
+        .expect("kv_norm_rope_chain (B)");
 
     // Bit-identical: A and B feed the SAME GPU-produced `normed`
     // into the SAME QKV kernels, then the SAME kv-row through the

@@ -1,4 +1,4 @@
-//! M4 #330o — Phase C.3e router_logits_batched smoke tests.
+//! Phase C.3e router_logits_batched smoke tests.
 //!
 //! `router_logits_batched` packs:
 //!   logits = matvec_f32(w_router, h_norm, n_experts)

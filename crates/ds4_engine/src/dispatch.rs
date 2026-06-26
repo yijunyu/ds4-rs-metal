@@ -22,6 +22,37 @@ pub trait KernelDispatcher {
 
     fn matvec_f32(&self, w: &[f32], x: &[f32], d_out: usize) -> Vec<f32>;
 
+    /// Quantized matvec: `w_q8` is GGUF `block_q8_0` row-major `[d_out, d_in]`
+    /// (34 B per 32 weights = f16 scale + 32×int8); `x` is f32 `[d_in]`; returns
+    /// `[d_out]`. The DEFAULT dequantizes q8→f32 then calls `matvec_f32` (the CPU
+    /// reference). GPU backends OVERRIDE this with a native q8 kernel that reads
+    /// the 1-byte/weight blocks directly (no f32 weight materialized) — what lets
+    /// the DSpark drafter run on ~1 B/weight quantized weights so it co-resides
+    /// with (and runs faster than) the f32 path.
+    fn matvec_q8(&self, w_q8: &[u8], x: &[f32], d_out: usize) -> Vec<f32> {
+        let d_in = x.len();
+        assert_eq!(d_in % 32, 0, "matvec_q8: d_in {d_in} % 32 != 0");
+        let row_bytes = (d_in / 32) * 34;
+        assert_eq!(
+            w_q8.len(),
+            d_out * row_bytes,
+            "matvec_q8: w bytes {} != d_out*row_bytes {}",
+            w_q8.len(),
+            d_out * row_bytes
+        );
+        let mut w_f32 = vec![0.0f32; d_out * d_in];
+        for o in 0..d_out {
+            let row = &w_q8[o * row_bytes..(o + 1) * row_bytes];
+            for (b, blk) in row.chunks_exact(34).enumerate() {
+                let d = crate::layer_view::f16_bits_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                for i in 0..32 {
+                    w_f32[o * d_in + b * 32 + i] = d * (blk[2 + i] as i8 as f32);
+                }
+            }
+        }
+        self.matvec_f32(&w_f32, x, d_out)
+    }
+
     fn softplus_sqrt(&self, logits: &[f32]) -> Vec<f32>;
 
     fn router_finalize(&self, probs: &[f32], bias: &[f32], k: usize) -> (Vec<usize>, Vec<f32>);
@@ -231,7 +262,7 @@ pub trait KernelDispatcher {
         self.softplus_sqrt(&logits)
     }
 
-    /// Phase C-B Slice 5-redo (M4 #330p). Fuse `moe_routed_step` and
+    /// B Slice 5-redo (M4 #330p). Fuse `moe_routed_step` and
     /// `shared_chain_batched` into one dispatcher call so the Metal
     /// backend can pack both into a single `MTLCommandBuffer` with one
     /// `commit + wait_until_completed`. The two ops have no data
@@ -266,16 +297,27 @@ pub trait KernelDispatcher {
         want_q80: bool,
     ) -> (Vec<f32>, Vec<f32>) {
         let moe_out = self.moe_routed_step(
-            layer_idx, moe_x, moe_selected, moe_weights,
-            moe_w_gate, moe_w_up, moe_w_down, d_ffn,
+            layer_idx,
+            moe_x,
+            moe_selected,
+            moe_weights,
+            moe_w_gate,
+            moe_w_up,
+            moe_w_down,
+            d_ffn,
         );
         let sh_out = self.shared_chain_batched(
-            sh_ffn_norm, sh_w_gate, sh_w_up, sh_w_down, shared_dim, want_q80,
+            sh_ffn_norm,
+            sh_w_gate,
+            sh_w_up,
+            sh_w_down,
+            shared_dim,
+            want_q80,
         );
         (moe_out, sh_out)
     }
 
-    /// Phase C-B (M4 #330p). Fuse the attention-half QKV chain into one
+    /// B (M4 #330p). Fuse the attention-half QKV chain into one
     /// dispatcher call:
     ///   qr         = matvec_f32(attn_q_a, normed)
     ///   qr_normed  = rms_norm(qr, gamma_q)
@@ -308,8 +350,7 @@ pub trait KernelDispatcher {
         kv_row: usize,
     ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
         let q_dim = n_head * head_dim;
-        let qr_normed =
-            self.layer_qa_rms_batched(normed, attn_q_a, gamma_q, n_lora_q, eps_rms);
+        let qr_normed = self.layer_qa_rms_batched(normed, attn_q_a, gamma_q, n_lora_q, eps_rms);
         let (q_heads, kv_raw_row) = self.qkv_b_head_rms_batched(
             &qr_normed, attn_q_b, q_dim, n_head, head_dim, eps_rms, normed, attn_kv, kv_row,
         );
@@ -963,6 +1004,10 @@ mod tests {
 
     #[test]
     fn cpu_dispatcher_rms_norm_matches_free_function() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let d = CpuDispatcher;
         let x = vec![1.0f32, 2.0, 3.0, 4.0];
         let gamma = vec![1.0f32; 4];
@@ -974,6 +1019,10 @@ mod tests {
 
     #[test]
     fn cpu_dispatcher_layer_qa_rms_batched_matches_sequential() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // M4 #330o C.3a.2: the trait default impl runs matvec_f32 +
         // rms_norm sequentially. Output must be bit-identical to the
         // manual two-step composition so that `MetalDispatcher`'s
@@ -986,9 +1035,7 @@ mod tests {
         let w_qa: Vec<f32> = (0..n_lora_q * d_in)
             .map(|i| 0.05 * ((i as f32 * 0.013).sin()))
             .collect();
-        let gamma_q: Vec<f32> = (0..n_lora_q)
-            .map(|i| 1.0 + 0.01 * (i as f32))
-            .collect();
+        let gamma_q: Vec<f32> = (0..n_lora_q).map(|i| 1.0 + 0.01 * (i as f32)).collect();
         let eps = 1e-5_f32;
 
         let batched = d.layer_qa_rms_batched(&x, &w_qa, &gamma_q, n_lora_q, eps);
@@ -1007,6 +1054,10 @@ mod tests {
 
     #[test]
     fn cpu_dispatcher_shared_chain_batched_matches_sequential() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // M4 #330o C.3b.2: the trait default impl chains matvec(w_gate) +
         // matvec(w_up) + silu(g)*u + (optional q8_0_round_trip) +
         // matvec(w_down). Output must be bit-identical to the manual
@@ -1031,14 +1082,8 @@ mod tests {
             .collect();
 
         for &want_q80 in &[false, true] {
-            let batched = d.shared_chain_batched(
-                &ffn_norm,
-                &w_gate,
-                &w_up,
-                &w_down,
-                sd as u32,
-                want_q80,
-            );
+            let batched =
+                d.shared_chain_batched(&ffn_norm, &w_gate, &w_up, &w_down, sd as u32, want_q80);
             let g = d.matvec_f32(&w_gate, &ffn_norm, sd);
             let u = d.matvec_f32(&w_up, &ffn_norm, sd);
             let mid: Vec<f32> = g
@@ -1066,6 +1111,10 @@ mod tests {
 
     #[test]
     fn cpu_dispatcher_output_hc_head_batched_matches_sequential() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // M4 #330o C.3c.2: the trait default impl runs rms_norm(unit gamma)
         // + matvec_f32 sequentially. Output must be bit-identical to the
         // manual two-step composition so that `MetalDispatcher`'s batched
@@ -1100,6 +1149,10 @@ mod tests {
 
     #[test]
     fn cpu_dispatcher_qkv_b_head_rms_batched_matches_sequential() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // M4 #330o C.3d.3: the trait default impl runs matvec_f32 +
         // head_rms_norm + matvec_f32 sequentially. Output must be
         // bit-identical to the manual three-step composition so that
@@ -1129,8 +1182,7 @@ mod tests {
             .collect();
 
         let (q_h, kv_r) = d.qkv_b_head_rms_batched(
-            &qr, &w_q_b, q_dim, n_head, head_dim, eps,
-            &normed_kv, &w_kv, kv_row,
+            &qr, &w_q_b, q_dim, n_head, head_dim, eps, &normed_kv, &w_kv, kv_row,
         );
 
         let q_raw = d.matvec_f32(&w_q_b, &qr, q_dim);
@@ -1157,6 +1209,10 @@ mod tests {
 
     #[test]
     fn cpu_dispatcher_router_logits_batched_matches_sequential() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // M4 #330o C.3e: the trait default impl runs matvec_f32 +
         // softplus_sqrt sequentially. Output must be bit-identical to
         // the manual two-step composition so the Metal override's
@@ -1226,6 +1282,10 @@ mod tests {
 
     #[test]
     fn cpu_dispatcher_matvec_matches_free_function() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let d = CpuDispatcher;
         let w = vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0]; // 3x2
         let x = vec![2.0f32, 3.0];
@@ -1236,6 +1296,10 @@ mod tests {
 
     #[test]
     fn cpu_dispatcher_softplus_sqrt_matches_free_function() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let d = CpuDispatcher;
         let logits = vec![-5.0f32, 0.0, 1.5, 25.0];
         assert_eq!(d.softplus_sqrt(&logits), softplus_sqrt(&logits));
@@ -1243,6 +1307,10 @@ mod tests {
 
     #[test]
     fn cpu_dispatcher_router_finalize_matches_free_function() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let d = CpuDispatcher;
         let probs = vec![0.1f32, 0.7, 0.2, 0.4, 0.5];
         let bias = vec![0.0f32; 5];
@@ -1254,6 +1322,10 @@ mod tests {
 
     #[test]
     fn math_reference_dispatcher_router_matches_cpu_above_antirez_floor() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let cpu = CpuDispatcher;
         let math = MathReferenceDispatcher;
         let probs = vec![0.1f32, 0.7, 0.2, 0.4, 0.5];
@@ -1268,6 +1340,10 @@ mod tests {
 
     #[test]
     fn math_reference_dispatcher_router_exposes_tiny_sum_policy() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let cpu = CpuDispatcher;
         let math = MathReferenceDispatcher;
         let probs = vec![0.5f32, 0.4, 1e-10, 1e-10];
@@ -1283,6 +1359,10 @@ mod tests {
 
     #[test]
     fn cpu_dispatcher_moe_routed_step_matches_free_function() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let d = CpuDispatcher;
         let n_experts = 2;
         let d_in = 3;
@@ -1312,6 +1392,10 @@ mod tests {
 
     #[test]
     fn recording_dispatcher_counts_single_calls() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let inner = CpuDispatcher;
         let rec = RecordingDispatcher::new(&inner);
         let _ = rec.rms_norm(&[1.0, 2.0], &[1.0, 1.0], 1e-6);
@@ -1329,6 +1413,10 @@ mod tests {
 
     #[test]
     fn recording_dispatcher_forwards_results_identically() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let inner = CpuDispatcher;
         let rec = RecordingDispatcher::new(&inner);
         let x = vec![1.0f32, 2.0, 3.0, 4.0];
@@ -1342,6 +1430,10 @@ mod tests {
 
     #[test]
     fn tracing_dispatcher_records_event_shape_per_call() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let inner = CpuDispatcher;
         let tracer = TracingDispatcher::new(&inner);
         let _ = tracer.rms_norm(&[1.0, 2.0, 3.0, 4.0], &[1.0; 4], 1e-6);
@@ -1380,6 +1472,10 @@ mod tests {
 
     #[test]
     fn check_traces_close_returns_ok_for_two_cpu_dispatchers() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let inner_a = CpuDispatcher;
         let inner_b = CpuDispatcher;
         let tracer_a = TracingDispatcher::new(&inner_a);
@@ -1399,6 +1495,10 @@ mod tests {
 
     #[test]
     fn check_traces_close_catches_length_mismatch() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let inner = CpuDispatcher;
         let tr_short = TracingDispatcher::new(&inner);
         let tr_long = TracingDispatcher::new(&inner);
@@ -1414,6 +1514,10 @@ mod tests {
 
     #[test]
     fn check_traces_close_catches_kind_drift() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let inner = CpuDispatcher;
         let tr_a = TracingDispatcher::new(&inner);
         let tr_b = TracingDispatcher::new(&inner);
@@ -1428,6 +1532,10 @@ mod tests {
 
     #[test]
     fn check_traces_close_catches_output_numerical_drift() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let inner = CpuDispatcher;
         let real = inner.rms_norm(&[1.0, 2.0, 3.0, 4.0], &[1.0; 4], 1e-6);
         let mut drifted = real.clone();
@@ -1454,6 +1562,10 @@ mod tests {
 
     #[test]
     fn check_traces_close_catches_input_drift() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let inner = CpuDispatcher;
         let tr_a = TracingDispatcher::new(&inner);
         let tr_b = TracingDispatcher::new(&inner);
@@ -1470,6 +1582,10 @@ mod tests {
 
     #[test]
     fn timing_dispatcher_counts_match_recording_dispatcher() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let inner = CpuDispatcher;
         let timing = PerKernelTimingDispatcher::new(&inner);
         for _ in 0..3 {
@@ -1489,6 +1605,10 @@ mod tests {
 
     #[test]
     fn timing_dispatcher_records_nonzero_latency_for_real_work() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let inner = CpuDispatcher;
         let timing = PerKernelTimingDispatcher::new(&inner);
         let big_x: Vec<f32> = (0..4096).map(|i| i as f32 * 0.001).collect();
@@ -1506,6 +1626,10 @@ mod tests {
 
     #[test]
     fn timing_dispatcher_results_match_inner_dispatcher() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let inner = CpuDispatcher;
         let timing = PerKernelTimingDispatcher::new(&inner);
         let x = vec![1.0f32, 2.0, 3.0, 4.0];
@@ -1519,6 +1643,10 @@ mod tests {
 
     #[test]
     fn all_three_decorators_compose() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Triple-stacked decorators must all observe the same calls,
         // forward results unchanged, and not interfere with each other.
         let inner = CpuDispatcher;
@@ -1551,6 +1679,10 @@ mod tests {
 
     #[test]
     fn composed_result_matches_inner() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // The result returned through the full decorator stack must be
         // bit-identical to the inner dispatcher's direct output.
         let inner = CpuDispatcher;

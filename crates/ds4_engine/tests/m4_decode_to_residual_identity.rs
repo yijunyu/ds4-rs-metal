@@ -1,4 +1,4 @@
-//! M4 #330n — Phase C.2 helper-extraction byte-identity gate.
+//! extraction byte-identity gate.
 //!
 //! `decode_step_with_attn` was refactored into:
 //!   1. `decode_step_with_attn_to_residual` — HC expand + per-layer body +
@@ -19,8 +19,8 @@
 
 use ds4_engine::attn_dispatch::{AttnLayerWeights, CpuAttentionDispatcher, LayerParams};
 use ds4_engine::decode_step::{
-    decode_step_with_attn, decode_step_with_attn_to_residual, AttnStepState,
-    ComposedLayerWeights, ComposedModelWeights, DecodeConfig, LayerWeights,
+    decode_step_with_attn, decode_step_with_attn_to_residual, AttnStepState, ComposedLayerWeights,
+    ComposedModelWeights, DecodeConfig, LayerWeights,
 };
 use ds4_engine::dispatch::{CpuDispatcher, KernelDispatcher};
 
@@ -271,10 +271,8 @@ fn helper_tail_matches_trait_path_across_steps() {
         )
         .expect("residual helper");
 
-        let normed =
-            CpuDispatcher.rms_norm(&final_hidden, &model.final_norm_gamma, cfg.eps_rms);
-        let logits_helper =
-            CpuDispatcher.matvec_f32(&model.lm_head, &normed, model.vocab_size);
+        let normed = CpuDispatcher.rms_norm(&final_hidden, &model.final_norm_gamma, cfg.eps_rms);
+        let logits_helper = CpuDispatcher.matvec_f32(&model.lm_head, &normed, model.vocab_size);
 
         for (i, (a, b)) in logits_trait.iter().zip(&logits_helper).enumerate() {
             assert_eq!(

@@ -1,4 +1,4 @@
-// M4 #330k — softplus_sqrt (antirez f32 piecewise fidelity).
+// softplus_sqrt (antirez f32 piecewise fidelity).
 //
 // Two parallel kernels covering both branches of the M4 #308 gate.
 // Caller (host) decides which to dispatch based on DS4_MOE_ROUTER_FIDELITY:

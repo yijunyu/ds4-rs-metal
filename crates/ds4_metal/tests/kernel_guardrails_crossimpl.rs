@@ -24,13 +24,24 @@ const NEG: u16 = 0xFC00;
 
 fn mla_params(n_head: usize) -> LayerParams {
     LayerParams {
-        layer_idx: 0, d_embd: 4096, n_hc: 4,
-        n_head: n_head as u32, head_dim: 512, n_rot: 0,
-        n_lora_q: 1, n_lora_kv: 512,
-        hc_sinkhorn_iter: 20, hc_eps: 1e-6, rms_eps: 1e-5,
-        rope_orig_ctx: 4096, rope_freq_base: 10000.0, rope_freq_scale: 1.0,
-        rope_ext_factor: 0.0, rope_attn_factor: 1.0,
-        compress_ratio: 128, n_out_group: 1,
+        layer_idx: 0,
+        d_embd: 4096,
+        n_hc: 4,
+        n_head: n_head as u32,
+        head_dim: 512,
+        n_rot: 0,
+        n_lora_q: 1,
+        n_lora_kv: 512,
+        hc_sinkhorn_iter: 20,
+        hc_eps: 1e-6,
+        rms_eps: 1e-5,
+        rope_orig_ctx: 4096,
+        rope_freq_base: 10000.0,
+        rope_freq_scale: 1.0,
+        rope_ext_factor: 0.0,
+        rope_attn_factor: 1.0,
+        compress_ratio: 128,
+        n_out_group: 1,
     }
 }
 
@@ -38,7 +49,10 @@ fn mla_params(n_head: usize) -> LayerParams {
 fn flash_comp_kernel_vs_f16_workspace_crossimpl() {
     let disp = match MetalDispatcher::new() {
         Ok(d) => d,
-        Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {e}"); return; }
+        Err(e) => {
+            eprintln!("skip: MetalDispatcher::new failed: {e}");
+            return;
+        }
     };
     let (n_head, dk, n_cache, n_comp, k) = (8usize, 512usize, 8usize, 8usize, 8usize);
     let n_rows = n_cache + n_comp;
@@ -58,10 +72,22 @@ fn flash_comp_kernel_vs_f16_workspace_crossimpl() {
         let comp_db = s.upload_f32(&comp);
         let sink_db = s.upload_f32(&sinks);
         let mask = vec![0u16; k * n_rows]; // all attend
-        let out = s.flash_attn_k_mla_comp_masked(
-            &q_db, &raw_db, comp_db.buffer(), n_comp as u32, &mask,
-            n_head, dk, dk, n_cache, k, scale, &sink_db,
-        ).expect("flash_attn_k_mla_comp_masked");
+        let out = s
+            .flash_attn_k_mla_comp_masked(
+                &q_db,
+                &raw_db,
+                comp_db.buffer(),
+                n_comp as u32,
+                &mask,
+                n_head,
+                dk,
+                dk,
+                n_cache,
+                k,
+                scale,
+                &sink_db,
+            )
+            .expect("flash_attn_k_mla_comp_masked");
         s.flush_and_read(&out)
     };
 
@@ -73,15 +99,26 @@ fn flash_comp_kernel_vs_f16_workspace_crossimpl() {
         let comp_db = s.upload_f32(&comp);
         let n_total = n_rows as u32;
         let n_total_padded = n_total.div_ceil(32) * 32;
-        let ws = s.build_chunk_kv_workspace(&raw_db, comp_db.buffer(), n_cache as u32, n_comp as u32, dk as u32, n_total_padded)
+        let ws = s
+            .build_chunk_kv_workspace(
+                &raw_db,
+                comp_db.buffer(),
+                n_cache as u32,
+                n_comp as u32,
+                dk as u32,
+                n_total_padded,
+            )
             .expect("build_chunk_kv_workspace");
         // mask [K, n_total_padded]: cols [0..n_rows) attend, pad -inf.
         let ntp = n_total_padded as usize;
         let mut mask = vec![NEG; k * ntp];
         for t in 0..k {
-            for c in 0..n_rows { mask[t * ntp + c] = 0; }
+            for c in 0..n_rows {
+                mask[t * ntp + c] = 0;
+            }
         }
-        let out = s.flash_attn_decode_k(&p, &q_db, &ws, n_total_padded, &mask, &sinks, k)
+        let out = s
+            .flash_attn_decode_k(&p, &q_db, &ws, n_total_padded, &mask, &sinks, k)
             .expect("flash_attn_decode_k");
         s.flush_and_read(&out)
     };
@@ -92,7 +129,11 @@ fn flash_comp_kernel_vs_f16_workspace_crossimpl() {
     eprintln!(
         "[guardrail] crossimpl comp-kernel vs f16-workspace: rel_L2={:.3e} cos={:.6} \
          rows: flip%={:.1} pert%={:.1} minRowCos={:.4}",
-        rel_l2(&a, &b), cosine(&a, &b), flip * 100.0, pert * 100.0, minc,
+        rel_l2(&a, &b),
+        cosine(&a, &b),
+        flip * 100.0,
+        pert * 100.0,
+        minc,
     );
     // Both are f16-KV attention over identical rows ⇒ should agree to f16/reduction
     // tolerance. A FAIL here means the two implementations genuinely disagree (kernel

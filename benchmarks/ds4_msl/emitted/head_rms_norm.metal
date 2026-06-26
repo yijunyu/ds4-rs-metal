@@ -1,4 +1,4 @@
-// M4 #330e — head_rms_norm: per-head RMS over q_heads.
+// head_rms_norm: per-head RMS over q_heads.
 //
 // Mirrors decode_step.rs:656-663:
 //   for h in 0..n_head {

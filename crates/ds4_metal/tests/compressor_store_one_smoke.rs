@@ -1,4 +1,4 @@
-//! M5 Phase D — `kernel_dsv4_compressor_store_one` MSL port smoke.
+//! `kernel_dsv4_compressor_store_one` MSL port smoke.
 //!
 //! Compares our inline-MSL port (verbatim from antirez `dsv4_kv.metal:201`)
 //! against a hand-rolled CPU oracle of the same algorithm. The kernel is
@@ -39,22 +39,12 @@ fn cpu_oracle(
 fn read_state(buf: &metal::Buffer, n: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; n];
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            buf.contents() as *const f32,
-            out.as_mut_ptr(),
-            n,
-        );
+        std::ptr::copy_nonoverlapping(buf.contents() as *const f32, out.as_mut_ptr(), n);
     }
     out
 }
 
-fn run_case(
-    disp: &MetalDispatcher,
-    width: u32,
-    ratio: u32,
-    pos: u32,
-    seed: u32,
-) {
+fn run_case(disp: &MetalDispatcher, width: u32, ratio: u32, pos: u32, seed: u32) {
     let w = width as usize;
     let r = ratio as usize;
     let state_rows = if r == 4 { 2 * r } else { r };

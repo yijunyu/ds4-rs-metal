@@ -1,4 +1,4 @@
-//! M4 #330o — Phase C.3g shared_expert_impl single-cmdbuf smoke tests.
+//! Phase C.3g shared_expert_impl single-cmdbuf smoke tests.
 //!
 //! `shared_expert_impl` (the path used when `DS4_SILU_FIDELITY=1`) now
 //! packs `(w_gate · ffn_norm)` + `(w_up · ffn_norm)` into ONE

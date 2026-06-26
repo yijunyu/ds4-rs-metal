@@ -1,4 +1,4 @@
-//! M4 #225 Phase B1 — composed (KernelDispatcher × AttentionDispatcher)
+//! composed (KernelDispatcher × AttentionDispatcher)
 //! decode step harness.
 //!
 //! Drives `decode_step_with_attn` over a synthetic 2-layer model for N
@@ -233,9 +233,7 @@ fn composed_step_advances_kv_per_layer() {
 /// indexer block (commit 783f7b4d). Without this fixture every existing
 /// composed test uses ratio==1 → the indexer block is dormant.
 fn synthetic_ratio4_composed_with_indexer(vocab: usize) -> ComposedModelWeights {
-    use ds4_engine::attn_dispatch::{
-        DS4_N_INDEXER_HEAD, DS4_N_INDEXER_HEAD_DIM,
-    };
+    use ds4_engine::attn_dispatch::{DS4_N_INDEXER_HEAD, DS4_N_INDEXER_HEAD_DIM};
     let mut params = synthetic_params();
     params.compress_ratio = 4;
     let d = params.d_embd as usize;
@@ -294,7 +292,7 @@ fn synthetic_ratio4_composed_with_indexer(vocab: usize) -> ComposedModelWeights 
     }
 }
 
-/// M4 #267: prove the indexer wire-up in `decode_step_with_attn` (commit
+/// prove the indexer wire-up in `decode_step_with_attn` (commit
 /// 783f7b4d) is reachable. Drives 4 decode steps over a ratio==4 1-layer
 /// model with non-empty indexer weights; asserts:
 /// - `state.index_state_kv[0]` and `state.index_state_score[0]` are

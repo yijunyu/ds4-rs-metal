@@ -1,4 +1,4 @@
-//! Phase E M5.2.2 — `kv_fp8_store_persistent` smoke test.
+//! `kv_fp8_store_persistent` smoke test.
 //!
 //! Verifies that the persistent-buffer kv_fp8_store path:
 //!   1. produces values within e4m3 tolerance of the input (NOPE
@@ -45,11 +45,7 @@ fn small_params() -> LayerParams {
 fn read_buf(buf: &metal::Buffer, n: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; n];
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            buf.contents() as *const f32,
-            out.as_mut_ptr(),
-            n,
-        );
+        std::ptr::copy_nonoverlapping(buf.contents() as *const f32, out.as_mut_ptr(), n);
     }
     out
 }
@@ -97,7 +93,10 @@ fn kv_fp8_store_persistent_round_trip_within_tolerance() {
         .enumerate()
     {
         let abs = (got - want).abs();
-        assert!(abs < 1e-2, "f16 row[{i}]: got={got}, want={want}, |diff|={abs}");
+        assert!(
+            abs < 1e-2,
+            "f16 row[{i}]: got={got}, want={want}, |diff|={abs}"
+        );
     }
 }
 
@@ -133,15 +132,28 @@ fn kv_fp8_store_persistent_slot_isolation() {
     let nz_2 = slot2.iter().filter(|&&v| v != 0.0).count();
     let nz_3 = slot3.iter().filter(|&&v| v != 0.0).count();
 
-    assert!(nz_0 > row / 2, "slot 0 mostly zero after second write ({nz_0}/{row})");
-    assert_eq!(nz_1, 0, "slot 1 should still be unwritten ({nz_1} non-zero)");
+    assert!(
+        nz_0 > row / 2,
+        "slot 0 mostly zero after second write ({nz_0}/{row})"
+    );
+    assert_eq!(
+        nz_1, 0,
+        "slot 1 should still be unwritten ({nz_1} non-zero)"
+    );
     assert!(nz_2 > row / 2, "slot 2 should contain kv_b ({nz_2}/{row})");
-    assert_eq!(nz_3, 0, "slot 3 should still be unwritten ({nz_3} non-zero)");
+    assert_eq!(
+        nz_3, 0,
+        "slot 3 should still be unwritten ({nz_3} non-zero)"
+    );
 
     // Slot 0 still resembles kv_a (within e4m3 tolerance over NOPE).
     let n_rot_t = params.n_rot as usize;
     let n_nope_eff = (params.head_dim as usize).saturating_sub(n_rot_t);
-    for (i, (&got, &want)) in slot0[..n_nope_eff].iter().zip(&kv_a[..n_nope_eff]).enumerate() {
+    for (i, (&got, &want)) in slot0[..n_nope_eff]
+        .iter()
+        .zip(&kv_a[..n_nope_eff])
+        .enumerate()
+    {
         let rel = if want.abs() > 1e-3 {
             (got - want).abs() / want.abs()
         } else {

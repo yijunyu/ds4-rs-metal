@@ -5,7 +5,7 @@
 // macOS-only. On any other target this is a no-op.
 //
 // Pinned upstream: antirez/ds4 commit d615ab0 (vendored at
-// ../../../ascend-rs-priv/benchmarks/ds4_msl/upstream/ds4). If those files
+// <upstream>/benchmarks/ds4_msl/upstream/ds4). If those files
 // drift, the sha256 check below fails fast with a diagnostic.
 
 use std::env;
@@ -39,6 +39,9 @@ const PINNED_HASHES: &[(&str, &str)] = &[
 fn main() {
     // Re-run if our build script changes.
     println!("cargo:rerun-if-changed=build.rs");
+    // Declare the cfg on every target so `#[cfg(ds4_have_upstream)]` never trips
+    // the `unexpected_cfgs` lint (it's only ever *set* on macOS with upstream).
+    println!("cargo:rustc-check-cfg=cfg(ds4_have_upstream)");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "macos" {
@@ -53,12 +56,44 @@ fn main() {
 #[cfg(target_os = "macos")]
 fn build_macos() {
     let upstream = locate_upstream();
+
+    // The vendored antirez sources are only needed for the prefill/argmax FFI
+    // bridge (`prefill_ffi.rs`). Kernel-parity / GLM-5.2 Metal work does not
+    // touch that path. If the pinned upstream isn't on disk (e.g. an isolated
+    // worktree without the benchmarks submodule), skip the antirez compile and
+    // let `prefill_ffi.rs` fall back to its `stub` module — rather than failing
+    // the whole crate build. When the sources ARE present we still compile +
+    // sha-pin them exactly as before.
+    let have_upstream = PINNED_HASHES
+        .iter()
+        .all(|(name, _)| upstream.join(name).exists());
+    if !have_upstream {
+        println!(
+            "cargo:warning=ds4_engine: antirez upstream not found at {} — \
+             building WITHOUT the prefill_ffi bridge (stub). Set DS4_UPSTREAM_DIR \
+             to the pinned commit {UPSTREAM_COMMIT} to enable it.",
+            upstream.display()
+        );
+        return;
+    }
+    println!("cargo:rustc-cfg=ds4_have_upstream");
+
     verify_pinned(&upstream);
 
     let mut build = cc::Build::new();
     build
         .file(upstream.join("ds4.c"))
-        .file(upstream.join("ds4_metal.m"))
+        .file(upstream.join("ds4_metal.m"));
+    // Newer upstreams split SSD-cache + distributed-session into their own C files
+    // (absent at the pinned commit). Compile them when present so the Rust bridge's
+    // ds4_ssd_* / ds4_dist_session_* symbols resolve (needed with DS4_ALLOW_PATCHED_UPSTREAM).
+    for extra in ["ds4_ssd.c", "ds4_distributed.c"] {
+        let p = upstream.join(extra);
+        if p.exists() {
+            build.file(p);
+        }
+    }
+    build
         .include(&upstream)
         .flag("-fobjc-arc")
         .flag("-std=c11")
@@ -85,30 +120,45 @@ fn build_macos() {
 }
 
 #[allow(dead_code)]
+/// Locate the antirez `ds4` upstream sources this crate bridges against.
+///
+/// `DS4_UPSTREAM_DIR` is the supported way to point at a checkout. The fallback
+/// looks one level above the workspace root, which is only a convenience for
+/// side-by-side checkouts.
 fn locate_upstream() -> PathBuf {
-    // build.rs sits at .../ascend-rs-ds4/crates/ds4_engine/build.rs.
-    // Upstream lives at .../ascend-rs-priv/benchmarks/ds4_msl/upstream/ds4.
     if let Ok(p) = env::var("DS4_UPSTREAM_DIR") {
         return PathBuf::from(p);
     }
+    const REL: &str = "benchmarks/ds4_msl/upstream/ds4";
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    // Self-contained / OSS layout: antirez vendored in-repo at
-    // <repo>/benchmarks/ds4_msl/upstream/ds4 (crates/ds4_engine -> crates -> repo).
-    if let Some(repo) = manifest.parent().and_then(Path::parent) {
-        let vendored = repo.join("benchmarks/ds4_msl/upstream/ds4");
-        if vendored.join("ds4.c").exists() {
-            return vendored;
+
+    // 1. Inside this workspace (crates/<crate> -> crates -> workspace root).
+    if let Some(root) = manifest.parent().and_then(Path::parent) {
+        let p = root.join(REL);
+        if p.is_dir() {
+            return p;
         }
     }
-    // Monorepo dev fallback: sibling ascend-rs-priv checkout.
-    // crates/ds4_engine -> crates -> ascend-rs-ds4 -> $HOME
-    let home = manifest
+
+    // 2. A sibling checkout that carries the bridge. Scanned rather than named,
+    //    so this works for any local layout without hard-coding one.
+    let parent = manifest
         .parent()
         .and_then(Path::parent)
         .and_then(Path::parent)
         .expect("manifest path has 3 parents")
         .to_path_buf();
-    home.join("ascend-rs-priv/benchmarks/ds4_msl/upstream/ds4")
+    if let Ok(entries) = std::fs::read_dir(&parent) {
+        for e in entries.flatten() {
+            let cand = e.path().join(REL);
+            if cand.is_dir() {
+                return cand;
+            }
+        }
+    }
+
+    // 3. Documented default; the warning above fires if it is absent.
+    parent.join("ds4").join(REL)
 }
 
 #[allow(dead_code)]
@@ -116,7 +166,7 @@ fn verify_pinned(upstream: &Path) {
     use std::fs::File;
     use std::io::Read;
 
-    // M4 #273: allow temporarily patched upstream for the per-layer cur_hc
+    // allow temporarily patched upstream for the per-layer cur_hc
     // dump bisect. Set DS4_ALLOW_PATCHED_UPSTREAM=1 in env to bypass.
     println!("cargo:rerun-if-env-changed=DS4_ALLOW_PATCHED_UPSTREAM");
     if env::var("DS4_ALLOW_PATCHED_UPSTREAM").ok().as_deref() == Some("1") {

@@ -1,4 +1,4 @@
-//! Phase E M5.4.5.5 — GGUF-backed end-to-end smoke for
+//! GGUF-backed end-to-end smoke for
 //! `SingleBufferEncoder::encode_first_half`.
 //!
 //! Opt-in: set `DS4_GGUF=/path/to/ds4flash.gguf` to run. Without it
@@ -15,7 +15,7 @@
 //! on M5.2.4 kv_fp8_store CPU/GPU unification; see
 //! `project_m5_kv_fp8_store_divergence`).
 //!
-//! M5.4.5.5 added hash-routing support (DS4 V4 Flash layers 0/1/2);
+//! 5 added hash-routing support (DS4 V4 Flash layers 0/1/2);
 //! compressor/indexer support follows in M5.4.5.6+ as needed by the
 //! first layer that triggers a bail on this fixture.
 //!
@@ -75,7 +75,7 @@ fn encode_first_half_matches_decode_step_residual_on_real_gguf() {
         model.vocab_size,
         model.layers.len()
     );
-    // M5.4.5.6: encode_first_half now supports hash-routing + compressor
+    // encode_first_half now supports hash-routing + compressor
     // + indexer layers. The full 43-layer model can run end-to-end.
 
     let mut disp = MetalDispatcher::new().expect("MetalDispatcher::new");
@@ -158,7 +158,10 @@ fn encode_first_half_matches_decode_step_residual_on_real_gguf() {
         max_ref,
         rel
     );
-    assert!(nonzero > 0, "reference cur_hc is all-zero — model didn't run");
+    assert!(
+        nonzero > 0,
+        "reference cur_hc is all-zero — model didn't run"
+    );
     // fp8 e4m3 propagation across all 43 layers + persistent KV vs CPU
     // mirror kv_fp8_store divergence (see project_m5_kv_fp8_store_divergence
     // memory). Per-layer ~13% e4m3 mantissa drift compounds through the
@@ -189,9 +192,7 @@ fn encode_first_half_matches_decode_step_residual_on_real_gguf() {
 /// Opt-in: same `DS4_GGUF=` switch. Cost: N × ~1s per path.
 #[test]
 fn encode_first_half_matches_decode_step_residual_on_real_gguf_multi_token() {
-    let Some(path) =
-        open_gguf_or_skip("encode_first_half multi-token vs decode_step")
-    else {
+    let Some(path) = open_gguf_or_skip("encode_first_half multi-token vs decode_step") else {
         return;
     };
 
@@ -219,10 +220,7 @@ fn encode_first_half_matches_decode_step_residual_on_real_gguf_multi_token() {
     let xs: Vec<Vec<f32>> = (0..n_tokens)
         .map(|t| {
             (0..d_model)
-                .map(|i| {
-                    ((i as f32 * 0.011 + t as f32 * 0.137).sin() * 0.4)
-                        .clamp(-1.0, 1.0)
-                })
+                .map(|i| ((i as f32 * 0.011 + t as f32 * 0.137).sin() * 0.4).clamp(-1.0, 1.0))
                 .collect()
         })
         .collect();
@@ -247,10 +245,7 @@ fn encode_first_half_matches_decode_step_residual_on_real_gguf_multi_token() {
             raw_cap,
         )
         .expect("decode_step");
-        eprintln!(
-            "  ref token {} done, state.pos now {}",
-            t, state_ref.pos
-        );
+        eprintln!("  ref token {} done, state.pos now {}", t, state_ref.pos);
     }
     eprintln!("decode_step (×{}) took {:?}", n_tokens, t_ref.elapsed());
 
@@ -266,18 +261,10 @@ fn encode_first_half_matches_decode_step_residual_on_real_gguf_multi_token() {
     let t_new = std::time::Instant::now();
     for (t, x) in xs.iter().enumerate() {
         let _ = encoder
-            .encode_first_half(
-                x,
-                &model,
-                &mut state_new,
-                LayerCutpoint(model.layers.len()),
-            )
+            .encode_first_half(x, &model, &mut state_new, LayerCutpoint(model.layers.len()))
             .expect("encode_first_half");
         state_new.pos = state_new.pos.saturating_add(1);
-        eprintln!(
-            "  new token {} done, state.pos now {}",
-            t, state_new.pos
-        );
+        eprintln!("  new token {} done, state.pos now {}", t, state_new.pos);
     }
     eprintln!(
         "encode_first_half (×{}) took {:?}",
@@ -321,7 +308,10 @@ fn encode_first_half_matches_decode_step_residual_on_real_gguf_multi_token() {
         max_ref,
         rel,
     );
-    assert!(nonzero > 0, "reference cur_hc is all-zero — model didn't run");
+    assert!(
+        nonzero > 0,
+        "reference cur_hc is all-zero — model didn't run"
+    );
     // Same envelope as the single-token smoke. fp8 e4m3 propagation
     // grows with token count + layer depth; 6 tokens × 43 layers is
     // still within the 0.50 budget. If this test starts failing
@@ -353,8 +343,7 @@ fn encode_first_half_matches_decode_step_residual_on_real_gguf_multi_token() {
 /// the default N=100 that's roughly 45-60 s.
 #[test]
 fn encode_first_half_sustained_throughput_on_real_gguf() {
-    let Some(path) = open_gguf_or_skip("encode_first_half throughput profile")
-    else {
+    let Some(path) = open_gguf_or_skip("encode_first_half throughput profile") else {
         return;
     };
 
@@ -393,24 +382,19 @@ fn encode_first_half_sustained_throughput_on_real_gguf() {
     let encoder = SingleBufferEncoder::new(&disp, raw_cap);
 
     let mut per_token_ms = Vec::with_capacity(n_tokens as usize);
-    eprintln!("===== {} token decode (warmup={}) =====", n_tokens, WARMUP_TOKENS);
+    eprintln!(
+        "===== {} token decode (warmup={}) =====",
+        n_tokens, WARMUP_TOKENS
+    );
 
     let total_start = std::time::Instant::now();
     for t in 0..n_tokens {
         let x: Vec<f32> = (0..d_model)
-            .map(|i| {
-                ((i as f32 * 0.011 + t as f32 * 0.137).sin() * 0.4)
-                    .clamp(-1.0, 1.0)
-            })
+            .map(|i| ((i as f32 * 0.011 + t as f32 * 0.137).sin() * 0.4).clamp(-1.0, 1.0))
             .collect();
         let t_start = std::time::Instant::now();
         let _ = encoder
-            .encode_first_half(
-                &x,
-                &model,
-                &mut state,
-                LayerCutpoint(model.layers.len()),
-            )
+            .encode_first_half(&x, &model, &mut state, LayerCutpoint(model.layers.len()))
             .expect("encode_first_half");
         state.pos = state.pos.saturating_add(1);
         let elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
@@ -437,7 +421,10 @@ fn encode_first_half_sustained_throughput_on_real_gguf() {
     let warmup_avg = warmup_sum / WARMUP_TOKENS as f64;
 
     eprintln!("===== profile summary =====");
-    eprintln!("  total wall (incl. warmup): {:.2} s", total_elapsed.as_secs_f64());
+    eprintln!(
+        "  total wall (incl. warmup): {:.2} s",
+        total_elapsed.as_secs_f64()
+    );
     eprintln!(
         "  warmup tokens ({}): avg {:.1} ms/token",
         WARMUP_TOKENS, warmup_avg
@@ -450,8 +437,10 @@ fn encode_first_half_sustained_throughput_on_real_gguf() {
         steady_max,
     );
     eprintln!("  sustained tok/s: {:.2}", steady_tok_per_s);
-    eprintln!("  antirez baseline on same rig+model: ~21 tok/s ({:.1}× behind)",
-              21.21 / steady_tok_per_s);
+    eprintln!(
+        "  antirez baseline on same rig+model: ~21 tok/s ({:.1}× behind)",
+        21.21 / steady_tok_per_s
+    );
 }
 
 /// FULL decode throughput: `decode_token_via_first_half_argmax` (43 layers +
@@ -507,7 +496,11 @@ fn full_decode_argmax_throughput_on_real_gguf() {
     // token sequence (deterministic fn of synthetic hidden → lm_head) — used to
     // A/B the q8 vs f32 lm-head tail for token-identity.
     let checksum: i64 = tokens.iter().map(|&t| t as i64).sum();
-    eprintln!("  tokens[..8]={:?}  checksum={}", &tokens[..8.min(tokens.len())], checksum);
+    eprintln!(
+        "  tokens[..8]={:?}  checksum={}",
+        &tokens[..8.min(tokens.len())],
+        checksum
+    );
     let steady = &per_token_ms[WARMUP as usize..];
     let avg = steady.iter().sum::<f64>() / steady.len() as f64;
     let mn = steady.iter().cloned().fold(f64::INFINITY, f64::min);

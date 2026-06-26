@@ -1,4 +1,4 @@
-//! M4 #330j — macOS-only Metal sigmoid smoke test.
+//! macOS-only Metal sigmoid smoke test.
 //!
 //! Two modes:
 //!   - default  → `1 / (1 + exp(-x))`               positive-branch always
@@ -36,8 +36,8 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
 
 fn sample_inputs() -> Vec<f32> {
     vec![
-        -100.0, -20.0, -10.0, -5.0, -2.5, -1.0, -0.5, -0.1, -1e-4, -1e-6,
-        0.0, 1e-6, 1e-4, 0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 100.0,
+        -100.0, -20.0, -10.0, -5.0, -2.5, -1.0, -0.5, -0.1, -1e-4, -1e-6, 0.0, 1e-6, 1e-4, 0.1,
+        0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 100.0,
     ]
 }
 

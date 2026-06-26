@@ -1,4 +1,4 @@
-//! M4 #330o — Phase C.3d.2 batched Q/K/V split chain smoke tests.
+//! Phase C.3d.2 batched Q/K/V split chain smoke tests.
 //!
 //! `qkv_b_head_rms_batched` packs:
 //!   q_heads_raw = matvec_f32(w_q_b,  qr_normed_q,  q_dim)
@@ -68,12 +68,10 @@ fn qkv_b_head_rms_matches_sequential_small() {
     let (normed_kv, w_kv) = build_kv_inputs(kv_row, d_kv);
 
     let (q_h, kv_r) = disp.qkv_b_head_rms_batched(
-        &qr, &w_q_b, q_dim, n_head, head_dim, eps,
-        &normed_kv, &w_kv, kv_row,
+        &qr, &w_q_b, q_dim, n_head, head_dim, eps, &normed_kv, &w_kv, kv_row,
     );
     let (q_h_ref, kv_r_ref) = reference(
-        &disp, &qr, &w_q_b, q_dim, n_head, head_dim, eps,
-        &normed_kv, &w_kv, kv_row,
+        &disp, &qr, &w_q_b, q_dim, n_head, head_dim, eps, &normed_kv, &w_kv, kv_row,
     );
 
     assert_eq!(q_h.len(), q_h_ref.len(), "q_heads len mismatch");
@@ -112,12 +110,10 @@ fn qkv_b_head_rms_matches_sequential_ds4_shape() {
     let (normed_kv, w_kv) = build_kv_inputs(kv_row, d_kv);
 
     let (q_h, kv_r) = disp.qkv_b_head_rms_batched(
-        &qr, &w_q_b, q_dim, n_head, head_dim, eps,
-        &normed_kv, &w_kv, kv_row,
+        &qr, &w_q_b, q_dim, n_head, head_dim, eps, &normed_kv, &w_kv, kv_row,
     );
     let (q_h_ref, kv_r_ref) = reference(
-        &disp, &qr, &w_q_b, q_dim, n_head, head_dim, eps,
-        &normed_kv, &w_kv, kv_row,
+        &disp, &qr, &w_q_b, q_dim, n_head, head_dim, eps, &normed_kv, &w_kv, kv_row,
     );
 
     for (i, (b, r)) in q_h.iter().zip(&q_h_ref).enumerate() {
@@ -157,12 +153,10 @@ fn qkv_b_head_rms_q_and_kv_are_independent() {
         .collect();
 
     let (q_h_a, kv_a) = disp.qkv_b_head_rms_batched(
-        &qr, &w_q_b, q_dim, n_head, head_dim, eps,
-        &normed_kv, &w_kv_a, kv_row,
+        &qr, &w_q_b, q_dim, n_head, head_dim, eps, &normed_kv, &w_kv_a, kv_row,
     );
     let (q_h_b, kv_b) = disp.qkv_b_head_rms_batched(
-        &qr, &w_q_b, q_dim, n_head, head_dim, eps,
-        &normed_kv, &w_kv_b, kv_row,
+        &qr, &w_q_b, q_dim, n_head, head_dim, eps, &normed_kv, &w_kv_b, kv_row,
     );
 
     for (i, (a, b)) in q_h_a.iter().zip(&q_h_b).enumerate() {

@@ -136,13 +136,16 @@ impl QuantTensor {
     /// row-major. Matches antirez's `dequantize_*` semantics exactly when
     /// concatenated across all blocks in the per-expert byte stream.
     ///
-    /// Currently supports `Q4_K`. Other GGML types return `Err`.
+    /// Supports Q4_K, Q2_K, IQ2_XXS and MXFP4. Other GGML types return `Err`.
     pub fn dequant_expert_f32(&self, expert: u32) -> Result<Vec<f32>> {
         let bytes = self.expert_slice(expert);
         match self.ttype {
             GgmlType::Q4_K => Ok(dequant_q4_k_blocks(bytes)),
             GgmlType::Q2_K => Ok(dequant_q2_k_blocks(bytes)),
             GgmlType::IQ2_XXS => Ok(dequant_iq2_xxs_blocks(bytes)),
+            // Phase 1's decode, not a second copy: one implementation means the
+            // GPU gate and this oracle cannot drift apart.
+            GgmlType::MXFP4 => Ok(ds4_engine::glm5_stream::dequant_mxfp4(bytes)),
             other => bail!("dequant_expert_f32: unsupported type {:?}", other),
         }
     }
@@ -393,14 +396,16 @@ impl QuantizedExpertWeights {
         #[cfg(target_os = "macos")] device: &metal::Device,
     ) -> Result<Self> {
         Self::from_gguf_with_prefix(
-            gguf, gguf_bytes,
+            gguf,
+            gguf_bytes,
             &format!("blk.{layer_idx}"),
             layer_idx,
-            #[cfg(target_os = "macos")] device,
+            #[cfg(target_os = "macos")]
+            device,
         )
     }
 
-    /// Phase 3 — MTP variant. Reads `mtp.0.ffn_{gate,up,down}_exps.weight`
+    /// MTP variant. Reads `mtp.0.ffn_{gate,up,down}_exps.weight`
     /// from an MTP GGUF and stamps the caller-supplied `layer_idx`
     /// (= slot in `state.expert_weights`) into the result.
     pub fn from_mtp_gguf(
@@ -410,10 +415,12 @@ impl QuantizedExpertWeights {
         #[cfg(target_os = "macos")] device: &metal::Device,
     ) -> Result<Self> {
         Self::from_gguf_with_prefix(
-            gguf, gguf_bytes,
+            gguf,
+            gguf_bytes,
             "mtp.0",
             layer_idx,
-            #[cfg(target_os = "macos")] device,
+            #[cfg(target_os = "macos")]
+            device,
         )
     }
 
@@ -428,7 +435,7 @@ impl QuantizedExpertWeights {
         #[cfg(target_os = "macos")] device: &metal::Device,
     ) -> Result<Self> {
         let gate_name = format!("{prefix}.ffn_gate_exps.weight");
-        let up_name   = format!("{prefix}.ffn_up_exps.weight");
+        let up_name = format!("{prefix}.ffn_up_exps.weight");
         let down_name = format!("{prefix}.ffn_down_exps.weight");
 
         let gate_ti = find_tensor(gguf, &gate_name)?;
@@ -756,7 +763,7 @@ pub fn moe_routed_step_cpu_via_dequant_with_activation(
                 let w_down = qew.down.dequant_expert_f32(e_u32)?;
                 let gate = ds4_engine::forward::matvec_f32(&w_gate, x_in, d_ffn);
                 let up = ds4_engine::forward::matvec_f32(&w_up, x_in, d_ffn);
-                // M4 #302: antirez `matvec_iq2_xxs_mid_worker` (ds4.c:3690)
+                // antirez `matvec_iq2_xxs_mid_worker` (ds4.c:3690)
                 // folds `expert_weight[slot]` INTO mid before the down-side
                 // q8_K quantization at ds4.c:5266. Applying the weight after
                 // q8_K round-trip (our pre-fix path) shrinks mid's block
@@ -914,8 +921,8 @@ fn load_quant_tensor(
         // tolerates intra-page offsets — only the base pointer needs to
         // come from a page-aligned allocation, which mmap guarantees).
         let region_ptr = unsafe { gguf_bytes.as_ptr().add(start) };
-        // Record the mmap base for the pread fast path (whole-file slice).
-        GGUF_BASE.store(gguf_bytes.as_ptr() as usize, std::sync::atomic::Ordering::Relaxed);
+        // Record the mmap base AND re-open the matching file together (see GGUF_SRC).
+        set_gguf_src(gguf_bytes.as_ptr() as usize);
         // SSD-streaming: do NOT register the full stacked tensor with the
         // device — for an over-RAM model that VA (380+ GB for PRO) counts
         // against the device allocation budget and later allocs return nil.
@@ -925,8 +932,10 @@ fn load_quant_tensor(
         // models only) — isolates ExpertCache slot-pool bugs from the rest of
         // the stream path (the LRU/pool is bypassed at dispatch when ids pass
         // through unmapped).
-        let stub = std::env::var("DS4_SSD_STREAM").is_ok()
-            && std::env::var("DS4_SSD_STUB").map(|v| v != "0").unwrap_or(true);
+        let stub = ds4_engine::env_flags::flag_enabled("DS4_SSD_STREAM", false)
+            && std::env::var("DS4_SSD_STUB")
+                .map(|v| v != "0")
+                .unwrap_or(true);
         let nbytes_buf = if stub { 16384.min(nbytes) } else { nbytes };
         let metal_buf = device.new_buffer_with_bytes_no_copy(
             region_ptr as *const _,
@@ -961,33 +970,57 @@ fn load_quant_tensor(
 /// ~1.3 GB/s under memory pressure while direct pread hits ~4 GB/s. The
 /// expert tensors live contiguously in the GGUF file, so a copy from
 /// `mmap_ptr` can be replaced by `pread(file, dst, len, src - mmap_base)`.
-/// `GGUF_BASE` is the mmap base (set at expert-tensor load); the file is
-/// re-opened from `DS4_GGUF_PATH` (set by the server/CLI at startup).
+///
+/// THE BASE AND THE FD ARE ONE FACT — they describe the SAME file, so they live in ONE cell
+/// and are written together. They used to be split: `GGUF_BASE` was an atomic re-stored on
+/// EVERY expert-tensor load, while `GGUF_FILE` was a `OnceLock` resolved ONCE from
+/// `DS4_GGUF_PATH`. Two globals about one subject, with different lifetimes — so loading a
+/// second model in the same process (ds4app_server_stop -> _start with a different path)
+/// left `off = src - base_model2` being pread from `fd_model1`: a SUCCESSFUL read of the
+/// WRONG BYTES. Only an out-of-range offset failed safe. The OnceLock also memoised failure
+/// forever: if the first `pread_span` ran before `DS4_GGUF_PATH` was set, `None` was cached
+/// for the process and the ~4 GB/s fast path stayed silently off (~3x slower) with no error.
+///
+/// Re-resolved per load, so both bugs are structurally gone: the fd always matches the base,
+/// and a failed open is retried on the next load rather than cached.
 #[cfg(target_os = "macos")]
-pub(crate) static GGUF_BASE: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+static GGUF_SRC: std::sync::RwLock<Option<(usize, std::fs::File)>> = std::sync::RwLock::new(None);
+
+/// Record the mmap base for the pread fast path AND (re-)open the matching file. Call at
+/// every expert-tensor load — never store one without the other.
 #[cfg(target_os = "macos")]
-static GGUF_FILE: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+pub(crate) fn set_gguf_src(base: usize) {
+    let f = std::env::var("DS4_GGUF_PATH")
+        .ok()
+        .and_then(|p| std::fs::File::open(p).ok());
+    let mut g = GGUF_SRC.write().unwrap_or_else(|e| e.into_inner());
+    *g = f.map(|f| (base, f));
+}
 
 #[cfg(target_os = "macos")]
 fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
     use std::os::fd::AsRawFd;
-    let base = GGUF_BASE.load(std::sync::atomic::Ordering::Relaxed);
+    // One read lock gets the base and the fd TOGETHER, so they cannot describe different
+    // files (which is how a second model load pread the wrong bytes at a valid offset).
+    let g = GGUF_SRC.read().unwrap_or_else(|e| e.into_inner());
+    let Some((base, f)) = g.as_ref() else {
+        return false;
+    };
+    let base = *base;
     if base == 0 || (src as usize) < base {
         return false;
     }
-    let Some(f) = GGUF_FILE
-        .get_or_init(|| std::env::var("DS4_GGUF_PATH").ok().and_then(|p| std::fs::File::open(p).ok()))
-        .as_ref()
-    else {
-        return false;
-    };
     let off = src as usize - base;
     let fd = f.as_raw_fd();
     let mut done = 0usize;
     while done < len {
         let n = unsafe {
-            libc::pread(fd, dst.add(done) as *mut libc::c_void, len - done, (off + done) as i64)
+            libc::pread(
+                fd,
+                dst.add(done) as *mut libc::c_void,
+                len - done,
+                (off + done) as i64,
+            )
         };
         if n <= 0 {
             return false;
@@ -1020,6 +1053,10 @@ pub struct ExpertCache {
     /// stats
     pub hits: u64,
     pub misses: u64,
+    /// Per-expert selection count, for answering "is routing skewed enough for
+    /// popularity-based residency to have any headroom?" empirically instead of
+    /// from first principles. Enabled by DS4_EXPERT_HISTO=1.
+    pub use_count: Vec<u64>,
 }
 
 #[cfg(target_os = "macos")]
@@ -1034,7 +1071,10 @@ impl ExpertCache {
             // plain Shared buffers and decode collapses to swap churn
             // (antirez mlocks his streaming cache too; partial lock OK).
             unsafe {
-                libc::mlock(buf.contents() as *const libc::c_void, (stride * slots as u64) as usize);
+                libc::mlock(
+                    buf.contents() as *const libc::c_void,
+                    (stride * slots as u64) as usize,
+                );
             }
             buf
         };
@@ -1049,18 +1089,78 @@ impl ExpertCache {
             tick: 0,
             hits: 0,
             misses: 0,
+            use_count: vec![0; qew.n_experts as usize],
         }
     }
 
     /// Ensure the selected experts are resident; return their slot ids in
     /// selection order. Copies missing experts from the mmap (page-cache
     /// pread) into LRU slots — synchronous, correctness-first.
+    /// How skewed is routing, really? Returns (total_selections, share taken by
+    /// the top quarter of experts, max/mean ratio). A uniform router gives a
+    /// top-quarter share of ~0.25 and a ratio near 1.0 — in which case NO static
+    /// popularity prior can help and cache SIZE is the only lever.
+    pub fn selection_skew(&self) -> (u64, f64, f64) {
+        let total: u64 = self.use_count.iter().sum();
+        if total == 0 || self.use_count.is_empty() {
+            return (0, 0.0, 0.0);
+        }
+        let mut v = self.use_count.clone();
+        v.sort_unstable_by(|a, b| b.cmp(a));
+        let quarter = (v.len() / 4).max(1);
+        let top: u64 = v[..quarter].iter().sum();
+        let mean = total as f64 / v.len() as f64;
+        (total, top as f64 / total as f64, v[0] as f64 / mean)
+    }
+
+    /// Fill every slot up-front with the experts most likely to be routed to,
+    /// instead of leaving the cache empty for demand-fill to discover.
+    ///
+    /// Why this matters: decode on the streaming path is miss-rate bound, and a
+    /// demand-filled cache holds the *recently* used experts, not the *popular*
+    /// ones. Measured on DS4-Flash MXFP4 (M1 Ultra, 90 GB cache, 156/256 slots
+    /// per layer) an empty cache starts at 0.35 tok/s and needs ~25 requests to
+    /// converge to ~6.9 — every one of those misses is a random NVMe read.
+    /// Seeding pays that cost once, at load, sequentially, instead of scattered
+    /// across the first few hundred tokens of user-visible latency.
+    ///
+    /// `ranked` is expert ids in descending priority. Only the first `slots`
+    /// are resident; the rest stay demand-filled, and normal LRU takes over
+    /// immediately — so a wrong prior costs at most the eviction it would have
+    /// cost anyway, never correctness.
+    pub fn seed_ranked(&mut self, qew: &QuantizedExpertWeights, ranked: &[i32]) {
+        if ranked.is_empty() || self.slots == 0 {
+            return;
+        }
+        let take = (self.slots as usize).min(ranked.len());
+        // Reuse `ensure`: it already does eviction bookkeeping, madvise(WILLNEED)
+        // and the parallel copy. Chunking keeps `selected.contains` (linear) off
+        // an O(slots^2) path and bounds the transient `pending` vector.
+        const CHUNK: usize = 32;
+        for part in ranked[..take].chunks(CHUNK) {
+            self.ensure(qew, part);
+        }
+        // Seeding is not "use": reset the LRU clock so the first real token
+        // ranks these by genuine access, not by the order they were loaded.
+        for t in self.last_use.iter_mut() {
+            *t = 0;
+        }
+        self.tick = 0;
+        // Seeded loads are not demand misses; counting them would make the
+        // hit-rate statistic unreadable precisely when it matters most.
+        self.misses = 0;
+        self.hits = 0;
+    }
+
     pub fn ensure(&mut self, qew: &QuantizedExpertWeights, selected: &[i32]) -> Vec<i32> {
         debug_assert!(selected.len() as u32 <= self.slots);
         self.tick += 1;
         let mut out = Vec::with_capacity(selected.len());
         let mut pending: Vec<(i32, u32)> = Vec::new(); // (expert, slot) misses
         for &e in selected {
+            if let Some(c) = self.use_count.get_mut(e as usize) {
+                *c += 1;
+            }
             let slot = if let Some(&s) = self.map.get(&e) {
                 self.hits += 1;
                 s
@@ -1114,8 +1214,8 @@ impl ExpertCache {
                         ] {
                             let src = t.expert_slice(e as u32);
                             unsafe {
-                                let dst = (base as *mut u8)
-                                    .add(s as usize * t.expert_stride as usize);
+                                let dst =
+                                    (base as *mut u8).add(s as usize * t.expert_stride as usize);
                                 if !pread_span(src.as_ptr(), dst, src.len()) {
                                     std::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len());
                                 }
@@ -1161,7 +1261,10 @@ impl ExpertCache {
             }
         }
         // SSD-read the misses in parallel stripes (pread fast path).
-        let threads = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(8).min(8);
+        let threads = std::thread::available_parallelism()
+            .map(|v| v.get())
+            .unwrap_or(8)
+            .min(8);
         for (t, _l, dbuf) in pairs.iter() {
             let stride = t.expert_stride as usize;
             let dst_base = dbuf.contents() as usize;
@@ -1208,7 +1311,10 @@ impl ExpertCache {
                 );
             }
         }
-        let threads = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(8).min(8);
+        let threads = std::thread::available_parallelism()
+            .map(|v| v.get())
+            .unwrap_or(8)
+            .min(8);
         for (t, buf) in [
             (&qew.gate, &self.gate),
             (&qew.up, &self.up),
@@ -1687,7 +1793,7 @@ mod tests {
     /// hand-computed direct call into `moe::moe_routed_step` on the same
     /// dequantized slabs. This confirms the wiring (slab layout, stride math,
     /// d_ffn/d_in field plumbing) without needing a real GGUF.
-    /// M4 #302 — antirez folds `expert_weight[slot]` INTO the mid vector at
+    /// antirez folds `expert_weight[slot]` INTO the mid vector at
     /// ds4.c:3690 (`ctx->mid[idx] = silu(gate) * up * ctx->expert_weight[slot]`),
     /// BEFORE the down-side q8_K quantization at ds4.c:5266-5268. Applying
     /// the weight AFTER the down matvec (our previous code) is mathematically
@@ -1725,12 +1831,20 @@ mod tests {
         let mut w_down = vec![0.0f32; 2 * d_in * d_ffn];
         let mut seed = 0xC0FFEE_C0FFEE_42u64;
         let lcg = |s: &mut u64| -> f32 {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((*s >> 33) as u32) as f32) / (u32::MAX as f32) * 4.0 - 2.0
         };
-        for v in w_gate.iter_mut() { *v = lcg(&mut seed); }
-        for v in w_up.iter_mut() { *v = lcg(&mut seed); }
-        for v in w_down.iter_mut() { *v = lcg(&mut seed); }
+        for v in w_gate.iter_mut() {
+            *v = lcg(&mut seed);
+        }
+        for v in w_up.iter_mut() {
+            *v = lcg(&mut seed);
+        }
+        for v in w_down.iter_mut() {
+            *v = lcg(&mut seed);
+        }
         let selected = vec![0usize, 1];
         let weights = vec![0.25f32, 0.75]; // Σ=1.0, mimics router_finalize/1.5
 
@@ -1744,11 +1858,15 @@ mod tests {
             let d_w = &w_down[e * d_in * d_ffn..(e + 1) * d_in * d_ffn];
             let gate = ds4_engine::forward::matvec_f32(g_w, &x, d_ffn);
             let up = ds4_engine::forward::matvec_f32(u_w, &x, d_ffn);
-            let mid_weighted: Vec<f32> = gate.iter().zip(up.iter()).map(|(&g, &u)| {
-                let g_c = if g > CLAMP { CLAMP } else { g };
-                let u_c = u.clamp(-CLAMP, CLAMP);
-                ds4_engine::forward::silu(g_c) * u_c * w_e
-            }).collect();
+            let mid_weighted: Vec<f32> = gate
+                .iter()
+                .zip(up.iter())
+                .map(|(&g, &u)| {
+                    let g_c = if g > CLAMP { CLAMP } else { g };
+                    let u_c = u.clamp(-CLAMP, CLAMP);
+                    ds4_engine::forward::silu(g_c) * u_c * w_e
+                })
+                .collect();
             let y_e = ds4_engine::forward::matvec_f32(d_w, &mid_weighted, d_in);
             for (av, &yv) in want.iter_mut().zip(y_e.iter()) {
                 *av += yv;
@@ -1765,11 +1883,15 @@ mod tests {
             let d_w = &w_down[e * d_in * d_ffn..(e + 1) * d_in * d_ffn];
             let gate = ds4_engine::forward::matvec_f32(g_w, &x, d_ffn);
             let up = ds4_engine::forward::matvec_f32(u_w, &x, d_ffn);
-            let mid: Vec<f32> = gate.iter().zip(up.iter()).map(|(&g, &u)| {
-                let g_c = if g > CLAMP { CLAMP } else { g };
-                let u_c = u.clamp(-CLAMP, CLAMP);
-                ds4_engine::forward::silu(g_c) * u_c
-            }).collect();
+            let mid: Vec<f32> = gate
+                .iter()
+                .zip(up.iter())
+                .map(|(&g, &u)| {
+                    let g_c = if g > CLAMP { CLAMP } else { g };
+                    let u_c = u.clamp(-CLAMP, CLAMP);
+                    ds4_engine::forward::silu(g_c) * u_c
+                })
+                .collect();
             let y_e = ds4_engine::forward::matvec_f32(d_w, &mid, d_in);
             for (av, &yv) in wrong.iter_mut().zip(y_e.iter()) {
                 *av += w_e * yv;
@@ -1777,17 +1899,26 @@ mod tests {
         }
         // Discrimination check — at least one output must differ at bit level,
         // otherwise the test trivially passes and proves nothing.
-        let any_bit_diff = want.iter().zip(wrong.iter()).any(|(a, b)| a.to_bits() != b.to_bits());
-        assert!(any_bit_diff,
+        let any_bit_diff = want
+            .iter()
+            .zip(wrong.iter())
+            .any(|(a, b)| a.to_bits() != b.to_bits());
+        assert!(
+            any_bit_diff,
             "test is trivial: antirez-spec and pre-fix order produced identical f32 outputs — \
-             rebuild the input to be more adversarial");
+             rebuild the input to be more adversarial"
+        );
 
         // Our production path must equal the antirez-spec order bit-exactly.
         let got = ds4_engine::moe::moe_routed_step(
-            &x, &selected, &weights, &w_gate, &w_up, &w_down, d_ffn);
+            &x, &selected, &weights, &w_gate, &w_up, &w_down, d_ffn,
+        );
         for (i, (&g, &w)) in got.iter().zip(want.iter()).enumerate() {
-            assert_eq!(g.to_bits(), w.to_bits(),
-                "idx={i}: ours={g} want={w} (antirez ds4.c:3690 spec)");
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "idx={i}: ours={g} want={w} (antirez ds4.c:3690 spec)"
+            );
         }
     }
 
@@ -1987,7 +2118,7 @@ mod tests {
 
     #[test]
     fn q8_k_round_trip_uses_lrintf_banker_rounding() {
-        // M4 #299 — lrintf in C uses round-half-to-even (FE_TONEAREST default),
+        // lrintf in C uses round-half-to-even (FE_TONEAREST default),
         // NOT round-half-away-from-zero. If we use f32::round (away-from-zero),
         // half-quantum values round wrong and the int8-dot diverges from antirez.
         //

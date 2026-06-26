@@ -51,12 +51,17 @@ fn moe_bandwidth_ceiling() {
     }
     let device = match Device::system_default() {
         Some(d) => d,
-        None => { eprintln!("no default Metal device — skipping"); return; }
+        None => {
+            eprintln!("no default Metal device — skipping");
+            return;
+        }
     };
     eprintln!("device: {}", device.name());
 
     let opts = metal::CompileOptions::new();
-    let lib = device.new_library_with_source(SRC, &opts).expect("compile bw kernel");
+    let lib = device
+        .new_library_with_source(SRC, &opts)
+        .expect("compile bw kernel");
     let func = lib.get_function("bw_read_sum", None).expect("get_function");
     let pipe = device
         .new_compute_pipeline_state_with_function(&func)
@@ -92,17 +97,30 @@ fn moe_bandwidth_ceiling() {
             cb.commit();
             cb.wait_until_completed();
         };
-        for _ in 0..3 { dispatch(); } // warmup
+        for _ in 0..3 {
+            dispatch();
+        } // warmup
         let t0 = Instant::now();
-        for _ in 0..iters { dispatch(); }
+        for _ in 0..iters {
+            dispatch();
+        }
         let secs = t0.elapsed().as_secs_f64();
         let read_per_iter = bytes as f64 * n_pass as f64;
         let per_iter_us = secs / iters as f64 * 1e6;
         let gbps = read_per_iter * iters as f64 / secs / 1e9;
-        let note = if n_pass == 1 { "1-pass (incl. launch)" } else { "sustained" };
+        let note = if n_pass == 1 {
+            "1-pass (incl. launch)"
+        } else {
+            "sustained"
+        };
         eprintln!(
             "  {:>10.1} MB   {:>4}    {:>8.1}   {:>6.1}   {:>3.0}%   {}",
-            bytes as f64 / 1e6, n_pass, per_iter_us, gbps, gbps / 800.0 * 100.0, note
+            bytes as f64 / 1e6,
+            n_pass,
+            per_iter_us,
+            gbps,
+            gbps / 800.0 * 100.0,
+            note
         );
     }
     eprintln!(

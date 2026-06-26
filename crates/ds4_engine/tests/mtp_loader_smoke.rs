@@ -1,4 +1,4 @@
-//! Phase 3 — MTP drafter weights loader smoke test.
+//! MTP drafter weights loader smoke test.
 //!
 //! Opens the MTP GGUF (download via
 //! `benchmarks/ds4_msl/upstream/ds4/download_model.sh mtp`, default location
@@ -27,7 +27,10 @@ fn mtp_loader_validates_all_tensors() {
         }
     };
     if !path.is_file() {
-        eprintln!("DS4_MTP_GGUF={} is not a regular file — skipping", path.display());
+        eprintln!(
+            "DS4_MTP_GGUF={} is not a regular file — skipping",
+            path.display()
+        );
         return;
     }
 
@@ -38,38 +41,38 @@ fn mtp_loader_validates_all_tensors() {
     eprintln!("MTP block: n_experts={} d_ffn={}", w.n_experts, w.d_ffn);
     eprintln!("MTP tensors (32):");
     for (name, t) in [
-        ("e_proj",          &w.e_proj),
-        ("h_proj",          &w.h_proj),
-        ("enorm",           &w.enorm),
-        ("hnorm",           &w.hnorm),
-        ("norm",            &w.norm),
-        ("hc_head_base",    &w.hc_head_base),
-        ("hc_head_fn",      &w.hc_head_fn),
-        ("hc_head_scale",   &w.hc_head_scale),
-        ("hc_attn_fn",      &w.hc_attn_fn),
-        ("hc_attn_scale",   &w.hc_attn_scale),
-        ("hc_attn_base",    &w.hc_attn_base),
-        ("attn_norm",       &w.attn_norm),
-        ("attn_q_a",        &w.attn_q_a),
-        ("attn_q_a_norm",   &w.attn_q_a_norm),
-        ("attn_q_b",        &w.attn_q_b),
-        ("attn_kv",         &w.attn_kv),
-        ("attn_kv_a_norm",  &w.attn_kv_a_norm),
-        ("attn_sinks",      &w.attn_sinks),
-        ("attn_output_a",   &w.attn_output_a),
-        ("attn_output_b",   &w.attn_output_b),
-        ("hc_ffn_fn",       &w.hc_ffn_fn),
-        ("hc_ffn_scale",    &w.hc_ffn_scale),
-        ("hc_ffn_base",     &w.hc_ffn_base),
-        ("ffn_norm",        &w.ffn_norm),
-        ("ffn_gate_inp",    &w.ffn_gate_inp),
+        ("e_proj", &w.e_proj),
+        ("h_proj", &w.h_proj),
+        ("enorm", &w.enorm),
+        ("hnorm", &w.hnorm),
+        ("norm", &w.norm),
+        ("hc_head_base", &w.hc_head_base),
+        ("hc_head_fn", &w.hc_head_fn),
+        ("hc_head_scale", &w.hc_head_scale),
+        ("hc_attn_fn", &w.hc_attn_fn),
+        ("hc_attn_scale", &w.hc_attn_scale),
+        ("hc_attn_base", &w.hc_attn_base),
+        ("attn_norm", &w.attn_norm),
+        ("attn_q_a", &w.attn_q_a),
+        ("attn_q_a_norm", &w.attn_q_a_norm),
+        ("attn_q_b", &w.attn_q_b),
+        ("attn_kv", &w.attn_kv),
+        ("attn_kv_a_norm", &w.attn_kv_a_norm),
+        ("attn_sinks", &w.attn_sinks),
+        ("attn_output_a", &w.attn_output_a),
+        ("attn_output_b", &w.attn_output_b),
+        ("hc_ffn_fn", &w.hc_ffn_fn),
+        ("hc_ffn_scale", &w.hc_ffn_scale),
+        ("hc_ffn_base", &w.hc_ffn_base),
+        ("ffn_norm", &w.ffn_norm),
+        ("ffn_gate_inp", &w.ffn_gate_inp),
         ("ffn_exp_probs_b", &w.ffn_exp_probs_b),
-        ("ffn_gate_exps",   &w.ffn_gate_exps),
-        ("ffn_up_exps",     &w.ffn_up_exps),
-        ("ffn_down_exps",   &w.ffn_down_exps),
-        ("ffn_gate_shexp",  &w.ffn_gate_shexp),
-        ("ffn_up_shexp",    &w.ffn_up_shexp),
-        ("ffn_down_shexp",  &w.ffn_down_shexp),
+        ("ffn_gate_exps", &w.ffn_gate_exps),
+        ("ffn_up_exps", &w.ffn_up_exps),
+        ("ffn_down_exps", &w.ffn_down_exps),
+        ("ffn_gate_shexp", &w.ffn_gate_shexp),
+        ("ffn_up_shexp", &w.ffn_up_shexp),
+        ("ffn_down_shexp", &w.ffn_down_shexp),
     ] {
         eprintln!(
             "  {:<18} {:>10?} {:?}   @ +{}",
@@ -85,33 +88,67 @@ fn mtp_loader_validates_all_tensors() {
     // F32 norm (small, dequantizes to mostly 1.0-ish floats).
     let enorm_vec = w.enorm.dequant_f32(&mtp_bytes).expect("enorm dequant");
     let enorm_mean: f32 = enorm_vec.iter().sum::<f32>() / enorm_vec.len() as f32;
-    eprintln!("  enorm.dequant_f32: {} floats  mean={:.4}", enorm_vec.len(), enorm_mean);
-    assert_eq!(enorm_vec.len(), 4096, "enorm should have n_embd=4096 floats");
-    assert!(enorm_vec.iter().all(|v| v.is_finite()), "enorm has non-finite");
+    eprintln!(
+        "  enorm.dequant_f32: {} floats  mean={:.4}",
+        enorm_vec.len(),
+        enorm_mean
+    );
+    assert_eq!(
+        enorm_vec.len(),
+        4096,
+        "enorm should have n_embd=4096 floats"
+    );
+    assert!(
+        enorm_vec.iter().all(|v| v.is_finite()),
+        "enorm has non-finite"
+    );
 
     // Q8_0 dequant: e_proj is 4096*4096 = 16.7M elements → 17.8 MB Q8_0 bytes.
     let e_proj_vec = w.e_proj.dequant_f32(&mtp_bytes).expect("e_proj dequant");
     eprintln!("  e_proj.dequant_f32: {} floats", e_proj_vec.len());
     assert_eq!(e_proj_vec.len(), 4096 * 4096);
     let e_proj_nonzero = e_proj_vec.iter().filter(|v| **v != 0.0).count();
-    eprintln!("  e_proj nonzero count: {}/{}", e_proj_nonzero, e_proj_vec.len());
-    assert!(e_proj_nonzero > e_proj_vec.len() / 2, "e_proj mostly nonzero expected");
+    eprintln!(
+        "  e_proj nonzero count: {}/{}",
+        e_proj_nonzero,
+        e_proj_vec.len()
+    );
+    assert!(
+        e_proj_nonzero > e_proj_vec.len() / 2,
+        "e_proj mostly nonzero expected"
+    );
 
     // Raw bytes for Q8_0 path (used by BatchScope::weight_q8_0_raw).
     let e_proj_raw = w.e_proj.raw_bytes(&mtp_bytes).expect("e_proj raw");
     eprintln!("  e_proj.raw_bytes: {} bytes", e_proj_raw.len());
-    assert_eq!(e_proj_raw.len(), (4096 * 4096 / 32) * 34, "Q8_0 byte size mismatch");
+    assert_eq!(
+        e_proj_raw.len(),
+        (4096 * 4096 / 32) * 34,
+        "Q8_0 byte size mismatch"
+    );
 
     // F16 plain tensor (hc_attn_fn or hc_head_fn).
-    let hc_head_fn_vec = w.hc_head_fn.dequant_f32(&mtp_bytes).expect("hc_head_fn dequant");
+    let hc_head_fn_vec = w
+        .hc_head_fn
+        .dequant_f32(&mtp_bytes)
+        .expect("hc_head_fn dequant");
     eprintln!("  hc_head_fn.dequant_f32: {} floats", hc_head_fn_vec.len());
     assert_eq!(hc_head_fn_vec.len() as u64, w.hc_head_fn.n_elements());
-    assert!(hc_head_fn_vec.iter().all(|v| v.is_finite()), "hc_head_fn has non-finite");
+    assert!(
+        hc_head_fn_vec.iter().all(|v| v.is_finite()),
+        "hc_head_fn has non-finite"
+    );
 
     // BF16 tensor — try ffn_gate_inp (router weights, plain F16/BF16/F32).
-    let router_vec = w.ffn_gate_inp.dequant_f32(&mtp_bytes).expect("ffn_gate_inp dequant");
-    eprintln!("  ffn_gate_inp.dequant_f32: {} floats  ttype={:?}",
-        router_vec.len(), w.ffn_gate_inp.info.ttype);
+    let router_vec = w
+        .ffn_gate_inp
+        .dequant_f32(&mtp_bytes)
+        .expect("ffn_gate_inp dequant");
+    eprintln!(
+        "  ffn_gate_inp.dequant_f32: {} floats  ttype={:?}",
+        router_vec.len(),
+        w.ffn_gate_inp.info.ttype
+    );
     assert!(router_vec.iter().all(|v| v.is_finite()));
 
     // Q4_K expert tensor — dequant should bail (routed via load_mtp_expert_weights).
@@ -120,7 +157,10 @@ fn mtp_loader_validates_all_tensors() {
     eprintln!("  ffn_gate_exps.dequant_f32: correctly bailed for Q4_K");
 
     // raw_bytes works for any quant.
-    let q4k_raw = w.ffn_gate_exps.raw_bytes(&mtp_bytes).expect("ffn_gate_exps raw");
+    let q4k_raw = w
+        .ffn_gate_exps
+        .raw_bytes(&mtp_bytes)
+        .expect("ffn_gate_exps raw");
     eprintln!("  ffn_gate_exps.raw_bytes: {} bytes (Q4_K)", q4k_raw.len());
 
     eprintln!("\nAll MtpTensor helpers OK.");

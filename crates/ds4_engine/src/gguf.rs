@@ -90,6 +90,11 @@ pub enum GgmlType {
     F64,
     IQ1_M,
     BF16,
+    /// MX FP4 (E2M1) with a shared e8m0 micro-exponent — ggml type 39.
+    /// 32 values in 17 bytes = 4.25 bpw. DeepSeek ships its routed experts in
+    /// this form natively, so a GGUF carrying it is a LOSSLESS repack, not a
+    /// re-quantization.
+    MXFP4,
 }
 
 impl GgmlType {
@@ -124,6 +129,7 @@ impl GgmlType {
             28 => Self::F64,
             29 => Self::IQ1_M,
             30 => Self::BF16,
+            39 => Self::MXFP4,
             _ => bail!("unknown GGML type tag {v}"),
         })
     }
@@ -132,13 +138,36 @@ impl GgmlType {
     /// `gate_type`/`down_type`.
     pub fn ggml_id(self) -> u32 {
         match self {
-            Self::F32 => 0, Self::F16 => 1, Self::Q4_0 => 2, Self::Q4_1 => 3,
-            Self::Q5_0 => 6, Self::Q5_1 => 7, Self::Q8_0 => 8, Self::Q8_1 => 9,
-            Self::Q2_K => 10, Self::Q3_K => 11, Self::Q4_K => 12, Self::Q5_K => 13,
-            Self::Q6_K => 14, Self::Q8_K => 15, Self::IQ2_XXS => 16, Self::IQ2_XS => 17,
-            Self::IQ3_XXS => 18, Self::IQ1_S => 19, Self::IQ4_NL => 20, Self::IQ3_S => 21,
-            Self::IQ2_S => 22, Self::IQ4_XS => 23, Self::I8 => 24, Self::I16 => 25,
-            Self::I32 => 26, Self::I64 => 27, Self::F64 => 28, Self::IQ1_M => 29, Self::BF16 => 30,
+            Self::F32 => 0,
+            Self::F16 => 1,
+            Self::Q4_0 => 2,
+            Self::Q4_1 => 3,
+            Self::Q5_0 => 6,
+            Self::Q5_1 => 7,
+            Self::MXFP4 => 39,
+            Self::Q8_0 => 8,
+            Self::Q8_1 => 9,
+            Self::Q2_K => 10,
+            Self::Q3_K => 11,
+            Self::Q4_K => 12,
+            Self::Q5_K => 13,
+            Self::Q6_K => 14,
+            Self::Q8_K => 15,
+            Self::IQ2_XXS => 16,
+            Self::IQ2_XS => 17,
+            Self::IQ3_XXS => 18,
+            Self::IQ1_S => 19,
+            Self::IQ4_NL => 20,
+            Self::IQ3_S => 21,
+            Self::IQ2_S => 22,
+            Self::IQ4_XS => 23,
+            Self::I8 => 24,
+            Self::I16 => 25,
+            Self::I32 => 26,
+            Self::I64 => 27,
+            Self::F64 => 28,
+            Self::IQ1_M => 29,
+            Self::BF16 => 30,
         }
     }
 
@@ -155,7 +184,16 @@ impl GgmlType {
             | Self::F64
             | Self::I64
             | Self::I8 => 1,
-            Self::Q4_0 | Self::Q4_1 | Self::Q5_0 | Self::Q5_1 | Self::Q8_0 | Self::Q8_1 => 32,
+            // MXFP4 belongs HERE, not in the 256 catch-all below: its block is 32
+            // values. Falling through would have silently given it a K-quant block
+            // size and mis-sized every tensor that uses it.
+            Self::Q4_0
+            | Self::Q4_1
+            | Self::Q5_0
+            | Self::Q5_1
+            | Self::Q8_0
+            | Self::Q8_1
+            | Self::MXFP4 => 32,
             _ => 256,
         }
     }
@@ -171,6 +209,7 @@ impl GgmlType {
             Self::Q5_0 => 22,
             Self::Q5_1 => 24,
             Self::Q8_0 => 34,
+            Self::MXFP4 => 17, // uint8 e8m0 exponent + 16 packed FP4 nibble pairs
             Self::Q8_1 => 36,
             Self::Q2_K => 84,
             Self::Q3_K => 110,
@@ -465,7 +504,11 @@ impl GgufFile {
         // byte-size multiply must not wrap. Saturating to u64::MAX makes any
         // impossible tensor fail the downstream `bytes_for` bounds-check against
         // the file size, rather than wrapping into a small in-range value.
-        let n_elems: u64 = t.dims.iter().copied().fold(1u64, |a, d| a.saturating_mul(d));
+        let n_elems: u64 = t
+            .dims
+            .iter()
+            .copied()
+            .fold(1u64, |a, d| a.saturating_mul(d));
         let bs = (t.ttype.block_size() as u64).max(1);
         let ts = t.ttype.type_size() as u64;
         (n_elems / bs).saturating_mul(ts)
@@ -488,7 +531,9 @@ fn read_string(cur: &mut Cur) -> Result<String> {
     }
     let remaining = cur.remaining();
     if len > remaining {
-        bail!("string length {len} exceeds {remaining} bytes remaining in file — corrupt or hostile");
+        bail!(
+            "string length {len} exceeds {remaining} bytes remaining in file — corrupt or hostile"
+        );
     }
     let mut buf = vec![0u8; len as usize];
     cur.read_exact(&mut buf)?;
@@ -536,7 +581,9 @@ fn read_value_of(cur: &mut Cur, tag: GgufType, depth: u32) -> Result<MetaValue> 
             // `with_capacity(len)` allocation. Reserve a small floor and grow.
             let remaining = cur.remaining();
             if len > remaining {
-                bail!("array length {len} exceeds {remaining} bytes remaining — corrupt or hostile");
+                bail!(
+                    "array length {len} exceeds {remaining} bytes remaining — corrupt or hostile"
+                );
             }
             let mut values = Vec::with_capacity((len as usize).min(4096));
             for _ in 0..len {
@@ -688,7 +735,11 @@ pub fn requant_gguf_q8_0_to_q4_0(
         let old_size = g.tensor_byte_size(t);
         let do_req = t.ttype == GgmlType::Q8_0 && should_requant(&t.name);
         let n_elems: u64 = t.dims.iter().product();
-        let new_size = if do_req { (n_elems / 32) * 18 } else { old_size };
+        let new_size = if do_req {
+            (n_elems / 32) * 18
+        } else {
+            old_size
+        };
         let new_off = cursor;
         if do_req {
             n_requant += 1;
@@ -702,7 +753,10 @@ pub fn requant_gguf_q8_0_to_q4_0(
         });
         cursor = align_up(new_off + new_size);
     }
-    anyhow::ensure!(n_requant > 0, "requant_gguf: no Q8_0 tensor matched the predicate");
+    anyhow::ensure!(
+        n_requant > 0,
+        "requant_gguf: no Q8_0 tensor matched the predicate"
+    );
 
     // Copy the header region [0, tensor_data_offset) and patch the table in place.
     let data_off = g.tensor_data_offset;
@@ -744,7 +798,11 @@ pub fn requant_gguf_q8_0_to_q4_0(
         let src_slice = &bytes[src0..src0 + plan.old_size as usize];
         if plan.requant {
             let q4 = crate::layer_view::requant_q8_0_to_q4_0(src_slice)?;
-            anyhow::ensure!(q4.len() as u64 == plan.new_size, "requant size mismatch for {}", t.name);
+            anyhow::ensure!(
+                q4.len() as u64 == plan.new_size,
+                "requant size mismatch for {}",
+                t.name
+            );
             out.write_all(&q4)?;
             written += q4.len() as u64;
         } else {
@@ -832,21 +890,113 @@ const DS4_Q2_LAYOUT: &[(&str, GgmlType)] = &[
     ("moe_down_shared", GgmlType::Q8_0),
 ];
 
+/// Roles whose quant type legitimately VARIES BETWEEN LAYERS, with the full set
+/// the engine can actually dispatch.
+///
+/// `DS4_Q2_LAYOUT` above records one canonical type per role, which was right while
+/// every DS4 GGUF used a uniform expert recipe. The 0731 re-quant broke that
+/// assumption: it puts Q4_K experts on layers 37-42 and leaves IQ2_XXS gate/up and
+/// Q2_K down everywhere else, and the validator rejected it at load with
+/// "has type Q4_K, DS4-Q2 layout expects IQ2_XXS" — even though nothing downstream
+/// could not handle it.
+///
+/// The sets below are NOT aspirational: they are exactly the arms of the two match
+/// statements in `ds4_metal::macos::moe_routed_step`, which selects the pair-swiglu
+/// and sum6 kernels from the per-layer `QuantizedExpertWeights` types. Mixed layers
+/// already worked there — see the nsg-tuning comment that cites measurements over
+/// "the real iq2_xxs + q4_K + down mix". Widen a set here only after adding the
+/// matching kernel arm there, or the model will load and then bail mid-decode.
+/// MXFP4 was admitted here in Phase 3 (2026-08-02), together with
+/// `DEQUANT_ORACLE_TYPES` below and the Metal dispatch, never separately — the
+/// tripwire that used to sit here enforced exactly that, because accepting a
+/// type the kernels cannot run is how Laguna produced "no finite logit
+/// (NaN/Inf)": validation passed a q6_K tensor to a q4_K kernel and the failure
+/// surfaced at the sampler, pointing away from its cause.
+///
+/// What backs MXFP4 now: `ds4_kernel_mul_mv_id_mxfp4_pair_swiglu_f32` and
+/// `..._sum6_f32`, both gated on device against the CPU decode
+/// (`dequant_mxfp4`), and that same decode wired into
+/// `quantized_experts::dequant_expert_f32` so the oracle and the GPU cannot
+/// drift apart.
+const DS4_EXPERT_ALT_TYPES: &[(&str, &[GgmlType])] = &[
+    ("moe_gate_experts", &[GgmlType::IQ2_XXS, GgmlType::Q4_K, GgmlType::MXFP4]),
+    ("moe_up_experts", &[GgmlType::IQ2_XXS, GgmlType::Q4_K, GgmlType::MXFP4]),
+    ("moe_down_experts", &[GgmlType::Q2_K, GgmlType::Q4_K, GgmlType::MXFP4]),
+];
+
+/// Non-expert roles whose precision varies BETWEEN RELEASES of the same model.
+///
+/// `DS4_Q2_LAYOUT` pins one type per role, which held while every DS4 GGUF came
+/// from the same recipe. The MXFP4 release breaks that for the non-expert
+/// tensors too: it stores the compressor/indexer/HC projections at **F32** where
+/// the Q2 release used F16, the embedding and indexer Q/B at **Q8_0**, and the
+/// MoE router at **BF16**. None of that is a capability change — every type here
+/// is one `LayerViews::dequant_f32_simple` already decodes to the identical f32
+/// the consumer sees, so the readers are unaffected and only the contract moves.
+///
+/// Listing the accepted set per role (rather than deleting the check) keeps the
+/// property that matters: a role can still be caught holding a type nothing
+/// downstream can decode.
+const DS4_NON_EXPERT_ALT_TYPES: &[(&str, &[GgmlType])] = &[
+    ("embed", &[GgmlType::F16, GgmlType::Q8_0]),
+    ("output_hc_fn", &[GgmlType::F16, GgmlType::F32]),
+    ("attn_compressor_kv", &[GgmlType::F16, GgmlType::F32]),
+    ("attn_compressor_gate", &[GgmlType::F16, GgmlType::F32]),
+    ("attn_compressor_ape", &[GgmlType::F16, GgmlType::F32]),
+    ("indexer_compressor_kv", &[GgmlType::F16, GgmlType::F32]),
+    ("indexer_compressor_gate", &[GgmlType::F16, GgmlType::F32]),
+    ("indexer_compressor_ape", &[GgmlType::F16, GgmlType::F32]),
+    ("indexer_attn_q_b", &[GgmlType::F16, GgmlType::Q8_0]),
+    ("indexer_proj", &[GgmlType::F16, GgmlType::F32]),
+    ("moe_router", &[GgmlType::F16, GgmlType::BF16]),
+];
+
 /// Quant types for which `cpu_via_dequant` has a block-level oracle.
 /// Lifted from `ds4_metal/src/cpu_via_dequant.rs` coverage.
 const DEQUANT_ORACLE_TYPES: &[GgmlType] = &[
     GgmlType::F32,
     GgmlType::F16,
+    // MXFP4 DS4-Flash stores the MoE router as BF16; `dequant_f32_simple` decodes
+    // it by the same shift the GLM path uses.
+    GgmlType::BF16,
     GgmlType::Q4_K,
+    GgmlType::Q5_K,
+    GgmlType::Q6_K,
     GgmlType::Q2_K,
     GgmlType::IQ2_XXS,
     GgmlType::Q8_0,
     GgmlType::I32,
+    GgmlType::MXFP4,
 ];
 
 /// 88 GB ceiling = 96 GB unified memory minus headroom for KV cache, Metal
 /// scratch, and the OS page cache for the GGUF mmap.
 pub const DS4_TENSOR_BYTES_LIMIT: u64 = 88 * 1024 * 1024 * 1024;
+
+/// Resident-weight budget for THIS machine: physical RAM minus the same 8 GB of
+/// headroom `DS4_TENSOR_BYTES_LIMIT` bakes in, floored at that constant.
+///
+/// The constant assumes a 96 GB Mac, so on a 128 GB machine it refused a 97.6 GB
+/// model that fits with ~30 GB to spare — the 0731 Q4_K-experts recipe hit exactly
+/// this. Taking the max means the budget only ever GROWS relative to today: a Mac
+/// with more memory than the constant assumed can use it, and no machine that
+/// loads a model today starts refusing it. Tightening the floor on smaller Macs
+/// would be more truthful still, but it would break loads that currently work, so
+/// that is deliberately left alone.
+pub fn ds4_tensor_bytes_limit() -> u64 {
+    const HEADROOM: u64 = 8 * 1024 * 1024 * 1024;
+    let ram = physical_ram_bytes().unwrap_or(0);
+    DS4_TENSOR_BYTES_LIMIT.max(ram.saturating_sub(HEADROOM))
+}
+
+/// Physical RAM in bytes (`hw.memsize`), or None when it cannot be read.
+fn physical_ram_bytes() -> Option<u64> {
+    let out = std::process::Command::new("sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        .ok()?;
+    String::from_utf8(out.stdout).ok()?.trim().parse().ok()
+}
 
 /// Read an integer metadata value, trying multiple keys in order. Accepts
 /// U32/I32/U64/I64; coerces signed via `>= 0`. Returns `None` if no key
@@ -914,6 +1064,15 @@ pub fn validate_ds4_layout(path: &Path) -> Result<ModelManifest> {
 
     let layout: std::collections::BTreeMap<&str, GgmlType> =
         DS4_Q2_LAYOUT.iter().copied().collect();
+    let alt_types: std::collections::BTreeMap<&str, &[GgmlType]> = DS4_EXPERT_ALT_TYPES
+        .iter()
+        .chain(DS4_NON_EXPERT_ALT_TYPES.iter())
+        .copied()
+        .collect();
+    // Per-layer gate/up types, cross-checked after the walk (see the pairing note
+    // in the loop below).
+    let mut gate_types: std::collections::BTreeMap<u32, GgmlType> = Default::default();
+    let mut up_types: std::collections::BTreeMap<u32, GgmlType> = Default::default();
 
     let mut per_type_bytes: std::collections::BTreeMap<String, u64> = Default::default();
     let mut roles_seen: std::collections::BTreeSet<String> = Default::default();
@@ -944,7 +1103,32 @@ pub fn validate_ds4_layout(path: &Path) -> Result<ModelManifest> {
                 );
             }
             if role != "other" {
-                if let Some(&expected) = layout.get(role) {
+                if let Some(&accepted) = alt_types.get(role) {
+                    // Per-layer-variable role: any type the dispatcher can select.
+                    if !accepted.contains(&t.ttype) {
+                        bail!(
+                            "tensor {:?} (role={}) has type {:?}, DS4 layout accepts {:?} for this role",
+                            t.name,
+                            role,
+                            t.ttype,
+                            accepted,
+                        );
+                    }
+                    // gate and up are consumed by ONE paired kernel, which matches on
+                    // the (gate, up) tuple — a layer that mixes them has no arm and
+                    // would bail mid-decode. Record now, cross-check below.
+                    if let Some(layer) = layer_index_of(&t.name) {
+                        match role {
+                            "moe_gate_experts" => {
+                                gate_types.insert(layer, t.ttype);
+                            }
+                            "moe_up_experts" => {
+                                up_types.insert(layer, t.ttype);
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if let Some(&expected) = layout.get(role) {
                     if t.ttype != expected {
                         bail!(
                             "tensor {:?} (role={}) has type {:?}, DS4-Q2 layout expects {:?}",
@@ -959,22 +1143,40 @@ pub fn validate_ds4_layout(path: &Path) -> Result<ModelManifest> {
         }
     }
 
-    if total > DS4_TENSOR_BYTES_LIMIT {
+    // gate and up feed one paired kernel keyed on the (gate, up) tuple. Catch a
+    // layer that mixes them HERE, where the message can name the layer, rather than
+    // as an "unsupported gate/up quant types" bail partway through a decode.
+    for (layer, gt) in &gate_types {
+        if let Some(ut) = up_types.get(layer) {
+            if gt != ut {
+                bail!(
+                    "layer {} has gate experts {:?} but up experts {:?}; the paired \
+                     gate+up kernel requires both to be the same type",
+                    layer,
+                    gt,
+                    ut,
+                );
+            }
+        }
+    }
+
+    let budget = ds4_tensor_bytes_limit();
+    if total > budget {
         // SSD-streaming opt-in: weights stay mmap-backed and page in on
         // demand (expert residency pinning is skipped — see
         // request_model_residency), so models far larger than RAM can run
         // at SSD-bound throughput.
-        if std::env::var("DS4_SSD_STREAM").is_ok() {
+        if crate::env_flags::flag_enabled("DS4_SSD_STREAM", false) {
             eprintln!(
                 "ds4: tensor data {:.2} GB exceeds resident budget {:.2} GB — SSD-streaming mode (DS4_SSD_STREAM)",
                 total as f64 / 1e9,
-                DS4_TENSOR_BYTES_LIMIT as f64 / 1e9,
+                budget as f64 / 1e9,
             );
         } else {
             bail!(
-                "tensor data {:.2} GB exceeds DS4 budget {:.2} GB (96 GB - 8 GB headroom); refusing to load (set DS4_SSD_STREAM=1 to stream from SSD)",
+                "tensor data {:.2} GB exceeds this Mac's DS4 budget {:.2} GB (physical RAM - 8 GB headroom); refusing to load (set DS4_SSD_STREAM=1 to stream from SSD)",
                 total as f64 / 1e9,
-                DS4_TENSOR_BYTES_LIMIT as f64 / 1e9,
+                budget as f64 / 1e9,
             );
         }
     }
@@ -1028,6 +1230,215 @@ pub fn validate_ds4_layout(path: &Path) -> Result<ModelManifest> {
     })
 }
 
+/// Read a `[u32]` (or `[i32]`) metadata array by key, returning the values.
+pub fn meta_u32_array(g: &GgufFile, key: &str) -> Option<Vec<u32>> {
+    match g.get_meta(key)? {
+        MetaValue::Array { values, .. } => {
+            let mut out = Vec::with_capacity(values.len());
+            for v in values {
+                out.push(match v {
+                    MetaValue::U32(x) => *x,
+                    MetaValue::I32(x) => *x as u32,
+                    MetaValue::U16(x) => *x as u32,
+                    MetaValue::U8(x) => *x as u32,
+                    _ => return None,
+                });
+            }
+            Some(out)
+        }
+        MetaValue::U32(x) => Some(vec![*x]),
+        _ => None,
+    }
+}
+
+/// Per-element f32 reader for an array-valued metadata key. Mirrors
+/// [`meta_u32_array`]; a scalar is accepted as a one-element array.
+pub fn meta_f32_array(g: &GgufFile, key: &str) -> Option<Vec<f32>> {
+    match g.get_meta(key)? {
+        MetaValue::Array { values, .. } => {
+            let mut out = Vec::with_capacity(values.len());
+            for v in values {
+                out.push(match v {
+                    MetaValue::F32(x) => *x,
+                    MetaValue::F64(x) => *x as f32,
+                    _ => return None,
+                });
+            }
+            Some(out)
+        }
+        MetaValue::F32(x) => Some(vec![*x]),
+        _ => None,
+    }
+}
+
+/// Per-layer SwiGLU clamp for the **shared** expert, as declared by the model.
+///
+/// The DS4-Flash MXFP4 release ships `deepseek4.swiglu_clamp_shexp` (one f32 per
+/// layer, 10.0 throughout); the earlier Q2_K/IQ2_XXS releases omit the key
+/// entirely. Absent means **unclamped**, which is what the engine has always
+/// done and what antirez's `layer_shared_ffn_one` does — so a model that does
+/// not declare a clamp keeps byte-identical behaviour.
+///
+/// The clamp itself is the same rule the routed experts already use and that
+/// both `kernel_swiglu_f32` and antirez's fused shared kernel implement:
+/// `silu(min(gate, c)) * clamp(up, -c, c)`, disabled at `c <= 1e-6`.
+pub fn ds4_shared_swiglu_clamp(g: &GgufFile) -> Option<Vec<f32>> {
+    meta_f32_array(g, "deepseek4.swiglu_clamp_shexp")
+        .or_else(|| meta_f32_array(g, "deepseek2.swiglu_clamp_shexp"))
+}
+
+/// Parsed `laguna` architecture config, sourced entirely from the GGUF header
+/// metadata (no weight load). Laguna S 2.1: GQA attention with a **per-layer**
+/// head count, NeoX/YaRN RoPE, a leading dense FFN block then routed MoE (Q2_K
+/// early layers, Q3_K late layers) + a shared expert; all non-routed weights
+/// (attention q/k/v/o/gate, shared experts, dense FFN, lm_head, embd) are Q8_0.
+#[derive(Debug, Clone)]
+pub struct LagunaConfig {
+    pub n_layers: u32,
+    pub d_model: u32,
+    pub vocab_size: u32,
+    /// Per-layer query-head count (`laguna.attention.head_count`); some layers
+    /// use 48 heads, others 72. Index by layer; `head_count(l)` clamps.
+    pub head_count: Vec<u32>,
+    pub n_head_kv: u32,
+    pub head_dim: u32, // key_length == value_length == 128
+    pub sliding_window: u32,
+    pub rms_eps: f32,
+    // MoE
+    pub n_expert: u32,
+    pub n_expert_used: u32,
+    pub expert_ff: u32,     // routed expert intermediate size
+    pub shared_ff: u32,     // shared expert intermediate size
+    pub dense_ff: u32,      // leading dense-block FFN size
+    pub leading_dense: u32, // #dense layers before MoE (layer 0)
+    pub expert_weights_scale: f32,
+    pub expert_weights_norm: bool,
+    pub expert_gating_func: u32,
+    // RoPE / YaRN
+    pub rope_dim: u32,
+    pub rope_dim_swa: u32,
+    pub rope_freq_base: f32,
+    pub rope_freq_base_swa: f32,
+    pub yarn_factor: f32,
+    pub yarn_orig_ctx: u32,
+    pub yarn_attn_factor: f32,
+    pub yarn_beta_fast: f32,
+    pub yarn_beta_slow: f32,
+}
+
+impl LagunaConfig {
+    pub fn from_gguf(g: &GgufFile) -> Result<Self> {
+        let arch = match g.get_meta("general.architecture") {
+            Some(MetaValue::String(s)) => s.to_ascii_lowercase(),
+            _ => bail!("missing general.architecture"),
+        };
+        if arch != "laguna" {
+            bail!("not a laguna GGUF (arch = {arch:?})");
+        }
+        let req_u32 =
+            |k: &str| -> Result<u32> { meta_u32(g, &[k]).ok_or_else(|| anyhow!("missing {k}")) };
+        let head_count = meta_u32_array(g, "laguna.attention.head_count")
+            .ok_or_else(|| anyhow!("missing laguna.attention.head_count"))?;
+
+        // DERIVE the MoE block geometry from the TENSORS when the metadata keys
+        // are absent, instead of falling back to a constant.
+        //
+        // Laguna S 2.1 GGUFs carry `laguna.leading_dense_block_count` and
+        // `laguna.expert_shared_feed_forward_length`, so these defaults were
+        // never exercised. Laguna XS 2.1 GGUFs (poolside and bartowski alike)
+        // omit BOTH, and the constants are wrong for it in the worst way:
+        // `leading_dense = 0` declares layer 0 to be MoE, but XS's layer 0 is
+        // dense — it has `ffn_gate.weight` and no `ffn_gate_exps.weight` — so
+        // the forward pass read expert weights that do not exist and prefill
+        // died with "no finite logit (NaN/Inf)". The file itself says which
+        // layers are which, so ask it rather than assume.
+        let first_moe_layer = |g: &GgufFile| -> Option<u32> {
+            g.tensors
+                .iter()
+                .filter_map(|t| {
+                    let rest = t.name.strip_prefix("blk.")?;
+                    let (idx, tail) = rest.split_once('.')?;
+                    (tail == "ffn_gate_exps.weight").then(|| idx.parse::<u32>().ok())?
+                })
+                .min()
+        };
+        // Shared-expert intermediate size from `ffn_gate_shexp.weight`, whose
+        // dims are [d_model, shared_ff] — the same ordering as
+        // `ffn_gate_exps.weight` = [d_model, expert_ff, n_expert].
+        let shexp_ff = |g: &GgufFile| -> Option<u32> {
+            g.tensors
+                .iter()
+                .find(|t| t.name.ends_with(".ffn_gate_shexp.weight"))
+                .and_then(|t| t.dims.get(1).copied())
+                .map(|d| d as u32)
+        };
+
+        Ok(LagunaConfig {
+            n_layers: req_u32("laguna.block_count")?,
+            d_model: req_u32("laguna.embedding_length")?,
+            vocab_size: meta_u32(g, &["laguna.vocab_size"]).unwrap_or(0),
+            head_count,
+            n_head_kv: req_u32("laguna.attention.head_count_kv")?,
+            head_dim: req_u32("laguna.attention.key_length")?,
+            sliding_window: meta_u32(g, &["laguna.attention.sliding_window"]).unwrap_or(0),
+            rms_eps: meta_f32(g, &["laguna.attention.layer_norm_rms_epsilon"]).unwrap_or(1e-6),
+            n_expert: meta_u32(g, &["laguna.expert_count"]).unwrap_or(0),
+            n_expert_used: meta_u32(g, &["laguna.expert_used_count"]).unwrap_or(0),
+            expert_ff: meta_u32(g, &["laguna.expert_feed_forward_length"]).unwrap_or(0),
+            shared_ff: meta_u32(g, &["laguna.expert_shared_feed_forward_length"])
+                .or_else(|| shexp_ff(g))
+                .unwrap_or(0),
+            dense_ff: meta_u32(g, &["laguna.feed_forward_length"]).unwrap_or(0),
+            leading_dense: meta_u32(g, &["laguna.leading_dense_block_count"])
+                .or_else(|| first_moe_layer(g))
+                .unwrap_or(0),
+            expert_weights_scale: meta_f32(g, &["laguna.expert_weights_scale"]).unwrap_or(1.0),
+            expert_weights_norm: matches!(
+                g.get_meta("laguna.expert_weights_norm"),
+                Some(MetaValue::Bool(true))
+            ),
+            expert_gating_func: meta_u32(g, &["laguna.expert_gating_func"]).unwrap_or(0),
+            rope_dim: meta_u32(g, &["laguna.rope.dimension_count"]).unwrap_or(0),
+            rope_dim_swa: meta_u32(g, &["laguna.rope.dimension_count_swa"]).unwrap_or(0),
+            rope_freq_base: meta_f32(g, &["laguna.rope.freq_base"]).unwrap_or(10000.0),
+            rope_freq_base_swa: meta_f32(g, &["laguna.rope.freq_base_swa"]).unwrap_or(10000.0),
+            yarn_factor: meta_f32(g, &["laguna.rope.scaling.factor"]).unwrap_or(1.0),
+            yarn_orig_ctx: meta_u32(g, &["laguna.rope.scaling.original_context_length"])
+                .unwrap_or(0),
+            yarn_attn_factor: meta_f32(g, &["laguna.rope.scaling.yarn_attn_factor"]).unwrap_or(1.0),
+            yarn_beta_fast: meta_f32(g, &["laguna.rope.scaling.yarn_beta_fast"]).unwrap_or(32.0),
+            yarn_beta_slow: meta_f32(g, &["laguna.rope.scaling.yarn_beta_slow"]).unwrap_or(1.0),
+        })
+    }
+
+    /// Query-head count for `layer` (per-layer array; clamps to the last entry).
+    pub fn head_count(&self, layer: usize) -> u32 {
+        if self.head_count.is_empty() {
+            return 0;
+        }
+        self.head_count[layer.min(self.head_count.len() - 1)]
+    }
+
+    /// Is `layer` a routed-MoE layer (past the leading dense block)?
+    pub fn is_moe_layer(&self, layer: u32) -> bool {
+        layer >= self.leading_dense
+    }
+
+    /// Base (max) query-head count — the shape's `n_head` (72 for Laguna S 2.1).
+    pub fn base_head_count(&self) -> u32 {
+        self.head_count.iter().copied().max().unwrap_or(0)
+    }
+
+    /// Is `layer` a sliding-window-attention layer? Per antirez ds4.c:1141
+    /// (`ds4_laguna_layer_is_swa`): SWA iff the layer's head count equals the base
+    /// `n_head`. SWA layers use local attention (window `sliding_window`) with
+    /// full-dim RoPE at `freq_base_swa`; global layers use full attention with
+    /// partial YaRN RoPE at `freq_base`.
+    pub fn is_swa(&self, layer: usize) -> bool {
+        self.head_count(layer) == self.base_head_count()
+    }
+}
+
 pub fn cmd_check(path: &Path) -> Result<()> {
     let g = GgufFile::open(path)?;
     let mut total_tensor_bytes: u64 = 0;
@@ -1037,9 +1448,7 @@ pub fn cmd_check(path: &Path) -> Result<()> {
         // the truncation check below.
         total_tensor_bytes = total_tensor_bytes.saturating_add(g.tensor_byte_size(t));
     }
-    let expected_min = g
-        .tensor_data_offset
-        .saturating_add(total_tensor_bytes);
+    let expected_min = g.tensor_data_offset.saturating_add(total_tensor_bytes);
     if g.file_size < expected_min {
         bail!(
             "file truncated: size {} < expected min {}",
@@ -1057,7 +1466,18 @@ pub fn cmd_check(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn classify_tensor(name: &str) -> &'static str {
+/// The layer index in a per-layer tensor name (`blk.37.ffn_gate_exps.weight` → 37),
+/// or `None` for a global tensor. Only used to pair gate/up types per layer, so a
+/// name that does not parse is simply skipped rather than treated as an error.
+fn layer_index_of(name: &str) -> Option<u32> {
+    name.strip_prefix("blk.")?
+        .split('.')
+        .next()?
+        .parse::<u32>()
+        .ok()
+}
+
+pub fn classify_tensor(name: &str) -> &'static str {
     // Names refined against antirez ds4.c (benchmarks/ds4_msl/upstream/ds4/ds4.c) —
     // grep `"blk\.%u\.` for the authoritative list. Order matters: most-specific
     // substrings first, since the classifier uses `contains`.
@@ -1100,6 +1520,19 @@ pub(crate) fn classify_tensor(name: &str) -> &'static str {
     if n.contains(".indexer.attn_q_b") {
         return "indexer_attn_q_b";
     }
+    // GLM-5.2 (glm-dsa) indexer key projection + its LayerNorm (weight+bias).
+    // DS4 names the indexer key path differently (compressor_*); GLM stores an
+    // explicit `indexer.attn_k` projection and an `indexer.k_norm` LayerNorm.
+    // The `.bias` check must precede `.weight` since both share the prefix.
+    if n.contains(".indexer.attn_k") {
+        return "indexer_attn_k";
+    }
+    if n.contains(".indexer.k_norm.bias") {
+        return "indexer_k_norm_bias";
+    }
+    if n.contains(".indexer.k_norm") {
+        return "indexer_k_norm";
+    }
     if n.contains(".indexer.proj") {
         return "indexer_proj";
     }
@@ -1129,9 +1562,20 @@ pub(crate) fn classify_tensor(name: &str) -> &'static str {
     if n.contains(".attn_q_a_norm") {
         return "mla_q_a_norm";
     }
-    // MLA latent-compressed projections
+    // MLA latent-compressed projections.
+    // GLM-5.2 names the down-projection `attn_kv_a_mqa` (DS4: `attn_kv_a`); the
+    // `.attn_kv_a` substring covers both. GLM also SPLITS the kv up-projection
+    // into separate `attn_k_b` / `attn_v_b` (DS4 fuses them as `attn_kv_b`), so
+    // map those to distinct roles. These must precede the `.attn_k.`/`.attn_v.`
+    // generic checks (those require a trailing dot, so no collision regardless).
     if n.contains(".attn_kv_a") {
         return "mla_kv_a";
+    }
+    if n.contains(".attn_k_b") {
+        return "mla_k_b";
+    }
+    if n.contains(".attn_v_b") {
+        return "mla_v_b";
     }
     if n.contains(".attn_kv_b") {
         return "mla_kv_b";
@@ -1225,6 +1669,23 @@ pub(crate) fn classify_tensor(name: &str) -> &'static str {
     if n.contains(".ffn_down.") {
         return "ffn_down_dense";
     }
+    // GLM-5.2 Multi-Token-Prediction (nextn / MTP) head — lives on the final
+    // block (blk.78 for the 79-layer model). `eh_proj` fuses the embedding +
+    // hidden into the MTP transformer input; `enorm`/`hnorm` normalize the two
+    // streams; `shared_head_norm` precedes the (shared) lm_head. DS4 has no MTP
+    // in-GGUF; these are GLM-specific.
+    if n.contains(".nextn.eh_proj") {
+        return "mtp_eh_proj";
+    }
+    if n.contains(".nextn.enorm") {
+        return "mtp_enorm";
+    }
+    if n.contains(".nextn.hnorm") {
+        return "mtp_hnorm";
+    }
+    if n.contains(".nextn.shared_head_norm") {
+        return "mtp_shared_head_norm";
+    }
     if n.contains("rope_freqs") {
         return "rope";
     }
@@ -1234,6 +1695,106 @@ pub(crate) fn classify_tensor(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parse the real on-box Laguna S 2.1 GGUF *header* (metadata + tensor index
+    /// only — cheap mmap, no weight load) and assert the parsed LagunaConfig plus a
+    /// sample of the tensor-type map (routed experts Q2_K early / Q3_K late; all
+    /// non-routed weights Q8_0). Skips cleanly if the model isn't on this box.
+    #[test]
+    fn laguna_config_from_real_gguf() {
+        // $HOME-relative, overridable: a developer-absolute path would not
+        // resolve on anyone else's machine and leaks the author's layout into
+        // the published repo. The test skips when absent either way.
+        let model = std::env::var("DS4_LAGUNA_GGUF").unwrap_or_else(|_| {
+            format!(
+                "{}/models/laguna-s-2.1-RoutedQ2_K-Last27Q3_K.gguf",
+                std::env::var("HOME").unwrap_or_default()
+            )
+        });
+        let path = Path::new(&model);
+        if !path.exists() {
+            eprintln!("skip laguna_config_from_real_gguf: model not present");
+            return;
+        }
+        let g = GgufFile::open(path).expect("open laguna gguf header");
+        let c = LagunaConfig::from_gguf(&g).expect("parse laguna config");
+
+        assert_eq!(c.n_layers, 48);
+        assert_eq!(c.d_model, 3072);
+        assert_eq!(c.vocab_size, 100352);
+        assert_eq!(c.n_head_kv, 8);
+        assert_eq!(c.head_dim, 128);
+        assert_eq!(c.n_expert, 256);
+        assert_eq!(c.n_expert_used, 10);
+        assert_eq!(c.expert_ff, 1024);
+        assert_eq!(c.shared_ff, 1024);
+        assert_eq!(c.dense_ff, 12288);
+        assert_eq!(c.leading_dense, 1);
+        assert_eq!(c.sliding_window, 512);
+        // Per-layer head count: layer 0 = 48, layer 1 = 72.
+        assert_eq!(c.head_count.len(), 48);
+        assert_eq!(c.head_count(0), 48);
+        assert_eq!(c.head_count(1), 72);
+        // RoPE / YaRN.
+        assert_eq!(c.rope_dim, 64);
+        assert_eq!(c.rope_dim_swa, 128);
+        assert!((c.rope_freq_base - 500000.0).abs() < 1.0);
+        assert!((c.yarn_factor - 32.0).abs() < 1e-3);
+        assert_eq!(c.yarn_orig_ctx, 8192);
+        assert!((c.yarn_beta_fast - 32.0).abs() < 1e-3);
+        assert!((c.expert_weights_scale - 2.5).abs() < 1e-3);
+        assert!(c.expert_weights_norm);
+        assert!(c.is_moe_layer(1) && !c.is_moe_layer(0));
+
+        // Tensor-type map sample (ground truth from the header).
+        let ttype = |name: &str| g.tensors.iter().find(|t| t.name == name).map(|t| t.ttype);
+        assert_eq!(
+            ttype("blk.0.attn_q.weight"),
+            Some(GgmlType::Q8_0),
+            "attn q = Q8_0"
+        );
+        assert_eq!(ttype("blk.0.attn_output.weight"), Some(GgmlType::Q8_0));
+        assert_eq!(ttype("blk.0.attn_gate.weight"), Some(GgmlType::Q8_0));
+        assert_eq!(
+            ttype("output.weight"),
+            Some(GgmlType::Q8_0),
+            "lm_head = Q8_0"
+        );
+        assert_eq!(ttype("token_embd.weight"), Some(GgmlType::Q8_0));
+        // Leading dense FFN (layer 0) = Q8_0; routed experts start at layer 1.
+        assert_eq!(ttype("blk.0.ffn_down.weight"), Some(GgmlType::Q8_0));
+        assert_eq!(
+            ttype("blk.1.ffn_down_shexp.weight"),
+            Some(GgmlType::Q8_0),
+            "shared expert = Q8_0"
+        );
+        // Routed experts: Q2_K in early layers (1..=20), Q3_K in late (21..=47).
+        assert_eq!(
+            ttype("blk.1.ffn_down_exps.weight"),
+            Some(GgmlType::Q2_K),
+            "routed early = Q2_K"
+        );
+        assert_eq!(ttype("blk.20.ffn_gate_exps.weight"), Some(GgmlType::Q2_K));
+        assert_eq!(
+            ttype("blk.21.ffn_up_exps.weight"),
+            Some(GgmlType::Q3_K),
+            "routed late = Q3_K"
+        );
+        assert_eq!(ttype("blk.47.ffn_down_exps.weight"), Some(GgmlType::Q3_K));
+        // Norms + router are F32.
+        assert_eq!(ttype("blk.0.attn_norm.weight"), Some(GgmlType::F32));
+        assert_eq!(ttype("blk.0.attn_q_norm.weight"), Some(GgmlType::F32));
+        assert_eq!(
+            ttype("blk.1.ffn_gate_inp.weight"),
+            Some(GgmlType::F32),
+            "router = F32"
+        );
+
+        eprintln!(
+            "laguna gguf: {} layers, d_model {}, heads/layer {:?}.., kv {}, experts {}/{}, routed Q2_K L1-20 + Q3_K L21-47, rest Q8_0",
+            c.n_layers, c.d_model, &c.head_count[..4], c.n_head_kv, c.n_expert_used, c.n_expert
+        );
+    }
 
     #[test]
     fn ggml_type_sizes_match_emitter_constants() {
@@ -1307,7 +1868,7 @@ mod tests {
         // instead of attempting a multi-exabyte allocation that aborts the process.
         let mut b = gguf_header(0, 1); // 0 tensors, 1 metadata KV
         b.extend_from_slice(&(1u64 << 60).to_le_bytes()); // key string length = 2^60
-        // (no key bytes follow — but we must never get far enough to read them)
+                                                          // (no key bytes follow — but we must never get far enough to read them)
         assert!(open_temp_gguf(&b, "strlen60").is_err());
 
         // Also a length just over the 1 MiB ceiling but plausibly "in file" if the
@@ -1442,11 +2003,23 @@ mod tests {
         }
         b.extend_from_slice(&GGUF_MAGIC.to_le_bytes());
         // Sometimes a valid version, sometimes garbage.
-        let ver = if rng.next() % 2 == 0 { 3u32 } else { rng.next() as u32 };
+        let ver = if rng.next() % 2 == 0 {
+            3u32
+        } else {
+            rng.next() as u32
+        };
         b.extend_from_slice(&ver.to_le_bytes());
         // Forged counts: small, or absurd (the hardening must reject absurd ones).
-        let nt = if rng.next() % 2 == 0 { rng.next() % 8 } else { rng.next() };
-        let nm = if rng.next() % 2 == 0 { rng.next() % 8 } else { rng.next() };
+        let nt = if rng.next() % 2 == 0 {
+            rng.next() % 8
+        } else {
+            rng.next()
+        };
+        let nm = if rng.next() % 2 == 0 {
+            rng.next() % 8
+        } else {
+            rng.next()
+        };
         b.extend_from_slice(&nt.to_le_bytes());
         b.extend_from_slice(&nm.to_le_bytes());
         // Append a random tail of forged metadata/tensor bytes.
@@ -1682,7 +2255,7 @@ mod tests {
         buf.extend_from_slice(&3u32.to_le_bytes()); // version
         buf.extend_from_slice(&2u64.to_le_bytes()); // n_tensors
         buf.extend_from_slice(&0u64.to_le_bytes()); // n_meta_kv
-        // tensor 0: output.weight Q8_0 [32] @ off 0
+                                                    // tensor 0: output.weight Q8_0 [32] @ off 0
         write_string(&mut buf, "output.weight");
         buf.extend_from_slice(&1u32.to_le_bytes());
         buf.extend_from_slice(&32u64.to_le_bytes());
@@ -1716,7 +2289,11 @@ mod tests {
         requant_gguf_q8_0_to_q4_0(&src, &dst, &|n| n == "output.weight").unwrap();
 
         let g = GgufFile::open(&dst).unwrap();
-        let ow = g.tensors.iter().find(|t| t.name == "output.weight").unwrap();
+        let ow = g
+            .tensors
+            .iter()
+            .find(|t| t.name == "output.weight")
+            .unwrap();
         assert_eq!(ow.ttype, GgmlType::Q4_0, "output.weight type");
         assert_eq!(g.tensor_byte_size(ow), 18, "q4 block bytes");
         assert_eq!(ow.offset, 0, "lm_head stays at offset 0");
@@ -1805,6 +2382,106 @@ mod tests {
         std::fs::write(path, &buf).unwrap();
     }
 
+    /// The 0731 re-quant shape: Q4_K gate+up on one layer, IQ2_XXS on another.
+    /// This is the exact configuration that used to be refused at load with
+    /// "has type Q4_K, DS4-Q2 layout expects IQ2_XXS" despite the Metal
+    /// dispatcher selecting the expert kernel from the PER-LAYER type all along.
+    #[test]
+    fn validate_ds4_layout_accepts_per_layer_mixed_expert_quants() {
+        let tmp = std::env::temp_dir().join("ds4_engine_validate_layout_mixed.gguf");
+        write_gguf_with_expert_quants(&tmp, &[(0, 16, 16), (1, 12, 12)]);
+        let m = validate_ds4_layout(&tmp).expect("mixed IQ2_XXS/Q4_K expert layers must load");
+        assert!(m.roles_seen.contains("moe_gate_experts"));
+        std::fs::remove_file(&tmp).ok();
+    }
+
+    /// gate and up feed ONE paired kernel keyed on the (gate, up) tuple, so a layer
+    /// that mixes them has no arm. Catch it at load, naming the layer, rather than
+    /// bailing partway through a decode.
+    #[test]
+    fn validate_ds4_layout_rejects_gate_up_type_mismatch_within_a_layer() {
+        let tmp = std::env::temp_dir().join("ds4_engine_validate_layout_pairbad.gguf");
+        write_gguf_with_expert_quants(&tmp, &[(3, 12, 16)]);
+        let err = validate_ds4_layout(&tmp).unwrap_err().to_string();
+        assert!(err.contains("layer 3"), "err = {err}");
+        assert!(err.contains("same type"), "err = {err}");
+        std::fs::remove_file(&tmp).ok();
+    }
+
+    /// A type NEITHER the layout nor the dispatcher supports is still refused —
+    /// widening to a set must not become "accept anything".
+    #[test]
+    fn validate_ds4_layout_still_rejects_unsupported_expert_quant() {
+        let tmp = std::env::temp_dir().join("ds4_engine_validate_layout_q6k.gguf");
+        // Q6_K (14) has a dequant oracle, so this reaches the role check rather
+        // than tripping the oracle guard first.
+        write_gguf_with_expert_quants(&tmp, &[(0, 14, 14)]);
+        let err = validate_ds4_layout(&tmp).unwrap_err().to_string();
+        assert!(err.contains("moe_gate_experts"), "err = {err}");
+        assert!(err.contains("Q6_K"), "err = {err}");
+        std::fs::remove_file(&tmp).ok();
+    }
+
+    /// Build a GGUF with `token_embd` (F16) plus, per entry, a
+    /// `blk.<layer>.ffn_gate_exps` / `ffn_up_exps` pair of the given GGML type
+    /// tags. Expert tensors are one 256-element block so every K-quant size is
+    /// exact.
+    fn write_gguf_with_expert_quants(path: &Path, layers: &[(u32, u32, u32)]) {
+        fn block_bytes(tag: u32) -> u64 {
+            match tag {
+                10 => 84,  // Q2_K
+                12 => 144, // Q4_K
+                14 => 210, // Q6_K
+                16 => 66,  // IQ2_XXS
+                _ => panic!("unhandled test type tag {tag}"),
+            }
+        }
+        let n_tensors = 1 + 2 * layers.len() as u64;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&GGUF_MAGIC.to_le_bytes());
+        buf.extend_from_slice(&3u32.to_le_bytes());
+        buf.extend_from_slice(&n_tensors.to_le_bytes());
+        buf.extend_from_slice(&3u64.to_le_bytes());
+        write_string(&mut buf, "general.architecture");
+        buf.extend_from_slice(&8u32.to_le_bytes());
+        write_string(&mut buf, "deepseek4");
+        write_string(&mut buf, "deepseek4.block_count");
+        buf.extend_from_slice(&4u32.to_le_bytes());
+        buf.extend_from_slice(&((layers.len() as u32).max(1)).to_le_bytes());
+        write_string(&mut buf, "deepseek4.embedding_length");
+        buf.extend_from_slice(&4u32.to_le_bytes());
+        buf.extend_from_slice(&4u32.to_le_bytes());
+
+        // token_embd.weight: F16 [4] — 8 bytes at offset 0.
+        write_string(&mut buf, "token_embd.weight");
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&4u64.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes());
+
+        let mut off: u64 = 8;
+        let mut sizes: Vec<u64> = vec![8];
+        for &(layer, gate_tag, up_tag) in layers {
+            for (suffix, tag) in [("gate", gate_tag), ("up", up_tag)] {
+                write_string(&mut buf, &format!("blk.{layer}.ffn_{suffix}_exps.weight"));
+                buf.extend_from_slice(&1u32.to_le_bytes());
+                buf.extend_from_slice(&256u64.to_le_bytes());
+                buf.extend_from_slice(&tag.to_le_bytes());
+                buf.extend_from_slice(&off.to_le_bytes());
+                let sz = block_bytes(tag);
+                off += sz;
+                sizes.push(sz);
+            }
+        }
+        while buf.len() % 32 != 0 {
+            buf.push(0);
+        }
+        for sz in sizes {
+            buf.extend(std::iter::repeat(0u8).take(sz as usize));
+        }
+        std::fs::write(path, &buf).unwrap();
+    }
+
     fn write_gguf_with_wrong_moe_quant(path: &Path) {
         // Two tensors: token_embd F16 (correct), blk.0.ffn_gate_exps F16 (WRONG — should be IQ2_XXS).
         let mut buf = Vec::new();
@@ -1857,5 +2534,49 @@ mod tests {
         cmd_manifest(&tmp).expect("cmd_manifest failed on minimal GGUF");
         cmd_check(&tmp).expect("cmd_check failed on minimal GGUF");
         std::fs::remove_file(&tmp).ok();
+    }
+}
+
+#[cfg(test)]
+mod laguna_xs_config_probe {
+    use super::*;
+    /// Prints the parsed Laguna config for an arbitrary GGUF. Run with
+    /// `DS4_GGUF=<path> cargo test -p ds4_engine laguna_xs_config_probe -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn dump_laguna_config() {
+        let p = std::env::var("DS4_GGUF").expect("set DS4_GGUF");
+        let g = GgufFile::open(std::path::Path::new(&p)).expect("open");
+        let c = LagunaConfig::from_gguf(&g).expect("parse");
+        println!("{c:#?}");
+        for l in [0usize, 1, 2] {
+            println!("layer {l}: is_moe={} is_swa={}", c.is_moe_layer(l as u32), c.is_swa(l));
+        }
+    }
+}
+
+#[cfg(test)]
+mod mxfp4_gate_tests {
+    use super::{GgmlType, DEQUANT_ORACLE_TYPES, DS4_EXPERT_ALT_TYPES};
+
+    /// The Phase 1 tripwire asserted MXFP4 was in NEITHER list. Phase 3 admits it
+    /// to both, so the assertion is inverted rather than deleted: the invariant
+    /// that matters is that the two move TOGETHER, and it outlives the transition.
+    #[test]
+    fn mxfp4_expert_table_and_dequant_oracle_agree() {
+        let in_experts = DS4_EXPERT_ALT_TYPES
+            .iter()
+            .any(|(_, types)| types.contains(&GgmlType::MXFP4));
+        let in_oracle = DEQUANT_ORACLE_TYPES.contains(&GgmlType::MXFP4);
+        assert_eq!(
+            in_experts, in_oracle,
+            "MXFP4 must sit in the expert table and the dequant oracle TOGETHER — \
+             one without the other means the loader accepts what nothing can run"
+        );
+        assert!(
+            in_experts,
+            "Phase 3 admitted MXFP4; if this is failing, the wiring was reverted \
+             without reverting the kernels"
+        );
     }
 }

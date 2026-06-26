@@ -1,4 +1,4 @@
-//! Phase F task #86 — `BatchScope::encode_attn_output_proj` smoke.
+//! `BatchScope::encode_attn_output_proj` smoke.
 //!
 //! Validates the composed scope op (`encode_attn_output_matmuls` +
 //! `hc_expand_attn`) against the existing `MetalDispatcher::attn_output_proj`
@@ -78,7 +78,14 @@ fn encode_attn_output_proj_matches_trait() {
 
     // ── Reference: trait `attn_output_proj` (own cb).
     let ref_out = AttentionDispatcher::attn_output_proj(
-        &disp, &p, &heads, &w_o_a, &w_o_b, &cur_hc, &hc_split_post, &hc_split_comb,
+        &disp,
+        &p,
+        &heads,
+        &w_o_a,
+        &w_o_b,
+        &cur_hc,
+        &hc_split_post,
+        &hc_split_comb,
     );
 
     // ── Scope: encode_attn_output_proj in a shared BatchScope.
@@ -92,9 +99,20 @@ fn encode_attn_output_proj_matches_trait() {
 
     let after_db = scope
         .encode_attn_output_proj(
-            &heads_b, &w_o_a_b, &w_o_b_b,
-            &[], &[], &cur_hc_b, &post_b, &comb_b,
-            n_groups, n_lora_o, group_dim, out_low_dim, n_hc, d_embd,
+            &heads_b,
+            &w_o_a_b,
+            &w_o_b_b,
+            &[],
+            &[],
+            &cur_hc_b,
+            &post_b,
+            &comb_b,
+            n_groups,
+            n_lora_o,
+            group_dim,
+            out_low_dim,
+            n_hc,
+            d_embd,
         )
         .expect("encode_attn_output_proj");
     let scope_out = scope.flush_and_read(&after_db);
@@ -112,10 +130,7 @@ fn encode_attn_output_proj_matches_trait() {
         if d > max_abs {
             max_abs = d;
         }
-        assert!(
-            d < 5e-6,
-            "after_attn_hc[{i}]: ref={a} scope={b} |diff|={d}"
-        );
+        assert!(d < 5e-6, "after_attn_hc[{i}]: ref={a} scope={b} |diff|={d}");
     }
     eprintln!("attn_output_proj scope vs trait max_abs={max_abs}");
 }
@@ -149,9 +164,7 @@ fn encode_attn_output_proj_chains_in_a_shared_scope() {
         .map(|i| ((i as f32) * 0.005).cos() * 0.2)
         .collect();
     let hc_split_post: Vec<f32> = (0..n_hc).map(|i| 0.4 + (i as f32) * 0.1).collect();
-    let hc_split_comb: Vec<f32> = (0..n_hc * n_hc)
-        .map(|i| 0.2 + (i as f32 * 0.03))
-        .collect();
+    let hc_split_comb: Vec<f32> = (0..n_hc * n_hc).map(|i| 0.2 + (i as f32 * 0.03)).collect();
 
     let scope = disp.batch_scope();
     let heads_b = scope.upload_f32(&heads);
@@ -163,9 +176,20 @@ fn encode_attn_output_proj_chains_in_a_shared_scope() {
 
     let after_db = scope
         .encode_attn_output_proj(
-            &heads_b, &w_o_a_b, &w_o_b_b,
-            &[], &[], &cur_hc_b, &post_b, &comb_b,
-            n_groups, n_lora_o, group_dim, out_low_dim, n_hc, d_embd,
+            &heads_b,
+            &w_o_a_b,
+            &w_o_b_b,
+            &[],
+            &[],
+            &cur_hc_b,
+            &post_b,
+            &comb_b,
+            n_groups,
+            n_lora_o,
+            group_dim,
+            out_low_dim,
+            n_hc,
+            d_embd,
         )
         .expect("encode_attn_output_proj");
 

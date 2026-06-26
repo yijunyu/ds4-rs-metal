@@ -1,4 +1,4 @@
-//! M5 Phase D — `compressor_decode_one_metal` end-to-end smoke.
+//! `compressor_decode_one_metal` end-to-end smoke.
 //!
 //! Compares the GPU orchestrator port against the CPU oracle
 //! (`ds4_engine::attn_dispatch::compressor_decode_one`) for a
@@ -49,13 +49,7 @@ fn synth_vec(n: usize, seed: f32, scale: f32) -> Vec<f32> {
 /// in lock-step over `n_positions` with identical inputs, identical
 /// state slices. After every position, both state buffers must match,
 /// and emits must agree.
-fn run_sequence(
-    n_positions: u32,
-    in_dim: usize,
-    head_dim: u32,
-    compress_ratio: u32,
-    n_rot: u32,
-) {
+fn run_sequence(n_positions: u32, in_dim: usize, head_dim: u32, compress_ratio: u32, n_rot: u32) {
     let disp_metal = MetalDispatcher::new().expect("MetalDispatcher::new");
     let disp_cpu = CpuAttentionDispatcher;
     let params = params_for(head_dim, compress_ratio, n_rot);
@@ -143,7 +137,11 @@ fn run_sequence(
 
         match (cpu_emit, gpu_emit) {
             (Some(cpu_row), Some(gpu_row)) => {
-                assert_eq!(cpu_row.len(), gpu_row.len(), "emit row len mismatch at pos={pos}");
+                assert_eq!(
+                    cpu_row.len(),
+                    gpu_row.len(),
+                    "emit row len mismatch at pos={pos}"
+                );
                 let mut max_abs: f32 = 0.0;
                 let mut max_ref: f32 = 0.0;
                 for i in 0..cpu_row.len() {

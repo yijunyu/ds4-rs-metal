@@ -30,7 +30,9 @@ fn indexer_scores_tiled_matches_cpu_oracle() {
     // Deterministic pseudo-random fill in [-1, 1).
     let mut seed = 0x1234_5678u64;
     let mut rnd = || {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
     };
     let q_k: Vec<f32> = (0..n_tokens * n_head * head_dim).map(|_| rnd()).collect();

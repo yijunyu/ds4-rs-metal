@@ -1,4 +1,4 @@
-//! M4 #365 — Phase D: per-token branching plan classifier.
+//! per-token branching plan classifier.
 //!
 //! `BatchedBranchingPlan` records which layer indices need CPU readback
 //! between the buffer-A and buffer-B halves of `SingleBufferEncoder`.
@@ -50,10 +50,7 @@ impl BatchedBranchingPlan {
             let has_compressor = cr != 0 && layer.attn.has_attn_compressor();
             if has_compressor {
                 plan.compressor_layers.push(il);
-                if cr == 4
-                    && layer.attn.has_indexer_compressor()
-                    && layer.attn.has_indexer_qb()
-                {
+                if cr == 4 && layer.attn.has_indexer_compressor() && layer.attn.has_indexer_qb() {
                     plan.indexer_layers.push(il);
                 }
             }
@@ -124,7 +121,11 @@ mod tests {
         has_comp_kv: bool,
         has_idx_kv: bool,
     ) -> AttnLayerWeights {
-        let comp_kv = if has_comp_kv { vec![0.0; 1] } else { Vec::new() };
+        let comp_kv = if has_comp_kv {
+            vec![0.0; 1]
+        } else {
+            Vec::new()
+        };
         let (idx_kv, idx_qb) = if has_idx_kv {
             (vec![0.0; 1], vec![0.0; 1])
         } else {
@@ -194,7 +195,11 @@ mod tests {
             w_router: vec![0.0; d_model],
             w_router_f16: Vec::new().into(),
             router_bias: vec![0.0; 1],
-            routing_table: if with_table { Some(vec![0i32; 1]) } else { None },
+            routing_table: if with_table {
+                Some(vec![0i32; 1])
+            } else {
+                None
+            },
             w_gate_exps: Vec::new(),
             w_up_exps: Vec::new(),
             w_down_exps: Vec::new(),
@@ -253,7 +258,10 @@ mod tests {
 
     #[test]
     fn compress_ratio_nonzero_but_no_tensor_skips_classification() {
-        let m = model_from(vec![(empty_attn(8, 128, false, false), empty_moe(8, false))]);
+        let m = model_from(vec![(
+            empty_attn(8, 128, false, false),
+            empty_moe(8, false),
+        )]);
         let p = BatchedBranchingPlan::for_model(&m);
         assert!(p.is_empty(), "no kv tensor → not a real compressor layer");
     }
@@ -269,8 +277,8 @@ mod tests {
     #[test]
     fn sync_layers_merges_and_dedups() {
         let m = model_from(vec![
-            (empty_attn(8, 0, false, false), empty_moe(8, true)),  // 0 hash
-            (empty_attn(8, 4, true, true), empty_moe(8, true)),    // 1 compressor + idx + hash
+            (empty_attn(8, 0, false, false), empty_moe(8, true)), // 0 hash
+            (empty_attn(8, 4, true, true), empty_moe(8, true)),   // 1 compressor + idx + hash
             (empty_attn(8, 128, true, false), empty_moe(8, false)), // 2 compressor
             (empty_attn(8, 0, false, false), empty_moe(8, false)), // 3 nothing
         ]);

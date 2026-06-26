@@ -1,4 +1,4 @@
-//! Phase F task #86 — `BatchScope::flash_attn_decode_persistent` smoke.
+//! `BatchScope::flash_attn_decode_persistent` smoke.
 //!
 //! Validates that flash_attn encoded INTO a shared BatchScope (no
 //! intermediate commit) produces the same heads output as the
@@ -78,7 +78,16 @@ fn flash_attn_persistent_scope_matches_reference() {
 
     // ── Reference: existing `flash_attn_decode_metal_persistent` (own cb).
     let ref_out = disp.flash_attn_decode_metal_persistent(
-        11, &params, &q, n_raw, raw_cap, None, 0, None, 0, &attn_sinks,
+        11,
+        &params,
+        &q,
+        n_raw,
+        raw_cap,
+        None,
+        0,
+        None,
+        0,
+        &attn_sinks,
     );
 
     // ── Scope path: `BatchScope::flash_attn_decode_persistent` encodes
@@ -92,11 +101,7 @@ fn flash_attn_persistent_scope_matches_reference() {
     // Bit-identical: same kernel, same dispatch args, same KV input.
     assert_eq!(ref_out.len(), scope_out.len());
     for (i, (a, b)) in ref_out.iter().zip(&scope_out).enumerate() {
-        assert_eq!(
-            a.to_bits(),
-            b.to_bits(),
-            "heads[{i}] ref={a} scope={b}"
-        );
+        assert_eq!(a.to_bits(), b.to_bits(), "heads[{i}] ref={a} scope={b}");
     }
 }
 

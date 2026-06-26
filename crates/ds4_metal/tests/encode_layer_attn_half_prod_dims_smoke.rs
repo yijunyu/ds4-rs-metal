@@ -1,10 +1,10 @@
-//! Phase E M5.2.6 — `encode_layer_attn_half_cpu` vs trait
+//! `encode_layer_attn_half_cpu` vs trait
 //! `attn_qkv_chain_batched + kv_norm_rope_chain` bit-identity at
 //! PRODUCTION dimensions (head_dim=512, n_lora_kv=512).
 //!
-//! M5.4.5.1 verified bit-identity at head_dim=128 / n_lora_kv=128.
+//! 1 verified bit-identity at head_dim=128 / n_lora_kv=128.
 //! DS4 V4 Flash production uses head_dim=512 / n_lora_kv=512. After
-//! M5.2.5, the persistent KV bytes are unified between the two paths
+//! 5, the persistent KV bytes are unified between the two paths
 //! but the bench still shows ~21% rel error and argmax disagreement —
 //! the suspected residual source is a Metal kernel that takes a
 //! different route at the larger dimension.

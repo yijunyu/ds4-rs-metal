@@ -1,8 +1,14 @@
 # ds4-rs-metal
 
 **An open-source Rust + Metal inference engine for DeepSeek‑V4‑Flash on Apple Silicon
-— at or ahead of the original [antirez/ds4](https://github.com/antirez/ds4)
-("DwarfStar") C reference on a Mac Studio.**
+— ahead of the original [antirez/ds4](https://github.com/antirez/ds4)
+("DwarfStar") C reference on an M1 Ultra Mac Studio.**
+
+> **The margin is GPU‑generation dependent.** The prefill win comes from command‑buffer
+> scheduling, and newer Apple GPUs schedule better in hardware — so there is less for it
+> to recover. On an **M3 Ultra** the C reference is ahead
+> ([#1](https://github.com/yijunyu/ds4-rs-metal/issues/1)). Measure on your own machine
+> before choosing; `bench/run_bench.sh` does exactly that.
 
 > ds4-rs-metal is a **derivative work of [antirez/ds4](https://github.com/antirez/ds4)**
 > (MIT). It would not exist without antirez's reference engine and the ggml lineage
@@ -23,6 +29,13 @@ to **~86 GB (iq2 imatrix)**:
 | **Decode** | ~22 tok/s | **~22 tok/s** | at parity / within run‑variance |
 
 Each engine in its **own faithful/default configuration** at ctx 3000 (best‑of‑3).
+
+On an **M3 Ultra, 256 GB** the result inverts — the C reference leads on both phases
+([#1](https://github.com/yijunyu/ds4-rs-metal/issues/1), community‑reported). That
+report predates the cold‑start fix in v0.2.0, so its Rust numbers include a first‑run
+ramp that no longer occurs; a re‑test would be welcome. Either way, treat the M1 Ultra
+table as a result for *that* machine, not a general claim.
+
 See [How the comparison is measured](#how-the-comparison-is-measured) for the honest
 details, and [Documentation](#documentation) for everything else.
 
@@ -113,6 +126,13 @@ DS4_GGUF=/path/to/ds4flash-q2.gguf \
   `crates/ds4_metal` — the event‑pipeline scheduler), plus the cheaper trained
   long‑range path by default.
 - **Decode** is at parity within run variance (~22 tok/s); no decode win claimed.
+- **The scheduling advantage does not transfer across GPU generations.** Wins that move
+  fewer bytes carry over; wins that fill scheduling gaps do not, because a newer GPU may
+  leave fewer gaps to fill. On M1 Ultra the GPU is busy ~87 % of the prefill wall clock —
+  the remaining ~13 % is what the event pipeline recovers. If your GPU is already near
+  100 % busy there is nothing left to recover, and the bookkeeping is pure overhead. This
+  is the most likely explanation for the M3 Ultra inversion, though we have not measured
+  one.
 
 ## Documentation
 

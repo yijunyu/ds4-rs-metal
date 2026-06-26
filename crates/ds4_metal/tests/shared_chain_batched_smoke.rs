@@ -1,4 +1,4 @@
-//! M4 #330o — Phase C.3b shared-chain batched encoder smoke tests.
+//! chain batched encoder smoke tests.
 //!
 //! `shared_chain_batched` packs the shared-expert FFN body
 //! (gate matvec → up matvec → SwiGLU → optional q8_0 round-trip → down
@@ -93,12 +93,15 @@ fn shared_chain_matches_sequential_small() {
     let sd = 128;
     let (ffn_norm, w_gate, w_up, w_down) = build_inputs(d_embd, sd);
 
-    let batched =
-        disp.shared_chain_batched(&ffn_norm, &w_gate, &w_up, &w_down, sd as u32, false);
-    let reference =
-        reference_shared_chain(&disp, &ffn_norm, &w_gate, &w_up, &w_down, sd, false);
+    let batched = disp.shared_chain_batched(&ffn_norm, &w_gate, &w_up, &w_down, sd as u32, false);
+    let reference = reference_shared_chain(&disp, &ffn_norm, &w_gate, &w_up, &w_down, sd, false);
 
-    assert_close(&batched, &reference, SWIGLU_F32_TOL, "shared_chain batched != sequential");
+    assert_close(
+        &batched,
+        &reference,
+        SWIGLU_F32_TOL,
+        "shared_chain batched != sequential",
+    );
 }
 
 #[test]
@@ -110,10 +113,8 @@ fn shared_chain_matches_sequential_ds4_shape() {
     let sd = 512;
     let (ffn_norm, w_gate, w_up, w_down) = build_inputs(d_embd, sd);
 
-    let batched =
-        disp.shared_chain_batched(&ffn_norm, &w_gate, &w_up, &w_down, sd as u32, false);
-    let reference =
-        reference_shared_chain(&disp, &ffn_norm, &w_gate, &w_up, &w_down, sd, false);
+    let batched = disp.shared_chain_batched(&ffn_norm, &w_gate, &w_up, &w_down, sd as u32, false);
+    let reference = reference_shared_chain(&disp, &ffn_norm, &w_gate, &w_up, &w_down, sd, false);
 
     assert_close(
         &batched,
@@ -132,10 +133,8 @@ fn shared_chain_q80_toggle_changes_output() {
     let sd = 128;
     let (ffn_norm, w_gate, w_up, w_down) = build_inputs(d_embd, sd);
 
-    let out_off =
-        disp.shared_chain_batched(&ffn_norm, &w_gate, &w_up, &w_down, sd as u32, false);
-    let out_on =
-        disp.shared_chain_batched(&ffn_norm, &w_gate, &w_up, &w_down, sd as u32, true);
+    let out_off = disp.shared_chain_batched(&ffn_norm, &w_gate, &w_up, &w_down, sd as u32, false);
+    let out_on = disp.shared_chain_batched(&ffn_norm, &w_gate, &w_up, &w_down, sd as u32, true);
 
     let diff: f32 = out_off
         .iter()
@@ -148,8 +147,7 @@ fn shared_chain_q80_toggle_changes_output() {
     );
 
     // And the q8_0=true path also has to match its own sequential reference.
-    let reference =
-        reference_shared_chain(&disp, &ffn_norm, &w_gate, &w_up, &w_down, sd, true);
+    let reference = reference_shared_chain(&disp, &ffn_norm, &w_gate, &w_up, &w_down, sd, true);
     assert_close(
         &out_on,
         &reference,

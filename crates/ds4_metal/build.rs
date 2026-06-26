@@ -5,7 +5,7 @@
 //! with the antirez `host_name("kernel_*")` strings renamed to our
 //! `ds4_kernel_*` / `ds4_dsv4_*` prefix convention. This is the M4
 //! bridge that unblocks decode-critical pipelines whose emitter-side
-//! `.metal` files are not yet generated (see task #219).
+//! `.metal` files are not yet generated.
 //!
 //! Runs on Linux and macOS identically (no Metal toolchain needed
 //! here; the actual `MTLLibrary` compilation happens at runtime on Mac
@@ -15,7 +15,40 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Resolve the `bridge_shims` dir. The shims are checked into THIS repo at
+/// `<repo>/benchmarks/ds4_msl/bridge_shims` — they are NOT part of the antirez
+/// upstream. Resolving them relative to `DS4_UPSTREAM_DIR` (`<upstream>/../../`)
+/// only works when the upstream is *inside* the repo; when the app FFI build
+/// points `DS4_UPSTREAM_DIR` at an EXTERNAL dir (e.g. `~/work/ds4`), that path
+/// becomes bogus (`$HOME/bridge_shims`) and every fused shim kernel is
+/// silently dropped — which breaks the DeepSeek-V4 (ds4flash) prefill path.
+/// So resolve from `CARGO_MANIFEST_DIR` (`<repo>/crates/ds4_metal` → up 2 =
+/// `<repo>`) first, and only fall back to the legacy upstream-relative path.
+fn bridge_shims_dir(upstream: &Path) -> Option<PathBuf> {
+    if let Ok(m) = env::var("CARGO_MANIFEST_DIR") {
+        let repo = PathBuf::from(m);
+        if let Some(root) = repo.parent().and_then(Path::parent) {
+            let p = root.join("benchmarks/ds4_msl/bridge_shims");
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    upstream
+        .parent()
+        .and_then(Path::parent)
+        .map(|p| p.join("bridge_shims"))
+        .filter(|p| p.is_dir())
+}
+
 fn main() {
+    // Regenerate the bridge when the upstream location changes — otherwise a
+    // bridge baked without the antirez metal sources (e.g. a worktree that lacks
+    // the untracked vendored `metal/`) gets cached and silently ships a broken,
+    // incomplete MSL bridge (missing dense.metal → `mul_mm_t` undefined → the
+    // whole library fails to compile → all bridged kernels go missing).
+    println!("cargo:rerun-if-env-changed=DS4_UPSTREAM_DIR");
+
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let emitted_dir = manifest_dir
         .join("..")
@@ -78,7 +111,7 @@ fn main() {
 /// Looks for upstream at:
 ///   1. `$DS4_UPSTREAM_DIR/metal/*.metal` if env set
 ///   2. `<workspace>/benchmarks/ds4_msl/upstream/ds4/metal/`
-///   3. `<manifest>/../../../ascend-rs-priv/benchmarks/ds4_msl/upstream/ds4/metal/`
+///   3. `<manifest>/<upstream>/benchmarks/ds4_msl/upstream/ds4/metal/`
 ///
 /// If upstream is missing, returns the preamble alone — at runtime
 /// pipeline lookups for unbridged kernels will fail with a clear
@@ -130,11 +163,14 @@ struct block_q8_0 {
     //
     // The shims dir is `<upstream>/../../bridge_shims` — same path
     // the appender at the bottom of this function uses.
-    let shim_symbols = upstream
-        .parent()
-        .and_then(Path::parent)
-        .map(|p| p.join("bridge_shims"))
-        .filter(|p| p.is_dir())
+    // Bridge shims are checked into the REPO (benchmarks/ds4_msl/bridge_shims),
+    // NOT the antirez upstream. Resolve from CARGO_MANIFEST_DIR so it works even
+    // when DS4_UPSTREAM_DIR points OUTSIDE the repo (the app FFI build sets it to
+    // ~/work/ds4, where <upstream>/../../bridge_shims would be a bogus
+    // $HOME/bridge_shims and silently drop every fused shim → ds4flash
+    // fails at prefill on the DeepSeek-V4 kernels). Fall back to the legacy
+    // upstream-relative path for an in-repo upstream.
+    let shim_symbols = bridge_shims_dir(&upstream)
         .map(|p| collect_shim_symbols(&p))
         .unwrap_or_default();
 
@@ -162,16 +198,21 @@ struct block_q8_0 {
         "set_rows.metal",
     ];
 
-    if !metal_dir.is_dir() {
+    // Even if the antirez upstream metal is missing, DO NOT early-return here —
+    // fall through to append the bridge shims below. The shims are repo-local
+    // (upstream-independent); silently dropping them yields a preamble-only
+    // bridge and breaks the ds4flash decode path. The filter skips the antirez
+    // kernel loop when the metal dir is absent, without bailing out.
+    let have_metal = metal_dir.is_dir();
+    if !have_metal {
         println!(
             "cargo:warning=ds4_metal: antirez upstream metal dir not found at {} — \
-             ANTIREZ_BRIDGE_SOURCE will be preamble-only",
+             ANTIREZ_BRIDGE_SOURCE will be shims-only (no antirez kernels)",
             metal_dir.display()
         );
-        return source;
     }
 
-    for name in ORDER {
+    for name in ORDER.iter().filter(|_| have_metal) {
         let path = metal_dir.join(name);
         match fs::read_to_string(&path) {
             Ok(body) => {
@@ -212,11 +253,7 @@ struct block_q8_0 {
     // file under `benchmarks/ds4_msl/bridge_shims/`; the file is
     // expected to declare its kernel with the final `ds4_*` host_name
     // already (no rename pass).
-    let shims_dir = upstream
-        .parent()
-        .and_then(Path::parent)
-        .map(|p| p.join("bridge_shims"))
-        .filter(|p| p.is_dir());
+    let shims_dir = bridge_shims_dir(&upstream);
     if let Some(dir) = shims_dir {
         let mut shims: Vec<PathBuf> = fs::read_dir(&dir)
             .ok()
@@ -264,15 +301,25 @@ fn locate_upstream(manifest_dir: &Path) -> PathBuf {
         return workspace_upstream;
     }
 
-    // Legacy layout used by older local checkouts:
-    // crates/ds4_metal -> crates -> ascend-rs-ds4 -> $HOME.
-    let home = manifest_dir
+    // Fall back to a sibling checkout that carries the bridge. Scanned rather
+    // than named, so this works for any local layout without hard-coding one.
+    // `DS4_UPSTREAM_DIR` remains the supported mechanism.
+    const REL: &str = "benchmarks/ds4_msl/upstream/ds4";
+    let parent = manifest_dir
         .parent()
         .and_then(Path::parent)
         .and_then(Path::parent)
         .expect("manifest path has 3 parents")
         .to_path_buf();
-    home.join("ascend-rs-priv/benchmarks/ds4_msl/upstream/ds4")
+    if let Ok(entries) = fs::read_dir(&parent) {
+        for e in entries.flatten() {
+            let cand = e.path().join(REL);
+            if cand.is_dir() {
+                return cand;
+            }
+        }
+    }
+    parent.join("ds4").join(REL)
 }
 
 /// For files with `[[host_name(...)]]` attributes: only rewrite the

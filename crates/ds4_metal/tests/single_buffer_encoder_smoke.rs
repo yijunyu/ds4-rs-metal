@@ -1,4 +1,4 @@
-//! M4 #330l — Phase B.3 split-buffer encoder skeleton smoke tests.
+//! buffer encoder skeleton smoke tests.
 //!
 //! Phase B delegates `decode_token_batched` to `decode_step_with_attn`
 //! verbatim. These tests lock in the delegation invariant so Phase C's
@@ -9,12 +9,10 @@
 
 #![cfg(target_os = "macos")]
 
-use ds4_metal::single_buffer_encoder::{
-    BatchedBranchingPlan, LayerCutpoint, SingleBufferEncoder,
-};
+use ds4_metal::single_buffer_encoder::{BatchedBranchingPlan, LayerCutpoint, SingleBufferEncoder};
 use ds4_metal::MetalDispatcher;
 
-/// Phase B contract: cutpoint helper halves layer count.
+/// cutpoint helper halves layer count.
 #[test]
 fn cutpoint_middle_halves_layer_count() {
     assert_eq!(LayerCutpoint::middle(43).0, 21);

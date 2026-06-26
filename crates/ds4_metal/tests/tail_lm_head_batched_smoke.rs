@@ -1,4 +1,4 @@
-//! M4 #330m — Phase C tail-batched lm_head encoder smoke tests.
+//! batched lm_head encoder smoke tests.
 //!
 //! `tail_lm_head_batched` packs `rms_norm(γ)` → (optional `q8_0_round_trip`) →
 //! `matvec_f32(lm_head)` into ONE `MTLCommandBuffer`. These tests verify it

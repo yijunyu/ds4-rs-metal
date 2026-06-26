@@ -1,4 +1,4 @@
-//! M5 Phase D — `ds4_kernel_dsv4_compressor_pool_ratio4` smoke.
+//! `ds4_kernel_dsv4_compressor_pool_ratio4` smoke.
 //!
 //! Bespoke kernel that mirrors `compressor_pool_decode_state`
 //! (`attn_dispatch.rs:1985`) ratio==4 branch directly: per output
@@ -19,11 +19,7 @@ const NEG_INF: f32 = -1.0e9;
 /// `compressor_pool_decode_state` (`attn_dispatch.rs:1985`). Kept here
 /// because that function is private to `ds4_engine`. Layout:
 /// state buffers are row-major `[2*ratio, 2*head_dim]`, width = 2*hd.
-fn cpu_oracle_ratio4(
-    state_kv: &[f32],
-    state_score: &[f32],
-    head_dim: usize,
-) -> Vec<f32> {
+fn cpu_oracle_ratio4(state_kv: &[f32], state_score: &[f32], head_dim: usize) -> Vec<f32> {
     let ratio = 4usize;
     let width = 2 * head_dim;
     assert_eq!(state_kv.len(), 2 * ratio * width);
@@ -184,11 +180,7 @@ fn state_score_pools_seed_neg_inf_on_first_alloc() {
     let read = |buf: &metal::Buffer| -> Vec<f32> {
         let mut out = vec![0.0f32; n];
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                buf.contents() as *const f32,
-                out.as_mut_ptr(),
-                n,
-            );
+            std::ptr::copy_nonoverlapping(buf.contents() as *const f32, out.as_mut_ptr(), n);
         }
         out
     };

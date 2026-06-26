@@ -1,4 +1,4 @@
-// M4 #330f — q8_0_round_trip: per-32-elt-block activation quantization round-trip.
+// q8_0_round_trip: per-32-elt-block activation quantization round-trip.
 //
 // Mirrors forward.rs::q8_0_round_trip verbatim:
 //   for each block of 32 (last block may be partial):

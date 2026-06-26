@@ -37,7 +37,9 @@ fn indexer_topk_batched_matches_cpu() {
 
     let mut seed = 0xC0FFEEu64;
     let mut rnd = || {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
     };
     // Per-token scores; mask the tail of each row to -inf (mimics causal mask:
@@ -46,7 +48,11 @@ fn indexer_topk_batched_matches_cpu() {
     for t in 0..n_tokens {
         let visible = (t + 1).min(n_comp);
         for c in 0..n_comp {
-            scores[t * n_comp + c] = if c < visible { rnd() } else { f32::NEG_INFINITY };
+            scores[t * n_comp + c] = if c < visible {
+                rnd()
+            } else {
+                f32::NEG_INFINITY
+            };
         }
     }
 
@@ -63,15 +69,24 @@ fn indexer_topk_batched_matches_cpu() {
     for t in 0..n_tokens {
         let row = &scores[t * n_comp..(t + 1) * n_comp];
         let oracle = cpu_topk_set(row, top_k);
-        let gpu: BTreeSet<i32> = gpu_sel[t * top_k..(t + 1) * top_k].iter().copied().collect();
+        let gpu: BTreeSet<i32> = gpu_sel[t * top_k..(t + 1) * top_k]
+            .iter()
+            .copied()
+            .collect();
         // Among the top_k by score, the visible (finite) ones must match the
         // oracle's visible picks; the fill (-inf, when visible<top_k) is any
         // valid index, so compare the FINITE-score picks as the gate.
         let visible = (t + 1).min(n_comp);
-        let oracle_fin: BTreeSet<i32> =
-            oracle.iter().copied().filter(|&i| (i as usize) < visible).collect();
-        let gpu_fin: BTreeSet<i32> =
-            gpu.iter().copied().filter(|&i| (i as usize) < visible).collect();
+        let oracle_fin: BTreeSet<i32> = oracle
+            .iter()
+            .copied()
+            .filter(|&i| (i as usize) < visible)
+            .collect();
+        let gpu_fin: BTreeSet<i32> = gpu
+            .iter()
+            .copied()
+            .filter(|&i| (i as usize) < visible)
+            .collect();
         if oracle_fin != gpu_fin {
             if mism < 3 {
                 eprintln!("token {t} (visible={visible}) FIN mismatch: oracle={oracle_fin:?} gpu={gpu_fin:?}");
@@ -79,8 +94,14 @@ fn indexer_topk_batched_matches_cpu() {
             mism += 1;
         }
     }
-    eprintln!("[indexer_topk_batched] {} / {n_tokens} tokens mismatched", mism);
-    assert_eq!(mism, 0, "batched top_k diverges from CPU oracle on {mism} tokens");
+    eprintln!(
+        "[indexer_topk_batched] {} / {n_tokens} tokens mismatched",
+        mism
+    );
+    assert_eq!(
+        mism, 0,
+        "batched top_k diverges from CPU oracle on {mism} tokens"
+    );
 }
 
 /// n_comp > 1024 exercises the threshold-select batched path (the argsort can't
@@ -101,7 +122,9 @@ fn indexer_topk_batched_above_1024_matches_cpu() {
 
     let mut seed = 0x1234_5678u64;
     let mut rnd = || {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
     };
     // Spread visibility across the rows so some tokens have visible < top_k
@@ -110,7 +133,11 @@ fn indexer_topk_batched_above_1024_matches_cpu() {
     for t in 0..n_tokens {
         let visible = ((t + 1) * n_comp / n_tokens).clamp(1, n_comp);
         for c in 0..n_comp {
-            scores[t * n_comp + c] = if c < visible { rnd() } else { f32::NEG_INFINITY };
+            scores[t * n_comp + c] = if c < visible {
+                rnd()
+            } else {
+                f32::NEG_INFINITY
+            };
         }
     }
 
@@ -133,10 +160,16 @@ fn indexer_topk_batched_above_1024_matches_cpu() {
             .filter(|&i| i >= 0)
             .collect();
         let visible = ((t + 1) * n_comp / n_tokens).clamp(1, n_comp);
-        let oracle_fin: BTreeSet<i32> =
-            oracle.iter().copied().filter(|&i| (i as usize) < visible).collect();
-        let gpu_fin: BTreeSet<i32> =
-            gpu.iter().copied().filter(|&i| (i as usize) < visible).collect();
+        let oracle_fin: BTreeSet<i32> = oracle
+            .iter()
+            .copied()
+            .filter(|&i| (i as usize) < visible)
+            .collect();
+        let gpu_fin: BTreeSet<i32> = gpu
+            .iter()
+            .copied()
+            .filter(|&i| (i as usize) < visible)
+            .collect();
         if oracle_fin != gpu_fin {
             if mism < 3 {
                 eprintln!("token {t} (visible={visible}) FIN mismatch: oracle={oracle_fin:?} gpu={gpu_fin:?}");
@@ -145,5 +178,8 @@ fn indexer_topk_batched_above_1024_matches_cpu() {
         }
     }
     eprintln!("[indexer_topk_batched>1024] {mism} / {n_tokens} tokens mismatched");
-    assert_eq!(mism, 0, "threshold-batched top_k diverges from CPU oracle on {mism} tokens");
+    assert_eq!(
+        mism, 0,
+        "threshold-batched top_k diverges from CPU oracle on {mism} tokens"
+    );
 }

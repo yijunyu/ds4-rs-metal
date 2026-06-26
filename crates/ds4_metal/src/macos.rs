@@ -37,6 +37,332 @@ fn shared_env_on() -> bool {
     std::env::var("DS4_CHUNK_SHARED_ENC").ok().as_deref() == Some("1")
 }
 
+thread_local! {
+    /// When true, `end_shared_compute_enc` does NOT auto-emit its per-op barrier;
+    /// the decode-graph planner emits barriers explicitly via `graph_emit_barrier`
+    /// only where a true dependency exists. Set for the duration of one decode step
+    /// by the graph-active path (DS4_DECODE_GRAPH=1). Off → legacy unconditional
+    /// barrier (byte-identical baseline).
+    static GRAPH_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    /// When true, the shared compute encoder is opened with MTLDispatchType::Concurrent
+    /// so independent dispatches co-execute on the GPU scheduler (ggml's concurrency
+    /// model). Correctness relies on graph_active emitting barriers at true data deps.
+    /// Set for one decode step by the concurrent-decode path (DS4_DECODE_CONCURRENT=1).
+    static SHARED_ENC_CONCURRENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub(crate) fn set_shared_enc_concurrent(on: bool) {
+    SHARED_ENC_CONCURRENT.with(|c| c.set(on));
+}
+pub(crate) fn shared_enc_concurrent() -> bool {
+    SHARED_ENC_CONCURRENT.with(|c| c.get())
+}
+
+thread_local! {
+    /// Depth counter: while > 0 we are inside a declared concurrent-sibling group
+    /// (e.g. QKV, gate/up) — end_shared_compute_enc does NOT emit a barrier so the
+    /// sibling dispatches co-execute. At 0 (default), the barrier fires after every op
+    /// (correct-by-default: no unproven concurrency).
+    static CONC_GROUP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+/// Enter a concurrent-sibling group: the enclosed ops run without inter-op barriers.
+pub(crate) fn conc_group_enter() {
+    CONC_GROUP.with(|c| c.set(c.get() + 1));
+}
+/// Leave a concurrent-sibling group; emit ONE barrier so downstream ops see the group's writes.
+pub(crate) fn conc_group_leave() {
+    CONC_GROUP.with(|c| c.set(c.get().saturating_sub(1)));
+    if shared_enc_concurrent() {
+        graph_emit_barrier();
+    }
+}
+fn in_conc_group() -> bool {
+    CONC_GROUP.with(|c| c.get() > 0)
+}
+
+// ── Concurrent decode: record-plan-replay driven by decode_graph + safety checker ──
+use crate::decode_graph as dg;
+
+thread_local! {
+    /// Recording buffer: (inputs, output) per op, token 0 only.
+    static REC_OPS: std::cell::RefCell<Vec<(Vec<u64>, u64)>> = std::cell::RefCell::new(Vec::new());
+    /// The proven-safe barrier plan (Some once token 0 recorded + verified safe).
+    static CC_PLAN: std::cell::RefCell<Option<Vec<bool>>> = std::cell::RefCell::new(None);
+    /// Per-token op index (into CC_PLAN during replay).
+    static CC_IDX: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Recording phase active (token 0). During replay this is false.
+    static CC_RECORDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Latched: recording produced an UNSAFE plan -> disable concurrency forever (fall back).
+    static CC_UNSAFE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Concurrent-decode is ON for this token iff we have a verified plan (or are recording).
+use metal::foreign_types::ForeignTypeRef as _CcFtr;
+thread_local! {
+    /// Buffers bound (gpu_address, index) on the encoder for the CURRENT dispatch, in order.
+    static CC_DISP_BUFS: std::cell::RefCell<Vec<(u64, u64)>> = std::cell::RefCell::new(Vec::new());
+    /// The buffer the current op WRITES (ground truth): set by alloc (fresh output) or by an
+    /// explicit accumulate target. Consumed by cc_dispatch_barrier. 0 = unknown (fall back to
+    /// max-index heuristic, but that should not happen if every op marks its write).
+    static CC_PENDING_WRITE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Extra write (accumulate-into target is BOTH read and write).
+    static CC_ACCUM_RW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+/// Mark the buffer the current op writes (called from alloc_f32 / new_output_buffer wrappers).
+pub(crate) fn cc_mark_write(addr: u64) {
+    if cc_on() {
+        CC_PENDING_WRITE.with(|c| c.set(addr));
+    }
+}
+/// Mark an accumulate-into-target (read AND write, e.g. o-proj/down into residual x).
+pub(crate) fn cc_mark_accum(addr: u64) {
+    if cc_on() {
+        CC_ACCUM_RW.with(|c| c.set(addr));
+    }
+}
+
+/// set_buffer capture: record the buffer for the current dispatch's node, then forward to
+/// the real Metal set_buffer. Only accumulates when concurrent-decode is on.
+pub(crate) fn cc_sb(
+    enc: &metal::ComputeCommandEncoderRef,
+    idx: u64,
+    buf: &metal::Buffer,
+    off: u64,
+) {
+    if cc_on() {
+        CC_DISP_BUFS.with(|b| b.borrow_mut().push((buf.gpu_address(), idx)));
+    }
+    enc.set_buffer(idx, Some(buf), off);
+}
+
+/// Called from the dispatch wrapper (cc_dispatch) BEFORE the real dispatch_thread_groups, so
+/// any barrier it emits is encoded before this dispatch (correct ordering). Builds this
+/// dispatch's node from the captured buffers (all as SRC + max-index as DST heuristic), emits
+/// the barrier (replay: from plan; recording: serial), and records the node.
+pub(crate) fn cc_dispatch_barrier() {
+    let bufs = CC_DISP_BUFS.with(|b| {
+        let v = b.borrow().clone();
+        b.borrow_mut().clear();
+        v
+    });
+    if bufs.is_empty() {
+        return;
+    }
+    let marked = CC_PENDING_WRITE.with(|c| {
+        let v = c.get();
+        c.set(0);
+        v
+    });
+    let accum = CC_ACCUM_RW.with(|c| {
+        let v = c.get();
+        c.set(0);
+        v
+    });
+    // Ground-truth output: the alloc/accum-marked write. Fallback to max-index only if unmarked.
+    let out = if marked != 0 {
+        marked
+    } else if accum != 0 {
+        accum
+    } else {
+        bufs.iter()
+            .max_by_key(|(_, idx)| *idx)
+            .map(|(a, _)| *a)
+            .unwrap_or(0)
+    };
+    // Inputs = all bound buffers except the pure output. The accum target is ALSO an input
+    // (read-modify-write), so it stays in inputs -> forces the correct RAW barrier.
+    let mut inputs: Vec<u64> = bufs
+        .iter()
+        .map(|(a, _)| *a)
+        .filter(|&a| a != out || a == accum)
+        .collect();
+    inputs.sort_unstable();
+    inputs.dedup();
+    cc_before(&inputs);
+    cc_after(out);
+}
+
+pub(crate) fn cc_replaying() -> bool {
+    !CC_RECORDING.with(|c| c.get())
+        && !CC_UNSAFE.with(|c| c.get())
+        && CC_PLAN.with(|p| p.borrow().is_some())
+}
+pub(crate) fn cc_on() -> bool {
+    shared_enc_concurrent() && !CC_UNSAFE.with(|c| c.get())
+}
+
+thread_local! {
+    /// DISPATCH_COUNT snapshot at token start (to verify recorded ops == real dispatches).
+    static CC_DISP0: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+/// Token start: reset per-token index; enter recording if no plan yet.
+pub(crate) fn cc_token_start() {
+    CC_IDX.with(|c| c.set(0));
+    CC_DISP0.with(|c| c.set(dispatch_count()));
+    let have = CC_PLAN.with(|p| p.borrow().is_some());
+    CC_RECORDING.with(|c| c.set(!have));
+    if !have {
+        REC_OPS.with(|r| r.borrow_mut().clear());
+    }
+}
+
+/// Declare an op's buffers. During recording: append. Always: advance the index.
+/// Returns whether a barrier should be emitted BEFORE this op (replay: from plan;
+/// recording: always true = correct serial).
+thread_local! {
+    /// inputs of the op currently being recorded (between cc_before and cc_after).
+    static CC_CUR_INS: std::cell::RefCell<Vec<u64>> = std::cell::RefCell::new(Vec::new());
+    static CC_TRACE: std::cell::RefCell<Vec<(usize,u64)>> = std::cell::RefCell::new(Vec::new());
+}
+
+/// cc_before with the output addr (for auto-capture): same as cc_before but the recorded
+/// node's inputs exclude the output. Advances index + emits/records.
+pub(crate) fn cc_before_addrs(inputs: &[u64], out: Option<u64>) {
+    let _ = out;
+    cc_before(inputs);
+}
+
+/// BEFORE an op dispatches: advance the op index, emit a barrier iff (recording: serial;
+/// replay: the verified plan says so), and stash inputs for cc_after.
+pub(crate) fn cc_before(inputs: &[u64]) {
+    let idx = CC_IDX.with(|c| {
+        let i = c.get();
+        c.set(i + 1);
+        i
+    });
+    if std::env::var("DS4_CC_TRACE").as_deref() == Ok("1") {
+        // record (op idx, real dispatches so far) to find where declared != dispatched.
+        CC_TRACE.with(|t| t.borrow_mut().push((idx, dispatch_count())));
+    }
+    if CC_RECORDING.with(|c| c.get()) {
+        // Recording runs SERIALLY: emit a barrier before every op but the first (end is a
+        // no-op under cc, so cc_before must emit). Stash inputs for the node's cc_after.
+        if idx > 0 {
+            graph_emit_barrier();
+        }
+        CC_CUR_INS.with(|s| {
+            let mut v = s.borrow_mut();
+            v.clear();
+            v.extend_from_slice(inputs);
+        });
+        return;
+    }
+    // Replay: emit the barrier iff the verified plan says so.
+    let barrier = CC_PLAN.with(|p| {
+        p.borrow()
+            .as_ref()
+            .map_or(idx > 0, |bb| bb.get(idx).copied().unwrap_or(true))
+    });
+    if barrier {
+        graph_emit_barrier();
+    }
+}
+
+/// AFTER an op dispatches: during recording, close the op node with (stashed inputs, output).
+pub(crate) fn cc_after(output: u64) {
+    if !CC_RECORDING.with(|c| c.get()) {
+        return;
+    }
+    let ins = CC_CUR_INS.with(|s| s.borrow().clone());
+    REC_OPS.with(|r| r.borrow_mut().push((ins, output)));
+}
+
+/// Token end: if recording, build the plan + verify safe. Unsafe -> latch fallback.
+pub(crate) fn cc_token_end() {
+    if !CC_RECORDING.with(|c| c.get()) {
+        return;
+    }
+    CC_RECORDING.with(|c| c.set(false));
+    let ops = REC_OPS.with(|r| r.borrow().clone());
+    if ops.is_empty() {
+        return;
+    }
+    // build Nodes (buffer-granularity ranges: extent 0..0 => whole-buffer in the checker).
+    let nodes: Vec<dg::Node> = ops
+        .iter()
+        .map(|(ins, out)| {
+            let mut ranges: Vec<dg::MemRange> = ins
+                .iter()
+                .map(|&b| dg::MemRange::src(b as usize, 0, 0))
+                .collect();
+            ranges.push(dg::MemRange::dst(*out as usize, 0, 0));
+            dg::Node::new("op", ranges)
+        })
+        .collect();
+    // COVERAGE CHECK: recorded ops must equal the real dispatches this token. If fewer, some
+    // op dispatched without being declared -> the plan has a blind spot -> fall back to serial.
+    let real_disp = dispatch_count().saturating_sub(CC_DISP0.with(|c| c.get()));
+    if (ops.len() as u64) != real_disp {
+        CC_UNSAFE.with(|c| c.set(true));
+        eprintln!(
+            "[cc] coverage GAP: recorded {} ops but {} dispatches -> fallback to serial",
+            ops.len(),
+            real_disp
+        );
+        if std::env::var("DS4_CC_TRACE").as_deref() == Ok("1") {
+            CC_TRACE.with(|t| {
+                let tr = t.borrow();
+                let mut prev = 0u64;
+                for (i, (idx, dc)) in tr.iter().enumerate() {
+                    let jump = dc.saturating_sub(prev);
+                    if i > 0 && jump > 1 {
+                        eprintln!(
+                            "  [cc-gap] before op#{idx}: {} undeclared dispatch(es) since prev",
+                            jump - 1
+                        );
+                    }
+                    prev = *dc;
+                }
+                eprintln!(
+                    "  [cc-trace] {} cc_before calls, last dispatch_count={}",
+                    tr.len(),
+                    tr.last().map_or(0, |x| x.1)
+                );
+            });
+        }
+        return;
+    }
+    let plan = dg::plan_with(&nodes, dg::Rule::Buffer);
+    if dg::find_unseparated_hazard(&nodes, &plan).is_some() {
+        CC_UNSAFE.with(|c| c.set(true));
+        eprintln!("[cc] recorded plan UNSAFE (hazard) -> fallback to serial");
+        return;
+    }
+    let saved = plan.n_barriers;
+    let total = nodes.len();
+    CC_PLAN.with(|p| *p.borrow_mut() = Some(plan.barrier_before));
+    eprintln!(
+        "[cc] plan verified SAFE: {} barriers over {} ops (vs {} all-barrier)",
+        saved,
+        total,
+        total.saturating_sub(1)
+    );
+}
+
+/// Enter/leave graph-active barrier control for one decode step.
+pub(crate) fn set_graph_active(on: bool) {
+    GRAPH_ACTIVE.with(|g| g.set(on));
+}
+pub(crate) fn graph_active() -> bool {
+    GRAPH_ACTIVE.with(|g| g.get())
+}
+
+/// Emit ONE buffer-scope barrier on the current shared encoder (the planner's
+/// explicit barrier at a true dependency edge). No-op if the shared encoder isn't
+/// open. Same primitive `end_shared_compute_enc` uses.
+pub(crate) fn graph_emit_barrier() {
+    use metal::foreign_types::ForeignType;
+    SHARED_ENC.with(|s| {
+        if let Some(enc) = s.borrow().as_ref() {
+            use objc::{msg_send, sel, sel_impl};
+            let ptr = enc.as_ptr();
+            let _: () = unsafe { msg_send![ptr, memoryBarrierWithScope: 1u64] };
+        }
+    });
+}
+
 pub(crate) fn shared_enc_on() -> bool {
     SHARED_ACTIVE.with(|a| a.get()) && shared_env_on()
 }
@@ -81,7 +407,9 @@ pub(crate) fn layer_prof_push(cb: &metal::CommandBufferRef) {
 /// Read every captured cb's GPU window (all must be COMPLETE — call after the
 /// terminal wait), print busy/span/bubble + per-cb dur+gap, then clear.
 pub(crate) fn layer_prof_report(tag: &str) {
-    if !layer_prof_on() { return; }
+    if !layer_prof_on() {
+        return;
+    }
     use metal::foreign_types::ForeignTypeRef;
     use objc::runtime::Object;
     use objc::{msg_send, sel, sel_impl};
@@ -122,6 +450,23 @@ pub(crate) fn dispatch_count() -> u64 {
     DISPATCH_COUNT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+// Per-cb command-count budget (bug #2 guard): a single command buffer that
+// accumulates too many dispatches overflows a Metal resource limit and faults
+// with a HARD cb error that poisons the whole queue (kIOGPUCommandBuffer...
+// SubmissionsIgnored) — silent until a long real prompt on a kernel-heavy engine
+// hits it. `BatchScope::note_cb_committed` measures each committed cb's dispatch
+// count (delta of DISPATCH_COUNT) and, past a budget, surfaces it LOUDLY at the
+// commit/split point instead of letting the GPU poison. This tracks the max seen
+// so a test / the KPROF dump can read the actual ceiling for a given engine.
+static MAX_CB_CMD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) fn record_cb_cmd_count(n: u64) {
+    MAX_CB_CMD.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
+}
+/// Largest per-cb dispatch count committed so far this process (diagnostics/tests).
+pub fn max_cb_command_count() -> u64 {
+    MAX_CB_CMD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Get the compute encoder for a dispatch on `cb`. Shared mode reuses one serial
 /// encoder; legacy mode returns a fresh one (caller ends via `end_shared_compute_enc`).
 pub(crate) fn shared_compute_enc(cb: &metal::CommandBufferRef) -> &metal::ComputeCommandEncoderRef {
@@ -131,7 +476,12 @@ pub(crate) fn shared_compute_enc(cb: &metal::CommandBufferRef) -> &metal::Comput
     }
     SHARED_ENC.with(|s| {
         if s.borrow().is_none() {
-            *s.borrow_mut() = Some(cb.new_compute_command_encoder().to_owned());
+            let enc = if shared_enc_concurrent() {
+                cb.compute_command_encoder_with_dispatch_type(metal::MTLDispatchType::Concurrent).to_owned()
+            } else {
+                cb.new_compute_command_encoder().to_owned()
+            };
+            *s.borrow_mut() = Some(enc);
         }
         let slot = s.borrow();
         let r: &metal::ComputeCommandEncoderRef = slot.as_ref().unwrap();
@@ -156,6 +506,18 @@ pub(crate) fn end_shared_compute_enc(enc: &metal::ComputeCommandEncoderRef) {
         if std::env::var("DS4_SHARED_NOBARRIER").ok().as_deref() == Some("1") {
             return;
         }
+        // Concurrent-decode: AUTO-CAPTURE. Every dispatch's buffers were recorded via cc_sb;
+        // finalize the node here (barrier decision + record). This makes coverage 100%
+        // automatic — no per-op declaration needed. During recording the node is built and a
+        // serial barrier emitted; during replay the plan drives the barrier.
+        if shared_enc_concurrent() && cc_on() {
+            let _ = enc; // barrier + node handled by cc_dispatch (pre-dispatch); end is a no-op.
+            return;
+        }
+        // (Non-concurrent) graph-active: planner emits barriers explicitly.
+        if graph_active() {
+            return;
+        }
         use objc::{msg_send, sel, sel_impl};
         let _: () = unsafe { msg_send![enc, memoryBarrierWithScope: 1u64] };
     } else {
@@ -166,8 +528,138 @@ pub(crate) fn end_shared_compute_enc(enc: &metal::ComputeCommandEncoderRef) {
 /// End the shared compute encoder if open (before a blit / commit / cb-rotation).
 pub(crate) fn end_shared_compute_enc_force() {
     SHARED_ENC.with(|s| {
-        if let Some(enc) = s.borrow_mut().take() { enc.end_encoding() }
+        if let Some(enc) = s.borrow_mut().take() {
+            enc.end_encoding()
+        }
     });
+}
+
+/// Bounded LRU of dequantized f32 MoE-expert buffers (hot-expert cache). Keyed by
+/// `name#e`; a hit skips both the CPU dequant and the GPU upload. Eviction is by
+/// least-recently-used (a monotonic access tick), capped by total resident bytes.
+pub(crate) struct ExpertLru {
+    map: HashMap<String, (metal::Buffer, usize, u64)>, // key -> (buf, bytes, tick)
+    cur_bytes: usize,
+    cap_bytes: usize,
+    tick: u64,
+    hits: u64,
+    misses: u64,
+}
+
+impl ExpertLru {
+    fn new() -> Self {
+        // Default OFF (cap 0 → never retains): MEASURED inert on GLM-5.2 decode —
+        // load-balanced MoE touches ~952 distinct f32-fallback experts PER token
+        // (~47 GB working set) with ~3% cross-token overlap, so any affordable cap
+        // gives ~0% hit while costing resident memory on the streaming box. Kept
+        // for models/workloads with real expert recurrence: set the cap in MB.
+        let cap_mb = std::env::var("DS4_GLM_EXPERT_CACHE_MB")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        ExpertLru {
+            map: HashMap::new(),
+            cur_bytes: 0,
+            cap_bytes: cap_mb.saturating_mul(1024 * 1024),
+            tick: 0,
+            hits: 0,
+            misses: 0,
+        }
+    }
+
+    /// Get the cached buffer for `key`, bumping its recency. None on a miss.
+    pub(crate) fn get(&mut self, key: &str) -> Option<metal::Buffer> {
+        self.tick += 1;
+        let tick = self.tick;
+        if let Some(ent) = self.map.get_mut(key) {
+            ent.2 = tick;
+            self.hits += 1;
+            Some(ent.0.clone())
+        } else {
+            self.misses += 1;
+            None
+        }
+    }
+
+    /// Insert `buf` (`bytes` long) for `key`, evicting LRU entries until it fits.
+    pub(crate) fn insert(&mut self, key: &str, buf: metal::Buffer, bytes: usize) {
+        // A single entry larger than the whole cap is cached transiently (it gets
+        // evicted on the next insert); never let cur_bytes underflow.
+        while self.cur_bytes + bytes > self.cap_bytes && !self.map.is_empty() {
+            // evict the minimum-tick (least-recently-used) entry.
+            if let Some(victim) = self
+                .map
+                .iter()
+                .min_by_key(|(_, (_, _, t))| *t)
+                .map(|(k, _)| k.clone())
+            {
+                if let Some((_, b, _)) = self.map.remove(&victim) {
+                    self.cur_bytes = self.cur_bytes.saturating_sub(b);
+                }
+            } else {
+                break;
+            }
+        }
+        self.tick += 1;
+        let tick = self.tick;
+        if let Some((_, old, _)) = self.map.insert(key.to_string(), (buf, bytes, tick)) {
+            self.cur_bytes = self.cur_bytes.saturating_sub(old);
+        }
+        self.cur_bytes += bytes;
+    }
+
+    pub(crate) fn stats(&self) -> (u64, u64, usize, usize) {
+        (self.hits, self.misses, self.cur_bytes, self.map.len())
+    }
+}
+
+impl Default for ExpertLru {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// per-layer MoE expert SLOT CACHE. Three resident packed buffers (gate/up/
+/// down) of `cap` slots each; one LRU maps expert-id → slot. On a miss the expert's
+/// gate/up/down bytes are copied into its slot (once, until evicted); hits reuse the
+/// resident slot (no copy) — so the fused kernels index the slot buffer with zero
+/// per-step gather. The slot mapping is SHARED across the 3 roles (same slot id).
+pub(crate) struct GlmMoeSlotCache {
+    pub(crate) gate: metal::Buffer,
+    pub(crate) up: metal::Buffer,
+    pub(crate) down: metal::Buffer,
+    gbpe: usize,
+    ubpe: usize,
+    dbpe: usize,
+    cap: usize,
+    map: HashMap<u32, (usize, u64)>,
+    tick: u64,
+    pub(crate) hits: u64,
+    pub(crate) misses: u64,
+}
+
+/// Phase 1 pinned hot-expert slab — docs/design/GLM_PINNED_SLAB_MOE_PLAN.md §Phase 1.
+/// Per MoE layer: three RESIDENT packed buffers (gate/up/down) of `hot_cap` slots each,
+/// filled ONCE at build from the offline hotlist and pinned into the model residency set
+/// (never evicted). `slot_of[e]` maps expert-id → hot slot (`0..hot_cap`) or `-1` (cold,
+/// not pinned). The addr fused kernels read `base + slot*bpe`. Cold experts fall back to
+/// the per-expert no-copy base path.
+///
+/// This increment allocates ONLY the hot region (`hot_cap × bpe`). TODO(plan Phase 1
+/// item 1): grow to `(hot_cap + cold_cap) × bpe` and reuse `glm_moe_slots_load`
+/// insertion/eviction over the cold slot range so cold experts stay resident under LRU.
+pub(crate) struct GlmMoeHotSlab {
+    pub(crate) gate: metal::Buffer,
+    pub(crate) up: metal::Buffer,
+    pub(crate) down: metal::Buffer,
+    pub(crate) gbpe: usize,
+    pub(crate) ubpe: usize,
+    pub(crate) dbpe: usize,
+    pub(crate) hot_cap: usize,
+    /// expert-id → hot slot (`0..hot_cap`) or `-1` if not pinned. `len == n_exp`.
+    pub(crate) slot_of: Vec<i32>,
+    pub(crate) hits: u64,
+    pub(crate) misses: u64,
 }
 
 pub(crate) struct MetalState {
@@ -196,6 +688,15 @@ pub(crate) struct MetalState {
     /// load time via `MetalState::load_expert_weights`. Empty until then,
     /// at which point `moe_routed_step` will `bail!`.
     pub(crate) expert_weights: Vec<QuantizedExpertWeights>,
+    /// Per-layer shared-expert SwiGLU clamp, as declared by the model in
+    /// `deepseek4.swiglu_clamp_shexp`. Empty when the model omits the key —
+    /// the historical case — which yields 0.0 per layer, and
+    /// `kernel_swiglu_f32` treats `limit <= 1e-6` as "no clamp", so those
+    /// models are unaffected bit-for-bit.
+    pub(crate) shared_swiglu_clamp: Vec<f32>,
+    /// Path of the loaded GGUF, so the expert-popularity profile can be written
+    /// beside the weights it describes.
+    pub(crate) model_path: Option<std::path::PathBuf>,
     /// Identity-keyed cache mapping a weight slice's `(host_ptr,
     /// byte_len)` to its already-uploaded `MTLBuffer`. Populated lazily
     /// on first `cached_weight_buffer` call; entries live for the
@@ -210,6 +711,12 @@ pub(crate) struct MetalState {
     /// 1 byte/weight instead of dequant→`matvec_f32` at 4 bytes/weight. Entries
     /// live for the lifetime of `MetalState`.
     pub(crate) q8_weight_buf_cache: std::sync::Mutex<HashMap<(usize, usize), metal::Buffer>>,
+    /// Q6_K weights pre-dequantized to f16, keyed by (source ptr, byte len).
+    /// Q6_K prefill matmuls ran at ~1.07 TFLOPS against Q4_K's 7.6 because the expensive
+    /// dequant (nibble + 2-bit recombine, signed int8 sub-block scale, -32 bias) sits in the
+    /// GEMM inner loop and is redone for every output tile. Paying it ONCE per tensor turns
+    /// those matmuls into a plain f16 GEMM. ~2 GB for a 4B Q4_K_M model.
+    pub(crate) f16_weight_cache: std::sync::Mutex<HashMap<(usize, usize), metal::Buffer>>,
     /// Lazy MoE per-call scratch pool keyed by (d_in, d_ffn). Each entry
     /// owns the 7 transient buffers (x, ids, weights, dst_gate, dst_up,
     /// dst_mid, dst_final) that were previously freshly allocated on
@@ -227,20 +734,26 @@ pub(crate) struct MetalState {
     /// chunk mm_id path runs with identity expert ids (no remap, no sel
     /// readback). The i32 tracks the resident layer (-1 = none). Caller
     /// MUST wait for in-flight GPU work using the pool before refilling.
-    pub(crate) chunk_pool:
-        Option<(std::sync::Mutex<crate::quantized_experts::ExpertCache>, std::sync::atomic::AtomicI32)>,
+    pub(crate) chunk_pool: Option<(
+        std::sync::Mutex<crate::quantized_experts::ExpertCache>,
+        std::sync::atomic::AtomicI32,
+    )>,
     /// Second chunk pool for double-buffered prefill (layer L on pool[L%2]):
     /// the background fill thread loads L+1 into the other pool while the
     /// GPU computes L.
-    pub(crate) chunk_pool2:
-        Option<(std::sync::Mutex<crate::quantized_experts::ExpertCache>, std::sync::atomic::AtomicI32)>,
+    pub(crate) chunk_pool2: Option<(
+        std::sync::Mutex<crate::quantized_experts::ExpertCache>,
+        std::sync::atomic::AtomicI32,
+    )>,
     /// Pending prefetch (layer L+1) running on a background thread.
     pub(crate) chunk_prefetch: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Prefill-first budget (DS4_POOL_PIN_LAYERS=N): per-layer pools for the
     /// first N MoE layers, filled once at load and never refilled — the
     /// decode LRU budget reassigned to whole-layer prefill residency.
-    pub(crate) pinned_pool:
-        Vec<(std::sync::Mutex<crate::quantized_experts::ExpertCache>, std::sync::atomic::AtomicI32)>,
+    pub(crate) pinned_pool: Vec<(
+        std::sync::Mutex<crate::quantized_experts::ExpertCache>,
+        std::sync::atomic::AtomicI32,
+    )>,
     /// MTLResidencySet pinning the model's mmap-backed expert weight
     /// buffers as GPU-resident (macOS 15+). Null if the OS predates 15 or
     /// `DS4_METAL_NO_RESIDENCY` is set. Stored here so the Obj-C object
@@ -259,7 +772,7 @@ pub(crate) struct MetalState {
     /// instead of paying that O(set) cost per buffer (which thrashed). After the
     /// first decode populates the weight caches this stays false (no new adds).
     pub(crate) residency_dirty: std::sync::atomic::AtomicBool,
-    /// Phase E M5.2: persistent per-layer KV cache buffers. Keyed by
+    /// persistent per-layer KV cache buffers. Keyed by
     /// layer index (u32). Created lazily on first access via
     /// `kv_buffer_or_alloc`; lives for the lifetime of `MetalState`.
     ///
@@ -276,8 +789,7 @@ pub(crate) struct MetalState {
     /// `device.new_buffer_with_data(view.raw, ...)` + readback on every
     /// kv_fp8_store call — the dominant cost of the current CPU-oracle
     /// fallback (lib.rs:341).
-    pub(crate) kv_cache_buffers:
-        std::sync::Mutex<HashMap<u32, metal::Buffer>>,
+    pub(crate) kv_cache_buffers: std::sync::Mutex<HashMap<u32, metal::Buffer>>,
     /// Per-(layer, role) reusable flash-attention SCRATCH buffers (the f16 KV
     /// workspace + the per-workgroup `tmp` reduction buffer). These are written
     /// then consumed within a single layer's flash dispatch and never read
@@ -286,8 +798,7 @@ pub(crate) struct MetalState {
     /// Keyed (layer_idx, role): role 0 = flash tmp, 1 = extended-KV workspace.
     /// Only the persistent DecodeSession chain (which drains per token) opts in;
     /// other callers pass `None` and allocate fresh (unchanged).
-    pub(crate) flash_scratch_buffers:
-        std::sync::Mutex<HashMap<(u32, u8), metal::Buffer>>,
+    pub(crate) flash_scratch_buffers: std::sync::Mutex<HashMap<(u32, u8), metal::Buffer>>,
     /// The layer the persistent chain is currently encoding (-1 = not in the
     /// chain → flash buffers are allocated fresh, the unchanged behavior). Set
     /// around the chain's flash call so the shared `build_extended_kv_encode` /
@@ -316,38 +827,43 @@ pub(crate) struct MetalState {
     /// hot sync/decode path keeps the pool (no regression). Single Metal worker
     /// thread → no contention.
     pub(crate) moe_scratch_suppress: std::sync::atomic::AtomicBool,
-    /// Phase F task #90 — lazy-initialized pipeline for the
+    /// Continuous-batching B≥4 correctness: when > 0, EVERY `BatchScope::alloc_f32`
+    /// (regardless of which scope) zero-initializes scratch ≥ this many elements.
+    /// State-level (not scope-local) so it also covers the weight-upload scope and
+    /// any helper sub-scope that allocates the dense [B, ...] scratch the batched
+    /// forward reads before its producer writes it (the B≥4 read-before-write
+    /// nondeterminism). Set by `BatchedDecoder::step_logits` around the forward;
+    /// 0 in every other context → single-stream byte-identity preserved.
+    pub(crate) batch_zero_scratch_min: std::sync::atomic::AtomicUsize,
+    /// lazy-initialized pipeline for the
     /// `kernel_touch_u8_stride` warm-up kernel. Compiled from an inline
     /// MSL source (independent of the main library) so the warm-up path
     /// doesn't depend on the kernel registry or the antirez bridge.
     /// Used by `MetalDispatcher::warm_up_expert_pages_gpu`.
     pub(crate) touch_u8_stride_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
-    /// M5 task #97 — lazy-initialized pipeline for
+    /// lazy-initialized pipeline for
     /// `kernel_build_extended_kv`. Gathers `kv_raw` rows and indexer-
     /// selected `kv_comp` rows into one contiguous workspace buffer so
     /// the existing `kernel_flash_attn_ext_vec_f16_dk512_dv512` fast
     /// path can serve compressor/indexer layers. Same inline-MSL pattern
     /// as `touch_u8_stride_pipeline` so it does not depend on the
     /// emitted/bridge libraries.
-    pub(crate) build_extended_kv_pipeline:
-        std::sync::OnceLock<metal::ComputePipelineState>,
-    /// M5 Phase D — antirez's `kernel_dsv4_compressor_store_one`
+    pub(crate) build_extended_kv_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// antirez's `kernel_dsv4_compressor_store_one`
     /// (dsv4_kv.metal:201-227). Per-token APE add + state write for
     /// the compressor frontier. The other compressor steps (matvec
     /// projections, pool, RMS norm, rope_tail, FP8) reuse existing
     /// kernels; only this one's APE+state-write fusion needs a
     /// dedicated kernel.
-    pub(crate) compressor_store_one_pipeline:
-        std::sync::OnceLock<metal::ComputePipelineState>,
-    /// M5 Phase D — antirez's `kernel_dsv4_softmax_pool`
+    pub(crate) compressor_store_one_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// antirez's `kernel_dsv4_softmax_pool`
     /// (dsv4_misc.metal:1012-1043). Fused softmax-weighted pooling of
     /// compressed KV rows; fires on the compressor's emit step
     /// (`(pos+1) % ratio == 0`) to collapse the n_rows × width state
     /// into one width-long pooled output. Inline-MSL port behind a
     /// OnceLock, same pattern as `compressor_store_one_pipeline`.
-    pub(crate) softmax_pool_pipeline:
-        std::sync::OnceLock<metal::ComputePipelineState>,
-    /// M5 Phase D — bespoke `ds4_kernel_dsv4_compressor_pool_ratio4`
+    pub(crate) softmax_pool_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// bespoke `ds4_kernel_dsv4_compressor_pool_ratio4`
     /// matching the CPU oracle `compressor_pool_decode_state`
     /// (`attn_dispatch.rs:1985`) ratio==4 branch directly. The fused
     /// softmax-weighted pool above can't express the cross-column
@@ -356,8 +872,7 @@ pub(crate) struct MetalState {
     /// One dispatch per emit, one thread per output column, bit-
     /// equivalent to the CPU oracle including the `-1e9` mask
     /// sentinel.
-    pub(crate) compressor_pool_ratio4_pipeline:
-        std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) compressor_pool_ratio4_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
     /// DS4_CHUNK_ATTN_NOSYNC — GPU-resident ratio==4 two-window pool
     /// rotation. Replicates the CPU `finish_emit` rotation (compressor.rs
     /// ~598-613) net effect — `front_row[k][0..width] := back_row[k][0..width]`
@@ -366,18 +881,350 @@ pub(crate) struct MetalState {
     /// round-trip before the next quad's stores. One dispatch per emit, one
     /// thread per (k, column) element. The CPU-mirror finish (state resync +
     /// comp_kv_ring append + n_comp bump) is then deferred to layer end.
-    pub(crate) compressor_rotate_ratio4_pipeline:
-        std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) compressor_rotate_ratio4_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
     /// Fused ratio==4 chunk-prefill compressor (the two-window analog of
     /// `compressor_prefill_noidx`): builds ALL emit rows for the chunk in ONE
     /// dispatch (one threadgroup per emit), replacing the per-position
     /// store_one→pool→rms→rope→ring-write→rotate loop.
-    pub(crate) compressor_prefill_idx_pipeline:
-        std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) compressor_prefill_idx_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
     /// Group-major → K-major interleave for the grouped output-proj GEMM.
-    pub(crate) interleave_group_major_pipeline:
+    pub(crate) interleave_group_major_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// GLM-5.2 Phase 2 — interleaved RoPE (`traditional=True`, pairs
+    /// `(v[2i], v[2i+1])`, θ=8e6 in prod). Used by both the main MLA `q_pe`/
+    /// `k_pe` and the DSA indexer. Distinct from the V4-Flash split-half
+    /// `rope_tail`. Inline-MSL OnceLock, same pattern as the touch kernel.
+    pub(crate) glm_rope_interleaved_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// GLM-5.2 Phase 2 — sigmoid MoE router scoring (`sigmoid(logits)+bias`).
+    /// The elementwise part of `group_expert_select`; the top-k group select +
+    /// normalize stays on CPU (tiny reductions over 256 experts).
+    pub(crate) glm_router_sigmoid_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// GLM-5.2 Phase 2 — self-contained f32 matvec (`out = W·x`). Independent
+    /// of the antirez bridge MSL so GLM parity works in an isolated worktree.
+    pub(crate) glm_matvec_f32_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// CODEGEN-EMITTED kernels: lowered from cuTile source through `cutile_bridge`
+    /// → `mlir_to_msl`, embedded via `include_str!` from `bench_cutile/generated_kernels/`
+    /// so the checked-in MSL is the single source of truth and `regen_kernels.sh`
+    /// reproduces it. Each is opt-in behind its own `DS4_GEN_*` env switch.
+    pub(crate) gen_silu_mul_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) gen_gemm_t_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// GLM-5.2 weight-prep lever — IQ1_S inline-dequant matvec: reads the 50 B
+    /// IQ1_S blocks + grid directly on the GPU (no f32 materialization / upload).
+    pub(crate) glm_matvec_iq1_s_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Cached IQ1_S grid table buffer (2048 × u64), uploaded once.
+    pub(crate) glm_iq1s_grid_buf: std::sync::OnceLock<metal::Buffer>,
+    /// IQ3_XXS / IQ2_XXS inline-dequant matvec — the MoE expert lever: the routed
+    /// experts are ~98% IQ3_XXS (ffn_down) + IQ2_XXS (ffn_gate/up). Read the 98 B /
+    /// 66 B i-quant blocks + grid + ksigns ON-DEVICE (no f32 materialize/upload).
+    pub(crate) glm_matvec_iq3_xxs_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matvec_iq2_xxs_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// IQ4_XS inline matvec (element-strided, bit-identical to the f32-dequant path).
+    pub(crate) glm_matvec_iq4_xs_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// IQ3_XXS grid (256 × u32), IQ2_XXS grid (256 × u64), shared ksigns (128 × u8).
+    pub(crate) glm_iq3xxs_grid_buf: std::sync::OnceLock<metal::Buffer>,
+    pub(crate) glm_iq2xxs_grid_buf: std::sync::OnceLock<metal::Buffer>,
+    pub(crate) glm_iq_ksigns_buf: std::sync::OnceLock<metal::Buffer>,
+    /// P1 — inline-dequant matvec for the DENSE k-quant weight types (kills the
+    /// ~70 GB f32 weight cache): Q8_0 (q_b/kv_a/indexer), Q5_K (o_proj/q_a/shared).
+    /// Read the quantized blocks on-device (no f32 materialized / uploaded).
+    pub(crate) glm_matvec_q8_0_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Native f16 matvec: no dequant, direct half->float dot. Lets the fused
+    /// single-cb decode accept an F16 GGUF instead of falling back to per-op.
+    pub(crate) glm_matvec_f16_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// The mlir_to_msl-GENERATED f16 matvec, selected by DS4_GEN_MATVEC=1.
+    pub(crate) glm_matvec_f16_generated_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// The mlir_to_msl-GENERATED elementwise add, behind DS4_GEN_VEC_ADD=1.
+    pub(crate) glm_vec_add_generated_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// The mlir_to_msl-GENERATED split-half RoPE, behind DS4_GEN_ROPE=1.
+    pub(crate) qwen_rope_generated_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Native f16 batched matmul, the prefill counterpart of the matvec above.
+    pub(crate) glm_matmul_f16_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matvec_q5_k_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// P1 tail — Q4_K (lm_head) + Q6_K (shared-down) inline-dequant matvec.
+    pub(crate) glm_matvec_q4_k_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// SIMD-geometry Q4_K matvec (llama.cpp mul_mv_q4_K shape: 1 simdgroup/row-group,
+    /// nr0 rows per tg, simd_sum finalize, no threadgroup-scratch reduction). DS4_Q4K_SIMD.
+    pub(crate) glm_matvec_q4_k_simd_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Faithful llama.cpp mul_mv_q4_K port (uint16 vec loads + float4). DS4_Q4K_LLAMA.
+    pub(crate) glm_matvec_q4_k_llama_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Qwen-parity Phase 1: register-blocked (NSG=2×N_R0=4) simd_sum Q4_K matvec — the
+    /// llama.cpp `mul_mv_q` shape; opt-in via `DS4_MATVEC_SIMD`. Byte-identical dequant to
+    /// `glm_matvec_q4_k_pipeline`, only the reduction/occupancy differs (argmax-gated).
+    pub(crate) glm_matvec_q4_k_r_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matvec_q4_k_gen_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_gate_up_swiglu_q4k_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_rms_gate_up_swiglu_q4k_pipeline:
         std::sync::OnceLock<metal::ComputePipelineState>,
-    /// M5 Phase D — persistent per-layer compressor + indexer state
+    pub(crate) glm_qkv_q4k_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matvec_q6_k_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// P1 tail — inline-Q8_0 absorb (k_b/v_b read as Q8_0 on-device, no f32 cache).
+    pub(crate) glm_absorb_q8_0_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// elementwise residual add (out = a + b) so the
+    /// residual carrier `h` stays GPU-resident across the layer.
+    pub(crate) glm_vec_add_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// GPU MoE routing (group_expert_select) — 256-expert sigmoid + group-topk + topk,
+    /// selection stays resident (no host round-trip). Phase 1 of the GPU-resident MoE.
+    pub(crate) glm_group_select_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// IQ2_XXS EXPERT-INDEXED matvec — all n_sel selected experts in ONE
+    /// dispatch (8×d_out grid), reading the full no-copy expert tensor by inds[s].
+    pub(crate) glm_matvec_iq2_xxs_id_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// IQ1_S (gate/up) + IQ3_XXS (down) expert-indexed twins.
+    pub(crate) glm_matvec_iq1_s_id_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matvec_iq3_xxs_id_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// MoE scatter — out[j] = Σ_s sel[s]·downs[s·hidden+j] (ascending-e slots).
+    pub(crate) glm_moe_scatter_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// elementwise silu·mul (act = silu(gate)·up) between indexed gate/up
+    /// and indexed down. NOT bit-identical (Metal exp); relaxed regime.
+    pub(crate) glm_silu_mul_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// fused IQ1_S pair_swiglu (SIMD-group reduce + register-block, ported
+    /// from antirez iq2_xxs) for GLM's IQ1_S experts (~53/76 layers).
+    pub(crate) glm_pair_swiglu_iq1_s_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// fused IQ3_XXS down+sum8 (all n_active experts' down matvec summed in
+    /// ONE dispatch, ported from antirez sum6) for GLM's IQ3_XXS down experts.
+    pub(crate) glm_down_sum_iq3_xxs_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// per-layer MoE expert slot cache (persistent gate/up/down resident
+    /// slots + LRU) so the fused kernels index resident slots with no per-step gather.
+    pub(crate) glm_moe_slots: std::sync::Mutex<HashMap<u32, GlmMoeSlotCache>>,
+    /// Residency warmup (DS4_MOE_ADDR_PIN): buffer ptrs already added to the residency
+    /// set, so the whole-tensor addr buffers are pinned once (not re-added per token).
+    pub(crate) glm_addr_pinned: std::sync::Mutex<std::collections::HashSet<usize>>,
+    /// per-expert SMALL COPIED resident buffer cache, keyed by
+    /// (layer,role,expert). Each expert lives in its OWN small buffer (Metal manages
+    /// residency per-buffer → no big-buffer thrash; COPIED → raw-address valid, unlike
+    /// no-copy mmap; persistent → hits reuse, no re-copy). The addr kernels read them.
+    pub(crate) glm_expert_bufs: std::sync::Mutex<HashMap<u64, metal::Buffer>>,
+    /// Phase 1 pinned hot-expert slabs (DS4_MOE_SLAB), keyed by MoE layer index. Built
+    /// once (lazily, on the first DS4_MOE_SLAB decode) and pinned resident. Empty unless
+    /// DS4_MOE_SLAB=1. See `GlmMoeHotSlab`.
+    pub(crate) glm_moe_hot_slabs: std::sync::Mutex<HashMap<u32, GlmMoeHotSlab>>,
+    /// Set true after the one-shot whole-model slab build runs (success OR fall-back).
+    pub(crate) glm_moe_slab_built: std::sync::atomic::AtomicBool,
+    /// True iff the slab build succeeded (pinned within budget); false → fall back to base.
+    pub(crate) glm_moe_slab_ok: std::sync::atomic::AtomicBool,
+    /// Total resident bytes across all pinned slabs (footprint accounting).
+    pub(crate) glm_moe_slab_bytes: std::sync::atomic::AtomicU64,
+    /// Phase C ADDR variant: fused kernels reading experts via an ARRAY of per-expert
+    /// gpuAddresses (each a small no-copy ptr-cached buffer) — no big buffer, no thrash.
+    pub(crate) glm_pair_swiglu_iq1_s_addr_pipeline:
+        std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_down_sum_iq3_xxs_addr_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// LayerNorm (mean-subtract + variance + scale + bias) for the indexer
+    /// k_norm, so the idx_k chain folds into a scope (no host layer_norm round-trip).
+    pub(crate) glm_layer_norm_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// q-split: split the new query per head into nope/pe, RoPE the pe at
+    /// `pos`, and scatter into the square last row (q_nope_sq/q_pe_sq) ON-GPU, so the
+    /// q stays resident and the q_pe-rope + q_sq build fold into the mla scope.
+    pub(crate) glm_q_split_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Gather lever (the design notes) — single-query-row MLA: one
+    /// thread per head attends the new query over `seq` columns with NO mask (all
+    /// columns allowed by construction), mirroring the square kernel's last-row math
+    /// bit-for-bit. Bounds work to the gathered top-k and drops the O(n_kv²) dead rows.
+    pub(crate) glm_mla_attn_row_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Latent-MLA lever (DS4_MLA_LATENT) — absorb-into-QUERY. Instead of materializing
+    /// per-head k_abs/v_abs rings (~11.3 GB @ctx=3000), keep only the head-shared latent
+    /// and (1) fold W_UK into Q once/token, (2) attend in latent space, (3) apply W_UV
+    /// once. Math is a reassociation of the row-MLA path. Two kernels:
+    pub(crate) glm_qk_lowrank_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_mla_attn_latent_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Gather lever — generic row gather: `dst[k*D+d] = src[idx[k]*D+d]`. Compacts the
+    /// ascending top-k latent / k_pe rings into K_sel-length buffers for the absorb +
+    /// row-MLA, so absorb stays O(K_sel) instead of O(n_kv).
+    pub(crate) glm_row_gather_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Name-keyed cache of dequantized CONSTANT f32 weight buffers (k_b/v_b,
+    /// router, indexer projections): dequant + upload ONCE, reuse every token —
+    /// kills the per-token re-upload that dominated host-glue.
+    pub(crate) glm_f32_weight_cache: std::sync::Mutex<HashMap<String, metal::Buffer>>,
+    /// GLM-5.2 hot-expert LRU — bounded cache of dequantized f32 MoE-expert
+    /// buffers keyed by `name#e` for the routed experts that fall back to the f32
+    /// path (non-IQ1_S upcast tensors). A hit skips the re-dequant + re-upload.
+    /// MEASURED inert on GLM-5.2 decode (0% hit: ~952 distinct f32-fallback experts
+    /// per token, ~3% cross-token overlap) → DEFAULT OFF (cap 0). Enable for models
+    /// with expert recurrence via DS4_GLM_EXPERT_CACHE_MB. IQ1_S experts use the
+    /// no-copy mmap cache and never enter here.
+    pub(crate) glm_expert_lru: std::sync::Mutex<ExpertLru>,
+    /// GLM-5.2 absorb-fusion — one weight `[out×in]` applied to N input vectors
+    /// `[N×in]` → `[N×out]` in a single dispatch (kills the per-position matvec
+    /// loop in the MLA k_abs/v_abs absorb that scaled O(n_kv)).
+    pub(crate) glm_matvec_multi_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Batched-prefill matmul (Q8_0 inline-dequant): `[rows×d_in]` @ Wᵀ →
+    /// `[rows×d_out]` in one dispatch, a 2D threadgroup grid (d_out × rows). Each
+    /// (out,row) uses the SAME strided-block + tree reduction as glm_matvec_q8_0 →
+    /// bit-identical to the per-row matvec, but the `rows` sharing each weight row
+    /// amortize the quant-weight read through L2 (the prefill bandwidth win).
+    pub(crate) glm_matmul_q8_0_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Batched-prefill K-quant matmul twins (Q5_K/Q4_K/Q6_K) — same 2D-grid batching
+    /// as the Q8_0 matmul, each replicating its matvec's block→subblock→k reduction
+    /// order exactly (byte-identical). The dense projections (q_a/q_b/o_proj) are
+    /// K-quant, so these unblock the projection-heavy prefill layers.
+    pub(crate) glm_matmul_q5_k_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matmul_q4_k_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Qwen-parity lever B: Q4_K tiled GEMM using the M-series matrix units
+    /// (`simdgroup_float8x8` MMA) with dequant-into-shared — the `mul_mm` equivalent for
+    /// prefill. Opt-in via `DS4_QWEN_MMA`.
+    pub(crate) glm_matmul_q4_k_mma_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Lever B widened: 64×64 output tile per threadgroup (4 simdgroups × a 4×4
+    /// register-blocked array of 8×8 accumulators) — the llama.cpp `mul_mm` tiling.
+    pub(crate) glm_matmul_q4_k_mma64_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Lever B, 16×16 output tile per threadgroup (one simdgroup, 2×2 = 4 f32 accumulators).
+    /// Low register pressure + 2× A/B reuse over the 8×8 kernel. `DS4_QWEN_MMA=16`.
+    pub(crate) glm_matmul_q4_k_mma16_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Lever B, 16×16 tile with HALF-precision A/B staged in threadgroup memory
+    /// (`simdgroup_half8x8` inputs, `simdgroup_float8x8` accumulator). `DS4_QWEN_MMA=16h`.
+    pub(crate) glm_matmul_q4_k_mma16h_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Lever B, 32×32 tile with HALF-precision A/B (one simdgroup, 4×4 = 16 f32 accumulators,
+    /// subblock-streamed shared memory). `DS4_QWEN_MMA=32h`.
+    pub(crate) glm_matmul_q4_k_mma32h_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// ggml-metal `kernel_mul_mm`-shaped GEMM: 64(d_out)×32(rows) tile, 128 threads =
+    /// 4 simdgroups in 2×2, K-block 32, 8 accumulators per simdgroup, both tiles staged in
+    /// 8×8 block-interleaved threadgroup memory so every `simdgroup_load` is stride-8 and
+    /// UNtransposed. Ported after verifying the upstream source (ggml/src/ggml-metal/
+    /// ggml-metal.metal, legacy non-tensor path): our 32×32/1-simdgroup kernel plateaued at
+    /// ~2.5 TFLOPS where llama.cpp reaches 13.5 on the same box.
+    pub(crate) glm_matmul_q4_k_mm_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// FUNCTION-CONSTANT-SPECIALIZED twin of `glm_matmul_q4_k_mm`. Same body, but `d_in` and
+    /// `d_out` are compile-time constants instead of buffer-passed runtime uints. This is the
+    /// largest remaining STRUCTURAL difference from ggml-metal, which specializes pervasively:
+    /// with `d_in` known the `loop_k` trip count is compile-time (unrollable) and with `d_out`
+    /// known the output strides become immediates. Purely a codegen change — the arithmetic
+    /// and its ORDER are untouched, so results must be bit-identical.
+    ///
+    /// One library, one pipeline per (d_in, d_out). A 4B model has ~6 distinct GEMM shapes, so
+    /// the cache stays tiny; the compile cost is paid once per shape on first use.
+    /// `mm` GEMM variant reading activations as f16 (see the pipeline builder for why).
+    /// 64-activation-row `mm` GEMM: same dequantized weight tile spread over twice the rows.
+    /// 64-row f16 GEMM (mechanism test for whether mm64's win is dequant or staging).
+    pub(crate) glm_matmul_f16_mm64_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// mm64 + ggml dequant/unroll port (see MM64D_Q4K_TMPL).
+    /// OCCUPANCY PROBE: mm64d with padded threadgroup memory (timing only).
+    pub(crate) glm_matmul_q4_k_mm64d_tgpad_pipeline:
+        std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matmul_q4_k_mm64d_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matmul_q4_k_mm64_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matmul_q4_k_mm_xf16_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matmul_q4_k_mm_fc_lib: std::sync::OnceLock<metal::Library>,
+    pub(crate) glm_matmul_q4_k_mm_fc_pipelines:
+        std::sync::Mutex<HashMap<(u32, u32), metal::ComputePipelineState>>,
+    /// Q6_K twin of the ggml-shaped `mm` GEMM. ffn_down and attn_v are Q6_K in a Q4_K_M
+    /// model (~27% of per-layer GEMM FLOPs) and were left on the older tiled kernel.
+    pub(crate) glm_matmul_q6_k_mm_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// mm-shaped GEMM over PRE-DEQUANTIZED f16 weights — no dequant in the inner loop.
+    pub(crate) glm_matmul_f16_mm_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// M256 variant of mma32h: EIGHT simdgroups (256 threads) share ONE dequantized 32×32
+    /// weight tile, covering 256 rows per threadgroup. The 32-thread mma32h re-dequantized
+    /// the same W tile once per 32-row tile — 8× redundant at a 256-row prefill chunk — and
+    /// that scalar dequant costs more than the matrix ops it feeds. Requires rows%256==0.
+    pub(crate) glm_matmul_q4_k_mma32h_m256_pipeline:
+        std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Tiled (simdgroup-matrix) Q6_K GEMM. A Q4_K_M model keeps ffn_down and attn_v in
+    /// Q6_K, which had no tiled kernel and fell to the batched matvec: measured 143 ms vs
+    /// 7.2 ms for the same shape as a tiled GEMM (20×). That made Q6_K ~90% of prefill time
+    /// despite being only two tensors per layer.
+    pub(crate) glm_matmul_q6_k_mma32h_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// M256 twin: 8 simdgroups share one dequantized Q6_K tile.
+    pub(crate) glm_matmul_q6_k_mma32h_m256_pipeline:
+        std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matmul_q6_k_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Batched i-quant matmul twins (IQ1_S/IQ2_XXS/IQ3_XXS) — the MoE-across-tokens
+    /// lever: batch an expert's gate/up/down over ALL tokens that routed to it, so
+    /// the expert weight read amortizes across them (matters at large-P prefill).
+    /// Same 2D-grid batching as the K-quant twins, bit-identical to the matvec.
+    pub(crate) glm_matmul_iq1_s_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matmul_iq2_xxs_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_matmul_iq3_xxs_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Batched RMS-norm: one threadgroup PER ROW → the `rows` RMS-norms in one
+    /// dispatch (bit-identical to the per-row kernel), collapsing gpu_rms_norm_rows'
+    /// `rows` commit-waits in the batched-prefill front/attention.
+    pub(crate) glm_rms_norm_rows_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Qwen2 dense single-query decode attention: per (head, dim) one thread;
+    /// online-softmax (flash) over the KV cache in ONE dispatch. Keeps the whole
+    /// attention on-GPU so the decode forward can be chained (Phase 2). GQA via
+    /// `kvh = head / group`.
+    pub(crate) qwen_attn_decode_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Qwen-parity Phase 3: flash-attention-vec decode — 32 lanes/head, dh/32 strided
+    /// elements each, `simd_sum` Q·K dot, NO threadgroup barriers (vs the tree-reduction
+    /// kernel's ~7 barriers × seq). Same signature; opt-in via `DS4_QWEN_FLASH_ATTN`.
+    pub(crate) qwen_attn_flash_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Qwen2 single-cb decode kernels (Phase 2 gguf-port): NEOX split-half RoPE,
+    /// bias-add, and the GQA single-query attention that reads a GPU-resident KV
+    /// ring. Encode-into-`BatchScope` twins of the CPU glue in `qwen_session`.
+    pub(crate) qwen_rope_neox_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) qwen_bias_add_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) qwen_kv_store_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Spec-decode verify (Phase 1): K-query causal attention over the resident KV
+    /// ring — query `j` (at position `pos+j`) attends keys `0..=pos+j`. K=1 reduces
+    /// to `qwen_attn_decode`.
+    /// Flash (simd_sum, barrier-free) twin of `qwen_attn_verify` — the PREFILL attention.
+    /// The original does a full threadgroup tree-reduction PER KEY (~8 barriers each), so a
+    /// 1280-key chunk costs ~10k barriers per threadgroup and ran at ~250 GFLOP/s, 6× slower
+    /// than our own matmuls. Same structure as the decode flash kernel, plus the query index.
+    /// Q-BLOCKED flash prefill attention: 8 queries of one head share a K/V tile staged in
+    /// threadgroup memory, cutting redundant K/V traffic 8×. The per-query kernels are
+    /// bandwidth-bound — each (query,head) group re-read the whole ring, ~10.7 GB per layer
+    /// per 256-row chunk — so tiling, not the softmax form, is the real lever.
+    pub(crate) qwen_attn_verify_tiled_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// simdgroup-MATRIX prefill attention: QK^T and PV as 8×8 fragments. Q-blocking fixed the
+    /// bandwidth problem but left attention compute-bound at ~376 GFLOP/s on a scalar per-key
+    /// inner loop — ~20× below our GEMMs. Same move as the GEMM port, applied to attention.
+    pub(crate) qwen_attn_verify_mma_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Register-resident softmax variant of the mma attention kernel: S never leaves the
+    /// simdgroup fragments, P is written straight into a half fragment, and the online-softmax
+    /// state (m, l) lives in per-lane registers. Depends on the lane layout measured by
+    /// `tests/simdgroup_layout_probe.rs`.
+    /// QB=64 variant: tests queries-per-threadgroup (KB=24, V-from-ring, P over S).
+    /// mmaw variant reading an f16 K ring (bit-identical; K was always staged to half).
+    /// TIMING PROBE ONLY (wrong values): V fragment from threadgroup memory, not the ring.
+    /// TIMING PROBES ONLY (wrong values), keyed by ablation name.
+    /// mmaw with the O-rescale skipped when corr == 1 (largest attention phase, 24-27%).
+    /// Split-K decode attention: partial pass + combine pass (flash-decoding).
+    /// Split-K latent MLA decode (GLM): partial pass + combine pass.
+    /// Split-K row MLA decode (GLM): partial pass + combine pass.
+    pub(crate) glm_mla_row_splitk_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_mla_row_combine_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_mla_latent_splitk_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) glm_mla_latent_combine_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) qwen_attn_decode_splitk_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) qwen_attn_decode_combine_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) qwen_attn_verify_mmaw_rskip_pipeline:
+        std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) qwen_attn_probe_pipelines:
+        std::sync::Mutex<HashMap<String, metal::ComputePipelineState>>,
+    pub(crate) qwen_attn_verify_mmaw_vprobe_pipeline:
+        std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) qwen_attn_verify_mmaw_kf16_pipeline:
+        std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) qwen_attn_verify_mmaw_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// <=16 KB occupancy variant: QB=16, V-from-ring, P over S.
+    pub(crate) qwen_attn_verify_mmaq_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// V-from-ring twin: float PV fragments, no vsh.
+    pub(crate) qwen_attn_verify_mmav_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// KB=16 occupancy probe twin of the mma attention kernel.
+    pub(crate) qwen_attn_verify_mma16_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) qwen_attn_verify_mmar_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Diagnostic probe for simdgroup_matrix lane layout (MSL leaves it unspecified).
+    pub(crate) simdgroup_layout_probe_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) qwen_attn_verify_flash_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    pub(crate) qwen_attn_verify_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// GLM-5.2 absorb (in-kernel): k_abs/v_abs[hh,t,o] = Σ_l W[o·s_dd+l·s_l+hh·s_hh]
+    /// · latent[t,l] for ALL heads×positions×out in ONE dispatch — reads k_b/v_b
+    /// raw with the per-head strides, killing the ~1.6B-copy host eqh_t/uoh build.
+    pub(crate) glm_absorb_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// GLM-5.2 Phase 2 — self-contained f32 RMSNorm. Bridge-independent twin
+    /// of `rms_norm_impl` for the GLM kernel-parity surface.
+    pub(crate) glm_rms_norm_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// GLM-5.2 Phase 2b — self-contained MLA attention kernel. Fuses the
+    /// oracle's `glm5_ref::attention` softmax math: per (head, query) it sums
+    /// `scale*(q_nope·k_abs) + scale*(q_pe·k_pe)` over the FULL KV under a
+    /// causal∧top-k mask, softmaxes, and accumulates `Σ p·v_abs`. Bridge-free.
+    pub(crate) glm_mla_attn_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// GLM-5.2 Phase 2b — DSA indexer full-KV relu-weighted score kernel:
+    /// `scores[s,t] = Σ_h weights[s,h]·relu(q[s,h]·k[t])`, masked causal. Feeds
+    /// the existing argsort/top-k. The one genuinely-new GLM indexer kernel.
+    pub(crate) glm_indexer_score_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// Resident-indexer-score lever — single-query-row indexer score read straight
+    /// off the resident idx_k ring (one thread per cached position, no mask, no
+    /// square q_sq). Kills the per-step `n_kv·hd` host readback of the idx_k history
+    /// + the square score build; bit-identical to the square kernel's last row.
+    pub(crate) glm_indexer_score_row_pipeline: std::sync::OnceLock<metal::ComputePipelineState>,
+    /// persistent per-layer compressor + indexer state
     /// buffers. Mirror of the CPU `state.comp_state_kv[layer_idx]` /
     /// `state.comp_state_score[layer_idx]` / `state.index_state_kv[…]`
     /// / `state.index_state_score[…]` Vec<f32>s, lifted to GPU-resident
@@ -391,14 +1238,10 @@ pub(crate) struct MetalState {
     /// (Metal's `new_buffer(length, StorageModeShared)` returns
     /// zero-filled pages on Apple Silicon — same assumption as
     /// `kv_cache_buffers`).
-    pub(crate) compressor_state_kv_buffers:
-        std::sync::Mutex<HashMap<u32, metal::Buffer>>,
-    pub(crate) compressor_state_score_buffers:
-        std::sync::Mutex<HashMap<u32, metal::Buffer>>,
-    pub(crate) indexer_state_kv_buffers:
-        std::sync::Mutex<HashMap<u32, metal::Buffer>>,
-    pub(crate) indexer_state_score_buffers:
-        std::sync::Mutex<HashMap<u32, metal::Buffer>>,
+    pub(crate) compressor_state_kv_buffers: std::sync::Mutex<HashMap<u32, metal::Buffer>>,
+    pub(crate) compressor_state_score_buffers: std::sync::Mutex<HashMap<u32, metal::Buffer>>,
+    pub(crate) indexer_state_kv_buffers: std::sync::Mutex<HashMap<u32, metal::Buffer>>,
+    pub(crate) indexer_state_score_buffers: std::sync::Mutex<HashMap<u32, metal::Buffer>>,
     /// Single-cb step 9 — GPU-resident compressed-KV rings, the on-device
     /// mirror of the CPU `state.comp_kv_ring[layer_idx]` /
     /// `state.index_comp_kv_ring[layer_idx]` Vec<f32>s. The compressor's
@@ -413,7 +1256,7 @@ pub(crate) struct MetalState {
     /// per emit (DS4_GPU_INDEXER) so the GPU indexer score op reads it without
     /// re-uploading the whole ring each token.
     pub(crate) index_comp_ring_buffers: std::sync::Mutex<HashMap<u32, metal::Buffer>>,
-    /// Phase F task #93 — counters tracking how many `cached_weight_buffer`
+    /// counters tracking how many `cached_weight_buffer`
     /// calls took the zero-copy path (page-aligned source → `newBufferWithBytesNoCopy`)
     /// vs the memcpy fallback. Surfaced via `BufferAuditReport`.
     pub(crate) weight_no_copy_count: std::sync::atomic::AtomicUsize,
@@ -466,6 +1309,30 @@ fn function_needs_constants(func: &metal::FunctionRef) -> bool {
     }
     let count: usize = unsafe { msg_send![dict, count] };
     count > 0
+}
+
+impl Drop for MetalState {
+    fn drop(&mut self) {
+        // The model residency set is a +1-retained MTLResidencySet (from
+        // `newResidencySetWithDescriptor`) that pins the model's ~78 GB of
+        // mmap-backed weight buffers resident via `addAllocation`. Nothing else
+        // releases OUR retain, and the queue's `addResidencySet` retain keeps its
+        // `addAllocation` pins alive too — so without this, the set and every
+        // buffer it holds LEAK on each runner re-open, accumulating resident
+        // memory until Metal SIGSEGVs after a few opens (this blocked the
+        // freegen_fidelity length sweep from running in one process). Detach it
+        // from the queue and release our retain so the pins drop with the state.
+        use metal::foreign_types::ForeignType;
+        use objc::runtime::Object;
+        use objc::{msg_send, sel, sel_impl};
+        if let Ok(mut guard) = self.model_residency_set.lock() {
+            if let Some(set) = guard.take() {
+                // Same retirement path the overwrite in request_model_residency uses — one
+                // implementation, so the two can never drift apart.
+                Self::detach_residency_set(&self.command_queue, set);
+            }
+        }
+    }
 }
 
 impl MetalState {
@@ -555,7 +1422,7 @@ impl MetalState {
             // SelectArgs struct at buffer 0 per antirez `dsv4_misc.metal:82`.
             "ds4_dsv4_router_finalize_one",
             "ds4_dsv4_router_weights_one",
-            // M5.2.2 fix: emitted variant swaps buffers 0/1 (p0=row,
+            // 2 fix: emitted variant swaps buffers 0/1 (p0=row,
             // p1=cache) AND uses `head_dim` scalar at buffer 2;
             // bridge shim has p0=cache, p1=row, n_nope at buffer 2.
             // The Rust caller follows the shim layout, so always
@@ -646,7 +1513,7 @@ impl MetalState {
         // both libs separately for specialized_pipeline() lookups.
         let library = emitted_lib.clone().or_else(|| bridge_lib.clone());
 
-        // M4 #330e: register `ds4_head_rms_norm_f32` outside the registry
+        // register `ds4_head_rms_norm_f32` outside the registry
         // walk so it doesn't have to live in `kernel_registry::KERNELS`
         // (which is gated on an MLIR-emitter fixture in print_msl.rs).
         // It's a plain hand-written kernel — load it the same way the
@@ -663,12 +1530,12 @@ impl MetalState {
             "ds4_softplus_sqrt_default_f32",
             "ds4_softplus_sqrt_fidelity_f32",
             "ds4_kernel_swiglu_f32",
-            // Phase E M1: antirez hc_expand brought in via the bridge.
+            // antirez hc_expand brought in via the bridge.
             // Not on the production hot path yet (CPU `hc_expand_add_only`
             // still runs); preload it so `BatchScope::hc_expand_add` (and
             // future fused-cb users) can find the pipeline.
             "ds4_dsv4_hc_expand",
-            // Phase E M2: antirez hc_split_weighted_sum_norm4 brought in
+            // antirez hc_split_weighted_sum_norm4 brought in
             // via the bridge. Implements the full split+sinkhorn+
             // weighted_sum+(rms_norm with gamma) tail of hc_collapse_norm
             // in one kernel. Hardcoded for n_hc=4, n_embd=4096 (DS4 prod).
@@ -684,6 +1551,11 @@ impl MetalState {
             // (eliminates the per-slot encoder loop in
             // kv_fp8_store_persistent_k). Bridge-only; not in the registry.
             "ds4_dsv4_kv_fp8_store_k",
+            // F16 raw-KV variants (DS4_KV_RAW_F16=1): plain FP16 round-trip
+            // of the whole KV row (matches antirez kv_cache_push_raw) instead
+            // of the fp8 e4m3 snap. Single-slot + K-merged. Bridge-only.
+            "ds4_dsv4_kv_f16_store",
+            "ds4_dsv4_kv_f16_store_k",
             // K-batched hash-router weights (chunk-graph stage 3): kills the
             // per-chunk probs_k drain for hash layers. Bridge-only.
             "ds4_dsv4_router_weights_k",
@@ -714,7 +1586,9 @@ impl MetalState {
             match func_opt {
                 Some(func) => {
                     if function_needs_constants(&func) {
-                        eprintln!("ds4_metal: preload symbol {sym} skipped (needs function constants)");
+                        eprintln!(
+                            "ds4_metal: preload symbol {sym} skipped (needs function constants)"
+                        );
                     }
                     if !function_needs_constants(&func) {
                         match device.new_compute_pipeline_state_with_function(&func) {
@@ -731,7 +1605,9 @@ impl MetalState {
                         }
                     }
                 }
-                None => eprintln!("ds4_metal: preload symbol {sym} not found in emitted or bridge lib"),
+                None => {
+                    eprintln!("ds4_metal: preload symbol {sym} not found in emitted or bridge lib")
+                }
             }
         }
 
@@ -744,8 +1620,11 @@ impl MetalState {
             pipelines,
             specialized: std::sync::Mutex::new(HashMap::new()),
             expert_weights: Vec::new(),
+            shared_swiglu_clamp: Vec::new(),
+            model_path: None,
             weight_buf_cache: std::sync::Mutex::new(HashMap::new()),
             q8_weight_buf_cache: std::sync::Mutex::new(HashMap::new()),
+            f16_weight_cache: std::sync::Mutex::new(HashMap::new()),
             moe_scratch: std::sync::Mutex::new(HashMap::new()),
             expert_caches: Vec::new(),
             chunk_pool: None,
@@ -759,6 +1638,7 @@ impl MetalState {
             flash_scratch_layer: std::sync::atomic::AtomicI64::new(-1),
             flash_scratch_suppress: std::sync::atomic::AtomicBool::new(false),
             moe_scratch_suppress: std::sync::atomic::AtomicBool::new(false),
+            batch_zero_scratch_min: std::sync::atomic::AtomicUsize::new(0),
             touch_u8_stride_pipeline: std::sync::OnceLock::new(),
             build_extended_kv_pipeline: std::sync::OnceLock::new(),
             compressor_store_one_pipeline: std::sync::OnceLock::new(),
@@ -767,6 +1647,119 @@ impl MetalState {
             compressor_rotate_ratio4_pipeline: std::sync::OnceLock::new(),
             compressor_prefill_idx_pipeline: std::sync::OnceLock::new(),
             interleave_group_major_pipeline: std::sync::OnceLock::new(),
+            glm_rope_interleaved_pipeline: std::sync::OnceLock::new(),
+            glm_router_sigmoid_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_f32_pipeline: std::sync::OnceLock::new(),
+            gen_silu_mul_pipeline: std::sync::OnceLock::new(),
+            gen_gemm_t_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_iq1_s_pipeline: std::sync::OnceLock::new(),
+            glm_iq1s_grid_buf: std::sync::OnceLock::new(),
+            glm_matvec_iq3_xxs_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_iq2_xxs_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_iq4_xs_pipeline: std::sync::OnceLock::new(),
+            glm_iq3xxs_grid_buf: std::sync::OnceLock::new(),
+            glm_iq2xxs_grid_buf: std::sync::OnceLock::new(),
+            glm_iq_ksigns_buf: std::sync::OnceLock::new(),
+            glm_matvec_q8_0_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_f16_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_f16_generated_pipeline: std::sync::OnceLock::new(),
+            glm_vec_add_generated_pipeline: std::sync::OnceLock::new(),
+            qwen_rope_generated_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_f16_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_q5_k_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_q4_k_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_q4_k_simd_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_q4_k_llama_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_q4_k_r_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_q4_k_gen_pipeline: std::sync::OnceLock::new(),
+            glm_gate_up_swiglu_q4k_pipeline: std::sync::OnceLock::new(),
+            glm_rms_gate_up_swiglu_q4k_pipeline: std::sync::OnceLock::new(),
+            glm_qkv_q4k_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_q6_k_pipeline: std::sync::OnceLock::new(),
+            glm_absorb_q8_0_pipeline: std::sync::OnceLock::new(),
+            glm_vec_add_pipeline: std::sync::OnceLock::new(),
+            glm_group_select_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_iq2_xxs_id_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_iq1_s_id_pipeline: std::sync::OnceLock::new(),
+            glm_matvec_iq3_xxs_id_pipeline: std::sync::OnceLock::new(),
+            glm_moe_scatter_pipeline: std::sync::OnceLock::new(),
+            glm_silu_mul_pipeline: std::sync::OnceLock::new(),
+            glm_pair_swiglu_iq1_s_pipeline: std::sync::OnceLock::new(),
+            glm_down_sum_iq3_xxs_pipeline: std::sync::OnceLock::new(),
+            glm_moe_slots: std::sync::Mutex::new(HashMap::new()),
+            glm_addr_pinned: std::sync::Mutex::new(std::collections::HashSet::new()),
+            glm_expert_bufs: std::sync::Mutex::new(HashMap::new()),
+            glm_moe_hot_slabs: std::sync::Mutex::new(HashMap::new()),
+            glm_moe_slab_built: std::sync::atomic::AtomicBool::new(false),
+            glm_moe_slab_ok: std::sync::atomic::AtomicBool::new(false),
+            glm_moe_slab_bytes: std::sync::atomic::AtomicU64::new(0),
+            glm_pair_swiglu_iq1_s_addr_pipeline: std::sync::OnceLock::new(),
+            glm_down_sum_iq3_xxs_addr_pipeline: std::sync::OnceLock::new(),
+            glm_layer_norm_pipeline: std::sync::OnceLock::new(),
+            glm_q_split_pipeline: std::sync::OnceLock::new(),
+            glm_mla_attn_row_pipeline: std::sync::OnceLock::new(),
+            glm_qk_lowrank_pipeline: std::sync::OnceLock::new(),
+            glm_mla_attn_latent_pipeline: std::sync::OnceLock::new(),
+            glm_row_gather_pipeline: std::sync::OnceLock::new(),
+            glm_f32_weight_cache: std::sync::Mutex::new(HashMap::new()),
+            glm_expert_lru: std::sync::Mutex::new(ExpertLru::new()),
+            glm_matvec_multi_pipeline: std::sync::OnceLock::new(),
+            glm_absorb_pipeline: std::sync::OnceLock::new(),
+            glm_rms_norm_pipeline: std::sync::OnceLock::new(),
+            glm_mla_attn_pipeline: std::sync::OnceLock::new(),
+            glm_indexer_score_pipeline: std::sync::OnceLock::new(),
+            glm_indexer_score_row_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q8_0_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q5_k_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mma_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mma64_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mma16_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mma16h_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mma32h_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mm_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_f16_mm64_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mm64d_tgpad_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mm64d_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mm64_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mm_xf16_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mm_fc_lib: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mm_fc_pipelines: std::sync::Mutex::new(HashMap::new()),
+            glm_matmul_q6_k_mm_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_f16_mm_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q4_k_mma32h_m256_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q6_k_mma32h_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q6_k_mma32h_m256_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_q6_k_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_iq1_s_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_iq2_xxs_pipeline: std::sync::OnceLock::new(),
+            glm_matmul_iq3_xxs_pipeline: std::sync::OnceLock::new(),
+            glm_rms_norm_rows_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_decode_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_flash_pipeline: std::sync::OnceLock::new(),
+            qwen_rope_neox_pipeline: std::sync::OnceLock::new(),
+            qwen_bias_add_pipeline: std::sync::OnceLock::new(),
+            qwen_kv_store_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_verify_tiled_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_verify_mma_pipeline: std::sync::OnceLock::new(),
+            glm_mla_row_splitk_pipeline: std::sync::OnceLock::new(),
+            glm_mla_row_combine_pipeline: std::sync::OnceLock::new(),
+            glm_mla_latent_splitk_pipeline: std::sync::OnceLock::new(),
+            glm_mla_latent_combine_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_decode_splitk_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_decode_combine_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_verify_mmaw_rskip_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_probe_pipelines: std::sync::Mutex::new(HashMap::new()),
+            qwen_attn_verify_mmaw_vprobe_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_verify_mmaw_kf16_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_verify_mmaw_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_verify_mmaq_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_verify_mmav_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_verify_mma16_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_verify_mmar_pipeline: std::sync::OnceLock::new(),
+            simdgroup_layout_probe_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_verify_flash_pipeline: std::sync::OnceLock::new(),
+            qwen_attn_verify_pipeline: std::sync::OnceLock::new(),
             compressor_state_kv_buffers: std::sync::Mutex::new(HashMap::new()),
             compressor_state_score_buffers: std::sync::Mutex::new(HashMap::new()),
             indexer_state_kv_buffers: std::sync::Mutex::new(HashMap::new()),
@@ -783,9 +1776,7 @@ impl MetalState {
     /// Build (or fetch cached) the `kernel_touch_u8_stride` pipeline.
     /// Mirrors antirez `ds4_metal.m:1155-1165`. Compiled from an inline
     /// MSL source so warm-up doesn't depend on the kernel registry.
-    pub(crate) fn ensure_touch_u8_stride_pipeline(
-        &self,
-    ) -> Result<&metal::ComputePipelineState> {
+    pub(crate) fn ensure_touch_u8_stride_pipeline(&self) -> Result<&metal::ComputePipelineState> {
         if let Some(p) = self.touch_u8_stride_pipeline.get() {
             return Ok(p);
         }
@@ -819,7 +1810,7 @@ kernel void ds4_kernel_touch_u8_stride(\n\
         Ok(self.touch_u8_stride_pipeline.get().unwrap())
     }
 
-    /// M5 task #97 — build (or fetch cached) the
+    /// build (or fetch cached) the
     /// `ds4_kernel_build_extended_kv` pipeline. Compiled from inline MSL
     /// so it does not depend on the emitted/bridge libraries (same
     /// pattern as `ensure_touch_u8_stride_pipeline`).
@@ -829,19 +1820,17 @@ kernel void ds4_kernel_touch_u8_stride(\n\
     /// `n_lora_kv == head_dim`). The caller-side gate in
     /// `flash_attn_decode_impl` enforces that precondition.
     ///
-    /// Step 2 (task #97): writes `half` (f16) into the workspace so the
+    /// Step 2: writes `half` (f16) into the workspace so the
     /// output can feed `flash_attn_decode_metal_encode_with_kv_buf`
     /// directly — no CPU readback, no per-call f32→f16 staging.
     ///
-    /// Step 3 (task #97): the kernel writes (half)0 for rows in
+    /// Step 3: the kernel writes (half)0 for rows in
     /// `[n_raw + n_selected, n_workspace_rows)` so the caller can pad
     /// the workspace up to the kernel's 32-row alignment without leaving
     /// uninitialized lanes that could produce NaN in the flash_attn dot.
     /// Padded rows must still be masked out via the flash_attn mask
     /// buffer (see `n_raw_valid` in `_with_kv_buf`).
-    pub(crate) fn ensure_build_extended_kv_pipeline(
-        &self,
-    ) -> Result<&metal::ComputePipelineState> {
+    pub(crate) fn ensure_build_extended_kv_pipeline(&self) -> Result<&metal::ComputePipelineState> {
         if let Some(p) = self.build_extended_kv_pipeline.get() {
             return Ok(p);
         }
@@ -887,7 +1876,7 @@ kernel void ds4_kernel_build_extended_kv(\n\
         Ok(self.build_extended_kv_pipeline.get().unwrap())
     }
 
-    /// M5 task #97 — encode `ds4_kernel_build_extended_kv` into a
+    /// encode `ds4_kernel_build_extended_kv` into a
     /// caller-provided cb. Gathers `n_raw` rows from `kv_raw` (stride
     /// `head_dim`) followed by `n_selected` rows from `kv_comp` (indexed
     /// by `comp_selected`) into a freshly allocated f16 workspace buffer
@@ -956,19 +1945,29 @@ kernel void ds4_kernel_build_extended_kv(\n\
         let kv_comp_dummy = [0.0f32];
         let kv_comp_buf = new_input_buffer(
             &self.device,
-            if kv_comp.is_empty() { &kv_comp_dummy[..] } else { kv_comp },
+            if kv_comp.is_empty() {
+                &kv_comp_dummy[..]
+            } else {
+                kv_comp
+            },
         );
         let sel_dummy = [0u32];
         let sel_buf = new_input_buffer(
             &self.device,
-            if comp_selected.is_empty() { &sel_dummy[..] } else { comp_selected },
+            if comp_selected.is_empty() {
+                &sel_dummy[..]
+            } else {
+                comp_selected
+            },
         );
         // Workspace holds u16-sized half values (one per f16 element). Reuse
         // this layer's (grow-only) across tokens when the persistent chain set a
         // layer; the gather rewrites all n_workspace rows (incl. zero-padding)
         // every call, so a larger backing buffer is harmless. Else fresh alloc.
         let workspace = {
-            let l = self.flash_scratch_layer.load(std::sync::atomic::Ordering::Relaxed);
+            let l = self
+                .flash_scratch_layer
+                .load(std::sync::atomic::Ordering::Relaxed);
             if l >= 0 {
                 self.flash_scratch_or_alloc(
                     l as u32,
@@ -1050,11 +2049,17 @@ kernel void ds4_kernel_build_extended_kv(\n\
         let sel_dummy = [0u32];
         let sel_buf = new_input_buffer(
             &self.device,
-            if comp_selected.is_empty() { &sel_dummy[..] } else { comp_selected },
+            if comp_selected.is_empty() {
+                &sel_dummy[..]
+            } else {
+                comp_selected
+            },
         );
         // Reuse this layer's grow-only workspace across tokens (gpuring path).
         let workspace = {
-            let l = self.flash_scratch_layer.load(std::sync::atomic::Ordering::Relaxed);
+            let l = self
+                .flash_scratch_layer
+                .load(std::sync::atomic::Ordering::Relaxed);
             if l >= 0 {
                 self.flash_scratch_or_alloc(
                     l as u32,
@@ -1119,7 +2124,9 @@ kernel void ds4_kernel_build_extended_kv(\n\
 
         let pipeline = self.ensure_build_extended_kv_pipeline()?;
         let workspace = {
-            let l = self.flash_scratch_layer.load(std::sync::atomic::Ordering::Relaxed);
+            let l = self
+                .flash_scratch_layer
+                .load(std::sync::atomic::Ordering::Relaxed);
             if l >= 0 {
                 self.flash_scratch_or_alloc(
                     l as u32,
@@ -1153,7 +2160,7 @@ kernel void ds4_kernel_build_extended_kv(\n\
         Ok(workspace)
     }
 
-    /// M5 Phase D — build (or fetch cached) the
+    /// build (or fetch cached) the
     /// `ds4_kernel_dsv4_compressor_store_one` pipeline. Port of antirez's
     /// kernel in `dsv4_kv.metal:201-227` — per-token APE add + state
     /// write for the compressor frontier.
@@ -1212,25 +2219,19 @@ kernel void ds4_kernel_dsv4_compressor_store_one(\n\
         let lib = self
             .device
             .new_library_with_source(src, &options)
-            .map_err(|e| {
-                anyhow::anyhow!("compressor_store_one library compile failed: {}", e)
-            })?;
+            .map_err(|e| anyhow::anyhow!("compressor_store_one library compile failed: {}", e))?;
         let func = lib
             .get_function("ds4_kernel_dsv4_compressor_store_one", None)
-            .map_err(|e| {
-                anyhow::anyhow!("compressor_store_one function lookup failed: {}", e)
-            })?;
+            .map_err(|e| anyhow::anyhow!("compressor_store_one function lookup failed: {}", e))?;
         let pso = self
             .device
             .new_compute_pipeline_state_with_function(&func)
-            .map_err(|e| {
-                anyhow::anyhow!("compressor_store_one pipeline build failed: {}", e)
-            })?;
+            .map_err(|e| anyhow::anyhow!("compressor_store_one pipeline build failed: {}", e))?;
         let _ = self.compressor_store_one_pipeline.set(pso);
         Ok(self.compressor_store_one_pipeline.get().unwrap())
     }
 
-    /// M5 Phase D — encode `ds4_kernel_dsv4_compressor_store_one` into a
+    /// encode `ds4_kernel_dsv4_compressor_store_one` into a
     /// caller-provided cb. Writes one row of the precomputed `kv` +
     /// `score` projections into the layer's compressor state buffers at
     /// slot `dst_row` (derived from `pos % ratio`), adding the position-
@@ -1323,10 +2324,7 @@ kernel void ds4_kernel_dsv4_compressor_store_one(\n\
         // 1 thread per element. Threadgroup width 32; grid = ceil(w/32).
         let tg_w: u64 = 32;
         let groups = (w as u64).div_ceil(tg_w);
-        enc.dispatch_thread_groups(
-            MTLSize::new(groups, 1, 1),
-            MTLSize::new(tg_w, 1, 1),
-        );
+        enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(tg_w, 1, 1));
         end_shared_compute_enc(enc);
         Ok(())
     }
@@ -1353,8 +2351,18 @@ kernel void ds4_kernel_dsv4_compressor_store_one(\n\
         let pipeline = self.ensure_compressor_store_one_pipeline()?;
         #[repr(C)]
         #[derive(Copy, Clone)]
-        struct Args { width: u32, ratio: u32, pos: u32, ape_type: u32 }
-        let args = Args { width, ratio, pos, ape_type: if ape_is_f16 { 1 } else { 0 } };
+        struct Args {
+            width: u32,
+            ratio: u32,
+            pos: u32,
+            ape_type: u32,
+        }
+        let args = Args {
+            width,
+            ratio,
+            pos,
+            ape_type: if ape_is_f16 { 1 } else { 0 },
+        };
         let ape_buf = self.device.new_buffer_with_data(
             ape_bytes.as_ptr() as *const _,
             ape_bytes.len() as u64,
@@ -1375,7 +2383,7 @@ kernel void ds4_kernel_dsv4_compressor_store_one(\n\
         Ok(())
     }
 
-    /// M5 Phase D — build (or fetch cached) the `ds4_kernel_dsv4_softmax_pool`
+    /// build (or fetch cached) the `ds4_kernel_dsv4_softmax_pool`
     /// pipeline. Port of antirez's `kernel_dsv4_softmax_pool` (dsv4_misc
     /// .metal:1012-1043) verbatim.
     ///
@@ -1383,9 +2391,7 @@ kernel void ds4_kernel_dsv4_compressor_store_one(\n\
     ///   - max_s = max over ir in [ne00] of score[ir,id,ic]
     ///   - sum,acc = Σ exp(score-max_s), Σ kv*exp(...)
     ///   - dst[id,ic] = acc / sum
-    pub(crate) fn ensure_softmax_pool_pipeline(
-        &self,
-    ) -> Result<&metal::ComputePipelineState> {
+    pub(crate) fn ensure_softmax_pool_pipeline(&self) -> Result<&metal::ComputePipelineState> {
         if let Some(p) = self.softmax_pool_pipeline.get() {
             return Ok(p);
         }
@@ -1455,7 +2461,7 @@ kernel void ds4_kernel_dsv4_softmax_pool(\n\
         Ok(self.softmax_pool_pipeline.get().unwrap())
     }
 
-    /// M5 Phase D — encode `ds4_kernel_dsv4_softmax_pool` into a
+    /// encode `ds4_kernel_dsv4_softmax_pool` into a
     /// caller-provided cb. Reads `n_rows` rows of KV and score from
     /// row-major `[n_rows × width]` buffers, computes the
     /// max-stabilized softmax of score along the row dim, and writes
@@ -1533,15 +2539,12 @@ kernel void ds4_kernel_dsv4_softmax_pool(\n\
         // One thread per output element.
         let tg_w: u64 = 32;
         let groups = (w as u64).div_ceil(tg_w);
-        enc.dispatch_thread_groups(
-            MTLSize::new(groups, 1, 1),
-            MTLSize::new(tg_w, 1, 1),
-        );
+        enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(tg_w, 1, 1));
         end_shared_compute_enc(enc);
         Ok(out_buf)
     }
 
-    /// M5 Phase D — build (or fetch cached) the
+    /// build (or fetch cached) the
     /// `ds4_kernel_dsv4_compressor_pool_ratio4` pipeline. Bespoke
     /// kernel that mirrors `compressor_pool_decode_state`
     /// (`attn_dispatch.rs:1985`) ratio==4 branch exactly: per output
@@ -1616,25 +2619,19 @@ kernel void ds4_kernel_dsv4_compressor_pool_ratio4(\n\
         let lib = self
             .device
             .new_library_with_source(src, &options)
-            .map_err(|e| {
-                anyhow::anyhow!("compressor_pool_ratio4 library compile failed: {}", e)
-            })?;
+            .map_err(|e| anyhow::anyhow!("compressor_pool_ratio4 library compile failed: {}", e))?;
         let func = lib
             .get_function("ds4_kernel_dsv4_compressor_pool_ratio4", None)
-            .map_err(|e| {
-                anyhow::anyhow!("compressor_pool_ratio4 function lookup failed: {}", e)
-            })?;
+            .map_err(|e| anyhow::anyhow!("compressor_pool_ratio4 function lookup failed: {}", e))?;
         let pso = self
             .device
             .new_compute_pipeline_state_with_function(&func)
-            .map_err(|e| {
-                anyhow::anyhow!("compressor_pool_ratio4 pipeline build failed: {}", e)
-            })?;
+            .map_err(|e| anyhow::anyhow!("compressor_pool_ratio4 pipeline build failed: {}", e))?;
         let _ = self.compressor_pool_ratio4_pipeline.set(pso);
         Ok(self.compressor_pool_ratio4_pipeline.get().unwrap())
     }
 
-    /// M5 Phase D — encode `ds4_kernel_dsv4_compressor_pool_ratio4`
+    /// encode `ds4_kernel_dsv4_compressor_pool_ratio4`
     /// into a caller-provided cb. Pools the persistent
     /// `[2*ratio, 2*head_dim]` state into a fresh `head_dim`-long
     /// output buffer (returned) using the cross-column two-window
@@ -1704,10 +2701,7 @@ kernel void ds4_kernel_dsv4_compressor_pool_ratio4(\n\
         // One thread per output column j in [0..head_dim].
         let tg_w: u64 = 32;
         let groups = (hd as u64).div_ceil(tg_w);
-        enc.dispatch_thread_groups(
-            MTLSize::new(groups, 1, 1),
-            MTLSize::new(tg_w, 1, 1),
-        );
+        enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(tg_w, 1, 1));
         end_shared_compute_enc(enc);
         Ok(out_buf)
     }
@@ -1773,7 +2767,10 @@ kernel void ds4_kernel_dsv4_compressor_rotate_ratio4(\n\
         state_score_buf: &metal::Buffer,
         head_dim: u32,
     ) -> Result<()> {
-        anyhow::ensure!(head_dim > 0, "compressor_rotate_ratio4: head_dim must be > 0");
+        anyhow::ensure!(
+            head_dim > 0,
+            "compressor_rotate_ratio4: head_dim must be > 0"
+        );
         let pipeline = self.ensure_compressor_rotate_ratio4_pipeline()?;
         let ratio: u32 = 4;
         let width: u32 = 2 * head_dim;
@@ -1906,8 +2903,6 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             if (prev >= 0) {\n\
                 float scp = sc[uint(prev) * W + j] + ape[j * ratio + r];\n\
                 max_score = max(max_score, scp);\n\
-            } else {\n\
-                max_score = max(max_score, 0.0f);\n\
             }\n\
         }\n\
         float denom = 0.0f; float sum = 0.0f;\n\
@@ -1921,8 +2916,6 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                 float scp = sc[uint(prev) * W + j] + ape[j * ratio + r];\n\
                 float wp = exp(scp - max_score);\n\
                 denom += wp; sum += wp * kv[uint(prev) * W + j];\n\
-            } else {\n\
-                denom += exp(0.0f - max_score);\n\
             }\n\
         }\n\
         pooled_sh[j] = denom > 0.0f ? sum / denom : 0.0f;\n\
@@ -2012,7 +3005,10 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         params: &LayerParams,
         rms_eps: f32,
     ) -> Result<()> {
-        anyhow::ensure!(head_dim as usize <= 1024, "compressor_prefill_idx: head_dim <= 1024");
+        anyhow::ensure!(
+            head_dim as usize <= 1024,
+            "compressor_prefill_idx: head_dim <= 1024"
+        );
         if n_comp == 0 {
             return Ok(());
         }
@@ -2020,13 +3016,30 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct Args {
-            head_dim: u32, ratio: u32, n_rot: u32, pos0: u32,
-            comp_row0: u32, n_comp: u32, rms_eps: f32,
-            freq_base_b: u32, freq_scale_b: u32, ext_factor_b: u32, attn_factor_b: u32,
-            beta_fast_b: u32, beta_slow_b: u32, orig_ctx: u32, backward: u32,
+            head_dim: u32,
+            ratio: u32,
+            n_rot: u32,
+            pos0: u32,
+            comp_row0: u32,
+            n_comp: u32,
+            rms_eps: f32,
+            freq_base_b: u32,
+            freq_scale_b: u32,
+            ext_factor_b: u32,
+            attn_factor_b: u32,
+            beta_fast_b: u32,
+            beta_slow_b: u32,
+            orig_ctx: u32,
+            backward: u32,
         }
         let args = Args {
-            head_dim, ratio: 4, n_rot, pos0, comp_row0, n_comp, rms_eps,
+            head_dim,
+            ratio: 4,
+            n_rot,
+            pos0,
+            comp_row0,
+            n_comp,
+            rms_eps,
             freq_base_b: params.rope_freq_base.to_bits(),
             freq_scale_b: params.rope_freq_scale.to_bits(),
             ext_factor_b: params.rope_ext_factor.to_bits(),
@@ -2045,15 +3058,137 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         enc.set_buffer(4, Some(comp_ring), 0);
         set_scalar_bytes(enc, 5, &args);
         let tg = (head_dim as u64).min(1024);
-        enc.dispatch_thread_groups(
-            MTLSize::new(n_comp as u64, 1, 1),
-            MTLSize::new(tg, 1, 1),
-        );
+        enc.dispatch_thread_groups(MTLSize::new(n_comp as u64, 1, 1), MTLSize::new(tg, 1, 1));
         end_shared_compute_enc(enc);
         Ok(())
     }
 
-    /// Phase E M5.2: get-or-allocate the persistent KV cache buffer for
+    /// Continuous-batching: compose a per-(sequence, layer) buffer key.
+    ///
+    /// The GPU-resident KV / compressor / indexer pools are keyed by `u32`.
+    /// For single-stream decode every caller uses the layer index directly.
+    /// For B-way batched decode each of the B sequences needs its OWN copy of
+    /// every per-layer pool (independent KV ring, compressor/indexer state +
+    /// rings) so the sequences don't collide on the shared dispatcher. We
+    /// namespace them by composing `seq * SEQ_KEY_STRIDE + layer`. DS4 V4-Flash
+    /// has 43 layers, so a stride of 1000 leaves ample headroom and keeps the
+    /// composite human-readable in debug asserts. `seq_idx == 0` yields exactly
+    /// `layer_idx`, so the single-stream path (which uses the non-`_seq`
+    /// accessors) is byte-identical to before this change.
+    /// Zero `byte_size` bytes of `buf` via a GPU blit `fill_buffer` on a PRIVATE
+    /// one-shot command buffer that is committed AND waited before returning.
+    ///
+    /// Why not a CPU `write_bytes(buf.contents(), 0, ..)`: for a freshly
+    /// `new_buffer`'d `StorageModeShared` ring whose backing the Metal heap may
+    /// have RECYCLED from a buffer still referenced by a queued-but-uncompleted
+    /// dispatch (the batched path encodes all 43 layers into one un-committed
+    /// cb — nothing has completed), a CPU pointer write is NOT hazard-tracked
+    /// against that queued GPU read. At B≥4's ~2× footprint the recycle window
+    /// opens and the CPU zero stomps live GPU data → garbage/NaN, first visible
+    /// at L2. A `fill_buffer` blit on the same `command_queue`, committed and
+    /// waited, IS hazard-tracked (ordered after any prior committed cb's reads
+    /// of that backing) and finishes before the buffer is handed out — closing
+    /// the CPU-write-vs-queued-GPU-read window entirely.
+    ///
+    /// `DS4_BATCH_GPU_ZERO_FILL=0` reverts to the legacy CPU `write_bytes` path
+    /// (the A/B knob that confirms the mechanism).
+    pub(crate) fn gpu_zero_buffer(&self, buf: &metal::Buffer, byte_size: usize) {
+        if std::env::var("DS4_BATCH_GPU_ZERO_FILL").ok().as_deref() == Some("0") {
+            unsafe {
+                std::ptr::write_bytes(buf.contents() as *mut u8, 0, byte_size);
+            }
+            return;
+        }
+        let cb = self.command_queue.new_command_buffer();
+        let blit = cb.new_blit_command_encoder();
+        blit.fill_buffer(buf, metal::NSRange::new(0, byte_size as u64), 0u8);
+        blit.end_encoding();
+        cb.commit();
+        cb.wait_until_completed();
+    }
+
+    #[inline]
+    pub(crate) fn seq_layer_key(seq_idx: u32, layer_idx: u32) -> u32 {
+        const SEQ_KEY_STRIDE: u32 = 1000;
+        debug_assert!(
+            layer_idx < SEQ_KEY_STRIDE,
+            "seq_layer_key: layer_idx {layer_idx} >= stride {SEQ_KEY_STRIDE}"
+        );
+        seq_idx * SEQ_KEY_STRIDE + layer_idx
+    }
+
+    /// Seq-aware variant of [`Self::kv_buffer_or_alloc`] — see
+    /// [`Self::seq_layer_key`]. The non-`_seq` accessor is `seq_idx = 0`.
+    pub(crate) fn kv_buffer_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.kv_buffer_or_alloc(Self::seq_layer_key(seq_idx, layer_idx), byte_size)
+    }
+
+    /// Seq-aware compressor `state_kv` pool. See [`Self::seq_layer_key`].
+    pub(crate) fn compressor_state_kv_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.compressor_state_kv_or_alloc(Self::seq_layer_key(seq_idx, layer_idx), byte_size)
+    }
+
+    /// Seq-aware compressor `state_score` pool. See [`Self::seq_layer_key`].
+    pub(crate) fn compressor_state_score_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.compressor_state_score_or_alloc(Self::seq_layer_key(seq_idx, layer_idx), byte_size)
+    }
+
+    /// Seq-aware indexer `state_kv` pool. See [`Self::seq_layer_key`].
+    pub(crate) fn indexer_state_kv_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.indexer_state_kv_or_alloc(Self::seq_layer_key(seq_idx, layer_idx), byte_size)
+    }
+
+    /// Seq-aware indexer `state_score` pool. See [`Self::seq_layer_key`].
+    pub(crate) fn indexer_state_score_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.indexer_state_score_or_alloc(Self::seq_layer_key(seq_idx, layer_idx), byte_size)
+    }
+
+    /// Seq-aware compressed-KV emit ring. See [`Self::seq_layer_key`].
+    pub(crate) fn comp_ring_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.comp_ring_or_alloc(Self::seq_layer_key(seq_idx, layer_idx), byte_size)
+    }
+
+    /// Seq-aware indexer emit ring. See [`Self::seq_layer_key`].
+    pub(crate) fn index_comp_ring_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.index_comp_ring_or_alloc(Self::seq_layer_key(seq_idx, layer_idx), byte_size)
+    }
+
+    /// get-or-allocate the persistent KV cache buffer for
     /// `layer_idx`, sized `byte_size`. Re-uses the buffer on every
     /// subsequent call regardless of `byte_size` (debug-asserts the
     /// size doesn't change once allocated).
@@ -2062,24 +3197,57 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
     /// Holding the clone keeps the buffer alive even if the pool is
     /// cleared.
     #[allow(dead_code)]
-    pub(crate) fn kv_buffer_or_alloc(
-        &self,
-        layer_idx: u32,
-        byte_size: usize,
-    ) -> metal::Buffer {
-        let mut map = self.kv_cache_buffers.lock().expect("kv_cache_buffers mutex");
+    pub(crate) fn kv_buffer_or_alloc(&self, layer_idx: u32, byte_size: usize) -> metal::Buffer {
+        let mut map = self
+            .kv_cache_buffers
+            .lock()
+            .expect("kv_cache_buffers mutex");
         let entry = map.entry(layer_idx).or_insert_with(|| {
-            self.device.new_buffer(
-                byte_size as u64,
-                MTLResourceOptions::StorageModeShared,
-            )
+            let buf = self
+                .device
+                .new_buffer(byte_size as u64, MTLResourceOptions::StorageModeShared);
+            // Zero on first allocation. Metal `new_buffer` returns UNINITIALIZED
+            // memory; the flash kernel reads the full `raw_cap` ring and masks
+            // out-of-window rows by zeroing their softmax weight — but a masked
+            // row's V is still multiplied by that 0, so a NaN/garbage tail row
+            // yields 0*NaN = NaN. Single-stream decode masked this (the ring is
+            // re-zeroed per session via reset_decode_state_pools); the batched
+            // path's lazily-allocated per-(seq,layer) rings hit the garbage on
+            // the very first step → run-to-run nondeterminism. Zeroing here is
+            // always correct (uninitialized KV is never a valid cache state).
+            //
+            // GPU blit zero (hazard-tracked, committed+waited) by default — a
+            // CPU write_bytes here can stomp recycled-but-queued GPU memory at
+            // B≥4 footprint (the 43-layer forward is one un-committed cb). See
+            // `gpu_zero_buffer`; DS4_BATCH_GPU_ZERO_FILL=0 reverts to CPU.
+            self.gpu_zero_buffer(&buf, byte_size);
+            buf
         });
-        debug_assert!(
-            entry.length() == byte_size as u64,
-            "kv_buffer_or_alloc({layer_idx}): allocated len {} != requested {}",
-            entry.length(),
-            byte_size
-        );
+        // GROW-ON-DEMAND (mac-app chunk OOB fix, 2026-07-11). The old contract was
+        // "exact size, never grows" enforced only by a `debug_assert` — STRIPPED in
+        // --release, which is exactly where the mac-app chunk reproduces. That was a
+        // real bug: this pool is dual-used. Besides the persistent per-layer KV rings
+        // (keys 0..N, constant-sized raw_cap×kv_row) it also backs the length-derived
+        // workspace keys used by `SingleBufferEncoder::chunk_layer` (e.g. 8000000 =
+        // k_positions×q_row, 9000000 = 8×). An early short call sizes such a key at
+        // e.g. 199 rows; a later 2999-row chunk then requests ~15× more and the
+        // no-grow allocator handed back the STALE 199-row buffer → `copy_buf_into`
+        // blit `(dst_off+size) > dst.length` overrun → the layer-2 InnocentVictim GPU
+        // fault (attributed 2026-07-11 via MTL_SHADER_VALIDATION + [KVBUF-MISMATCH]
+        // trap). Mirror `flash_scratch_or_alloc`: reallocate (and rezero) when the
+        // cached buffer is SMALLER than requested; keep the larger buffer otherwise
+        // (monotonic — a later shorter chunk is harmless, callers read only the active
+        // prefix). Safe for the KV rings: they are constant-sized so this branch never
+        // fires for them; only the transient workspace keys ever grow, and the
+        // following blit fully overwrites [0..byte_size) before any read.
+        // See memory ds4-macapp-chunk-footprint-collapse.
+        if (entry.length() as usize) < byte_size {
+            let buf = self
+                .device
+                .new_buffer(byte_size as u64, MTLResourceOptions::StorageModeShared);
+            self.gpu_zero_buffer(&buf, byte_size);
+            *entry = buf;
+        }
         entry.clone()
     }
 
@@ -2112,7 +3280,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         entry.clone()
     }
 
-    /// M5 Phase D — get-or-allocate the persistent per-layer compressor
+    /// get-or-allocate the persistent per-layer compressor
     /// `state_kv` buffer. Same Arc-clone-on-return contract as
     /// `kv_buffer_or_alloc`. Zero-initialized on first alloc; subsequent
     /// calls return the same buffer (writes from prior dispatches
@@ -2132,7 +3300,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         )
     }
 
-    /// M5 Phase D — get-or-allocate the persistent per-layer compressor
+    /// get-or-allocate the persistent per-layer compressor
     /// `state_score` buffer. Filled with `-1e9` on first alloc to match
     /// the CPU mirror's softmax-mask sentinel (`decode_step.rs:493`).
     /// See [`Self::compressor_state_kv_or_alloc`] for the kv counterpart.
@@ -2152,7 +3320,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         )
     }
 
-    /// M5 Phase D — get-or-allocate the persistent per-layer indexer
+    /// get-or-allocate the persistent per-layer indexer
     /// `state_kv` buffer. Mirror of compressor_state_kv but for the
     /// indexer's separate compressor on ratio==4 layers.
     pub(crate) fn indexer_state_kv_or_alloc(
@@ -2170,7 +3338,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         )
     }
 
-    /// M5 Phase D — get-or-allocate the persistent per-layer indexer
+    /// get-or-allocate the persistent per-layer indexer
     /// `state_score` buffer. Filled with `-1e9` on first alloc to
     /// match the CPU mirror's softmax-mask sentinel
     /// (`decode_step.rs:504`).
@@ -2199,7 +3367,26 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
     /// pooled softmax → wrong compression → run-to-run divergence. Call at the
     /// start of every decode sequence (pos==0). Safe: the previous sequence's
     /// GPU work is flushed+waited by then, and this one hasn't dispatched yet.
+    /// Drain all prior-committed GPU work on the command queue: commit a no-op
+    /// command buffer and wait for it. Because the queue is serial, completion of
+    /// this cb implies every earlier-committed cb has also completed. Used before a
+    /// CPU `write_bytes`/`*p = v` into a `StorageModeShared` decode-state buffer so
+    /// that pointer write cannot stomp a recycled backing that a queued-but-
+    /// uncompleted GPU dispatch is still reading (the un-hazard-tracked CPU-write-
+    /// vs-queued-GPU-read window that `gpu_zero_buffer` documents — at B≥4 footprint
+    /// the recycle window opens and the reset's CPU writes race the previous step's
+    /// in-flight 43-layer cb → garbage/NaN first visible at L2, the B≥4 run-to-run
+    /// nondeterminism). One commit+wait per reset (infrequent: per re-admit / per
+    /// fresh sequence) — cheap vs the per-step forward.
+    pub(crate) fn drain_queue(&self) {
+        let cb = self.command_queue.new_command_buffer();
+        cb.commit();
+        cb.wait_until_completed();
+    }
+
     pub(crate) fn reset_decode_state_pools(&self) {
+        // Close the CPU-write-vs-queued-GPU-read window (see `drain_queue`).
+        self.drain_queue();
         fn fill(pool: &std::sync::Mutex<HashMap<u32, metal::Buffer>>, v: f32) {
             if let Ok(map) = pool.lock() {
                 for buf in map.values() {
@@ -2237,6 +3424,63 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         zero(&self.comp_ring_buffers);
         zero(&self.index_comp_ring_buffers);
         zero(&self.kv_cache_buffers);
+    }
+
+    /// Continuous-batching: reset ONLY the per-(seq, layer) pools belonging to
+    /// `seq_idx` (composite keys in `[seq*STRIDE, seq*STRIDE+STRIDE)`), leaving
+    /// the other sequences' pools intact. Use when a single batch slot is
+    /// (re)admitted with a fresh sequence while the rest of the batch keeps
+    /// decoding. Same fill/zero semantics as [`Self::reset_decode_state_pools`]
+    /// (kv→0, score→-1e9, rings→0). With `seq_idx == 0` and only seq 0 ever
+    /// allocated this is identical to the global reset.
+    pub(crate) fn reset_decode_state_pools_seq(&self, seq_idx: u32) {
+        // Close the CPU-write-vs-queued-GPU-read window (see `drain_queue`): the
+        // per-seq reset's CPU `write_bytes`/`*p=v` below must not stomp a recycled
+        // StorageModeShared backing that a still-in-flight prior-step cb is reading.
+        self.drain_queue();
+        const SEQ_KEY_STRIDE: u32 = 1000;
+        let lo = seq_idx * SEQ_KEY_STRIDE;
+        let hi = lo + SEQ_KEY_STRIDE;
+        let in_seq = move |k: &u32| *k >= lo && *k < hi;
+        fn fill(
+            pool: &std::sync::Mutex<HashMap<u32, metal::Buffer>>,
+            v: f32,
+            keep: &dyn Fn(&u32) -> bool,
+        ) {
+            if let Ok(map) = pool.lock() {
+                for (k, buf) in map.iter() {
+                    if !keep(k) {
+                        continue;
+                    }
+                    let n = buf.length() as usize / std::mem::size_of::<f32>();
+                    unsafe {
+                        let p = buf.contents() as *mut f32;
+                        for i in 0..n {
+                            *p.add(i) = v;
+                        }
+                    }
+                }
+            }
+        }
+        fn zero(pool: &std::sync::Mutex<HashMap<u32, metal::Buffer>>, keep: &dyn Fn(&u32) -> bool) {
+            if let Ok(map) = pool.lock() {
+                for (k, buf) in map.iter() {
+                    if !keep(k) {
+                        continue;
+                    }
+                    unsafe {
+                        std::ptr::write_bytes(buf.contents() as *mut u8, 0, buf.length() as usize);
+                    }
+                }
+            }
+        }
+        fill(&self.compressor_state_kv_buffers, 0.0, &in_seq);
+        fill(&self.compressor_state_score_buffers, -1.0e9, &in_seq);
+        fill(&self.indexer_state_kv_buffers, 0.0, &in_seq);
+        fill(&self.indexer_state_score_buffers, -1.0e9, &in_seq);
+        zero(&self.comp_ring_buffers, &in_seq);
+        zero(&self.index_comp_ring_buffers, &in_seq);
+        zero(&self.kv_cache_buffers, &in_seq);
     }
 
     /// Single-cb step 9 — get-or-allocate the GPU-resident compressed-KV
@@ -2343,6 +3587,16 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             "ds4_kernel_mul_mm_id_q8_0_f16",
             "ds4_kernel_mul_mm_id_q4_K_f16",
             "ds4_kernel_mul_mm_id_iq2_xxs_f16",
+            // MXFP4 routed-MoE (DS4-Flash MXFP4 release). Same collision, and it
+            // bit exactly as this comment predicts: bound to the emitted kernel
+            // the dispatch read `ne0` as 0, wrote NOTHING, and the routed experts
+            // contributed a hard zero for every token. The model still emitted
+            // fluent-looking text off attention + shared expert, so it read as a
+            // quality problem rather than a dead kernel. Unlike the entries above
+            // there is no upstream MXFP4 kernel to fall back to; the bridge side
+            // is `benchmarks/ds4_msl/bridge_shims/dsv4_mul_mv_id_mxfp4_*.metal`.
+            "ds4_kernel_mul_mv_id_mxfp4_pair_swiglu_f32",
+            "ds4_kernel_mul_mv_id_mxfp4_sum6_f32",
         ];
         let bridge_first = BRIDGE_PREFERRED.contains(&symbol);
 
@@ -2426,7 +3680,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
     /// Get-or-create a cached `MTLBuffer` for the given f32 weight slice,
     /// keyed by its `(host_ptr, byte_len)`.
     ///
-    /// Phase F task #93 — picks ONE of two backing strategies per
+    /// picks ONE of two backing strategies per
     /// (host_ptr, byte_len) on first call:
     /// - **Zero-copy** (`newBufferWithBytesNoCopy`) when the slice base
     ///   is page-aligned AND the byte length is ≥ a page. Saves the
@@ -2460,7 +3714,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         use std::sync::atomic::Ordering;
         // DS4_TRAP_ZERO_WEIGHT=1: hard-panic on a zero-length weight slice so
         // the full backtrace pins the lean-dropped f32 bind (diagnostic).
-        if data.is_empty() && std::env::var("DS4_TRAP_ZERO_WEIGHT").is_ok() {
+        if data.is_empty() && ds4_engine::env_flags::flag_enabled("DS4_TRAP_ZERO_WEIGHT", false) {
             panic!("cached_weight_buffer: ZERO-length weight slice");
         }
         let bypass = std::env::var("DS4_WEIGHT_CACHE")
@@ -2481,10 +3735,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             .unwrap_or(true);
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
         let ptr_usize = data.as_ptr() as usize;
-        let buf = if no_copy_enabled
-            && byte_len >= page
-            && ptr_usize % page == 0
-        {
+        let buf = if no_copy_enabled && byte_len >= page && ptr_usize % page == 0 {
             // Zero-copy view over the caller-owned heap allocation.
             // Metal treats the source as device-resident Shared memory;
             // the source Vec MUST outlive every `metal::Buffer` we hand out.
@@ -2529,7 +3780,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                 }
             }
         }
-        if std::env::var("DS4_Q8_DBG").is_ok() {
+        if ds4_engine::env_flags::flag_enabled("DS4_Q8_DBG", false) {
             eprintln!("[q8 cache MISS] quantizing {} weights", data.len());
         }
         let bytes = crate::quantized_experts::quantize_q8_0_to_bytes(data);
@@ -2549,6 +3800,384 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
     /// so the buffer shares the same warm-resident treatment as the f32
     /// projections (no copy into Metal-managed storage = no page-fault stalls,
     /// the failure mode of the re-quantize path). `DS4_WEIGHT_CACHE=0` bypasses.
+    /// cache load: ensure each expert `(id, gate, up, down)` is resident
+    /// in a slot; returns the slots + the 3 packed buffers. Miss = copy gate/up/down
+    /// into the LRU slot (once); hit = reuse (no copy). Same slot id across roles.
+    pub(crate) fn glm_moe_slots_load(
+        &self,
+        layer: u32,
+        cap: usize,
+        gbpe: usize,
+        ubpe: usize,
+        dbpe: usize,
+        experts: &[(u32, &[u8], &[u8], &[u8])],
+    ) -> (Vec<i32>, metal::Buffer, metal::Buffer, metal::Buffer) {
+        let mut caches = self.glm_moe_slots.lock().unwrap();
+        let dev = &self.device;
+        let c = caches.entry(layer).or_insert_with(|| {
+            let mk = |bpe: usize| {
+                dev.new_buffer((cap * bpe) as u64, MTLResourceOptions::StorageModeShared)
+            };
+            GlmMoeSlotCache {
+                gate: mk(gbpe),
+                up: mk(ubpe),
+                down: mk(dbpe),
+                gbpe,
+                ubpe,
+                dbpe,
+                cap,
+                map: HashMap::new(),
+                tick: 0,
+                hits: 0,
+                misses: 0,
+            }
+        });
+        let mut slots = Vec::with_capacity(experts.len());
+        for &(id, gb, ub, db) in experts {
+            c.tick += 1;
+            let t = c.tick;
+            let slot = if let Some(ent) = c.map.get_mut(&id) {
+                ent.1 = t;
+                c.hits += 1;
+                ent.0
+            } else {
+                c.misses += 1;
+                let slot = if c.map.len() < c.cap {
+                    c.map.len()
+                } else {
+                    let victim = *c
+                        .map
+                        .iter()
+                        .min_by_key(|(_, (_, vt))| *vt)
+                        .map(|(k, _)| k)
+                        .unwrap();
+                    c.map.remove(&victim).unwrap().0
+                };
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        gb.as_ptr(),
+                        (c.gate.contents() as *mut u8).add(slot * c.gbpe),
+                        gb.len().min(c.gbpe),
+                    );
+                    std::ptr::copy_nonoverlapping(
+                        ub.as_ptr(),
+                        (c.up.contents() as *mut u8).add(slot * c.ubpe),
+                        ub.len().min(c.ubpe),
+                    );
+                    std::ptr::copy_nonoverlapping(
+                        db.as_ptr(),
+                        (c.down.contents() as *mut u8).add(slot * c.dbpe),
+                        db.len().min(c.dbpe),
+                    );
+                }
+                c.map.insert(id, (slot, t));
+                slot
+            };
+            slots.push(slot as i32);
+        }
+        (slots, c.gate.clone(), c.up.clone(), c.down.clone())
+    }
+
+    /// Per-expert copied-buffer cache: return the small resident buffer for `key`,
+    /// copying `bytes` in on a miss (once). Hits reuse (no copy). Buffer is COPIED
+    /// (new_input_buffer, Shared) so raw-address reads by the addr kernels are valid.
+    pub(crate) fn glm_expert_copied_buffer(&self, key: u64, bytes: &[u8]) -> metal::Buffer {
+        {
+            let m = self.glm_expert_bufs.lock().unwrap();
+            if let Some(b) = m.get(&key) {
+                return b.clone();
+            }
+        }
+        let buf = new_input_buffer(&self.device, bytes);
+        self.glm_expert_bufs
+            .lock()
+            .unwrap()
+            .entry(key)
+            .or_insert_with(|| buf.clone());
+        buf
+    }
+
+    /// (hits, misses) over all MoE slot caches.
+    pub(crate) fn glm_moe_slots_stats(&self) -> (u64, u64) {
+        let caches = self.glm_moe_slots.lock().unwrap();
+        caches
+            .values()
+            .fold((0, 0), |(h, m), c| (h + c.hits, m + c.misses))
+    }
+
+    // ─────────── Phase 1 pinned hot-expert slab (DS4_MOE_SLAB) ───────────
+    // docs/design/GLM_PINNED_SLAB_MOE_PLAN.md §Phase 1.
+
+    pub(crate) fn glm_moe_slab_is_built(&self) -> bool {
+        self.glm_moe_slab_built
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// True iff the slab build succeeded (only meaningful after `is_built`).
+    pub(crate) fn glm_moe_slab_is_ok(&self) -> bool {
+        self.glm_moe_slab_ok
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Record the one-shot build outcome (idempotent guard for the whole-model build).
+    pub(crate) fn glm_moe_slab_finish(&self, ok: bool) {
+        self.glm_moe_slab_ok
+            .store(ok, std::sync::atomic::Ordering::Relaxed);
+        self.glm_moe_slab_built
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// (hot hits, cold misses, resident bytes) over all pinned slabs.
+    pub(crate) fn glm_moe_slab_stats(&self) -> (u64, u64, u64) {
+        let slabs = self.glm_moe_hot_slabs.lock().unwrap();
+        let (h, m) = slabs
+            .values()
+            .fold((0u64, 0u64), |(h, m), s| (h + s.hits, m + s.misses));
+        (
+            h,
+            m,
+            self.glm_moe_slab_bytes
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Clone the per-layer slab handles for the decode path: (gate, up, down buffers,
+    /// `slot_of` map, gbpe, ubpe, dbpe). `None` if the layer has no pinned slab.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn glm_moe_hot_slab_layer(
+        &self,
+        layer: u32,
+    ) -> Option<(
+        metal::Buffer,
+        metal::Buffer,
+        metal::Buffer,
+        Vec<i32>,
+        usize,
+        usize,
+        usize,
+    )> {
+        let slabs = self.glm_moe_hot_slabs.lock().unwrap();
+        slabs.get(&layer).map(|s| {
+            (
+                s.gate.clone(),
+                s.up.clone(),
+                s.down.clone(),
+                s.slot_of.clone(),
+                s.gbpe,
+                s.ubpe,
+                s.dbpe,
+            )
+        })
+    }
+
+    /// Accumulate per-layer hot/cold counts for the DS4_MOE_SLAB_PROF summary.
+    pub(crate) fn glm_moe_slab_record(&self, layer: u32, hits: u64, misses: u64) {
+        if let Some(s) = self.glm_moe_hot_slabs.lock().unwrap().get_mut(&layer) {
+            s.hits += hits;
+            s.misses += misses;
+        }
+    }
+
+    /// Allocate + fill + PIN one MoE layer's hot slab. `hot` = ascending-expert-id list of
+    /// `(expert_id, gate_bytes, up_bytes, down_bytes)` (already raw GGUF bytes). Returns the
+    /// resident byte count added. Errors (so the caller falls back) if the residency pin is
+    /// unavailable — the slab is worthless unpinned.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn glm_moe_hot_slab_build_layer(
+        &self,
+        layer: u32,
+        n_exp: usize,
+        gbpe: usize,
+        ubpe: usize,
+        dbpe: usize,
+        hot: &[(u16, &[u8], &[u8], &[u8])],
+    ) -> Result<u64> {
+        let hot_cap = hot.len();
+        anyhow::ensure!(
+            hot_cap > 0,
+            "glm_moe_hot_slab_build_layer: empty hot list for layer {layer}"
+        );
+        let dev = &self.device;
+        let mk = |bpe: usize| {
+            dev.new_buffer(
+                (hot_cap * bpe) as u64,
+                MTLResourceOptions::StorageModeShared,
+            )
+        };
+        let gate = mk(gbpe);
+        let up = mk(ubpe);
+        let down = mk(dbpe);
+        let mut slot_of = vec![-1i32; n_exp];
+        for (slot, &(e, gb, ub, db)) in hot.iter().enumerate() {
+            anyhow::ensure!((e as usize) < n_exp, "hot expert id {e} >= n_exp {n_exp}");
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    gb.as_ptr(),
+                    (gate.contents() as *mut u8).add(slot * gbpe),
+                    gb.len().min(gbpe),
+                );
+                std::ptr::copy_nonoverlapping(
+                    ub.as_ptr(),
+                    (up.contents() as *mut u8).add(slot * ubpe),
+                    ub.len().min(ubpe),
+                );
+                std::ptr::copy_nonoverlapping(
+                    db.as_ptr(),
+                    (down.contents() as *mut u8).add(slot * dbpe),
+                    db.len().min(dbpe),
+                );
+            }
+            slot_of[e as usize] = slot as i32;
+        }
+        let pinned = self.glm_slab_pin_resident(&[&gate, &up, &down]);
+        anyhow::ensure!(
+            pinned,
+            "glm_moe_hot_slab: MTLResidencySet unavailable (macOS<15) — cannot pin slab, DS4_MOE_SLAB disabled"
+        );
+        let bytes = (hot_cap * (gbpe + ubpe + dbpe)) as u64;
+        self.glm_moe_slab_bytes
+            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        self.glm_moe_hot_slabs.lock().unwrap().insert(
+            layer,
+            GlmMoeHotSlab {
+                gate,
+                up,
+                down,
+                gbpe,
+                ubpe,
+                dbpe,
+                hot_cap,
+                slot_of,
+                hits: 0,
+                misses: 0,
+            },
+        );
+        Ok(bytes)
+    }
+
+    /// UNGATED residency pin for the slab buffers (the slab MUST be resident — that is the
+    /// whole point). Mirrors `glm_warm_addr_tensors` but always runs and reports failure.
+    /// Returns false if MTLResidencySet is unavailable (macOS < 15).
+    pub(crate) fn glm_slab_pin_resident(&self, bufs: &[&metal::Buffer]) -> bool {
+        use metal::foreign_types::ForeignType;
+        use objc::runtime::{Class, Object};
+        use objc::{class, msg_send, sel, sel_impl};
+        let mut newbufs: Vec<*mut Object> = Vec::new();
+        {
+            let mut pinned = self.glm_addr_pinned.lock().unwrap();
+            for b in bufs {
+                let p = b.as_ptr() as usize;
+                if pinned.insert(p) {
+                    newbufs.push(unsafe { std::mem::transmute(b.as_ptr()) });
+                }
+            }
+        }
+        if newbufs.is_empty() {
+            return true; // already resident
+        }
+        unsafe {
+            let mut guard = self.model_residency_set.lock().unwrap();
+            let set: *mut Object = match *guard {
+                Some(s) => s,
+                None => {
+                    let desc_class = match Class::get("MTLResidencySetDescriptor") {
+                        Some(c) => c,
+                        None => {
+                            eprintln!("ds4_metal: MTLResidencySet unavailable (macOS<15) — slab pin skipped");
+                            return false;
+                        }
+                    };
+                    let desc: *mut Object = msg_send![desc_class, alloc];
+                    let desc: *mut Object = msg_send![desc, init];
+                    let device_ptr: *mut Object = std::mem::transmute(self.device.as_ptr());
+                    let mut err: *mut Object = std::ptr::null_mut();
+                    let s: *mut Object =
+                        msg_send![device_ptr, newResidencySetWithDescriptor: desc error: &mut err];
+                    let _: () = msg_send![desc, release];
+                    if s.is_null() {
+                        eprintln!("ds4_metal: newResidencySet failed — slab pin skipped");
+                        return false;
+                    }
+                    let q: *mut Object = std::mem::transmute(self.command_queue.as_ptr());
+                    let _: () = msg_send![q, addResidencySet: s];
+                    *guard = Some(s);
+                    let _ = class!(NSObject);
+                    s
+                }
+            };
+            for b in &newbufs {
+                let _: () = msg_send![set, addAllocation: *b];
+            }
+            let _: () = msg_send![set, commit];
+            let _: () = msg_send![set, requestResidency];
+        }
+        true
+    }
+
+    /// Q6_K weight matrix pre-dequantized to f16 and cached on the GPU, keyed by source
+    /// pointer (the weights are borrowed from the model mmap, so the pointer is stable).
+    ///
+    /// The values written here are BIT-IDENTICAL to what the Q6_K tiled kernel already stages
+    /// into threadgroup memory: it computes `(half)(d * sc * (q - 32))` per weight and so does
+    /// this. Pre-dequantizing therefore changes only WHEN the work happens, not the numbers —
+    /// which is why this carries no fidelity risk.
+    pub(crate) fn cached_q6_k_as_f16(
+        &self,
+        bytes: &[u8],
+        d_out: usize,
+        d_in: usize,
+    ) -> metal::Buffer {
+        let key = (bytes.as_ptr() as usize, bytes.len());
+        if let Ok(guard) = self.f16_weight_cache.lock() {
+            if let Some(b) = guard.get(&key) {
+                return b.clone();
+            }
+        }
+        let n_blk = d_in / 256;
+        let mut out = vec![0u16; d_out * d_in];
+        for r in 0..d_out {
+            for b in 0..n_blk {
+                let o = (r * n_blk + b) * 210;
+                let blk = &bytes[o..o + 210];
+                let d = crate::f16_cast::f16_to_f32_bits(u16::from_le_bytes([blk[208], blk[209]]));
+                let (ql, qh, sc) = (&blk[0..128], &blk[128..192], &blk[192..208]);
+                for n in (0..256usize).step_by(128) {
+                    let (qlh, qhh, sch) = (&ql[n / 2..], &qh[n / 4..], &sc[n / 16..]);
+                    for l in 0..32usize {
+                        let is = l / 16;
+                        let q1 = ((qlh[l] & 0xF) as i32) | (((qhh[l] & 3) as i32) << 4);
+                        let q2 = ((qlh[l + 32] & 0xF) as i32) | ((((qhh[l] >> 2) & 3) as i32) << 4);
+                        let q3 = ((qlh[l] >> 4) as i32) | ((((qhh[l] >> 4) & 3) as i32) << 4);
+                        let q4 = ((qlh[l + 32] >> 4) as i32) | ((((qhh[l] >> 6) & 3) as i32) << 4);
+                        let base = r * d_in + b * 256 + n + l;
+                        out[base] = crate::f16_cast::f32_to_f16_bits(
+                            d * (sch[is] as i8 as f32) * ((q1 - 32) as f32),
+                        );
+                        out[base + 32] = crate::f16_cast::f32_to_f16_bits(
+                            d * (sch[is + 2] as i8 as f32) * ((q2 - 32) as f32),
+                        );
+                        out[base + 64] = crate::f16_cast::f32_to_f16_bits(
+                            d * (sch[is + 4] as i8 as f32) * ((q3 - 32) as f32),
+                        );
+                        out[base + 96] = crate::f16_cast::f32_to_f16_bits(
+                            d * (sch[is + 6] as i8 as f32) * ((q4 - 32) as f32),
+                        );
+                    }
+                }
+            }
+        }
+        let byte_len = out.len() * 2;
+        let buf = self.device.new_buffer_with_data(
+            out.as_ptr() as *const std::ffi::c_void,
+            byte_len as u64,
+            metal::MTLResourceOptions::StorageModeShared,
+        );
+        if let Ok(mut guard) = self.f16_weight_cache.lock() {
+            guard.insert(key, buf.clone());
+        }
+        buf
+    }
+
     pub(crate) fn cached_q8_0_raw_buffer(&self, bytes: &[u8]) -> metal::Buffer {
         use std::sync::atomic::Ordering;
         let bypass = std::env::var("DS4_WEIGHT_CACHE")
@@ -2567,7 +4196,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             .map(|v| v != "0")
             .unwrap_or(true);
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-        // Phase 2: no-copy even when the slice ptr isn't page-aligned. The q8
+        // no-copy even when the slice ptr isn't page-aligned. The q8
         // weights are now borrowed straight from the model mmap (Cow::Borrowed),
         // whose tensor offsets are only 32-byte aligned — but the underlying
         // allocation (the mmap) IS page-aligned, and Metal tolerates intra-page
@@ -2594,7 +4223,18 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                 guard.entry(key).or_insert_with(|| buf.clone());
             }
         }
-        self.pin_weight_buffer_resident(&buf);
+        // DS4_GLM_NOPIN_RAW — skip force-residency for no-copy full-tensor views. This is
+        // the crux test for chaining the GLM decode: the GPU-fed MoE must index the WHOLE
+        // expert tensor by the router's GPU ids (encode_glm_matvec_iq_id, no_copy), but
+        // pinning the whole ~0.5-3.7 GB/layer routed-expert tensor force-resident is the
+        // measured 52x thrash (DS4_MOE_SHARDBUF) — 75 layers of a 211 GB set over a 128 GB
+        // box. The open question (see the note in encode_glm_matvec_iq_id) is whether Metal
+        // LAZY-faults only the 8 touched experts' pages when the buffer is NOT force-pinned.
+        // If yes, the chain is viable; if it still thrashes, full-tensor GPU-indexing is dead
+        // and the chain needs a different feed. Default: pin (unchanged).
+        if std::env::var("DS4_GLM_NOPIN_RAW").ok().as_deref() != Some("1") {
+            self.pin_weight_buffer_resident(&buf);
+        }
         buf
     }
 
@@ -2609,6 +4249,31 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         gguf_bytes: &[u8],
         n_moe_layers: u32,
     ) -> Result<()> {
+        // Shared-expert SwiGLU clamp, declared per layer. Loaded here because
+        // this is the one place the dispatcher already sees the GGUF header.
+        // Absent key -> empty -> 0.0 per layer -> unclamped, which is what every
+        // pre-MXFP4 DS4 model has always done.
+        self.shared_swiglu_clamp =
+            ds4_engine::gguf::ds4_shared_swiglu_clamp(gguf).unwrap_or_default();
+        // DS4_SHARED_SWIGLU_CLAMP overrides the declared value for every layer.
+        // Primarily a PROOF hook: a deliberately tiny clamp must visibly change
+        // generation, which is how you tell "plumbed but does not bite" apart
+        // from "never reached the kernel" — the distinction that exposed the
+        // stale glu.metal ignoring `args.limit` entirely.
+        if let Ok(v) = std::env::var("DS4_SHARED_SWIGLU_CLAMP") {
+            if let Ok(c) = v.parse::<f32>() {
+                let n = self.shared_swiglu_clamp.len().max(n_moe_layers as usize);
+                self.shared_swiglu_clamp = vec![c; n];
+                eprintln!("ds4_metal: DS4_SHARED_SWIGLU_CLAMP={c} overriding declared clamp");
+            }
+        }
+        if !self.shared_swiglu_clamp.is_empty() {
+            eprintln!(
+                "ds4_metal: shared-expert SwiGLU clamp declared by model ({} layers, first={})",
+                self.shared_swiglu_clamp.len(),
+                self.shared_swiglu_clamp[0],
+            );
+        }
         self.expert_weights.clear();
         self.expert_weights.reserve(n_moe_layers as usize);
         for layer in 0..n_moe_layers {
@@ -2618,7 +4283,9 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         // SSD-streaming: build the fixed-slot expert caches. The stacked
         // tensors stay mmap-only (never bound — GPU faults are fatal); MoE
         // dispatch binds the caches after a CPU ensure+remap.
-        if std::env::var("DS4_SSD_STREAM").is_ok() && !self.expert_weights.is_empty() {
+        if ds4_engine::env_flags::flag_enabled("DS4_SSD_STREAM", false)
+            && !self.expert_weights.is_empty()
+        {
             let budget_gb: f64 = std::env::var("DS4_SSD_CACHE_GB")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -2638,6 +4305,87 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                     crate::quantized_experts::ExpertCache::new(&self.device, qew, per_layer),
                 ));
             }
+            // ── popularity-seeded residency ──────────────────────────────
+            //
+            // Demand-fill holds the RECENTLY used experts; what decode needs
+            // resident is the POPULAR ones. Measured on DS4-Flash MXFP4 (M1
+            // Ultra, 90 GB / 156 of 256 slots per layer), a cold cache starts
+            // at 0.35 tok/s and takes ~25 requests to converge to ~6.9 — the
+            // whole climb is misses being paid as random NVMe reads in front
+            // of the user.
+            //
+            // The prior is the model's own routing bias, `exp_probs_b`, which
+            // `router_finalize` ADDS to the router probabilities before top-k
+            // (moe.rs). A higher bias makes an expert more likely to be picked
+            // for any input, so ranking by it approximates routing popularity
+            // exactly, at load, with no inference and no profiling run.
+            //
+            // This is a prior, not a promise: normal LRU takes over from the
+            // first token, so a mis-ranked expert costs at most the eviction
+            // it would have cost anyway. DS4_SSD_SEED=0 opts out.
+            // Sidecar popularity profile, written by a previous run of THIS model
+            // (see `expert_pop_path`). Measured counts beat any static prior: on a
+            // learned-router layer the top 25% of experts take 88% of selections
+            // (max/mean 32x), but the router BIAS does not identify them -- it is
+            // a load-balancing term, and its top-8 shares exactly one expert with
+            // the measured top-8. Seeding exists to remove the warm-up ramp
+            // (0.35 -> 6.9 tok/s over ~25 requests), not to raise the plateau:
+            // LRU already reaches 89% hit rate at 27% residency, so the steady
+            // state is bounded by cache SIZE, not by ordering.
+            let measured: Option<Vec<Vec<i32>>> = load_expert_popularity(self.model_path.as_deref());
+            if std::env::var("DS4_SSD_SEED").ok().as_deref() != Some("0") {
+                let t0 = std::time::Instant::now();
+                let mut seeded_layers = 0usize;
+                for (layer, qew) in self.expert_weights.iter().enumerate() {
+                    // Prefer measured popularity; fall back to the bias only when
+                    // no profile exists yet, and skip entirely for the hash-routed
+                    // layers 0/1/2 which carry no `exp_probs_b` at all.
+                    // MEASURED popularity only. The router-bias prior was tried and
+                    // is the wrong signal: it is a load-balancing term, and on a
+                    // learned-router layer its top-8 shares ONE expert with the
+                    // measured top-8 (bias [33,150,126,123,209,224,60,64] vs
+                    // measured [3,60,112,246,174,129,187,11]). Seeding from it
+                    // measured WORSE than demand-fill (5.32 vs 6.83 tok/s steady),
+                    // so it is available only behind DS4_SSD_SEED_BIAS=1 for
+                    // anyone who wants to re-test the claim, never by default.
+                    let ranked = match measured.as_ref().and_then(|m| m.get(layer)) {
+                        Some(r) if !r.is_empty() => r.clone(),
+                        _ if std::env::var("DS4_SSD_SEED_BIAS").ok().as_deref() == Some("1") => {
+                            match router_bias_ranked_experts(gguf, gguf_bytes, layer as u32) {
+                                Some(r) => r,
+                                None => continue,
+                            }
+                        }
+                        _ => continue,
+                    };
+                    if layer == 20 {
+                        eprintln!(
+                            "ds4_metal: L20 bias-ranked head (highest bias first): {:?}",
+                            &ranked[..8.min(ranked.len())]
+                        );
+                        eprintln!(
+                            "ds4_metal: L20 bias-ranked tail (lowest bias):        {:?}",
+                            &ranked[ranked.len().saturating_sub(8)..]
+                        );
+                    }
+                    if let Some(cache) = self.expert_caches.get(layer) {
+                        if let Ok(mut c) = cache.lock() {
+                            c.seed_ranked(qew, &ranked);
+                            seeded_layers += 1;
+                        }
+                    }
+                }
+                if seeded_layers > 0 {
+                    eprintln!(
+                        "ds4_metal: seeded {seeded_layers} layers x {per_layer} experts by router bias in {:.1}s",
+                        t0.elapsed().as_secs_f64()
+                    );
+                } else {
+                    eprintln!(
+                        "ds4_metal: no exp_probs_b bias found — expert cache left to demand-fill"
+                    );
+                }
+            }
             // Chunked-prefill whole-layer pool (slots == n_experts, ~2.6 GB):
             // one pool reused across layers so the chunk mm_id MoE runs with
             // identity expert ids. Allocated up front under streaming —
@@ -2646,14 +4394,18 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             let q0 = &self.expert_weights[0];
             self.chunk_pool = Some((
                 std::sync::Mutex::new(crate::quantized_experts::ExpertCache::new(
-                    &self.device, q0, q0.n_experts as u32,
+                    &self.device,
+                    q0,
+                    q0.n_experts as u32,
                 )),
                 std::sync::atomic::AtomicI32::new(-1),
             ));
             if std::env::var("DS4_POOL_DOUBLE").ok().as_deref() == Some("1") {
                 self.chunk_pool2 = Some((
                     std::sync::Mutex::new(crate::quantized_experts::ExpertCache::new(
-                        &self.device, q0, q0.n_experts as u32,
+                        &self.device,
+                        q0,
+                        q0.n_experts as u32,
                     )),
                     std::sync::atomic::AtomicI32::new(-1),
                 ));
@@ -2666,13 +4418,17 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             // Prefill-first: pin the first N layers' whole-layer pools
             // permanently (filled lazily on first chunk; owner sticks).
             let pin_n = std::env::var("DS4_POOL_PIN_LAYERS")
-                .ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0)
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0)
                 .min(self.expert_weights.len());
             for li in 0..pin_n {
                 let q = &self.expert_weights[li];
                 self.pinned_pool.push((
                     std::sync::Mutex::new(crate::quantized_experts::ExpertCache::new(
-                        &self.device, q, q.n_experts as u32,
+                        &self.device,
+                        q,
+                        q.n_experts as u32,
                     )),
                     std::sync::atomic::AtomicI32::new(-1),
                 ));
@@ -2698,8 +4454,58 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         selected: &[i32],
     ) -> Option<(Vec<i32>, metal::Buffer, metal::Buffer, metal::Buffer)> {
         // DS4_SSD_STUB=0 probe: tensors fully bound — skip the cache pool.
-        if std::env::var("DS4_SSD_STUB").map(|v| v == "0").unwrap_or(false) {
+        if std::env::var("DS4_SSD_STUB")
+            .map(|v| v == "0")
+            .unwrap_or(false)
+        {
             return None;
+        }
+        // DS4_EXPERT_HISTO=1: report the measured routing skew for layer 0. This
+        // decides empirically whether popularity-based residency has ANY headroom
+        // on this model, rather than inferring it from the bias semantics.
+        let probe_layer: u32 = std::env::var("DS4_EXPERT_HISTO_LAYER").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+        if layer_idx == probe_layer && ds4_engine::env_flags::flag_enabled("DS4_EXPERT_HISTO", false) {
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n % 128 == 0 {
+                if let Some(c) = self.expert_caches.get(probe_layer as usize).and_then(|m| m.lock().ok()) {
+                    let (tot, top_q, max_over_mean) = c.selection_skew();
+                    let mut by_use: Vec<(u64, usize)> = c
+                        .use_count
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .map(|(i, n)| (n, i))
+                        .collect();
+                    by_use.sort_unstable_by(|a, b| b.cmp(a));
+                    let hot: Vec<usize> = by_use[..8.min(by_use.len())]
+                        .iter()
+                        .map(|&(_, i)| i)
+                        .collect();
+                    eprintln!("ds4_metal: L{probe_layer} MEASURED hottest experts: {hot:?}");
+                    eprintln!(
+                        "ds4_metal: routing skew L{probe_layer} after {tot} selections: top-25% share={top_q:.3}                          (uniform=0.250), max/mean={max_over_mean:.2}, hits={} misses={}",
+                        c.hits, c.misses,
+                    );
+                }
+            }
+        }
+        // Persist the measured popularity so the NEXT load starts warm instead of
+        // paying the ~25-request ramp again. Cheap (a few KB, every ~2048 tokens)
+        // and written atomically; DS4_EXPERT_POP_SAVE=0 disables.
+        if layer_idx == 0 && std::env::var("DS4_EXPERT_POP_SAVE").ok().as_deref() != Some("0") {
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n % 2048 == 0 {
+                if let Some(model) = self.model_path.clone() {
+                    let per_layer: Vec<Vec<u64>> = self
+                        .expert_caches
+                        .iter()
+                        .map(|m| m.lock().map(|c| c.use_count.clone()).unwrap_or_default())
+                        .collect();
+                    save_expert_popularity(&model, &per_layer);
+                }
+            }
         }
         let cache = self.expert_caches.get(layer_idx as usize)?;
         let qew = self.expert_weights.get(layer_idx as usize)?;
@@ -2720,22 +4526,31 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
     /// Pinned layers (prefill-first budget): layers < DS4_POOL_PIN_LAYERS get
     /// their own pool, filled once, never refilled.
     pub(crate) fn pinned_pools(&self) -> usize {
-        std::env::var("DS4_POOL_PIN_LAYERS").ok().and_then(|s| s.parse().ok()).unwrap_or(0)
+        std::env::var("DS4_POOL_PIN_LAYERS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
     }
 
     /// Double-buffer: layer L uses pool[L % 2].
     fn pool_for(
         &self,
         layer_idx: u32,
-    ) -> Option<&(std::sync::Mutex<crate::quantized_experts::ExpertCache>, std::sync::atomic::AtomicI32)>
-    {
+    ) -> Option<&(
+        std::sync::Mutex<crate::quantized_experts::ExpertCache>,
+        std::sync::atomic::AtomicI32,
+    )> {
         if (layer_idx as usize) < self.pinned_pools() {
             return self.pinned_pool.get(layer_idx as usize);
         }
         if std::env::var("DS4_POOL_DOUBLE").ok().as_deref() != Some("1") {
             return self.chunk_pool.as_ref();
         }
-        if layer_idx % 2 == 0 { self.chunk_pool.as_ref() } else { self.chunk_pool2.as_ref() }
+        if layer_idx % 2 == 0 {
+            self.chunk_pool.as_ref()
+        } else {
+            self.chunk_pool2.as_ref()
+        }
     }
 
     /// Chunked-prefill pool: fill with layer `layer_idx`'s full expert set
@@ -2756,16 +4571,24 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         let mut p = pool.lock().ok()?;
         if owner.load(std::sync::atomic::Ordering::Acquire) != layer_idx as i32 {
             let t0 = std::time::Instant::now();
-            match self.expert_caches.get(layer_idx as usize).and_then(|c| c.lock().ok()) {
+            match self
+                .expert_caches
+                .get(layer_idx as usize)
+                .and_then(|c| c.lock().ok())
+            {
                 Some(lru) => p.fill_layer_from_lru(qew, &lru),
                 None => p.fill_layer(qew),
             }
-            if std::env::var("DS4_POOL_TIMING").is_ok() {
+            if ds4_engine::env_flags::flag_enabled("DS4_POOL_TIMING", false) {
                 let gb = (qew.gate.expert_stride + qew.up.expert_stride + qew.down.expert_stride)
-                    as f64 * qew.n_experts as f64 / 1e9;
+                    as f64
+                    * qew.n_experts as f64
+                    / 1e9;
                 eprintln!(
                     "[pool] L{layer_idx} fill {:.2} GB in {:.2}s = {:.2} GB/s",
-                    gb, t0.elapsed().as_secs_f64(), gb / t0.elapsed().as_secs_f64()
+                    gb,
+                    t0.elapsed().as_secs_f64(),
+                    gb / t0.elapsed().as_secs_f64()
                 );
             }
             owner.store(layer_idx as i32, std::sync::atomic::Ordering::Release);
@@ -2791,8 +4614,12 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                         unsafe { std::mem::transmute(nowner) };
                     let nqew: &'static crate::quantized_experts::QuantizedExpertWeights =
                         unsafe { std::mem::transmute(self.expert_weights.get(next as usize)?) };
-                    let nlru: Option<&'static std::sync::Mutex<crate::quantized_experts::ExpertCache>> =
-                        self.expert_caches.get(next as usize).map(|c| unsafe { std::mem::transmute(c) });
+                    let nlru: Option<
+                        &'static std::sync::Mutex<crate::quantized_experts::ExpertCache>,
+                    > = self
+                        .expert_caches
+                        .get(next as usize)
+                        .map(|c| unsafe { std::mem::transmute(c) });
                     let h = std::thread::spawn(move || {
                         if let Ok(mut p) = npool.lock() {
                             match nlru.and_then(|c| c.lock().ok()) {
@@ -2811,7 +4638,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         Some(out)
     }
 
-    /// Phase 3 — load MTP drafter expert weights from a SEPARATE GGUF file
+    /// load MTP drafter expert weights from a SEPARATE GGUF file
     /// (antirez DeepSeek-V4-Flash-MTP-*.gguf). Appends one slot to
     /// `state.expert_weights` and returns its index — the caller passes
     /// this back as `mtp_layer_idx` to `encode_mtp_draft` so the drafter's
@@ -2826,7 +4653,10 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
     ) -> Result<u32> {
         let allocated_idx = self.expert_weights.len() as u32;
         let qew = QuantizedExpertWeights::from_mtp_gguf(
-            mtp_gguf, mtp_gguf_bytes, allocated_idx, &self.device,
+            mtp_gguf,
+            mtp_gguf_bytes,
+            allocated_idx,
+            &self.device,
         )?;
         self.expert_weights.push(qew);
         // Re-pin residency to include the new MTP slot buffers.
@@ -2843,8 +4673,28 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
     ///
     /// No-op if `DS4_METAL_NO_RESIDENCY` is set, on macOS < 15, or if any
     /// step of the residency-set creation fails (logged once to stderr).
+    /// Detach a MTLResidencySet from `queue` and release OUR +1 from
+    /// `newResidencySetWithDescriptor`, dropping its `addAllocation` pins.
+    ///
+    /// Factored out of `Drop` so the two places that retire a set share ONE implementation.
+    /// The add/remove pair must be gated identically (creation calls `addResidencySet:` only
+    /// when the queue responds to it), or on a queue without the selector the remove SIGABRTs.
+    fn detach_residency_set(queue: &metal::CommandQueue, set: *mut objc::runtime::Object) {
+        use metal::foreign_types::ForeignType;
+        use objc::runtime::Object;
+        use objc::{msg_send, sel, sel_impl};
+        unsafe {
+            let q: *mut Object = std::mem::transmute(queue.as_ptr());
+            let responds: bool = msg_send![q, respondsToSelector: sel!(removeResidencySet:)];
+            if responds {
+                let _: () = msg_send![q, removeResidencySet: set];
+            }
+            let _: () = msg_send![set, release];
+        }
+    }
+
     fn request_model_residency(&self) {
-        if std::env::var("DS4_METAL_NO_RESIDENCY").is_ok() {
+        if ds4_engine::env_flags::flag_enabled("DS4_METAL_NO_RESIDENCY", false) {
             return;
         }
         // SSD-streaming mode: expert weights exceed RAM, so pinning them is
@@ -2853,7 +4703,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         // itself is still created so dense weights pin via first-touch
         // (`pin_weight_buffer_resident`); only the expert addAllocation loop
         // is skipped.
-        let ssd_stream = std::env::var("DS4_SSD_STREAM").is_ok();
+        let ssd_stream = ds4_engine::env_flags::flag_enabled("DS4_SSD_STREAM", false);
         if ssd_stream {
             eprintln!("ds4_metal: DS4_SSD_STREAM — residency set without expert pinning");
         }
@@ -2907,7 +4757,9 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                     std::ptr::null()
                 };
                 let descr = if !utf8.is_null() {
-                    std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned()
+                    std::ffi::CStr::from_ptr(utf8)
+                        .to_string_lossy()
+                        .into_owned()
                 } else {
                     "(no description)".to_string()
                 };
@@ -2918,14 +4770,38 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                 return;
             }
 
-            // Add every expert weight buffer (skip under SSD streaming —
-            // the cache buffers pin via first-touch instead).
+            // Add expert weight buffers (skip under SSD streaming — the cache
+            // buffers pin via first-touch instead).
+            //
+            // RAM-aware residency BUDGET (footprint fix for tight-RAM Macs):
+            // pinning ALL experts wires the full ~86 GB model. On a 96 GB Mac
+            // that leaves negative headroom and the OS thrashes → throughput
+            // collapses. `DS4_RESIDENCY_BUDGET_GB` caps the pinned bytes to what
+            // fits the box; experts past the budget stay evictable mmap — still
+            // CORRECT (they just fault on cold access, like DS4_METAL_NO_RESIDENCY,
+            // which is byte-identical), just not wired. Unset or 0 = unlimited =
+            // pin all (default; unchanged on boxes where the model fits). The app
+            // sets this on tight-RAM Macs. Footprint↔throughput knob.
+            let budget_bytes: u64 = std::env::var("DS4_RESIDENCY_BUDGET_GB")
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|&gb| gb > 0.0)
+                .map(|gb| (gb * 1e9) as u64)
+                .unwrap_or(0);
             let mut n_added: usize = 0;
+            let mut n_skipped: usize = 0;
+            let mut pinned_bytes: u64 = 0;
             if !ssd_stream {
                 for qew in &self.expert_weights {
                     for tensor in [&qew.gate, &qew.up, &qew.down] {
+                        let blen = tensor.metal_buf.length();
+                        if budget_bytes != 0 && pinned_bytes + blen > budget_bytes {
+                            n_skipped += 1;
+                            continue; // over budget → leave evictable-mmap
+                        }
                         let buf_ptr: *mut Object = std::mem::transmute(tensor.metal_buf.as_ptr());
                         let _: () = msg_send![set, addAllocation: buf_ptr];
+                        pinned_bytes += blen;
                         n_added += 1;
                     }
                 }
@@ -2942,18 +4818,43 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             // later (T2) can still be evicted mid-cb under daemon pressure.
             // Guarded by respondsToSelector for pre-macOS-15 / non-Apple GPUs.
             let queue_ptr: *mut Object = std::mem::transmute(self.command_queue.as_ptr());
-            let binds: bool =
-                msg_send![queue_ptr, respondsToSelector: sel!(addResidencySet:)];
+            let binds: bool = msg_send![queue_ptr, respondsToSelector: sel!(addResidencySet:)];
             if binds {
                 let _: () = msg_send![queue_ptr, addResidencySet: set];
             }
             eprintln!(
-                "ds4_metal: residency pinned {} expert weight buffers via MTLResidencySet \
-                 (queue-bound={})",
-                n_added, binds
+                "ds4_metal: residency pinned {} expert weight buffers ({:.1} GB) via \
+                 MTLResidencySet (queue-bound={}){}",
+                n_added,
+                pinned_bytes as f64 / 1e9,
+                binds,
+                if n_skipped > 0 {
+                    format!(
+                        " — {} skipped over DS4_RESIDENCY_BUDGET_GB={:.0} (evictable mmap)",
+                        n_skipped,
+                        budget_bytes as f64 / 1e9
+                    )
+                } else {
+                    String::new()
+                }
             );
 
             if let Ok(mut guard) = self.model_residency_set.lock() {
+                // DETACH THE OLD SET FIRST. This used to be a bare `*guard = Some(set)`, which
+                // dropped the previous handle on the floor: the old set stays BOUND to the
+                // queue (we only ever removeResidencySet: in Drop, and Drop only sees whatever
+                // is in the guard at the end — i.e. the NEW set), so its addAllocation pins
+                // stayed wired for the process lifetime. That silently defeats bf2144df8 (the
+                // residency-leak fix) and DOUBLE-PINS the model. It fires whenever this runs
+                // twice: request_model_residency has two callers — load_expert_weights and
+                // load_mtp_expert_weights ("Re-pin residency to include the new MTP slot
+                // buffers", documented as MUST be called AFTER load_expert_weights), so the
+                // MTP/spec-decode path hits it. Directly hostile to the 96 GB footprint goal,
+                // and `ps` RSS cannot see it — which is why runner_reopen_leak.rs never caught
+                // it (that test asserts on RSS and is vacuous for this class).
+                if let Some(old) = guard.take() {
+                    Self::detach_residency_set(&self.command_queue, old);
+                }
                 *guard = Some(set);
             }
             // Suppress unused-var on `class!`/`sel!` macros if absent.
@@ -3008,7 +4909,10 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         // memory-clean box (this session's box was too churned to benchmark),
         // so it stays opt-in until a clean-reboot A/B confirms it's a net win
         // and doesn't stall first decode. Default keeps the known-good daemon.
-        if std::env::var("DS4_PIN_WEIGHTS").map(|v| v != "1").unwrap_or(true) {
+        if std::env::var("DS4_PIN_WEIGHTS")
+            .map(|v| v != "1")
+            .unwrap_or(true)
+        {
             return;
         }
         use metal::foreign_types::ForeignType;
@@ -3025,6 +4929,69 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                 self.residency_dirty
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
+        }
+    }
+
+    /// Residency WARMUP for the whole-tensor addr buffers (DS4_MOE_ADDR_PIN). Creates
+    /// the MTLResidencySet (once), binds it to the queue, addAllocation's each NEW
+    /// tensor buffer (deduped), then commit+requestResidency so the addr kernel reads
+    /// hit resident pages instead of faulting per-access (antirez ds4_metal.m:1150).
+    /// macOS 15+; no-op otherwise.
+    pub(crate) fn glm_warm_addr_tensors(&self, bufs: &[&metal::Buffer]) {
+        if !ds4_engine::env_flags::flag_enabled("DS4_MOE_ADDR_PIN", false) {
+            return;
+        }
+        use metal::foreign_types::ForeignType;
+        use objc::runtime::{Class, Object};
+        use objc::{class, msg_send, sel, sel_impl};
+        let mut newbufs: Vec<*mut Object> = Vec::new();
+        {
+            let mut pinned = self.glm_addr_pinned.lock().unwrap();
+            for b in bufs {
+                let p = b.as_ptr() as usize;
+                if pinned.insert(p) {
+                    newbufs.push(unsafe { std::mem::transmute(b.as_ptr()) });
+                }
+            }
+        }
+        if newbufs.is_empty() {
+            return; // all already resident
+        }
+        unsafe {
+            let mut guard = self.model_residency_set.lock().unwrap();
+            let set: *mut Object = match *guard {
+                Some(s) => s,
+                None => {
+                    let desc_class = match Class::get("MTLResidencySetDescriptor") {
+                        Some(c) => c,
+                        None => {
+                            eprintln!("ds4_metal: MTLResidencySet unavailable (macOS<15) — addr warmup skipped");
+                            return;
+                        }
+                    };
+                    let desc: *mut Object = msg_send![desc_class, alloc];
+                    let desc: *mut Object = msg_send![desc, init];
+                    let device_ptr: *mut Object = std::mem::transmute(self.device.as_ptr());
+                    let mut err: *mut Object = std::ptr::null_mut();
+                    let s: *mut Object =
+                        msg_send![device_ptr, newResidencySetWithDescriptor: desc error: &mut err];
+                    let _: () = msg_send![desc, release];
+                    if s.is_null() {
+                        eprintln!("ds4_metal: newResidencySet failed — addr warmup skipped");
+                        return;
+                    }
+                    let q: *mut Object = std::mem::transmute(self.command_queue.as_ptr());
+                    let _: () = msg_send![q, addResidencySet: s];
+                    *guard = Some(s);
+                    let _ = class!(NSObject);
+                    s
+                }
+            };
+            for b in &newbufs {
+                let _: () = msg_send![set, addAllocation: *b];
+            }
+            let _: () = msg_send![set, commit];
+            let _: () = msg_send![set, requestResidency];
         }
     }
 
@@ -3078,18 +5045,29 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
     /// Call sites: every `*_impl` that owns a single cmd_buf + commit
     /// + wait pattern. Existing `DS4_MOE_TRACE` / `DS4_FFN_TRACE`
     /// remain as richer per-op channels for moe and shared_chain.
-    pub(crate) fn commit_wait_traced(
-        &self,
-        cmd_buf: &metal::CommandBufferRef,
-        op_name: &str,
-    ) {
-        let trace = std::env::var("DS4_OP_TRACE").is_ok();
+    #[allow(unused_imports)]
+    pub(crate) fn commit_wait_traced(&self, cmd_buf: &metal::CommandBufferRef, op_name: &str) {
+        let trace = ds4_engine::env_flags::flag_enabled("DS4_OP_TRACE", false);
+        // `wait - gpu` is the IDLE we cannot yet explain (gpu-busy is only 27% on the
+        // 211 GB IQ2_XXS model: ~24 of 33.5 ms per layer-cb is NOT GPU execution). That
+        // idle has exactly two homes, and they imply OPPOSITE fixes:
+        //   pre  = commit -> GPUStartTime  : queue/scheduling/residency before the GPU runs
+        //   post = GPUEndTime -> host wake : completion delivery back to the CPU
+        // `mach_now_secs` shares GPUStartTime's timebase (CACurrentMediaTime /
+        // mach_absolute_time), so bracketing the wait with it splits them exactly.
+        // If POST dominates -> an MTLSharedEvent signalled at the select point (antirez's
+        // "selected-id overlap") is the fix. If PRE dominates -> it is scheduling/residency
+        // and no wait-side trick helps. Do not port either until this says which.
+        use crate::single_buffer_encoder::mach_now_secs;
         let t_commit = std::time::Instant::now();
+        let host_pre_commit = mach_now_secs();
         cmd_buf.commit();
         let commit_us = t_commit.elapsed().as_micros();
         let t_wait = std::time::Instant::now();
         cmd_buf.wait_until_completed();
         let wait_us = t_wait.elapsed().as_micros();
+        let host_post_wait = mach_now_secs();
+        ds4_engine::glm5_stream::glm_prof_add_gpu_labeled(op_name, (commit_us + wait_us) * 1000);
         if trace {
             let (gpu_start, gpu_end): (f64, f64) = unsafe {
                 use metal::foreign_types::ForeignTypeRef;
@@ -3101,9 +5079,11 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                 (s, e)
             };
             let gpu_us = ((gpu_end - gpu_start) * 1_000_000.0).max(0.0) as u64;
+            let pre_us = ((gpu_start - host_pre_commit) * 1_000_000.0).max(0.0) as u64;
+            let post_us = ((host_post_wait - gpu_end) * 1_000_000.0).max(0.0) as u64;
             eprintln!(
-                "DS4_OP_TRACE,op={},commit={},wait={},gpu={}",
-                op_name, commit_us, wait_us, gpu_us
+                "DS4_OP_TRACE,op={},commit={},wait={},gpu={},pre={},post={}",
+                op_name, commit_us, wait_us, gpu_us, pre_us, post_us
             );
         }
     }
@@ -3125,17 +5105,42 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         let nb: u32 = (logits.len() * 4) as u32;
 
         let cmd_buf = self.command_queue.new_command_buffer();
+        // TILED DISPATCH. This kernel indexes by thread_position_in_threadgroup (see
+        // bridge_shims/dsv4_softplus_sqrt_f32_4.metal): its contract is "ONE threadgroup whose
+        // tid IS the element index". The old code dispatched grid == threadgroup == ne0_4,
+        // which honours that contract only while ne0_4 <= maxTotalThreadsPerThreadgroup —
+        // past that it SILENTLY stopped covering the buffer and the tail kept RAW,
+        // un-softplus'd logits → wrong top-k → drift. That is exactly the 0b5f4720b bug (the
+        // K-batched router softplussing a flat K*n_experts buffer in one over-sized dispatch),
+        // which cost a long, repeatedly-misdiagnosed investigation; 0b5f4720b fixed the
+        // fidelity twin and left this one in the pre-fix shape.
+        //
+        // Do NOT "fix" it by bounding the threadgroup the way softplus_sqrt_fidelity_impl
+        // does — that sibling runs a DIFFERENT kernel that indexes by
+        // thread_position_in_grid, so bounding this one would make every group rewrite
+        // elements 0..tg and never write the tail. Instead tile: each dispatch gets at most
+        // max_tg lanes at a float4 byte offset, so the one-threadgroup contract holds per
+        // tile while any length is covered. Softplus is elementwise, so tiling is exact —
+        // the whole buffer equals the concatenation of its tiles, which is precisely the
+        // invariant reduction_truncation checks.
+        let max_tg = pipeline.max_total_threads_per_threadgroup().max(1);
         let enc = shared_compute_enc(cmd_buf);
         enc.set_compute_pipeline_state(pipeline);
-        enc.set_buffer(0, Some(&in_buf), 0);
-        enc.set_buffer(1, Some(&out_buf), 0);
-        set_scalar_bytes(enc, 2, &ne0_4);
-        set_scalar_bytes(enc, 3, &nb);
-        set_scalar_bytes(enc, 4, &nb);
-        enc.dispatch_threads(
-            MTLSize::new(ne0_4 as u64, 1, 1),
-            MTLSize::new(ne0_4 as u64, 1, 1),
-        );
+        let mut done: u32 = 0;
+        while done < ne0_4 {
+            let this: u32 = ((ne0_4 - done) as u64).min(max_tg) as u32;
+            let off = (done as u64) * 16; // float4 = 16 B
+            enc.set_buffer(0, Some(&in_buf), off);
+            enc.set_buffer(1, Some(&out_buf), off);
+            set_scalar_bytes(enc, 2, &this);
+            set_scalar_bytes(enc, 3, &nb);
+            set_scalar_bytes(enc, 4, &nb);
+            enc.dispatch_threads(
+                MTLSize::new(this as u64, 1, 1),
+                MTLSize::new(this as u64, 1, 1),
+            );
+            done += this;
+        }
         end_shared_compute_enc(enc);
         self.commit_wait_traced(cmd_buf, "softplus_sqrt_impl");
 
@@ -3259,7 +5264,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         Ok(unsafe { read_buffer::<f32>(&out_buf, x.len()) })
     }
 
-    /// M4 #330e — per-head RMS norm matching decode_step.rs:656-663.
+    /// per-head RMS norm matching decode_step.rs:656-663.
     ///
     /// Layout: `x` is `[n_head * head_dim]`. Each head gets an independent
     /// RMS normalization (no learned gamma) with `eps` added after the
@@ -3284,10 +5289,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             head_dim,
             n_head * head_dim,
         );
-        anyhow::ensure!(
-            head_dim >= 1,
-            "head_rms_norm: head_dim must be >= 1",
-        );
+        anyhow::ensure!(head_dim >= 1, "head_rms_norm: head_dim must be >= 1",);
         let pipeline = self
             .pipelines
             .get("ds4_head_rms_norm_f32")
@@ -3334,7 +5336,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         Ok(unsafe { read_buffer::<f32>(&out_buf, x.len()) })
     }
 
-    /// M4 #330f — q8_0 activation round-trip matching
+    /// q8_0 activation round-trip matching
     /// `ds4_engine::forward::q8_0_round_trip` byte-exactly.
     ///
     /// Layout: input `[n_elts]`, output `[n_elts]`. Each 32-element block is
@@ -3393,7 +5395,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         Ok(unsafe { read_buffer::<f32>(&out_buf, x.len()) })
     }
 
-    /// M4 #330i — silu (elementwise) on Metal.
+    /// silu (elementwise) on Metal.
     ///
     /// `fidelity = false` ⇒ `ds4_silu_default_f32` (positive-branch
     /// always: `x / (1 + exp(-x))`).
@@ -3442,7 +5444,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         Ok(unsafe { read_buffer::<f32>(&out_buf, x.len()) })
     }
 
-    /// M4 #330j — sigmoid (elementwise) on Metal.
+    /// sigmoid (elementwise) on Metal.
     ///
     /// `fidelity = false` ⇒ `ds4_sigmoid_default_f32` (positive-branch
     /// always: `1 / (1 + exp(-x))`).
@@ -3491,7 +5493,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         Ok(unsafe { read_buffer::<f32>(&out_buf, x.len()) })
     }
 
-    /// M4 #330k — softplus_sqrt (elementwise) on Metal, fidelity-aware.
+    /// softplus_sqrt (elementwise) on Metal, fidelity-aware.
     ///
     /// `fidelity = false` ⇒ `ds4_softplus_sqrt_default_f32` (stable softplus
     /// identity `max(x,0) + log(1 + exp(-|x|))` then sqrt).
@@ -3580,8 +5582,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         anyhow::ensure!(k == 6, "router_finalize: DS4 hard-codes k=6 (got {})", k);
         // Flash (256, 1.5) keeps the upstream hardcoded kernels (bit-identical
         // default); anything else takes the width/scale-generic shims.
-        let generic =
-            n_experts != 256 || ds4_engine::moe::router_scale() != 1.5;
+        let generic = n_experts != 256 || ds4_engine::moe::router_scale() != 1.5;
         let npow2: u64 = (n_experts as u64).next_power_of_two();
 
         let select_pipe = self
@@ -3649,10 +5650,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             enc.set_buffer(5, Some(&selected_buf), 0);
             // threadgroup<float, npow2> scratch + threadgroup<i32, npow2> idx.
             enc.set_threadgroup_memory_length(0, sel_shmem);
-            enc.dispatch_thread_groups(
-                MTLSize::new(1, 1, 1),
-                MTLSize::new(sel_tg_threads, 1, 1),
-            );
+            enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(sel_tg_threads, 1, 1));
             end_shared_compute_enc(enc);
         }
 
@@ -3797,7 +5795,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         Ok(unsafe { read_buffer::<f32>(&dst_final, d_in) })
     }
 
-    /// Phase C-B Slice 5-redo (M4 #330p): the encoder body of
+    /// B Slice 5-redo (M4 #330p): the encoder body of
     /// `moe_routed_step_impl`, factored to optionally encode into a
     /// caller-provided command buffer. Returns `(cmd_buf, dst_final)` —
     /// the command buffer that the work was encoded into, and an Arc-
@@ -3828,14 +5826,14 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         up_ttype: GgmlType,
         down_ttype: GgmlType,
         d_ffn: usize,
-        // M5 task #98: when `Some((ids_buf, weights_buf))`, those GPU
+        // when `Some((ids_buf, weights_buf))`, those GPU
         // buffers (typically produced by `BatchScope::encode_router_finalize`)
         // are bound directly to the moe encoders and the CPU
         // `selected`/`weights` slices are ignored. When `None`, the
         // legacy CPU→scratch copy runs. Eliminates one router→moe
         // CPU round-trip per layer when used.
         router_bufs: Option<(&metal::Buffer, &metal::Buffer)>,
-        // M5 task #100: when `Some(buf)`, the moe x input is read
+        // when `Some(buf)`, the moe x input is read
         // directly from this GPU buffer (typically a DeferredBuf from
         // an upstream scope op like `hc_collapse_norm`) and the CPU
         // `x` slice is ignored EXCEPT for its `len()` (d_in). When
@@ -3864,6 +5862,10 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             (GgmlType::Q4_K, GgmlType::Q4_K) => {
                 ("ds4_kernel_mul_mv_id_q4_K_pair_swiglu_f32", 144_u64, 2_u64)
             }
+            // block_mxfp4 = 17 B / 32 values; NR0 = 2, matching the emitted kernel.
+            (GgmlType::MXFP4, GgmlType::MXFP4) => {
+                ("ds4_kernel_mul_mv_id_mxfp4_pair_swiglu_f32", 17_u64, 2_u64)
+            }
             _ => anyhow::bail!(
                 "moe_routed_step: unsupported gate/up quant types for Metal fast path"
             ),
@@ -3871,6 +5873,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         let (sum6_symbol, down_block_bytes, down_nr0) = match down_ttype {
             GgmlType::Q2_K => ("ds4_kernel_mul_mv_id_q2_K_sum6_f32", 84_u64, 4_u64),
             GgmlType::Q4_K => ("ds4_kernel_mul_mv_id_q4_K_sum6_f32", 144_u64, 2_u64),
+            GgmlType::MXFP4 => ("ds4_kernel_mul_mv_id_mxfp4_sum6_f32", 17_u64, 2_u64),
             _ => anyhow::bail!("moe_routed_step: unsupported down quant type for Metal fast path"),
         };
 
@@ -3918,14 +5921,13 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                 602, // FC_MUL_MV + 2 = FC_moe_write_pre_swiglu
             );
         };
-        let _ds4_moe_trace = std::env::var("DS4_MOE_TRACE").is_ok();
+        let _ds4_moe_trace = ds4_engine::env_flags::flag_enabled("DS4_MOE_TRACE", false);
 
         #[cfg(feature = "metal_capture")]
         let _capture_guard = {
             static MOE_CALL_COUNTER: std::sync::atomic::AtomicU64 =
                 std::sync::atomic::AtomicU64::new(0);
-            let this_call =
-                MOE_CALL_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let this_call = MOE_CALL_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let capture_target_call = std::env::var("DS4_MOE_CAPTURE_CALL_N")
                 .ok()
                 .and_then(|s| s.parse::<u64>().ok());
@@ -4004,7 +6006,18 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         }
 
         const QK_K: i32 = 256;
-        let pair_nb_per_row = (d_in as i32 / QK_K) as u64 * pair_block_bytes;
+        // Elements per quant block. QK_K (256) holds for the K-quants and
+        // IQ2_XXS but NOT for MXFP4, which packs 32 elements into its 17-byte
+        // block. Deriving the row stride from QK_K for MXFP4 makes nb01 8x too
+        // small, so consecutive rows overlap and the matvec returns
+        // plausible-magnitude garbage instead of an obvious failure.
+        let blk_elems = |t: GgmlType| -> i32 {
+            match t {
+                GgmlType::MXFP4 => 32,
+                _ => QK_K,
+            }
+        };
+        let pair_nb_per_row = (d_in as i32 / blk_elems(gate_ttype)) as u64 * pair_block_bytes;
 
         let t_alloc = std::time::Instant::now();
 
@@ -4022,21 +6035,25 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             x_buf: self
                 .device
                 .new_buffer((d_in * 4) as u64, MTLResourceOptions::StorageModeShared),
-            ids_buf: self
-                .device
-                .new_buffer((6 * std::mem::size_of::<i32>()) as u64, MTLResourceOptions::StorageModeShared),
+            ids_buf: self.device.new_buffer(
+                (6 * std::mem::size_of::<i32>()) as u64,
+                MTLResourceOptions::StorageModeShared,
+            ),
             weights_buf: self
                 .device
                 .new_buffer((6 * 4) as u64, MTLResourceOptions::StorageModeShared),
-            dst_gate: self
-                .device
-                .new_buffer((6 * d_ffn * 4) as u64, MTLResourceOptions::StorageModeShared),
-            dst_up: self
-                .device
-                .new_buffer((6 * d_ffn * 4) as u64, MTLResourceOptions::StorageModeShared),
-            dst_mid: self
-                .device
-                .new_buffer((6 * d_ffn * 4) as u64, MTLResourceOptions::StorageModeShared),
+            dst_gate: self.device.new_buffer(
+                (6 * d_ffn * 4) as u64,
+                MTLResourceOptions::StorageModeShared,
+            ),
+            dst_up: self.device.new_buffer(
+                (6 * d_ffn * 4) as u64,
+                MTLResourceOptions::StorageModeShared,
+            ),
+            dst_mid: self.device.new_buffer(
+                (6 * d_ffn * 4) as u64,
+                MTLResourceOptions::StorageModeShared,
+            ),
             dst_final: self
                 .device
                 .new_buffer((d_in * 4) as u64, MTLResourceOptions::StorageModeShared),
@@ -4060,7 +6077,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         // on the previous call's command buffer guarantees the GPU is no
         // longer reading these buffers).
         unsafe {
-            // M5 task #100: only copy x into scratch when the caller
+            // only copy x into scratch when the caller
             // didn't provide a GPU buffer for x (DeferredBuf path).
             if external_x_buf.is_none() {
                 std::ptr::copy_nonoverlapping(
@@ -4069,7 +6086,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                     d_in,
                 );
             }
-            // M5 task #98: only copy selected/weights into scratch when
+            // only copy selected/weights into scratch when
             // the caller didn't provide GPU buffers from the router.
             if router_bufs.is_none() {
                 std::ptr::copy_nonoverlapping(
@@ -4182,8 +6199,8 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             ne02: 1,
             _pad0: 0,
             nb00: 2,
-            nb01: (d_ffn as i32 / QK_K) as u64 * down_block_bytes,
-            nb02: (d_ffn as i32 / QK_K) as u64 * down_block_bytes * d_in as u64,
+            nb01: (d_ffn as i32 / blk_elems(down_ttype)) as u64 * down_block_bytes,
+            nb02: (d_ffn as i32 / blk_elems(down_ttype)) as u64 * down_block_bytes * d_in as u64,
             ne10: d_ffn as i32,
             ne11: 6,
             ne12: 1,
@@ -4335,7 +6352,19 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         //   nxpsg = 16 if d_in%256==0, 8 if d_in%128==0, else 4
         let nsg: i16 = {
             let n = ((d_in as u64 + 127) / 128).clamp(1, 8) as i16;
-            n
+            // Engine-neutral kernel-geometry knob (symmetry with the llama.cpp fork's
+            // ggml-metal-device.cpp gate): tile_search's `nsg` knob overrides the heuristic
+            // per-run via the SAME env var name, so ONE knob tunes this tile-rs kernel in
+            // either engine (ds4_server here, llama.cpp via GGML_METAL_MULMV_NSG). The FC
+            // cache key below includes nsg, so each value gets its own specialized pipeline.
+            // Perf-only: the matvec math is identical at any nsg (bounds unchanged).
+            match std::env::var("GGML_METAL_MULMV_NSG")
+                .ok()
+                .and_then(|v| v.parse::<i16>().ok())
+            {
+                Some(v) if (1..=8).contains(&v) => v,
+                _ => n,
+            }
         };
         let nxpsg: i16 = if d_in % 256 == 0 {
             16
@@ -4454,7 +6483,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             .expect("ds4_metal::matvec_f32 encoding failed")
     }
 
-    /// M4 #330m — Phase C tail slice. Batch the post-layer-loop tail
+    /// Phase C tail slice. Batch the post-layer-loop tail
     /// (final `rms_norm(γ)` + optional `q8_0_round_trip` +
     /// `matvec_f32(lm_head)`) into ONE `MTLCommandBuffer`. Eliminates 2
     /// commits + 2 waits + 2 readbacks per token vs. the trait path.
@@ -4534,11 +6563,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         key.extend_from_slice(&nxpsg.to_le_bytes());
         let mv_pipe = self.specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key, |fcv| {
             use metal::MTLDataType;
-            fcv.set_constant_value_at_index(
-                &nsg as *const _ as *const _,
-                MTLDataType::Short,
-                600,
-            );
+            fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
             fcv.set_constant_value_at_index(
                 &nxpsg as *const _ as *const _,
                 MTLDataType::Short,
@@ -4559,8 +6584,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         };
         let logits_buf = new_output_buffer::<f32>(&self.device, vocab_size);
         let token_buf = new_output_buffer::<i32>(&self.device, 1);
-        let argmax_pipe =
-            self.specialized_pipeline("ds4_argmax_f32", &[], |_fcv| {})?;
+        let argmax_pipe = self.specialized_pipeline("ds4_argmax_f32", &[], |_fcv| {})?;
         let w_buf = self.cached_weight_buffer(lm_head);
 
         // ---- Build args for rms_norm pass (verbatim from rms_norm_impl) ----
@@ -4684,37 +6708,36 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         }
 
         // Pass 2 (optional): q8_0 round-trip — normed_buf → q80_out_buf
-        let lm_input_buf: &metal::Buffer = if let (Some(q80_pipe), Some(q80_out_buf)) =
-            (q80_pipe, q80_out_buf.as_ref())
-        {
-            let enc = shared_compute_enc(cmd_buf);
-            enc.set_compute_pipeline_state(q80_pipe);
-            enc.set_buffer(0, Some(&normed_buf), 0);
-            enc.set_buffer(1, Some(q80_out_buf), 0);
-            enc.set_bytes(
-                2,
-                std::mem::size_of::<u32>() as u64,
-                &q80_n_elts as *const _ as *const _,
-            );
-            enc.set_bytes(
-                3,
-                std::mem::size_of::<u32>() as u64,
-                &q80_n_full_blocks as *const _ as *const _,
-            );
-            enc.set_bytes(
-                4,
-                std::mem::size_of::<u32>() as u64,
-                &q80_last_block_len as *const _ as *const _,
-            );
-            enc.dispatch_thread_groups(
-                MTLSize::new(q80_n_blocks_total as u64, 1, 1),
-                MTLSize::new(32, 1, 1),
-            );
-            end_shared_compute_enc(enc);
-            q80_out_buf
-        } else {
-            &normed_buf
-        };
+        let lm_input_buf: &metal::Buffer =
+            if let (Some(q80_pipe), Some(q80_out_buf)) = (q80_pipe, q80_out_buf.as_ref()) {
+                let enc = shared_compute_enc(cmd_buf);
+                enc.set_compute_pipeline_state(q80_pipe);
+                enc.set_buffer(0, Some(&normed_buf), 0);
+                enc.set_buffer(1, Some(q80_out_buf), 0);
+                enc.set_bytes(
+                    2,
+                    std::mem::size_of::<u32>() as u64,
+                    &q80_n_elts as *const _ as *const _,
+                );
+                enc.set_bytes(
+                    3,
+                    std::mem::size_of::<u32>() as u64,
+                    &q80_n_full_blocks as *const _ as *const _,
+                );
+                enc.set_bytes(
+                    4,
+                    std::mem::size_of::<u32>() as u64,
+                    &q80_last_block_len as *const _ as *const _,
+                );
+                enc.dispatch_thread_groups(
+                    MTLSize::new(q80_n_blocks_total as u64, 1, 1),
+                    MTLSize::new(32, 1, 1),
+                );
+                end_shared_compute_enc(enc);
+                q80_out_buf
+            } else {
+                &normed_buf
+            };
 
         // Pass 3: matvec_f32 — lm_head × lm_input → logits_buf
         {
@@ -4805,8 +6828,14 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         vocab_size: usize,
     ) -> Result<i32> {
         self.tail_lm_head_argmax_quant(
-            x, gamma, eps, lm_head_q8, vocab_size,
-            "ds4_kernel_mul_mv_q8_0_f32", 34, false,
+            x,
+            gamma,
+            eps,
+            lm_head_q8,
+            vocab_size,
+            "ds4_kernel_mul_mv_q8_0_f32",
+            34,
+            false,
         )
         .map(|(t, _)| t)
     }
@@ -4825,8 +6854,14 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         vocab_size: usize,
     ) -> Result<Vec<f32>> {
         self.tail_lm_head_argmax_quant(
-            x, gamma, eps, lm_head_q8, vocab_size,
-            "ds4_kernel_mul_mv_q8_0_f32", 34, true,
+            x,
+            gamma,
+            eps,
+            lm_head_q8,
+            vocab_size,
+            "ds4_kernel_mul_mv_q8_0_f32",
+            34,
+            true,
         )
         .map(|(_, logits)| logits)
     }
@@ -4844,10 +6879,45 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         vocab_size: usize,
     ) -> Result<i32> {
         self.tail_lm_head_argmax_quant(
-            x, gamma, eps, lm_head_q4, vocab_size,
-            "ds4_kernel_mul_mv_q4_0_f32", 18, false,
+            x,
+            gamma,
+            eps,
+            lm_head_q4,
+            vocab_size,
+            "ds4_kernel_mul_mv_q4_0_f32",
+            18,
+            false,
         )
         .map(|(t, _)| t)
+    }
+
+    /// Full-logits Q4_0 lm-head tail: `rms_norm → mul_mv_q4_0(lm_head_q4) →`
+    /// read back all `vocab_size` logits. The q4-on-disk counterpart of
+    /// `tail_lm_head_full_q8`: lets the sampling decode path drop the ~2.1 GB f32
+    /// lm_head on a q4-output model (no q8 tail exists for those). This is the
+    /// NATIVE q4 computation (the model's output head IS q4); coherence-validated
+    /// equivalent to the f32-dequant-of-q4 path it replaces — but NOT bit-identical
+    /// to it (per-block q4 accumulation differs from dequant-then-f32-matvec, so a
+    /// greedy near-tie token can flip after a few steps).
+    pub(crate) fn tail_lm_head_full_q4(
+        &self,
+        x: &[f32],
+        gamma: &[f32],
+        eps: f32,
+        lm_head_q4: &[u8],
+        vocab_size: usize,
+    ) -> Result<Vec<f32>> {
+        self.tail_lm_head_argmax_quant(
+            x,
+            gamma,
+            eps,
+            lm_head_q4,
+            vocab_size,
+            "ds4_kernel_mul_mv_q4_0_f32",
+            18,
+            true,
+        )
+        .map(|(_, logits)| logits)
     }
 
     /// Shared lm-head greedy tail for a block-quantized weight (rms_norm →
@@ -4902,7 +6972,11 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         let mv_pipe = self.specialized_pipeline(mv_kernel, &key, |fcv| {
             use metal::MTLDataType;
             fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-            fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
+            fcv.set_constant_value_at_index(
+                &nxpsg as *const _ as *const _,
+                MTLDataType::Short,
+                601,
+            );
         })?;
         let argmax_pipe = self.specialized_pipeline("ds4_argmax_f32", &[], |_fcv| {})?;
         let rms_pipe = self
@@ -4963,19 +7037,51 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvArgs {
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64, nb03: u64,
-            ne10: i32, ne11: i32, ne12: i32, _pad1: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32, nr0: i32, r2: i16, r3: i16,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            _pad1: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            nr0: i32,
+            r2: i16,
+            r3: i16,
         }
         let row_stride = (d_embd as u64 / 32) * block_bytes;
         let mv_args = MulMvArgs {
-            ne00: d_embd as i32, ne01: vocab_size as i32, ne02: 1, _pad0: 0,
-            nb00: 2, nb01: row_stride, nb02: row_stride * vocab_size as u64, nb03: row_stride * vocab_size as u64,
-            ne10: d_embd as i32, ne11: 1, ne12: 1, _pad1: 0,
-            nb10: 4, nb11: (d_embd * 4) as u64, nb12: (d_embd * 4) as u64, nb13: (d_embd * 4) as u64,
-            ne0: vocab_size as i32, ne1: 1, nr0: 2, r2: 1, r3: 1,
+            ne00: d_embd as i32,
+            ne01: vocab_size as i32,
+            ne02: 1,
+            _pad0: 0,
+            nb00: 2,
+            nb01: row_stride,
+            nb02: row_stride * vocab_size as u64,
+            nb03: row_stride * vocab_size as u64,
+            ne10: d_embd as i32,
+            ne11: 1,
+            ne12: 1,
+            _pad1: 0,
+            nb10: 4,
+            nb11: (d_embd * 4) as u64,
+            nb12: (d_embd * 4) as u64,
+            nb13: (d_embd * 4) as u64,
+            ne0: vocab_size as i32,
+            ne1: 1,
+            nr0: 2,
+            r2: 1,
+            r3: 1,
         };
 
         let cmd_buf = self.command_queue.new_command_buffer();
@@ -4989,7 +7095,10 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             enc.set_buffer(3, Some(&x_buf), 0);
             enc.set_buffer(4, Some(&normed_buf), 0);
             enc.set_threadgroup_memory_length(0, 32 * 4);
-            enc.dispatch_thread_groups(MTLSize::new(rows as u64, 1, 1), MTLSize::new(rms_nth, 1, 1));
+            enc.dispatch_thread_groups(
+                MTLSize::new(rows as u64, 1, 1),
+                MTLSize::new(rms_nth, 1, 1),
+            );
             end_shared_compute_enc(enc);
         }
         // Pass 2: q8 matvec lm_head × normed → logits
@@ -5026,7 +7135,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         }
     }
 
-    /// M4 #330o — Phase C.3a layer-head slice. Batch `matvec_f32(w_qa, x)` →
+    /// head slice. Batch `matvec_f32(w_qa, x)` →
     /// `rms_norm(qr, gamma_q)` into ONE `MTLCommandBuffer`, returning the
     /// post-rms `qr_normed[n_lora_q]`. Eliminates 1 commit + 1 wait +
     /// 1 readback per layer vs. running `k.matvec_f32` then `k.rms_norm`
@@ -5099,11 +7208,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         key.extend_from_slice(&nxpsg.to_le_bytes());
         let mv_pipe = self.specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key, |fcv| {
             use metal::MTLDataType;
-            fcv.set_constant_value_at_index(
-                &nsg as *const _ as *const _,
-                MTLDataType::Short,
-                600,
-            );
+            fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
             fcv.set_constant_value_at_index(
                 &nxpsg as *const _ as *const _,
                 MTLDataType::Short,
@@ -5270,7 +7375,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             .expect("ds4_metal::layer_qa_rms_batched encoding failed")
     }
 
-    /// M4 #330o — Phase C.3b post-attention chain batched primitive.
+    /// attention chain batched primitive.
     ///
     /// Packs the shared-expert FFN body — `matvec_f32(w_gate)`,
     /// `matvec_f32(w_up)`, fused SwiGLU (silu(g)*u), optional `q8_0`
@@ -5312,12 +7417,23 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
     ) -> Result<Vec<f32>> {
         let d_embd = ffn_norm.len();
         let (_cb, out_buf) = self.shared_chain_batched_encode(
-            None, ffn_norm, w_gate, w_up, w_down, shared_dim, want_q80, None, None, None, None,
+            None,
+            ffn_norm,
+            w_gate,
+            w_up,
+            w_down,
+            shared_dim,
+            want_q80,
+            None,
+            None,
+            None,
+            None,
+            self.shared_swiglu_clamp.first().copied().unwrap_or(0.0),
         )?;
         Ok(unsafe { read_buffer::<f32>(&out_buf, d_embd) })
     }
 
-    /// Phase C-B Slice 5-redo: encoder body of `shared_chain_batched_impl`,
+    /// B Slice 5-redo: encoder body of `shared_chain_batched_impl`,
     /// factored to optionally encode into a caller-provided cb.
     /// Same Some/None semantics as `moe_routed_step_encode`.
     #[allow(clippy::too_many_arguments)]
@@ -5330,7 +7446,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         w_down: &[f32],
         shared_dim: u32,
         want_q80: bool,
-        // M5 task #100: when `Some(buf)`, read ffn_norm directly from this
+        // when `Some(buf)`, read ffn_norm directly from this
         // GPU buffer (typically a DeferredBuf from upstream
         // `hc_collapse_norm`) instead of uploading the CPU `ffn_norm`
         // slice fresh each call. The slice's `len()` is still used for
@@ -5345,6 +7461,10 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         w_gate_q8: Option<&[u8]>,
         w_up_q8: Option<&[u8]>,
         w_down_q8: Option<&[u8]>,
+        // Model-declared shared-expert SwiGLU clamp for THIS layer
+        // (`deepseek4.swiglu_clamp_shexp`); 0.0 = unclamped, which is what this
+        // path did unconditionally before and what every earlier model wants.
+        swiglu_clamp: f32,
     ) -> Result<(metal::CommandBuffer, metal::Buffer)> {
         let d_embd = ffn_norm.len();
         let sd = shared_dim as usize;
@@ -5436,20 +7556,19 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         } else {
             "ds4_kernel_mul_mv_f32_f32_4"
         };
-        let mv_pipe_gu =
-            self.specialized_pipeline(gu_kernel, &key_gu, |fcv| {
-                use metal::MTLDataType;
-                fcv.set_constant_value_at_index(
-                    &nsg_gu as *const _ as *const _,
-                    MTLDataType::Short,
-                    600,
-                );
-                fcv.set_constant_value_at_index(
-                    &nxpsg_gu as *const _ as *const _,
-                    MTLDataType::Short,
-                    601,
-                );
-            })?;
+        let mv_pipe_gu = self.specialized_pipeline(gu_kernel, &key_gu, |fcv| {
+            use metal::MTLDataType;
+            fcv.set_constant_value_at_index(
+                &nsg_gu as *const _ as *const _,
+                MTLDataType::Short,
+                600,
+            );
+            fcv.set_constant_value_at_index(
+                &nxpsg_gu as *const _ as *const _,
+                MTLDataType::Short,
+                601,
+            );
+        })?;
 
         // matvec specialization for the down pair (ne00 = sd).
         let nsg_d: i16 = (((sd as u64 + 127) / 128).clamp(1, 8)) as i16;
@@ -5513,7 +7632,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             Some(b) if use_w_q8 => self.cached_q8_0_raw_buffer(b),
             _ => self.cached_weight_buffer(w_down),
         };
-        // M5 task #100: when the caller supplies a GPU norm buffer
+        // when the caller supplies a GPU norm buffer
         // (DeferredBuf-fed bridge), skip the CPU upload and bind it
         // directly. The owned_norm holds the fresh buffer in the
         // None path so its lifetime covers the encoder dispatch.
@@ -5570,7 +7689,11 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             ne02: 1,
             _pad0: 0,
             nb00: if use_w_q8 { 2 } else { 4 },
-            nb01: if use_w_q8 { ((d_embd / 32) * 34) as u64 } else { (d_embd * 4) as u64 },
+            nb01: if use_w_q8 {
+                ((d_embd / 32) * 34) as u64
+            } else {
+                (d_embd * 4) as u64
+            },
             nb02: (d_embd * sd * 4) as u64,
             nb03: (d_embd * sd * 4) as u64,
             ne10: d_embd as i32,
@@ -5597,7 +7720,11 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             ne02: 1,
             _pad0: 0,
             nb00: if use_w_q8 { 2 } else { 4 },
-            nb01: if use_w_q8 { ((sd / 32) * 34) as u64 } else { (sd * 4) as u64 },
+            nb01: if use_w_q8 {
+                ((sd / 32) * 34) as u64
+            } else {
+                (sd * 4) as u64
+            },
             nb02: (sd * d_embd * 4) as u64,
             nb03: (sd * d_embd * 4) as u64,
             ne10: sd as i32,
@@ -5644,7 +7771,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             i00: 0,
             i10: 0,
             alpha: 0.0,
-            limit: 0.0,
+            limit: swiglu_clamp,
         };
         let glu_threads = (glu_pipe.max_total_threads_per_threadgroup() as u64)
             .min(sd as u64)
@@ -5710,17 +7837,20 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             enc.set_buffer(1, Some(&g_buf), 0);
             enc.set_buffer(2, Some(&u_buf), 0);
             enc.set_buffer(3, Some(&mid_buf), 0);
-            enc.dispatch_thread_groups(
-                MTLSize::new(1, 1, 1),
-                MTLSize::new(glu_threads, 1, 1),
-            );
+            enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(glu_threads, 1, 1));
             enc.end_encoding();
         }
 
         // Pass 4 (optional): q8_0 round-trip — mid_buf → mid_q80_buf
-        let down_src = if let (Some(q80_pipe), Some((n_elts, n_full_blocks, last_block_len, n_blocks_total)), Some(mid_q80)) =
-            (q80_pipe_opt.as_ref(), q80_dispatch.as_ref(), mid_q80_buf.as_ref())
-        {
+        let down_src = if let (
+            Some(q80_pipe),
+            Some((n_elts, n_full_blocks, last_block_len, n_blocks_total)),
+            Some(mid_q80),
+        ) = (
+            q80_pipe_opt.as_ref(),
+            q80_dispatch.as_ref(),
+            mid_q80_buf.as_ref(),
+        ) {
             let enc = cmd_buf.new_compute_command_encoder();
             enc.set_compute_pipeline_state(q80_pipe);
             enc.set_buffer(0, Some(&mid_buf), 0);
@@ -5766,7 +7896,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             enc.end_encoding();
         }
 
-        let _ds4_ffn_trace = std::env::var("DS4_FFN_TRACE").is_ok();
+        let _ds4_ffn_trace = ds4_engine::env_flags::flag_enabled("DS4_FFN_TRACE", false);
         let out_buf_cloned = out_buf.clone();
         let cb_cloned = cmd_buf.to_owned();
         if external_cb.is_none() {
@@ -5786,7 +7916,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         Ok((cb_cloned, out_buf_cloned))
     }
 
-    /// Phase C-B Slice 5-redo (M4 #330p): encode `moe_routed_step` and
+    /// B Slice 5-redo (M4 #330p): encode `moe_routed_step` and
     /// `shared_chain_batched` into the SAME `MTLCommandBuffer`, with one
     /// commit and one `wait_until_completed` total. Saves one
     /// commit+wait+read round-trip per layer per token vs running the
@@ -5856,6 +7986,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             None,
             None,
             None,
+            self.shared_swiglu_clamp.first().copied().unwrap_or(0.0),
         )?;
         self.commit_wait_traced(cmd_buf, "moe_shared_chain_batched_impl");
         let moe_out = unsafe { read_buffer::<f32>(&moe_dst, d_in) };
@@ -5876,7 +8007,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             .expect("ds4_metal::shared_chain_batched encoding failed")
     }
 
-    /// M4 #330o — Phase C.3c output-head batched primitive.
+    /// head batched primitive.
     ///
     /// Packs `rms_norm(unit gamma, eps_rms)` on the full `hc_dim = n_hc *
     /// d_embd` input followed by `matvec_f32(fn_w, flat, n_hc)` into ONE
@@ -5945,11 +8076,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         key.extend_from_slice(&nxpsg.to_le_bytes());
         let mv_pipe = self.specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key, |fcv| {
             use metal::MTLDataType;
-            fcv.set_constant_value_at_index(
-                &nsg as *const _ as *const _,
-                MTLDataType::Short,
-                600,
-            );
+            fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
             fcv.set_constant_value_at_index(
                 &nxpsg as *const _ as *const _,
                 MTLDataType::Short,
@@ -6117,7 +8244,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             .expect("ds4_metal::output_hc_head_batched encoding failed")
     }
 
-    /// M4 #330o Phase C.3d.2: packs the per-layer Q/K/V split chain
+    /// packs the per-layer Q/K/V split chain
     ///   q_heads_raw = matvec_f32(w_q_b,  qr_normed_q,  q_dim)
     ///   q_heads     = head_rms_norm(q_heads_raw, n_head, head_dim, eps)
     ///   kv_raw_row  = matvec_f32(w_kv,   normed_kv,    kv_row)
@@ -6184,7 +8311,10 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             "qkv_b_head_rms_batched: kv_row ({}) must be divisible by NR0=2",
             kv_row,
         );
-        anyhow::ensure!(head_dim >= 1, "qkv_b_head_rms_batched: head_dim must be >= 1");
+        anyhow::ensure!(
+            head_dim >= 1,
+            "qkv_b_head_rms_batched: head_dim must be >= 1"
+        );
 
         // ---- Pipelines ----
         // Matvec for Q-side (specialized on d_qb).
@@ -6199,11 +8329,20 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         let mut key_qb = Vec::with_capacity(4);
         key_qb.extend_from_slice(&nsg_qb.to_le_bytes());
         key_qb.extend_from_slice(&nxpsg_qb.to_le_bytes());
-        let mv_pipe_qb = self.specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key_qb, |fcv| {
-            use metal::MTLDataType;
-            fcv.set_constant_value_at_index(&nsg_qb as *const _ as *const _, MTLDataType::Short, 600);
-            fcv.set_constant_value_at_index(&nxpsg_qb as *const _ as *const _, MTLDataType::Short, 601);
-        })?;
+        let mv_pipe_qb =
+            self.specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key_qb, |fcv| {
+                use metal::MTLDataType;
+                fcv.set_constant_value_at_index(
+                    &nsg_qb as *const _ as *const _,
+                    MTLDataType::Short,
+                    600,
+                );
+                fcv.set_constant_value_at_index(
+                    &nxpsg_qb as *const _ as *const _,
+                    MTLDataType::Short,
+                    601,
+                );
+            })?;
 
         // Matvec for KV-side (specialized on d_kv).
         let nsg_kv: i16 = (((d_kv as u64 + 127) / 128).clamp(1, 8)) as i16;
@@ -6217,11 +8356,20 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         let mut key_kv = Vec::with_capacity(4);
         key_kv.extend_from_slice(&nsg_kv.to_le_bytes());
         key_kv.extend_from_slice(&nxpsg_kv.to_le_bytes());
-        let mv_pipe_kv = self.specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key_kv, |fcv| {
-            use metal::MTLDataType;
-            fcv.set_constant_value_at_index(&nsg_kv as *const _ as *const _, MTLDataType::Short, 600);
-            fcv.set_constant_value_at_index(&nxpsg_kv as *const _ as *const _, MTLDataType::Short, 601);
-        })?;
+        let mv_pipe_kv =
+            self.specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key_kv, |fcv| {
+                use metal::MTLDataType;
+                fcv.set_constant_value_at_index(
+                    &nsg_kv as *const _ as *const _,
+                    MTLDataType::Short,
+                    600,
+                );
+                fcv.set_constant_value_at_index(
+                    &nxpsg_kv as *const _ as *const _,
+                    MTLDataType::Short,
+                    601,
+                );
+            })?;
 
         // Head-RMS pipeline (Phase A.1).
         let head_rms_pipe = self
@@ -6385,7 +8533,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             end_shared_compute_enc(enc);
         }
 
-        let _ds4_qkv_trace = std::env::var("DS4_QKV_TRACE").is_ok();
+        let _ds4_qkv_trace = ds4_engine::env_flags::flag_enabled("DS4_QKV_TRACE", false);
         let t_commit = std::time::Instant::now();
         cmd_buf.commit();
         let commit_us = t_commit.elapsed().as_micros();
@@ -6419,8 +8567,15 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         kv_row: usize,
     ) -> (Vec<f32>, Vec<f32>) {
         self.qkv_b_head_rms_batched_impl(
-            qr_normed_q, w_q_b, q_dim, n_head, head_dim, eps_rms,
-            normed_kv, w_kv, kv_row,
+            qr_normed_q,
+            w_q_b,
+            q_dim,
+            n_head,
+            head_dim,
+            eps_rms,
+            normed_kv,
+            w_kv,
+            kv_row,
         )
         .expect("ds4_metal::qkv_b_head_rms_batched encoding failed")
     }
@@ -6477,7 +8632,11 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         let mv_pipe = self.specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key, |fcv| {
             use metal::MTLDataType;
             fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-            fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
+            fcv.set_constant_value_at_index(
+                &nxpsg as *const _ as *const _,
+                MTLDataType::Short,
+                601,
+            );
         })?;
 
         // softplus_sqrt pipeline (same kernel as `softplus_sqrt_impl`).
@@ -6729,7 +8888,9 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         anyhow::ensure!(
             w_q4_0.len() == d_out * row_stride,
             "matvec_q4_0: w bytes ({}) != d_out*row_stride ({}*{})",
-            w_q4_0.len(), d_out, row_stride
+            w_q4_0.len(),
+            d_out,
+            row_stride
         );
 
         let nsg: i16 = ((d_in as u64 + 127) / 128).clamp(1, 8) as i16;
@@ -6740,24 +8901,60 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         let pipeline = self.specialized_pipeline("ds4_kernel_mul_mv_q4_0_f32", &key, |fcv| {
             use metal::MTLDataType;
             fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-            fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
+            fcv.set_constant_value_at_index(
+                &nxpsg as *const _ as *const _,
+                MTLDataType::Short,
+                601,
+            );
         })?;
 
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvArgs {
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64, nb03: u64,
-            ne10: i32, ne11: i32, ne12: i32, _pad1: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32, nr0: i32, r2: i16, r3: i16,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            _pad1: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            nr0: i32,
+            r2: i16,
+            r3: i16,
         }
         let args = MulMvArgs {
-            ne00: d_in as i32, ne01: d_out as i32, ne02: 1, _pad0: 0,
-            nb00: 2, nb01: row_stride as u64, nb02: (row_stride * d_out) as u64, nb03: (row_stride * d_out) as u64,
-            ne10: d_in as i32, ne11: 1, ne12: 1, _pad1: 0,
-            nb10: 4, nb11: (d_in * 4) as u64, nb12: (d_in * 4) as u64, nb13: (d_in * 4) as u64,
-            ne0: d_out as i32, ne1: 1, nr0: 2, r2: 1, r3: 1,
+            ne00: d_in as i32,
+            ne01: d_out as i32,
+            ne02: 1,
+            _pad0: 0,
+            nb00: 2,
+            nb01: row_stride as u64,
+            nb02: (row_stride * d_out) as u64,
+            nb03: (row_stride * d_out) as u64,
+            ne10: d_in as i32,
+            ne11: 1,
+            ne12: 1,
+            _pad1: 0,
+            nb10: 4,
+            nb11: (d_in * 4) as u64,
+            nb12: (d_in * 4) as u64,
+            nb13: (d_in * 4) as u64,
+            ne0: d_out as i32,
+            ne1: 1,
+            nr0: 2,
+            r2: 1,
+            r3: 1,
         };
 
         let w_buf = new_input_buffer(&self.device, w_q4_0);
@@ -7449,7 +9646,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
     /// consumes the quantized bytes directly from `metal::Buffer`s on
     /// `MetalState`. Falls back to `bail!` (via `.expect`) if the layer's
     /// table was never loaded with `load_expert_weights`.
-    /// Phase C-B Slice 5-redo: fused `moe + shared_chain` entry point.
+    /// B Slice 5-redo: fused `moe + shared_chain` entry point.
     /// Mirrors `moe_routed_step`'s production wiring (looks up the
     /// per-layer QuantizedExpertWeights for the moe side) but bundles
     /// the shared_chain call into the same cb so we pay only one
@@ -7473,15 +9670,26 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         // Fall back to the two-step path under the same env-var gates
         // moe_routed_step honours, so debug/correctness modes keep
         // working unchanged.
-        let force_cpu_moe = std::env::var("DS4_MOE_CPU_VIA_DEQUANT").is_ok()
-            || std::env::var("DS4_ZERO_ROUTED_MOE").is_ok();
+        let force_cpu_moe = ds4_engine::env_flags::flag_enabled("DS4_MOE_CPU_VIA_DEQUANT", false)
+            || ds4_engine::env_flags::flag_enabled("DS4_ZERO_ROUTED_MOE", false);
         if force_cpu_moe {
             let moe_out = self.moe_routed_step(
-                layer_idx, moe_x, moe_selected, moe_weights,
-                &[], &[], &[], d_ffn,
+                layer_idx,
+                moe_x,
+                moe_selected,
+                moe_weights,
+                &[],
+                &[],
+                &[],
+                d_ffn,
             );
             let sh_out = self.shared_chain_batched(
-                sh_ffn_norm, sh_w_gate, sh_w_up, sh_w_down, shared_dim, want_q80,
+                sh_ffn_norm,
+                sh_w_gate,
+                sh_w_up,
+                sh_w_down,
+                shared_dim,
+                want_q80,
             );
             return (moe_out, sh_out);
         }
@@ -7493,7 +9701,11 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             )
         });
         let selected_i32: Vec<i32> = moe_selected.iter().map(|&i| i as i32).collect();
-        let d_ffn_eff = if d_ffn == 0 { qew.d_ffn as usize } else { d_ffn };
+        let d_ffn_eff = if d_ffn == 0 {
+            qew.d_ffn as usize
+        } else {
+            d_ffn
+        };
         // SSD-streaming: bind the expert cache slots instead of the full
         // (mmap-only, GPU-unsafe) stacked tensors.
         let stream_bind = self.streaming_expert_bind(layer_idx, &selected_i32);
@@ -7538,7 +9750,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         _experts_w_down: &[f32],
         d_ffn: usize,
     ) -> Vec<f32> {
-        if std::env::var("DS4_ZERO_ROUTED_MOE").is_ok() {
+        if ds4_engine::env_flags::flag_enabled("DS4_ZERO_ROUTED_MOE", false) {
             return vec![0.0_f32; x.len()];
         }
         let qew = self
@@ -7551,7 +9763,7 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                     self.expert_weights.len(),
                 )
             });
-        if std::env::var("DS4_MOE_CPU_VIA_DEQUANT").is_ok() {
+        if ds4_engine::env_flags::flag_enabled("DS4_MOE_CPU_VIA_DEQUANT", false) {
             // Caller's d_ffn is 0 for production (from_views skips it since
             // Metal reads d_ffn from QEW); use qew.d_ffn directly for the
             // CPU oracle's shape check.
@@ -7602,7 +9814,7 @@ fn _touch_metal_types(state: &MetalState) {
 }
 
 // ───────────────────────────────────────────────────────────────────────
-// AttentionDispatcher (M4 Option 3, task #214) encoding stubs.
+// AttentionDispatcher encoding stubs.
 //
 // Each helper follows the same shape as the KernelDispatcher helpers
 // above: look up the registered pipeline by `metal_fn`, allocate input
@@ -7789,7 +10001,7 @@ impl MetalState {
         Ok(())
     }
 
-    /// Phase E M5.2.2 — kv_fp8_store against the persistent per-layer
+    /// kv_fp8_store against the persistent per-layer
     /// buffer (M5.2.1).
     ///
     /// Differs from `kv_fp8_store_impl` in three ways:
@@ -7835,10 +10047,17 @@ impl MetalState {
             raw_cap
         );
 
+        // DS4_KV_RAW_F16=1: FP16 round-trip raw store (matches antirez
+        // kv_cache_push_raw) instead of the fp8 e4m3 snap. Pure pipeline swap.
+        let store_fn = if crate::deferred::kv_raw_f16() {
+            "ds4_dsv4_kv_f16_store"
+        } else {
+            "ds4_dsv4_kv_fp8_store"
+        };
         let pipeline = self
             .pipelines
-            .get("ds4_dsv4_kv_fp8_store")
-            .ok_or_else(|| anyhow::anyhow!("dsv4_kv_fp8_store pipeline not loaded"))?;
+            .get(store_fn)
+            .ok_or_else(|| anyhow::anyhow!("{store_fn} pipeline not loaded"))?;
 
         // Persistent per-layer cache buffer (M5.2.1). Size matches the
         // f32 footprint of the full ring (raw_cap × n_lora_kv floats).
@@ -7861,10 +10080,7 @@ impl MetalState {
         set_scalar_bytes(enc, 4, &slot);
 
         let chunks = (n_nope / 64).max(1) as u64;
-        enc.dispatch_thread_groups(
-            MTLSize::new(1, 1, 1),
-            MTLSize::new(chunks.min(1024), 1, 1),
-        );
+        enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(chunks.min(1024), 1, 1));
         end_shared_compute_enc(enc);
         self.commit_wait_traced(cmd_buf, "kv_fp8_store_persistent_impl");
         Ok(cache_buf)
@@ -7993,14 +10209,14 @@ impl MetalState {
             return self.flash_attn_decode_metal(params, q, kv_raw, n_raw, attn_sinks);
         }
 
-        // M5 task #97 — GPU path for compressor/indexer layers. Builds
+        // GPU path for compressor/indexer layers. Builds
         // an extended f16 KV (raw rows + indexer-selected comp rows) into
         // a workspace via `build_extended_kv_encode` and chains the
         // existing dk512 flash_attn fast path into the same cb via
         // `flash_attn_decode_metal_encode_with_kv_buf` (step 2: one cb
         // per compressor flash_attn call, no CPU readback).
         //
-        // Step 3 (task #97): non-32-aligned `n_total` is handled by
+        // Step 3: non-32-aligned `n_total` is handled by
         // rounding the workspace and the flash_attn `n_raw` up to the
         // next multiple of 32. The gather kernel zero-fills the padded
         // rows; the flash_attn mask buffer carries f16 -inf at padded
@@ -8039,9 +10255,18 @@ impl MetalState {
         }
 
         flash_attn_decode_cpu_fallback(
-            n_head, head_dim, row,
-            q, kv_raw, n_raw, raw_cap, raw_start,
-            kv_comp, n_comp, comp_selected, n_selected,
+            n_head,
+            head_dim,
+            row,
+            q,
+            kv_raw,
+            n_raw,
+            raw_cap,
+            raw_start,
+            kv_comp,
+            n_comp,
+            comp_selected,
+            n_selected,
             attn_sinks,
         )
     }
@@ -8059,7 +10284,7 @@ impl MetalState {
     /// KV is f32→f16 staged once and bound to both K and V buffers
     /// (antirez: same buffer; vec kernel reads via `ns10`/`ns20` strides).
     #[allow(dead_code, clippy::too_many_arguments)]
-    /// Phase E M5.2.3: `flash_attn_decode` that reads KV cache from the
+    /// `flash_attn_decode` that reads KV cache from the
     /// persistent per-layer buffer (`kv_buffer_or_alloc`) instead of a
     /// CPU `kv_raw: &[f32]` slice.
     ///
@@ -8074,7 +10299,7 @@ impl MetalState {
     /// `kv_fp8_store_persistent` writes a slot, that slot holds valid
     /// f32 values. Re-interpreting as `&[f32]` is well-defined.
     #[allow(dead_code, clippy::too_many_arguments)]
-    /// Phase F task #86 — encode `flash_attn_decode_metal` fast-path
+    /// encode `flash_attn_decode_metal` fast-path
     /// into a caller-provided cb (no commit, no wait, no readback).
     /// Returns the output metal::Buffer. Only honors the fast-path
     /// preconditions (head_dim=512, n_raw 32-aligned, no kv_comp,
@@ -8094,9 +10319,8 @@ impl MetalState {
         let total_elements = (raw_cap as usize) * row;
         let byte_size = total_elements * std::mem::size_of::<f32>();
         let buf = self.kv_buffer_or_alloc(layer_idx, byte_size);
-        let kv_raw: &[f32] = unsafe {
-            std::slice::from_raw_parts(buf.contents() as *const f32, total_elements)
-        };
+        let kv_raw: &[f32] =
+            unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, total_elements) };
         self.flash_attn_decode_metal_encode(cmd_buf, params, q, kv_raw, n_raw, attn_sinks)
     }
 
@@ -8125,9 +10349,8 @@ impl MetalState {
         let total_elements = (raw_cap as usize) * row;
         let byte_size = total_elements * std::mem::size_of::<f32>();
         let buf = self.kv_buffer_or_alloc(layer_idx, byte_size);
-        let kv_raw: &[f32] = unsafe {
-            std::slice::from_raw_parts(buf.contents() as *const f32, total_elements)
-        };
+        let kv_raw: &[f32] =
+            unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, total_elements) };
         let kv_n = (n_raw as usize) * head_dim;
         let mut kv_f16 = vec![0u16; kv_n];
         for (i, &v) in kv_raw.iter().take(kv_n).enumerate() {
@@ -8139,7 +10362,7 @@ impl MetalState {
         )
     }
 
-    /// M5 task #100 — scope-aware compressor flash_attn. Mirrors the
+    /// scope-aware compressor flash_attn. Mirrors the
     /// compressor branch of `flash_attn_decode_impl` (build_extended_kv
     /// + flash_attn_decode_metal_encode_with_kv_buf), but encodes into
     /// a caller-provided `cmd_buf` and returns the output buffer without
@@ -8188,9 +10411,8 @@ impl MetalState {
         let total_elements = (raw_cap as usize) * row;
         let byte_size = total_elements * std::mem::size_of::<f32>();
         let buf = self.kv_buffer_or_alloc(layer_idx, byte_size);
-        let kv_raw: &[f32] = unsafe {
-            std::slice::from_raw_parts(buf.contents() as *const f32, total_elements)
-        };
+        let kv_raw: &[f32] =
+            unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, total_elements) };
 
         let kv_workspace = self.build_extended_kv_encode(
             cmd_buf,
@@ -8236,29 +10458,54 @@ impl MetalState {
         let head_dim = params.head_dim as usize;
         let row = params.n_lora_kv as usize;
         anyhow::ensure!(head_dim == 512, "compressor_qbuf: head_dim must be 512");
-        anyhow::ensure!(row == head_dim, "compressor_qbuf: n_lora_kv must equal head_dim");
+        anyhow::ensure!(
+            row == head_dim,
+            "compressor_qbuf: n_lora_kv must equal head_dim"
+        );
         let n_total = n_raw + n_selected;
-        anyhow::ensure!(n_total > 0, "compressor_qbuf: n_raw + n_selected must be > 0");
+        anyhow::ensure!(
+            n_total > 0,
+            "compressor_qbuf: n_raw + n_selected must be > 0"
+        );
         let n_total_padded = (n_total + 31) & !31;
 
         let total_elements = (raw_cap as usize) * row;
         let byte_size = total_elements * std::mem::size_of::<f32>();
         let buf = self.kv_buffer_or_alloc(layer_idx, byte_size);
-        let kv_raw: &[f32] = unsafe {
-            std::slice::from_raw_parts(buf.contents() as *const f32, total_elements)
-        };
+        let kv_raw: &[f32] =
+            unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, total_elements) };
         // Reuse this layer's flash scratch (workspace + tmp) across tokens
         // instead of allocating fresh every call. Reset to -1 afterward so the
         // shared encoders fall back to fresh allocation for all other callers.
         use std::sync::atomic::Ordering;
-        self.flash_scratch_layer.store(if flash_scratch_reuse_enabled() && !self.flash_scratch_suppress.load(Ordering::Relaxed) { layer_idx as i64 } else { -1 }, Ordering::Relaxed);
+        self.flash_scratch_layer.store(
+            if flash_scratch_reuse_enabled() && !self.flash_scratch_suppress.load(Ordering::Relaxed)
+            {
+                layer_idx as i64
+            } else {
+                -1
+            },
+            Ordering::Relaxed,
+        );
         let out = (|| -> Result<metal::Buffer> {
             let kv_workspace = self.build_extended_kv_encode(
-                cmd_buf, kv_raw, kv_comp, comp_selected, n_raw, n_selected,
-                head_dim as u32, n_total_padded,
+                cmd_buf,
+                kv_raw,
+                kv_comp,
+                comp_selected,
+                n_raw,
+                n_selected,
+                head_dim as u32,
+                n_total_padded,
             )?;
             self.flash_attn_decode_metal_encode_with_kv_qbuf(
-                cmd_buf, params, q_buf, &kv_workspace, n_total_padded, attn_sinks, Some(n_total),
+                cmd_buf,
+                params,
+                q_buf,
+                &kv_workspace,
+                n_total_padded,
+                attn_sinks,
+                Some(n_total),
             )
         })();
         self.flash_scratch_layer.store(-1, Ordering::Relaxed);
@@ -8286,24 +10533,53 @@ impl MetalState {
     ) -> Result<metal::Buffer> {
         let head_dim = params.head_dim as usize;
         let row = params.n_lora_kv as usize;
-        anyhow::ensure!(head_dim == 512, "compressor_qbuf_gpuring: head_dim must be 512");
-        anyhow::ensure!(row == head_dim, "compressor_qbuf_gpuring: n_lora_kv must equal head_dim");
+        anyhow::ensure!(
+            head_dim == 512,
+            "compressor_qbuf_gpuring: head_dim must be 512"
+        );
+        anyhow::ensure!(
+            row == head_dim,
+            "compressor_qbuf_gpuring: n_lora_kv must equal head_dim"
+        );
         let n_total = n_raw + n_selected;
-        anyhow::ensure!(n_total > 0, "compressor_qbuf_gpuring: n_raw + n_selected must be > 0");
+        anyhow::ensure!(
+            n_total > 0,
+            "compressor_qbuf_gpuring: n_raw + n_selected must be > 0"
+        );
         let n_total_padded = (n_total + 31) & !31;
 
         let total_elements = (raw_cap as usize) * row;
         let byte_size = total_elements * std::mem::size_of::<f32>();
         let buf = self.kv_buffer_or_alloc(layer_idx, byte_size);
         use std::sync::atomic::Ordering;
-        self.flash_scratch_layer.store(if flash_scratch_reuse_enabled() && !self.flash_scratch_suppress.load(Ordering::Relaxed) { layer_idx as i64 } else { -1 }, Ordering::Relaxed);
+        self.flash_scratch_layer.store(
+            if flash_scratch_reuse_enabled() && !self.flash_scratch_suppress.load(Ordering::Relaxed)
+            {
+                layer_idx as i64
+            } else {
+                -1
+            },
+            Ordering::Relaxed,
+        );
         let out = (|| -> Result<metal::Buffer> {
             let kv_workspace = self.build_extended_kv_encode_gpubuf(
-                cmd_buf, &buf, kv_comp_buf, comp_selected, n_raw, n_selected,
-                head_dim as u32, n_total_padded,
+                cmd_buf,
+                &buf,
+                kv_comp_buf,
+                comp_selected,
+                n_raw,
+                n_selected,
+                head_dim as u32,
+                n_total_padded,
             )?;
             self.flash_attn_decode_metal_encode_with_kv_qbuf(
-                cmd_buf, params, q_buf, &kv_workspace, n_total_padded, attn_sinks, Some(n_total),
+                cmd_buf,
+                params,
+                q_buf,
+                &kv_workspace,
+                n_total_padded,
+                attn_sinks,
+                Some(n_total),
             )
         })();
         self.flash_scratch_layer.store(-1, Ordering::Relaxed);
@@ -8332,24 +10608,53 @@ impl MetalState {
     ) -> Result<metal::Buffer> {
         let head_dim = params.head_dim as usize;
         let row = params.n_lora_kv as usize;
-        anyhow::ensure!(head_dim == 512, "compressor_qbuf_gpuring_sel: head_dim must be 512");
-        anyhow::ensure!(row == head_dim, "compressor_qbuf_gpuring_sel: n_lora_kv must equal head_dim");
+        anyhow::ensure!(
+            head_dim == 512,
+            "compressor_qbuf_gpuring_sel: head_dim must be 512"
+        );
+        anyhow::ensure!(
+            row == head_dim,
+            "compressor_qbuf_gpuring_sel: n_lora_kv must equal head_dim"
+        );
         let n_total = n_raw + n_selected;
-        anyhow::ensure!(n_total > 0, "compressor_qbuf_gpuring_sel: n_raw + n_selected must be > 0");
+        anyhow::ensure!(
+            n_total > 0,
+            "compressor_qbuf_gpuring_sel: n_raw + n_selected must be > 0"
+        );
         let n_total_padded = (n_total + 31) & !31;
 
         let total_elements = (raw_cap as usize) * row;
         let byte_size = total_elements * std::mem::size_of::<f32>();
         let buf = self.kv_buffer_or_alloc(layer_idx, byte_size);
         use std::sync::atomic::Ordering;
-        self.flash_scratch_layer.store(if flash_scratch_reuse_enabled() && !self.flash_scratch_suppress.load(Ordering::Relaxed) { layer_idx as i64 } else { -1 }, Ordering::Relaxed);
+        self.flash_scratch_layer.store(
+            if flash_scratch_reuse_enabled() && !self.flash_scratch_suppress.load(Ordering::Relaxed)
+            {
+                layer_idx as i64
+            } else {
+                -1
+            },
+            Ordering::Relaxed,
+        );
         let out = (|| -> Result<metal::Buffer> {
             let kv_workspace = self.build_extended_kv_encode_gpubuf_sel(
-                cmd_buf, &buf, kv_comp_buf, sel_buf, n_raw, n_selected,
-                head_dim as u32, n_total_padded,
+                cmd_buf,
+                &buf,
+                kv_comp_buf,
+                sel_buf,
+                n_raw,
+                n_selected,
+                head_dim as u32,
+                n_total_padded,
             )?;
             self.flash_attn_decode_metal_encode_with_kv_qbuf(
-                cmd_buf, params, q_buf, &kv_workspace, n_total_padded, attn_sinks, Some(n_total),
+                cmd_buf,
+                params,
+                q_buf,
+                &kv_workspace,
+                n_total_padded,
+                attn_sinks,
+                Some(n_total),
             )
         })();
         self.flash_scratch_layer.store(-1, Ordering::Relaxed);
@@ -8377,15 +10682,14 @@ impl MetalState {
         // Both the Metal fast path (f32→f16 staged once) and the CPU
         // fallback consume `kv_raw` synchronously, so the borrow ends
         // before this function returns. `buf` (Arc clone) outlives it.
-        let kv_raw: &[f32] = unsafe {
-            std::slice::from_raw_parts(buf.contents() as *const f32, total_elements)
-        };
-        // Phase E M5.4.5.4: route through flash_attn_decode_impl (not
+        let kv_raw: &[f32] =
+            unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, total_elements) };
+        // route through flash_attn_decode_impl (not
         // directly to flash_attn_decode_metal) so the CPU fallback fires
         // when n_raw < 32 or head_dim != 512 — unblocks pos < 31 and
         // synthetic test shapes.
         //
-        // Phase E M5.4.5.6: compressor/indexer layers feed kv_comp
+        // compressor/indexer layers feed kv_comp
         // (the compressed-KV rolling cache) + comp_selected (indexer
         // top-k bitmap) here. Non-compressor layers pass None / 0.
         self.flash_attn_decode_impl(
@@ -8414,14 +10718,13 @@ impl MetalState {
         let cmd_buf = self.command_queue.new_command_buffer();
         let n_head = params.n_head as usize;
         let head_dim = params.head_dim as usize;
-        let out_buf = self.flash_attn_decode_metal_encode(
-            cmd_buf, params, q, kv_raw, n_raw, attn_sinks,
-        )?;
+        let out_buf =
+            self.flash_attn_decode_metal_encode(cmd_buf, params, q, kv_raw, n_raw, attn_sinks)?;
         self.commit_wait_traced(cmd_buf, "flash_attn_decode_metal");
         Ok(unsafe { read_buffer::<f32>(&out_buf, n_head * head_dim) })
     }
 
-    /// Phase F task #86 — extract the encoding portion of
+    /// extract the encoding portion of
     /// `flash_attn_decode_metal` so it can be invoked into an
     /// external command buffer (no commit, no wait, no readback).
     /// Returns the output metal::Buffer. Caller owns commit+wait+read.
@@ -8460,7 +10763,7 @@ impl MetalState {
         )
     }
 
-    /// M5 task #97 step 2 — encode the flash_attn dk512 fast path with
+    /// step 2 — encode the flash_attn dk512 fast path with
     /// a caller-provided f16 KV `metal::Buffer`. Same kernel constraints
     /// as `flash_attn_decode_metal_encode` (head_dim == 512, n_raw 32-
     /// aligned). The buffer must hold at least `n_raw * head_dim` f16
@@ -8488,7 +10791,13 @@ impl MetalState {
     ) -> Result<metal::Buffer> {
         let q_buf = new_input_buffer(&self.device, q);
         self.flash_attn_decode_metal_encode_with_kv_qbuf(
-            cmd_buf, params, &q_buf, kv_buf, n_raw, attn_sinks, n_raw_valid,
+            cmd_buf,
+            params,
+            &q_buf,
+            kv_buf,
+            n_raw,
+            attn_sinks,
+            n_raw_valid,
         )
     }
 
@@ -8568,7 +10877,9 @@ impl MetalState {
         // flash vec kernel writes every workgroup slot before the reduce reads,
         // so no zero-init is relied on.
         let tmp_buf = {
-            let l = self.flash_scratch_layer.load(std::sync::atomic::Ordering::Relaxed);
+            let l = self
+                .flash_scratch_layer
+                .load(std::sync::atomic::Ordering::Relaxed);
             if l >= 0 {
                 self.flash_scratch_or_alloc(l as u32, 0, tmp_elems * std::mem::size_of::<f32>())
             } else {
@@ -8786,13 +11097,27 @@ impl MetalState {
         let head_dim = params.head_dim as usize;
         let k = k_positions;
         anyhow::ensure!(head_dim == 512, "flash_attn_decode_k: head_dim must be 512");
-        anyhow::ensure!(n_total % 32 == 0, "flash_attn_decode_k: n_total must be 32-aligned");
-        anyhow::ensure!(mask.len() == k * n_total as usize,
-            "flash_attn_decode_k: mask len {} != K*n_total = {}*{}", mask.len(), k, n_total);
+        anyhow::ensure!(
+            n_total % 32 == 0,
+            "flash_attn_decode_k: n_total must be 32-aligned"
+        );
+        anyhow::ensure!(
+            mask.len() == k * n_total as usize,
+            "flash_attn_decode_k: mask len {} != K*n_total = {}*{}",
+            mask.len(),
+            k,
+            n_total
+        );
 
         let ncpsg: u32 = 32;
         let nwg: u32 = 32;
-        let nsg: u32 = { let mut n = 1u32; while 2 * nwg * n * ncpsg < n_total && n < 4 { n *= 2; } n };
+        let nsg: u32 = {
+            let mut n = 1u32;
+            while 2 * nwg * n * ncpsg < n_total && n < 4 {
+                n *= 2;
+            }
+            n
+        };
         let row_bytes_f32 = head_dim * std::mem::size_of::<f32>();
         let row_bytes_f16 = head_dim * std::mem::size_of::<u16>();
 
@@ -8806,38 +11131,89 @@ impl MetalState {
         let tmp_elems = nrows * head_dim * (nwg as usize) + nrows * 2 * (nwg as usize);
         let tmp_buf = new_output_buffer::<f32>(&self.device, tmp_elems);
 
-        let has_mask = true; let has_sinks = true;
-        let has_bias = false; let has_scap = false; let has_kvpad = false;
-        let ns10: i32 = head_dim as i32; let ns20: i32 = head_dim as i32;
-        let nsg_i: i32 = nsg as i32; let nwg_i: i32 = nwg as i32;
+        let has_mask = true;
+        let has_sinks = true;
+        let has_bias = false;
+        let has_scap = false;
+        let has_kvpad = false;
+        let ns10: i32 = head_dim as i32;
+        let ns20: i32 = head_dim as i32;
+        let nsg_i: i32 = nsg as i32;
+        let nwg_i: i32 = nwg as i32;
         let mut vec_key = Vec::with_capacity(21);
-        for b in [has_mask, has_sinks, has_bias, has_scap, has_kvpad] { vec_key.push(b as u8); }
+        for b in [has_mask, has_sinks, has_bias, has_scap, has_kvpad] {
+            vec_key.push(b as u8);
+        }
         vec_key.extend_from_slice(&ns10.to_le_bytes());
         vec_key.extend_from_slice(&ns20.to_le_bytes());
         vec_key.extend_from_slice(&nsg_i.to_le_bytes());
         vec_key.extend_from_slice(&nwg_i.to_le_bytes());
         let vec_pipeline = self.specialized_pipeline(
-            "ds4_kernel_flash_attn_ext_vec_f16_dk512_dv512", &vec_key, |fcv| {
+            "ds4_kernel_flash_attn_ext_vec_f16_dk512_dv512",
+            &vec_key,
+            |fcv| {
                 use metal::MTLDataType;
-                fcv.set_constant_value_at_index(&has_mask as *const _ as *const _, MTLDataType::Bool, 400);
-                fcv.set_constant_value_at_index(&has_sinks as *const _ as *const _, MTLDataType::Bool, 401);
-                fcv.set_constant_value_at_index(&has_bias as *const _ as *const _, MTLDataType::Bool, 402);
-                fcv.set_constant_value_at_index(&has_scap as *const _ as *const _, MTLDataType::Bool, 403);
-                fcv.set_constant_value_at_index(&has_kvpad as *const _ as *const _, MTLDataType::Bool, 404);
-                fcv.set_constant_value_at_index(&ns10 as *const _ as *const _, MTLDataType::Int, 420);
-                fcv.set_constant_value_at_index(&ns20 as *const _ as *const _, MTLDataType::Int, 421);
-                fcv.set_constant_value_at_index(&nsg_i as *const _ as *const _, MTLDataType::Int, 422);
-                fcv.set_constant_value_at_index(&nwg_i as *const _ as *const _, MTLDataType::Int, 423);
-            })?;
+                fcv.set_constant_value_at_index(
+                    &has_mask as *const _ as *const _,
+                    MTLDataType::Bool,
+                    400,
+                );
+                fcv.set_constant_value_at_index(
+                    &has_sinks as *const _ as *const _,
+                    MTLDataType::Bool,
+                    401,
+                );
+                fcv.set_constant_value_at_index(
+                    &has_bias as *const _ as *const _,
+                    MTLDataType::Bool,
+                    402,
+                );
+                fcv.set_constant_value_at_index(
+                    &has_scap as *const _ as *const _,
+                    MTLDataType::Bool,
+                    403,
+                );
+                fcv.set_constant_value_at_index(
+                    &has_kvpad as *const _ as *const _,
+                    MTLDataType::Bool,
+                    404,
+                );
+                fcv.set_constant_value_at_index(
+                    &ns10 as *const _ as *const _,
+                    MTLDataType::Int,
+                    420,
+                );
+                fcv.set_constant_value_at_index(
+                    &ns20 as *const _ as *const _,
+                    MTLDataType::Int,
+                    421,
+                );
+                fcv.set_constant_value_at_index(
+                    &nsg_i as *const _ as *const _,
+                    MTLDataType::Int,
+                    422,
+                );
+                fcv.set_constant_value_at_index(
+                    &nwg_i as *const _ as *const _,
+                    MTLDataType::Int,
+                    423,
+                );
+            },
+        )?;
         let dv: i32 = head_dim as i32;
         let mut red_key = Vec::with_capacity(8);
         red_key.extend_from_slice(&dv.to_le_bytes());
         red_key.extend_from_slice(&nwg_i.to_le_bytes());
-        let reduce_pipeline = self.specialized_pipeline("ds4_kernel_flash_attn_ext_vec_reduce", &red_key, |fcv| {
-            use metal::MTLDataType;
-            fcv.set_constant_value_at_index(&dv as *const _ as *const _, MTLDataType::Int, 500);
-            fcv.set_constant_value_at_index(&nwg_i as *const _ as *const _, MTLDataType::Int, 501);
-        })?;
+        let reduce_pipeline =
+            self.specialized_pipeline("ds4_kernel_flash_attn_ext_vec_reduce", &red_key, |fcv| {
+                use metal::MTLDataType;
+                fcv.set_constant_value_at_index(&dv as *const _ as *const _, MTLDataType::Int, 500);
+                fcv.set_constant_value_at_index(
+                    &nwg_i as *const _ as *const _,
+                    MTLDataType::Int,
+                    501,
+                );
+            })?;
 
         let mut a = [0u8; 192];
         // ne01=K, ne02=n_head, ne03=1
@@ -8877,7 +11253,9 @@ impl MetalState {
         a[164..168].copy_from_slice(&scale.to_le_bytes());
 
         let align_up = |x: usize, al: usize| ((x + al - 1) / al) * al;
-        let shared_elems = (align_up(head_dim, 128) + 4 * ncpsg as usize + 2 * align_up(head_dim, 128)) * (nsg as usize);
+        let shared_elems =
+            (align_up(head_dim, 128) + 4 * ncpsg as usize + 2 * align_up(head_dim, 128))
+                * (nsg as usize);
         let shared_bytes = align_up(shared_elems * 2, 16) as u64;
 
         let enc = shared_compute_enc(cmd_buf);
@@ -8902,7 +11280,11 @@ impl MetalState {
         let out_buf = new_output_buffer::<f32>(&self.device, k * n_head * head_dim);
         let enc2 = shared_compute_enc(cmd_buf);
         enc2.set_compute_pipeline_state(&reduce_pipeline);
-        enc2.set_bytes(0, reduce_args.len() as u64, reduce_args.as_ptr() as *const _);
+        enc2.set_bytes(
+            0,
+            reduce_args.len() as u64,
+            reduce_args.as_ptr() as *const _,
+        );
         enc2.set_buffer(1, Some(&tmp_buf), 0);
         enc2.set_buffer(2, Some(&out_buf), 0);
         enc2.dispatch_thread_groups(
@@ -8939,17 +11321,25 @@ impl MetalState {
         let head_dim = params.head_dim as usize;
         let k = k_positions;
         anyhow::ensure!(head_dim == 512, "flash_attn_ext_blk: head_dim must be 512");
-        anyhow::ensure!(n_total % 64 == 0, "flash_attn_ext_blk: n_total must be 64-aligned (got {n_total})");
-        anyhow::ensure!(mask.len() == k * n_total as usize,
-            "flash_attn_ext_blk: mask len {} != K*n_total = {}*{}", mask.len(), k, n_total);
+        anyhow::ensure!(
+            n_total % 64 == 0,
+            "flash_attn_ext_blk: n_total must be 64-aligned (got {n_total})"
+        );
+        anyhow::ensure!(
+            mask.len() == k * n_total as usize,
+            "flash_attn_ext_blk: mask len {} != K*n_total = {}*{}",
+            mask.len(),
+            k,
+            n_total
+        );
 
         // Antirez prefill block-flash tuning (ds4_metal.m:17261).
         let nqptg: u32 = 8;
         let ncpsg: u32 = 64;
         let nsg: i32 = 8; // head_dim>=512
         let bc_mask: bool = (k as u32) % nqptg != 0;
-        let nblk0 = n_total.div_ceil(ncpsg);            // ceil(n_raw/64)
-        let nblk1 = (k as u32).div_ceil(nqptg);          // ceil(n_tok/8)
+        let nblk0 = n_total.div_ceil(ncpsg); // ceil(n_raw/64)
+        let nblk1 = (k as u32).div_ceil(nqptg); // ceil(n_tok/8)
         let row_bytes_f32 = head_dim * std::mem::size_of::<f32>();
         let row_bytes_f16 = head_dim * std::mem::size_of::<u16>();
 
@@ -8962,27 +11352,36 @@ impl MetalState {
         let blk_buf = new_output_buffer::<u8>(&self.device, blk_bytes);
 
         // ── blk: mask-block scan → blk_buf markers (FC 224=nqptg, 225=ncpsg). ──
-        let nqptg_i = nqptg as i32; let ncpsg_i = ncpsg as i32;
+        let nqptg_i = nqptg as i32;
+        let ncpsg_i = ncpsg as i32;
         let mut blk_key = Vec::with_capacity(8);
         blk_key.extend_from_slice(&nqptg_i.to_le_bytes());
         blk_key.extend_from_slice(&ncpsg_i.to_le_bytes());
-        let blk_pipeline = self.specialized_pipeline(
-            "ds4_kernel_flash_attn_ext_blk", &blk_key, |fcv| {
-                fcv.set_constant_value_at_index(&nqptg_i as *const _ as *const _, MTLDataType::Int, 224);
-                fcv.set_constant_value_at_index(&ncpsg_i as *const _ as *const _, MTLDataType::Int, 225);
+        let blk_pipeline =
+            self.specialized_pipeline("ds4_kernel_flash_attn_ext_blk", &blk_key, |fcv| {
+                fcv.set_constant_value_at_index(
+                    &nqptg_i as *const _ as *const _,
+                    MTLDataType::Int,
+                    224,
+                );
+                fcv.set_constant_value_at_index(
+                    &ncpsg_i as *const _ as *const _,
+                    MTLDataType::Int,
+                    225,
+                );
             })?;
         // ds4_metal_args_flash_attn_ext_blk: ne01,ne30,ne31,ne32,ne33 (i32) + nb31,nb32,nb33 (u64).
         let mut bargs = [0u8; 48];
-        bargs[0..4].copy_from_slice(&(k as i32).to_le_bytes());            // ne01 = n_tokens
-        bargs[4..8].copy_from_slice(&(n_total as i32).to_le_bytes());       // ne30 = n_raw
-        bargs[8..12].copy_from_slice(&(k as i32).to_le_bytes());            // ne31
-        bargs[12..16].copy_from_slice(&1i32.to_le_bytes());                 // ne32
-        bargs[16..20].copy_from_slice(&1i32.to_le_bytes());                 // ne33
+        bargs[0..4].copy_from_slice(&(k as i32).to_le_bytes()); // ne01 = n_tokens
+        bargs[4..8].copy_from_slice(&(n_total as i32).to_le_bytes()); // ne30 = n_raw
+        bargs[8..12].copy_from_slice(&(k as i32).to_le_bytes()); // ne31
+        bargs[12..16].copy_from_slice(&1i32.to_le_bytes()); // ne32
+        bargs[16..20].copy_from_slice(&1i32.to_le_bytes()); // ne33
         let mask_row = (n_total as usize * 2) as u64;
         let mask_bytes = (k * n_total as usize * 2) as u64;
-        bargs[24..32].copy_from_slice(&mask_row.to_le_bytes());             // nb31 (u64, 8-aligned)
-        bargs[32..40].copy_from_slice(&mask_bytes.to_le_bytes());           // nb32
-        bargs[40..48].copy_from_slice(&mask_bytes.to_le_bytes());           // nb33
+        bargs[24..32].copy_from_slice(&mask_row.to_le_bytes()); // nb31 (u64, 8-aligned)
+        bargs[32..40].copy_from_slice(&mask_bytes.to_le_bytes()); // nb32
+        bargs[40..48].copy_from_slice(&mask_bytes.to_le_bytes()); // nb33
         let benc = shared_compute_enc(cmd_buf);
         benc.set_compute_pipeline_state(&blk_pipeline);
         benc.set_bytes(0, bargs.len() as u64, bargs.as_ptr() as *const _);
@@ -8996,57 +11395,99 @@ impl MetalState {
 
         // ── ext: block-skip flash (FC 300 has_mask,301 has_sinks,304 has_kvpad,
         //    310 bc_mask, 320 ns10, 321 ns20, 322 nsg). Args byte-identical to vec. ──
-        let has_mask = true; let has_sinks = true; let has_bias = false;
-        let has_scap = false; let has_kvpad = false;
-        let ns10: i32 = head_dim as i32; let ns20: i32 = head_dim as i32;
+        let has_mask = true;
+        let has_sinks = true;
+        let has_bias = false;
+        let has_scap = false;
+        let has_kvpad = false;
+        let ns10: i32 = head_dim as i32;
+        let ns20: i32 = head_dim as i32;
         let mut ek = Vec::with_capacity(24);
-        for b in [has_mask, has_sinks, has_bias, has_scap, has_kvpad, bc_mask] { ek.push(b as u8); }
+        for b in [has_mask, has_sinks, has_bias, has_scap, has_kvpad, bc_mask] {
+            ek.push(b as u8);
+        }
         ek.extend_from_slice(&ns10.to_le_bytes());
         ek.extend_from_slice(&ns20.to_le_bytes());
         ek.extend_from_slice(&nsg.to_le_bytes());
-        let ext_pipeline = self.specialized_pipeline(
-            "ds4_kernel_flash_attn_ext_f16_dk512_dv512", &ek, |fcv| {
-                fcv.set_constant_value_at_index(&has_mask as *const _ as *const _, MTLDataType::Bool, 300);
-                fcv.set_constant_value_at_index(&has_sinks as *const _ as *const _, MTLDataType::Bool, 301);
-                fcv.set_constant_value_at_index(&has_bias as *const _ as *const _, MTLDataType::Bool, 302);
-                fcv.set_constant_value_at_index(&has_scap as *const _ as *const _, MTLDataType::Bool, 303);
-                fcv.set_constant_value_at_index(&has_kvpad as *const _ as *const _, MTLDataType::Bool, 304);
-                fcv.set_constant_value_at_index(&bc_mask as *const _ as *const _, MTLDataType::Bool, 310);
-                fcv.set_constant_value_at_index(&ns10 as *const _ as *const _, MTLDataType::Int, 320);
-                fcv.set_constant_value_at_index(&ns20 as *const _ as *const _, MTLDataType::Int, 321);
-                fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Int, 322);
+        let ext_pipeline =
+            self.specialized_pipeline("ds4_kernel_flash_attn_ext_f16_dk512_dv512", &ek, |fcv| {
+                fcv.set_constant_value_at_index(
+                    &has_mask as *const _ as *const _,
+                    MTLDataType::Bool,
+                    300,
+                );
+                fcv.set_constant_value_at_index(
+                    &has_sinks as *const _ as *const _,
+                    MTLDataType::Bool,
+                    301,
+                );
+                fcv.set_constant_value_at_index(
+                    &has_bias as *const _ as *const _,
+                    MTLDataType::Bool,
+                    302,
+                );
+                fcv.set_constant_value_at_index(
+                    &has_scap as *const _ as *const _,
+                    MTLDataType::Bool,
+                    303,
+                );
+                fcv.set_constant_value_at_index(
+                    &has_kvpad as *const _ as *const _,
+                    MTLDataType::Bool,
+                    304,
+                );
+                fcv.set_constant_value_at_index(
+                    &bc_mask as *const _ as *const _,
+                    MTLDataType::Bool,
+                    310,
+                );
+                fcv.set_constant_value_at_index(
+                    &ns10 as *const _ as *const _,
+                    MTLDataType::Int,
+                    320,
+                );
+                fcv.set_constant_value_at_index(
+                    &ns20 as *const _ as *const _,
+                    MTLDataType::Int,
+                    321,
+                );
+                fcv.set_constant_value_at_index(
+                    &nsg as *const _ as *const _,
+                    MTLDataType::Int,
+                    322,
+                );
             })?;
         // ds4_metal_args_flash_attn_ext — same 192-byte layout as the vec kernel.
         let mut a = [0u8; 192];
-        a[0..4].copy_from_slice(&(k as i32).to_le_bytes());                // ne01 = K
-        a[4..8].copy_from_slice(&(n_head as i32).to_le_bytes());            // ne02 = n_head
-        a[8..12].copy_from_slice(&1i32.to_le_bytes());                      // ne03
-        a[16..24].copy_from_slice(&((n_head * row_bytes_f32) as u64).to_le_bytes());  // nb01
-        a[24..32].copy_from_slice(&(row_bytes_f32 as u64).to_le_bytes());             // nb02
-        a[32..40].copy_from_slice(&((n_head * row_bytes_f32) as u64).to_le_bytes());  // nb03
-        a[40..44].copy_from_slice(&(n_total as i32).to_le_bytes());         // ne11 = KV rows
+        a[0..4].copy_from_slice(&(k as i32).to_le_bytes()); // ne01 = K
+        a[4..8].copy_from_slice(&(n_head as i32).to_le_bytes()); // ne02 = n_head
+        a[8..12].copy_from_slice(&1i32.to_le_bytes()); // ne03
+        a[16..24].copy_from_slice(&((n_head * row_bytes_f32) as u64).to_le_bytes()); // nb01
+        a[24..32].copy_from_slice(&(row_bytes_f32 as u64).to_le_bytes()); // nb02
+        a[32..40].copy_from_slice(&((n_head * row_bytes_f32) as u64).to_le_bytes()); // nb03
+        a[40..44].copy_from_slice(&(n_total as i32).to_le_bytes()); // ne11 = KV rows
         a[44..48].copy_from_slice(&1i32.to_le_bytes());
         a[48..52].copy_from_slice(&1i32.to_le_bytes());
-        a[52..56].copy_from_slice(&(head_dim as i32).to_le_bytes());        // ns10
-        a[56..64].copy_from_slice(&(row_bytes_f16 as u64).to_le_bytes());   // nb11
+        a[52..56].copy_from_slice(&(head_dim as i32).to_le_bytes()); // ns10
+        a[56..64].copy_from_slice(&(row_bytes_f16 as u64).to_le_bytes()); // nb11
         a[64..72].copy_from_slice(&((n_total as usize * row_bytes_f16) as u64).to_le_bytes()); // nb12
         a[72..80].copy_from_slice(&((n_total as usize * row_bytes_f16) as u64).to_le_bytes()); // nb13
-        a[80..84].copy_from_slice(&(head_dim as i32).to_le_bytes());        // ns20
-        a[88..96].copy_from_slice(&(row_bytes_f16 as u64).to_le_bytes());   // nb21
+        a[80..84].copy_from_slice(&(head_dim as i32).to_le_bytes()); // ns20
+        a[88..96].copy_from_slice(&(row_bytes_f16 as u64).to_le_bytes()); // nb21
         a[96..104].copy_from_slice(&((n_total as usize * row_bytes_f16) as u64).to_le_bytes()); // nb22
         a[104..112].copy_from_slice(&((n_total as usize * row_bytes_f16) as u64).to_le_bytes()); // nb23
-        a[112..116].copy_from_slice(&1i32.to_le_bytes());                  // ne31
+        a[112..116].copy_from_slice(&1i32.to_le_bytes()); // ne31
         a[116..120].copy_from_slice(&1i32.to_le_bytes());
         a[120..124].copy_from_slice(&1i32.to_le_bytes());
-        a[128..136].copy_from_slice(&mask_row.to_le_bytes());              // nb31
+        a[128..136].copy_from_slice(&mask_row.to_le_bytes()); // nb31
         a[136..144].copy_from_slice(&mask_row.to_le_bytes());
         a[144..152].copy_from_slice(&mask_row.to_le_bytes());
-        a[152..156].copy_from_slice(&(n_head as i32).to_le_bytes());        // ne1
-        a[156..160].copy_from_slice(&(k as i32).to_le_bytes());             // ne2
-        a[160..164].copy_from_slice(&1i32.to_le_bytes());                   // ne3
+        a[152..156].copy_from_slice(&(n_head as i32).to_le_bytes()); // ne1
+        a[156..160].copy_from_slice(&(k as i32).to_le_bytes()); // ne2
+        a[160..164].copy_from_slice(&1i32.to_le_bytes()); // ne3
         let scale = 1.0f32 / (head_dim as f32).sqrt();
-        a[164..168].copy_from_slice(&scale.to_le_bytes());                 // scale
-        // shared = nqptg*(head_dim + 2*padded_v + 2*2*ncpsg) halves, padded_v=align(head_dim,64).
+        a[164..168].copy_from_slice(&scale.to_le_bytes()); // scale
+                                                           // shared = nqptg*(head_dim + 2*padded_v + 2*2*ncpsg) halves, padded_v=align(head_dim,64).
         let padded_v = align_up(head_dim, 64);
         let shared_elems = nqptg as usize * (head_dim + 2 * padded_v + 2 * (2 * ncpsg as usize));
         let shared_bytes = align_up(shared_elems * 2, 16) as u64;
@@ -9075,31 +11516,57 @@ impl MetalState {
     /// wait, read back). q=[K,n_head,head_dim] f32, ws=[n_total,head_dim] f16,
     /// mask=[K*n_total] f16. Returns [K,n_head,head_dim] f32.
     pub(crate) fn debug_flash_k(
-        &self, params: &LayerParams, q: &[f32], ws: &[u16], mask: &[u16],
-        sinks: &[f32], k: usize, n_total: u32,
+        &self,
+        params: &LayerParams,
+        q: &[f32],
+        ws: &[u16],
+        mask: &[u16],
+        sinks: &[f32],
+        k: usize,
+        n_total: u32,
     ) -> Vec<f32> {
-        let nh = params.n_head as usize; let hd = params.head_dim as usize;
+        let nh = params.n_head as usize;
+        let hd = params.head_dim as usize;
         let q_buf = new_input_buffer(&self.device, q);
         let ws_buf = new_input_buffer(&self.device, ws);
         let cb = self.command_queue.new_command_buffer().to_owned();
-        let out = self.flash_attn_decode_k_metal(&cb, params, &q_buf, &ws_buf, n_total, mask, sinks, k)
+        let out = self
+            .flash_attn_decode_k_metal(&cb, params, &q_buf, &ws_buf, n_total, mask, sinks, k)
             .expect("flash_attn_decode_k_metal");
-        cb.commit(); cb.wait_until_completed();
+        cb.commit();
+        cb.wait_until_completed();
         unsafe { read_buffer::<f32>(&out, k * nh * hd) }
     }
 
     /// TEST-ONLY: per-position flash over a given f16 workspace (the K=1 reference for
     /// [`Self::debug_flash_k`]). Reads ws rows [0..n_raw] with [n_raw_valid..n_raw] masked.
     pub(crate) fn debug_flash_1(
-        &self, params: &LayerParams, q: &[f32], ws: &[u16], n_raw: u32, n_raw_valid: u32, sinks: &[f32],
+        &self,
+        params: &LayerParams,
+        q: &[f32],
+        ws: &[u16],
+        n_raw: u32,
+        n_raw_valid: u32,
+        sinks: &[f32],
     ) -> Vec<f32> {
-        let nh = params.n_head as usize; let hd = params.head_dim as usize;
+        let nh = params.n_head as usize;
+        let hd = params.head_dim as usize;
         let q_buf = new_input_buffer(&self.device, q);
         let ws_buf = new_input_buffer(&self.device, ws);
         let cb = self.command_queue.new_command_buffer().to_owned();
-        let out = self.flash_attn_decode_metal_encode_with_kv_qbuf(
-            &cb, params, &q_buf, &ws_buf, n_raw, sinks, Some(n_raw_valid)).expect("flash_1");
-        cb.commit(); cb.wait_until_completed();
+        let out = self
+            .flash_attn_decode_metal_encode_with_kv_qbuf(
+                &cb,
+                params,
+                &q_buf,
+                &ws_buf,
+                n_raw,
+                sinks,
+                Some(n_raw_valid),
+            )
+            .expect("flash_1");
+        cb.commit();
+        cb.wait_until_completed();
         unsafe { read_buffer::<f32>(&out, nh * hd) }
     }
 
@@ -9504,7 +11971,7 @@ impl MetalState {
             }
         });
 
-        // M4 #287: env-gated dump for `attn_out` (post-stage-2, pre-HC-expand)
+        // env-gated dump for `attn_out` (post-stage-2, pre-HC-expand)
         // mirrored from the CPU oracle so the Metal path emits the same probe.
         // DS4_DUMP_ATTN_OUT=POS fires only at incoming state.pos == POS. We do
         // NOT have the `CURRENT_POS_HINT` thread-local in ds4_metal (it lives
@@ -9659,7 +12126,11 @@ impl MetalState {
         let pipeline = self.specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key, |fcv| {
             use metal::MTLDataType;
             fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-            fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
+            fcv.set_constant_value_at_index(
+                &nxpsg as *const _ as *const _,
+                MTLDataType::Short,
+                601,
+            );
         })?;
 
         let w_gate_buf = self.cached_weight_buffer(w_gate);
@@ -9876,7 +12347,7 @@ impl MetalState {
     }
 }
 
-/// M4 #319 — `shared_expert` SwiGLU stitch.
+/// `shared_expert` SwiGLU stitch.
 ///
 /// Pulled out of `MetalState::shared_expert_impl` so it is testable without
 /// constructing a `MetalState` (which requires a live Metal device).
@@ -9904,7 +12375,7 @@ pub(crate) fn shared_expert_swiglu(g: &[f32], u: &[f32]) -> Vec<f32> {
     out
 }
 
-/// M4 #318 — CPU fallback body of `MetalState::flash_attn_decode_impl`.
+/// CPU fallback body of `MetalState::flash_attn_decode_impl`.
 ///
 /// Pulled out as a free function so it is testable without constructing a
 /// `MetalState` (which requires a live Metal device). Mirrors the inline
@@ -10053,7 +12524,7 @@ pub(crate) fn flash_attn_decode_cpu_fallback(
 
 #[cfg(test)]
 mod flash_attn_fallback_tests {
-    //! M4 #318 — failing-first discrimination test for the CPU fallback of
+    //! failing-first discrimination test for the CPU fallback of
     //! `MetalState::flash_attn_decode_impl`.
     //!
     //! Same env-mutation risk as the ds4_engine fidelity tests, so we
@@ -10117,20 +12588,40 @@ mod flash_attn_fallback_tests {
         // Gate OFF — capture default-path output.
         std::env::remove_var("DS4_MATVEC_F32_FIDELITY");
         let out_off = flash_attn_decode_cpu_fallback(
-            n_head, head_dim, row,
-            &q, &kv_raw, n_raw, raw_cap, raw_start,
-            None, 0, None, 0,
+            n_head,
+            head_dim,
+            row,
+            &q,
+            &kv_raw,
+            n_raw,
+            raw_cap,
+            raw_start,
+            None,
+            0,
+            None,
+            0,
             &attn_sinks,
-        ).expect("fallback off");
+        )
+        .expect("fallback off");
 
         // Gate ON — capture antirez-fidelity output.
         std::env::set_var("DS4_MATVEC_F32_FIDELITY", "1");
         let out_on = flash_attn_decode_cpu_fallback(
-            n_head, head_dim, row,
-            &q, &kv_raw, n_raw, raw_cap, raw_start,
-            None, 0, None, 0,
+            n_head,
+            head_dim,
+            row,
+            &q,
+            &kv_raw,
+            n_raw,
+            raw_cap,
+            raw_start,
+            None,
+            0,
+            None,
+            0,
             &attn_sinks,
-        ).expect("fallback on");
+        )
+        .expect("fallback on");
         std::env::remove_var("DS4_MATVEC_F32_FIDELITY");
 
         // Discriminator: at least one output element must differ bit-wise
@@ -10151,7 +12642,7 @@ mod flash_attn_fallback_tests {
 
 #[cfg(test)]
 mod shared_expert_swiglu_tests {
-    //! M4 #319 — failing-first discrimination test for the SwiGLU stitch of
+    //! failing-first discrimination test for the SwiGLU stitch of
     //! `MetalState::shared_expert_impl`.
     //!
     //! Uses the same env-mutation hygiene as the M4 #318 test: local
@@ -10230,7 +12721,7 @@ mod shared_expert_swiglu_tests {
 //   3. encode + dispatch
 //   4. read back
 
-/// M5 Phase D — shared helper for per-layer compressor/indexer state
+/// shared helper for per-layer compressor/indexer state
 /// pools. Mirrors `kv_buffer_or_alloc`'s contract: zero-init on first
 /// access (Metal returns zero-filled pages for `new_buffer` on Apple
 /// Silicon Shared memory), debug-assert that the requested size matches
@@ -10264,16 +12755,25 @@ fn state_buffer_or_alloc_pin(
     if created {
         on_new(entry);
     }
-    debug_assert!(
+    // RELEASE-ACTIVE (was debug_assert!, i.e. compiled OUT of --release — exactly where this
+    // class of bug reproduces; `copy_buf_into` already learned this the hard way and says so).
+    // These pools size on FIRST use and never grow, which is precisely the ccbf7fe1d shape
+    // (kv_buffer_or_alloc handed back a buffer sized 199 rows and a later blit wrote 2999 into
+    // it — a GPU fault blamed on an unrelated command buffer). Callers agree TODAY, so this is
+    // latent; a stripped guard on a latent bug is how it stops being latent quietly. Fail loud
+    // and attributably at the call site instead of returning a wrong-sized buffer.
+    assert!(
         entry.length() == byte_size as u64,
-        "{name}({layer_idx}): allocated len {} != requested {}",
+        "{name}({layer_idx}): pooled buffer is {} bytes but {} were requested — this pool sizes \
+         on first use and never grows, so the caller would read/write past the end. Fix the \
+         size expression, or make this pool grow-on-demand like flash_scratch_or_alloc.",
         entry.length(),
         byte_size,
     );
     entry.clone()
 }
 
-/// M5 Phase D — variant of `state_buffer_or_alloc` that fills the
+/// variant of `state_buffer_or_alloc` that fills the
 /// buffer with `init_value: f32` on first allocation. Used by the
 /// compressor/indexer `state_score` pools: the CPU mirror seeds
 /// `state_score` with `DS4_NEG_INF` (`decode_step.rs:493`,
@@ -10300,8 +12800,7 @@ fn state_buffer_or_alloc_filled_f32_pin(
     let mut created = false;
     let entry = map.entry(layer_idx).or_insert_with(|| {
         created = true;
-        let buf =
-            device.new_buffer(byte_size as u64, MTLResourceOptions::StorageModeShared);
+        let buf = device.new_buffer(byte_size as u64, MTLResourceOptions::StorageModeShared);
         // Shared-storage CPU fill. byte_size must be a multiple of f32.
         debug_assert_eq!(byte_size % std::mem::size_of::<f32>(), 0);
         let n = byte_size / std::mem::size_of::<f32>();
@@ -10316,9 +12815,18 @@ fn state_buffer_or_alloc_filled_f32_pin(
     if created {
         on_new(entry);
     }
-    debug_assert!(
+    // RELEASE-ACTIVE (was debug_assert!, i.e. compiled OUT of --release — exactly where this
+    // class of bug reproduces; `copy_buf_into` already learned this the hard way and says so).
+    // These pools size on FIRST use and never grow, which is precisely the ccbf7fe1d shape
+    // (kv_buffer_or_alloc handed back a buffer sized 199 rows and a later blit wrote 2999 into
+    // it — a GPU fault blamed on an unrelated command buffer). Callers agree TODAY, so this is
+    // latent; a stripped guard on a latent bug is how it stops being latent quietly. Fail loud
+    // and attributably at the call site instead of returning a wrong-sized buffer.
+    assert!(
         entry.length() == byte_size as u64,
-        "{name}({layer_idx}): allocated len {} != requested {}",
+        "{name}({layer_idx}): pooled buffer is {} bytes but {} were requested — this pool sizes \
+         on first use and never grows, so the caller would read/write past the end. Fix the \
+         size expression, or make this pool grow-on-demand like flash_scratch_or_alloc.",
         entry.length(),
         byte_size,
     );
@@ -10340,18 +12848,58 @@ pub(crate) fn new_input_buffer<T: Copy>(device: &Device, data: &[T]) -> metal::B
         // 16-byte dummy keeps Metal happy long enough to surface the trace.
         return device.new_buffer(16, MTLResourceOptions::StorageModeShared);
     }
-    device.new_buffer_with_data(
+    let _t = std::time::Instant::now();
+    let b = device.new_buffer_with_data(
         data.as_ptr() as *const _,
         byte_len,
         MTLResourceOptions::StorageModeShared,
-    )
+    );
+    ds4_engine::glm5_stream::glm_prof_add_upload(_t.elapsed().as_nanos());
+    b
 }
 
 /// Allocate a shared-storage buffer of the given element count, zero-init.
 #[allow(dead_code)]
+/// Global zero-fill threshold (BYTES) for `new_output_buffer`. When > 0, EVERY
+/// output buffer allocated with ≥ this many bytes is zero-initialized via a CPU
+/// `write_bytes` of its (just-allocated, not-yet-queued) backing. Set by the
+/// continuous-batching B≥4 path (`BatchedDecoder` via
+/// `set_global_output_zero_fill`) and restored to 0 after the forward, so the
+/// single-stream / spec-verify path's allocations are byte-for-byte unchanged.
+///
+/// Why here (not just `BatchScope::alloc_f32`): the B≥4 read-before-write hazard
+/// is in a buffer allocated OUTSIDE `BatchScope::alloc_f32` — the per-call flash
+/// gather WORKSPACE (`new_output_buffer::<u16>`, macos.rs ~990, keyed nowhere,
+/// uninitialized) and other direct `new_output_buffer` scratch in the per-seq
+/// attention sub-dispatches. At B≥4 a fresh such buffer is consumed before the
+/// producer writes its full extent (the gather/flash reads padding/tail rows that
+/// the current B-row tile doesn't cover) → garbage/NaN, run-to-run nondeterminism,
+/// first-divergence ~L2. This zero-fill closes it for ALL output buffers at once,
+/// which `alloc_f32`-only zeroing (tried first) could not reach.
+pub(crate) static GLOBAL_OUTPUT_ZERO_FILL_MIN_BYTES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Set the global output-buffer zero-fill threshold (bytes). 0 disables.
+pub(crate) fn set_global_output_zero_fill(min_bytes: usize) {
+    GLOBAL_OUTPUT_ZERO_FILL_MIN_BYTES.store(min_bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn new_output_buffer<T>(device: &Device, n_elements: usize) -> metal::Buffer {
     let byte_len = (n_elements * std::mem::size_of::<T>()) as u64;
-    device.new_buffer(byte_len, MTLResourceOptions::StorageModeShared)
+    let _t = std::time::Instant::now();
+    let buf = device.new_buffer(byte_len, MTLResourceOptions::StorageModeShared);
+    ds4_engine::glm5_stream::glm_prof_add_alloc(_t.elapsed().as_nanos());
+    let zmin = GLOBAL_OUTPUT_ZERO_FILL_MIN_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+    if zmin > 0 && (byte_len as usize) >= zmin {
+        // Freshly-allocated backing: no dispatch references it yet, so a CPU write
+        // here is safe (the recycle-stomp hazard `gpu_zero_buffer` documents applies
+        // only to RE-handed-out pool buffers with queued readers — not a brand-new
+        // alloc that nothing has bound).
+        unsafe {
+            std::ptr::write_bytes(buf.contents() as *mut u8, 0, byte_len as usize);
+        }
+    }
+    buf
 }
 
 /// Whether the persistent chain reuses per-layer flash scratch buffers across
@@ -10371,16 +12919,25 @@ pub(crate) fn flash_scratch_reuse_enabled() -> bool {
 /// Safety: caller must ensure `buf` has `n_elements * size_of::<T>()` bytes
 /// of valid contents and that the GPU has finished writing.
 #[allow(dead_code)]
-pub(crate) unsafe fn read_buffer<T: Copy + Default>(buf: &metal::Buffer, n_elements: usize) -> Vec<T> {
+pub(crate) unsafe fn read_buffer<T: Copy + Default>(
+    buf: &metal::Buffer,
+    n_elements: usize,
+) -> Vec<T> {
+    let _t = std::time::Instant::now();
     let mut out = vec![T::default(); n_elements];
     let src = buf.contents() as *const T;
     std::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), n_elements);
+    ds4_engine::glm5_stream::glm_prof_add_readback(_t.elapsed().as_nanos());
     out
 }
 
 /// Encode a single POD value as inline bytes at the given buffer index.
 #[allow(dead_code)]
-pub(crate) fn set_scalar_bytes<T: Copy>(enc: &metal::ComputeCommandEncoderRef, index: u64, value: &T) {
+pub(crate) fn set_scalar_bytes<T: Copy>(
+    enc: &metal::ComputeCommandEncoderRef,
+    index: u64,
+    value: &T,
+) {
     enc.set_bytes(
         index,
         std::mem::size_of::<T>() as u64,
@@ -11031,6 +13588,118 @@ mod specialized_pipeline_tests {
         );
     }
 
+    /// the MXFP4 routed-expert kernels against the CPU dequant
+    /// oracle on the REAL model tensors, at the real shapes.
+    ///
+    /// Phase 1/2 gated these against antirez's synthetic vectors on a 256-wide
+    /// fixture. That proves the block decode, not the dispatch at d_in=4096 /
+    /// d_ffn=2048 / 256 experts with a 17-byte block stride — which is where the
+    /// two real bugs lived: the emitted-vs-bridge ABI collision (kernel wrote
+    /// nothing at all) and a row stride derived from QK_K=256 when MXFP4 packs 32
+    /// elements per block (8x too small, rows overlapping).
+    ///
+    /// Point DS4_MXFP4_GGUF at the merged MXFP4 file. Runs in ~0.2 s, versus a
+    /// ~7 minute model load to observe the same failure end-to-end.
+    #[test]
+    fn real_gguf_mxfp4_moe_routed_step_matches_dequant_oracle() {
+        use crate::quantized_experts::{
+            moe_routed_step_cpu_via_dequant_with_activation, ActivationQuant,
+            QuantizedExpertWeights,
+        };
+        use ds4_engine::gguf::{GgmlType, GgufFile};
+        use ds4_engine::layer_view::MmapSource;
+
+        let path = match std::env::var("DS4_MXFP4_GGUF") {
+            Ok(p) => std::path::PathBuf::from(p),
+            Err(_) => {
+                eprintln!("DS4_MXFP4_GGUF unset — skipping MXFP4 real-tensor MoE gate.");
+                return;
+            }
+        };
+        if !path.is_file() {
+            eprintln!("DS4_MXFP4_GGUF={} is not a file — skipping.", path.display());
+            return;
+        }
+
+        let gguf = GgufFile::open(&path).expect("open MXFP4 gguf");
+        let mmap = MmapSource::open(&path).expect("mmap MXFP4 gguf");
+        let bytes: &[u8] = mmap.as_slice();
+
+        let mut state = match MetalState::new() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("skip: MetalState::new failed: {e}");
+                return;
+            }
+        };
+
+        let qew = QuantizedExpertWeights::from_gguf(&gguf, bytes, 0, &state.device)
+            .expect("build layer-0 expert table");
+        assert_eq!(qew.gate.ttype, GgmlType::MXFP4, "gate experts must be MXFP4");
+        assert_eq!(qew.up.ttype, GgmlType::MXFP4, "up experts must be MXFP4");
+        assert_eq!(qew.down.ttype, GgmlType::MXFP4, "down experts must be MXFP4");
+
+        let d_in = qew.d_in as usize;
+        let d_ffn = qew.d_ffn as usize;
+        let n_exp = qew.n_experts as usize;
+        eprintln!("mxfp4 gate: d_in={d_in} d_ffn={d_ffn} n_experts={n_exp}");
+
+        let x: Vec<f32> = (0..d_in)
+            .map(|i| ((i as f32 * 0.015).sin() * 0.8) + ((i as f32 * 0.011).cos() * 0.2))
+            .collect();
+        let selected: Vec<usize> = [0usize, 7, 42, 100, 200, 255]
+            .iter()
+            .map(|e| e % n_exp)
+            .collect();
+        let weights: Vec<f32> = vec![0.30, 0.25, 0.15, 0.12, 0.10, 0.08];
+
+        let oracle = moe_routed_step_cpu_via_dequant_with_activation(
+            &qew,
+            &x,
+            &selected,
+            &weights,
+            d_ffn,
+            // F32, not the Q8_K default: the MXFP4 kernels read the activation
+            // vector as plain f32, so the AntirezQ8K oracle would compare against
+            // a different input and charge the kernel for a rounding it never
+            // performed (~1.5% of full scale here).
+            ActivationQuant::F32,
+        )
+        .expect("cpu dequant oracle");
+
+        state.expert_weights = vec![qew];
+        let got = state.moe_routed_step(0, &x, &selected, &weights, &[], &[], &[], d_ffn);
+
+        assert_eq!(got.len(), oracle.len(), "output length");
+        let mut max_abs = 0.0f64;
+        let mut max_rel = 0.0f64;
+        let mut ref_mag = 0.0f64;
+        for (a, b) in got.iter().zip(oracle.iter()) {
+            let (a, b) = (*a as f64, *b as f64);
+            let d = (a - b).abs();
+            max_abs = max_abs.max(d);
+            ref_mag = ref_mag.max(b.abs());
+            max_rel = max_rel.max(d / b.abs().max(1e-3));
+        }
+        let got_nonzero = got.iter().filter(|v| **v != 0.0).count();
+        eprintln!(
+            "MXFP4 routed-MoE vs oracle: max_abs={max_abs:.6e} max_rel={max_rel:.6e} \
+             ref_mag={ref_mag:.6e} nonzero={got_nonzero}/{}",
+            got.len()
+        );
+        // A zero output is the ABI-collision signature (max_rel == 1.0 exactly);
+        // assert it explicitly so that failure never reads as "merely inaccurate".
+        assert!(
+            got_nonzero > 0,
+            "MXFP4 routed-MoE wrote NOTHING — emitted/bridge ABI collision, see BRIDGE_PREFERRED"
+        );
+        assert!(ref_mag > 1e-6, "oracle output ~zero; comparison would be vacuous");
+        assert!(
+            max_rel < 5e-3,
+            "MXFP4 routed-MoE diverges from the dequant oracle: max_abs={max_abs:.6e} max_rel={max_rel:.6e}"
+        );
+    }
+
     #[test]
     fn real_gguf_shared_gate_up_swiglu_q8_0_matches_dequant_oracle() {
         use ds4_engine::gguf::{validate_ds4_layout, GgmlType};
@@ -11146,8 +13815,28 @@ mod specialized_pipeline_tests {
     /// shim did an unscaled per-element e4m3 round-trip and diverged, which
     /// is why the CPU pass existed; this proves the GPU write is now correct
     /// on its own so that pass can be dropped.
+    /// NOTE ON MODE: `kv_fp8_store_persistent_impl` dispatches one of TWO kernels --
+    /// `ds4_dsv4_kv_f16_store` (plain FP16 round-trip, matches antirez `kv_cache_push_raw`)
+    /// when `DS4_KV_RAW_F16` is on, else `ds4_dsv4_kv_fp8_store` (the scaled-e4m3 snap this
+    /// test asserts). That flag DEFAULTS ON, so at the default this compared the f16 store
+    /// against an fp8 reference and reported 445/512 elements differing -- reading as an
+    /// fp8 encoding regression when both kernels were correct. The tell: every CPU value
+    /// was exactly f16-representable and no GPU value was, i.e. a missing f16 round-trip
+    /// rather than an e4m3 disagreement.
+    ///
+    /// `kv_raw_f16()` caches in a `OnceLock`, so setting the env var here would be racy --
+    /// another test in this binary could latch it first. Skip instead of asserting against
+    /// the wrong kernel: a false pass is worse than a skip.
     #[test]
     fn kv_fp8_store_persistent_matches_cpu_correction() {
+        if crate::deferred::kv_raw_f16() {
+            eprintln!(
+                "skip: DS4_KV_RAW_F16 is on, so kv_fp8_store_persistent_impl dispatches the \
+                 FP16 store, not the fp8 snap this test asserts. Re-run with \
+                 DS4_KV_RAW_F16=0 to cover the fp8 path."
+            );
+            return;
+        }
         use ds4_engine::attn_dispatch::{
             ds4_fp8_kv_quantize_row_inplace, f16_round_trip_f32, LayerParams,
         };
@@ -11213,10 +13902,7 @@ mod specialized_pipeline_tests {
 
             let off = (slot as usize) * n_lora_kv;
             let gpu_slot: &[f32] = unsafe {
-                std::slice::from_raw_parts(
-                    (cache_buf.contents() as *const f32).add(off),
-                    n_lora_kv,
-                )
+                std::slice::from_raw_parts((cache_buf.contents() as *const f32).add(off), n_lora_kv)
             };
 
             // CPU reference — identical to the slot-correction block.
@@ -11275,8 +13961,7 @@ mod specialized_pipeline_tests {
             return;
         }
 
-        let manifest =
-            ds4_engine::gguf::validate_ds4_layout(&path).expect("validate_ds4_layout");
+        let manifest = ds4_engine::gguf::validate_ds4_layout(&path).expect("validate_ds4_layout");
         let views = ds4_engine::layer_view::LayerViews::open(&path, manifest.n_layers)
             .expect("LayerViews::open");
         let gguf = ds4_engine::gguf::GgufFile::open(&path).expect("GgufFile::open");
@@ -11297,8 +13982,11 @@ mod specialized_pipeline_tests {
             .and_then(|s| s.parse().ok())
             .unwrap_or(5);
         let qew = &state.expert_weights[layer_idx as usize];
-        let (n_experts, d_in, d_ffn) =
-            (qew.n_experts as usize, qew.d_in as usize, qew.d_ffn as usize);
+        let (n_experts, d_in, d_ffn) = (
+            qew.n_experts as usize,
+            qew.d_in as usize,
+            qew.d_ffn as usize,
+        );
         eprintln!(
             "layer {layer_idx}: n_experts={n_experts} d_in={d_in} d_ffn={d_ffn}  \
              gate={:?} up={:?} down={:?}",
@@ -11328,9 +14016,11 @@ mod specialized_pipeline_tests {
         // pipelines specialize on first use; we warm both, then interleave
         // A/B/A/B so any clock drift hits both modes equally.
         let run = |state: &MetalState, write_pre: bool| -> (f64, (f64, f32)) {
-            std::env::set_var("DS4_MOE_WRITE_PRE_SWIGLU", if write_pre { "1" } else { "0" });
-            let out =
-                state.moe_routed_step(layer_idx, &x, &selected, &weights, &[], &[], &[], 0);
+            std::env::set_var(
+                "DS4_MOE_WRITE_PRE_SWIGLU",
+                if write_pre { "1" } else { "0" },
+            );
+            let out = state.moe_routed_step(layer_idx, &x, &selected, &weights, &[], &[], &[], 0);
             let t0 = std::time::Instant::now();
             let _ = state.moe_routed_step(layer_idx, &x, &selected, &weights, &[], &[], &[], 0);
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -11507,5 +14197,99 @@ mod specialized_pipeline_tests {
             .fold(0.0f32, f32::max);
         eprintln!("q4_0 matvec parity: max_abs={max_abs:.3e} (d_in={d_in} d_out={d_out})");
         assert!(max_abs < 1.0e-3, "q4_0 GPU vs CPU matvec max_abs={max_abs}");
+    }
+}
+
+/// Expert ids for `layer`, ranked by the model's own routing bias
+/// (`blk.{layer}.exp_probs_b.bias`), most-likely-routed first.
+///
+/// `router_finalize` adds this bias to the router probabilities before the
+/// top-k (ds4_engine::moe), so it is a genuine per-expert selection prior that
+/// is available from the GGUF header at load time — no profiling pass, no
+/// inference. Returns None when the model has no bias tensor, in which case the
+/// caller leaves the cache to demand-fill rather than inventing an order.
+#[cfg(target_os = "macos")]
+fn router_bias_ranked_experts(
+    gguf: &ds4_engine::gguf::GgufFile,
+    gguf_bytes: &[u8],
+    layer: u32,
+) -> Option<Vec<i32>> {
+    let name = format!("blk.{layer}.exp_probs_b.bias");
+    let ti = gguf.tensors.iter().find(|t| t.name == name)?;
+    if ti.ttype != ds4_engine::gguf::GgmlType::F32 {
+        return None;
+    }
+    let n = ti.dims.iter().product::<u64>() as usize;
+    let start = (gguf.tensor_data_offset + ti.offset) as usize;
+    let end = start.checked_add(n * 4)?;
+    let raw = gguf_bytes.get(start..end)?;
+    let mut idx: Vec<i32> = (0..n as i32).collect();
+    let bias: Vec<f32> = raw
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    // Descending bias. `total_cmp` so a NaN bias cannot make the sort
+    // inconsistent (which would panic) — it just sorts to one end.
+    idx.sort_by(|&a, &b| bias[b as usize].total_cmp(&bias[a as usize]));
+    Some(idx)
+}
+
+/// Sidecar path holding the measured expert-popularity profile for a model:
+/// `<model>.expertpop`. Kept beside the GGUF so a profile follows the weights
+/// rather than the working directory.
+#[cfg(target_os = "macos")]
+fn expert_pop_path(model: &std::path::Path) -> std::path::PathBuf {
+    let mut p = model.to_path_buf();
+    let name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "model".into());
+    p.set_file_name(format!("{name}.expertpop"));
+    p
+}
+
+/// Load a previously written popularity profile: one line per layer,
+/// comma-separated expert ids, hottest first. Returns None when absent or
+/// unparseable — the caller then falls back rather than seeding on garbage.
+#[cfg(target_os = "macos")]
+fn load_expert_popularity(model: Option<&std::path::Path>) -> Option<Vec<Vec<i32>>> {
+    let path = expert_pop_path(model?);
+    let text = std::fs::read_to_string(&path).ok()?;
+    let out: Vec<Vec<i32>> = text
+        .lines()
+        .map(|l| l.split(',').filter_map(|t| t.trim().parse::<i32>().ok()).collect())
+        .collect();
+    if out.iter().all(|v| v.is_empty()) {
+        return None;
+    }
+    eprintln!(
+        "ds4_metal: expert popularity profile loaded from {} ({} layers)",
+        path.display(),
+        out.len()
+    );
+    Some(out)
+}
+
+/// Write the measured profile so the NEXT load starts warm. Written via a temp
+/// file + rename so a crash mid-write cannot leave a half-parsed profile that
+/// would silently seed the cache with nonsense.
+#[cfg(target_os = "macos")]
+pub(crate) fn save_expert_popularity(model: &std::path::Path, per_layer: &[Vec<u64>]) {
+    let path = expert_pop_path(model);
+    let mut body = String::new();
+    for counts in per_layer {
+        let mut idx: Vec<usize> = (0..counts.len()).collect();
+        idx.sort_unstable_by(|&a, &b| counts[b].cmp(&counts[a]));
+        let line: Vec<String> = idx
+            .iter()
+            .take_while(|&&i| counts[i] > 0)
+            .map(|i| i.to_string())
+            .collect();
+        body.push_str(&line.join(","));
+        body.push('\n');
+    }
+    let tmp = path.with_extension("expertpop.tmp");
+    if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        eprintln!("ds4_metal: expert popularity profile written to {}", path.display());
     }
 }

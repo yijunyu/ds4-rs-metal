@@ -60,15 +60,14 @@ pub fn rms_norm(x: &[f32], gamma: &[f32], eps: f32) -> Vec<f32> {
     );
     let n = x.len();
     let mean_sq: f64 = x.iter().map(|&v| v as f64 * v as f64).sum::<f64>() / n as f64;
-    // M4 #309: antirez `rms_norm_weight` (ds4.c:2560) keeps `scale` in f32
+    // antirez `rms_norm_weight` (ds4.c:2560) keeps `scale` in f32
     // (`scale = 1.0f / sqrtf((float)(ss/n) + eps);`) and computes
     // `out[i] = x[i] * scale * weight[i]` as a f32-only chain with intermediate
     // rounding between the two multiplies. Our default keeps the multiply
     // chain in f64 — algebraically more precise, f32-ULP different from
     // antirez. `DS4_RMS_NORM_FIDELITY=1` switches to bit-equal-to-antirez
     // output (same opt-in pattern as M4 #307 matvec_f32, M4 #308 softplus_sqrt).
-    let antirez_fidelity =
-        std::env::var("DS4_RMS_NORM_FIDELITY").ok().as_deref() == Some("1");
+    let antirez_fidelity = std::env::var("DS4_RMS_NORM_FIDELITY").ok().as_deref() == Some("1");
     if antirez_fidelity {
         let scale: f32 = 1.0f32 / ((mean_sq as f32) + eps).sqrt();
         return x
@@ -109,8 +108,7 @@ pub fn rms_norm_plain(x: &[f32], eps: f32) -> Vec<f32> {
 /// antirez `sigmoid_stable` chain. Default OFF (same caution as
 /// M4 #285 / #307..#309 — high-fanout flips need Mac evidence).
 pub fn silu(x: f32) -> f32 {
-    let antirez_fidelity =
-        std::env::var("DS4_SILU_FIDELITY").ok().as_deref() == Some("1");
+    let antirez_fidelity = std::env::var("DS4_SILU_FIDELITY").ok().as_deref() == Some("1");
     if antirez_fidelity {
         return x * sigmoid_stable_antirez(x);
     }
@@ -292,8 +290,7 @@ pub fn matvec_f32(w: &[f32], x: &[f32], d_out: usize) -> Vec<f32> {
         x.len()
     );
     let d_in = x.len();
-    let antirez_fidelity =
-        std::env::var("DS4_MATVEC_F32_FIDELITY").ok().as_deref() == Some("1");
+    let antirez_fidelity = std::env::var("DS4_MATVEC_F32_FIDELITY").ok().as_deref() == Some("1");
     // Row-independent: parallelize across worker threads on large d_out. The
     // per-row reduction is associative within a row, and each row writes a
     // distinct output slot — bit-identical to the sequential version.
@@ -388,10 +385,17 @@ mod tests {
 
     /// Serializes tests that mutate process-global env vars
     /// (DS4_MATVEC_F32_FIDELITY etc.) so parallel cargo-test runners don't race.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    /// The ONE crate-wide env lock (see `crate::ENV_LOCK`). Was a file-local mutex; two
+    /// mutexes guarding one piece of process-global state is the same as none, which is how
+    /// the SiLU gate test here raced attn_dispatch's gate test setting DS4_SILU_FIDELITY.
+    use crate::ENV_LOCK;
 
     #[test]
     fn rms_norm_identity_gamma_is_normalization() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // x = [1, 2, 3, 4], γ = [1, 1, 1, 1]:
         //   mean_sq = (1+4+9+16)/4 = 7.5
         //   inv_rms = 1/sqrt(7.5+eps)
@@ -408,6 +412,10 @@ mod tests {
 
     #[test]
     fn rms_norm_plain_matches_rms_norm_with_unit_gamma() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let x = vec![0.3f32, -0.7, 1.5, -2.1, 0.05];
         let g = vec![1.0f32; 5];
         let a = rms_norm(&x, &g, 1e-6);
@@ -419,6 +427,10 @@ mod tests {
 
     #[test]
     fn rms_norm_gamma_scales_output() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // γ = 2× should produce 2× output of plain RMSNorm.
         let x = vec![0.1f32, -0.2, 0.3, -0.4];
         let g = vec![2.0f32; 4];
@@ -431,11 +443,19 @@ mod tests {
 
     #[test]
     fn silu_is_zero_at_zero() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         assert!(silu(0.0).abs() < 1e-7);
     }
 
     #[test]
     fn silu_large_positive_is_approximately_x() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // silu(10) ≈ 10 (sigmoid(10) ≈ 0.99995)
         let v = silu(10.0);
         assert!((v - 10.0).abs() < 1e-3, "got {v}");
@@ -443,6 +463,10 @@ mod tests {
 
     #[test]
     fn swiglu_known_value() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // gate=1.0, up=2.0:  silu(1) = 1*sigmoid(1) ≈ 0.7310586
         //   → 0.7310586 * 2 = 1.4621172
         let y = swiglu(&[1.0], &[2.0]);
@@ -451,6 +475,10 @@ mod tests {
 
     #[test]
     fn swiglu_clamped_disables_when_clamp_small() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // clamp = 0.0 → no clamping
         let unclamped = swiglu(&[3.0], &[5.0]);
         let clamped = swiglu_clamped(&[3.0], &[5.0], 0.0);
@@ -459,6 +487,10 @@ mod tests {
 
     #[test]
     fn swiglu_clamped_caps_gate() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // clamp=2.0, gate=10 → silu(min(10,2)) = silu(2); up=3 unchanged within [-2,2]→2
         let y = swiglu_clamped(&[10.0], &[3.0], 2.0);
         let want = silu(2.0) * 2.0; // up clamped to 2.0
@@ -503,6 +535,10 @@ mod tests {
 
     #[test]
     fn matvec_known_values() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // W (2x3) = [[1,2,3],[4,5,6]], x=[1,1,1] → y=[6,15]
         let w = vec![1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0];
         let x = vec![1.0f32, 1.0, 1.0];
@@ -549,7 +585,7 @@ mod tests {
         assert!((err - 2.0).abs() < 1e-6, "err={err}");
     }
 
-    // M4 #299 — q8_0_round_trip behaviour tests. These mirror antirez
+    // q8_0_round_trip behaviour tests. These mirror antirez
     // `quantize_q8_0_activation` (ds4.c:2974-2998) byte-exactly on small
     // blocks. Catching the lrintf-vs-round mismatch and amax-zero handling
     // here means M5 NPU port keeps a regression net.
@@ -687,6 +723,10 @@ mod tests {
 
     #[test]
     fn swiglu_clamped_does_not_clamp_negative_gate() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Setup: clamp=2.0, gate=-100.0 (very negative), up=1.0.
         // CORRECT: gate.min(2.0) = -100.0 (negative not capped), silu(-100) ≈ 0
         //          → y ≈ 0
@@ -703,6 +743,10 @@ mod tests {
 
     #[test]
     fn swiglu_clamped_caps_positive_gate_at_clamp() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // gate=50, clamp=10 → gate.min(10) = 10 → silu(10)·u
         // gate=11, clamp=10 → gate.min(10) = 10 → silu(10)·u
         // The two outputs must be IDENTICAL (both clamp to 10).
@@ -718,6 +762,10 @@ mod tests {
 
     #[test]
     fn swiglu_clamped_up_clamps_symmetrically() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // up=100, clamp=10 → u.clamp(-10, 10) = 10. silu(0) = 0. → y=0.
         // up=-100, clamp=10 → u.clamp(-10, 10) = -10. silu(0) = 0. → y=0.
         // Use gate=1.0 to get a non-zero silu. silu(1.0) ≈ 0.7311.
@@ -742,6 +790,10 @@ mod tests {
 
     #[test]
     fn swiglu_clamped_clamp_zero_matches_unclamped() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // For clamp ≤ 1e-6, swiglu_clamped MUST be byte-equal to swiglu.
         // Bug pattern: an `if clamp >= 0` branch that still applies clamp(0,0).
         let gate = vec![3.0, -7.0, 0.5, -100.0, 50.0];
@@ -763,6 +815,10 @@ mod tests {
 
     #[test]
     fn swiglu_clamped_with_extreme_negative_gate_silu_dominates() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // M4 #260 birth of layer-26 explosion: very-negative gate + finite up
         // → silu(-N)·u → ~0·u → 0 (NOT -N·u). Confirms silu saturation.
         let y = swiglu_clamped(&[-50.0, -30.0, -20.0], &[1.0, -1.0, 0.5], 10.0);
@@ -778,6 +834,10 @@ mod tests {
 
     #[test]
     fn silu_negative_saturates_to_zero() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // silu(-10) = -10 * sigmoid(-10) ≈ -10 * 4.54e-5 ≈ -4.54e-4
         // M4 #260 implicated silu saturation; this catches "silu was implemented as -x for x<0".
         let v = silu(-10.0);
@@ -787,6 +847,10 @@ mod tests {
 
     #[test]
     fn silu_at_negative_one_known_value() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // silu(-1) = -1 * sigmoid(-1) = -1 / (1 + e) ≈ -0.26894142
         let v = silu(-1.0);
         assert!((v - (-0.26894142)).abs() < 1e-5, "got {v}");
@@ -794,6 +858,10 @@ mod tests {
 
     #[test]
     fn silu_derivative_sign_at_origin_is_positive() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // silu'(0) = 0.5 → silu(0.01) > silu(0) > silu(-0.01).
         // Distinguishes silu from a buggy "abs" or "max(0,x)" relu.
         let a = silu(-0.01);
@@ -809,6 +877,10 @@ mod tests {
 
     #[test]
     fn rms_norm_zero_input_does_not_nan() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // M4 #281 candidate — zero-input must NOT produce NaN due to /0.
         // The `eps` term should make this safe.
         let x = vec![0.0f32; 16];
@@ -824,6 +896,10 @@ mod tests {
 
     #[test]
     fn rms_norm_changes_when_gamma_changes() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Bug pattern: rms_norm silently ignores gamma. Trivial happy-path
         // tests with gamma=[1;n] miss this entirely. Compare γ=[1,1,...] vs
         // γ=[1,2,...] — outputs must differ at index ≥1.
@@ -838,6 +914,10 @@ mod tests {
 
     #[test]
     fn rms_norm_invariant_to_uniform_scale() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // If x is uniformly scaled by k>0, rms_norm(k·x, γ) == rms_norm(x, γ).
         // Catches bug where rms_norm uses raw magnitude instead of RMS.
         let x = vec![0.1f32, -0.3, 0.7, -0.2, 0.5];
@@ -854,6 +934,10 @@ mod tests {
 
     #[test]
     fn matvec_f32_distinguishes_row_major_from_column_major() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Antirez convention is row-major: W[i*d_in + j] for output row i,
         // input col j. If we accidentally do col-major (W[j*d_out + i]), the
         // output is the TRANSPOSE matmul — totally different result.
@@ -873,6 +957,10 @@ mod tests {
 
     #[test]
     fn matvec_f32_zero_input_yields_zero_output() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let w = vec![1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
         let x = vec![0.0f32; 4];
         let y = matvec_f32(&w, &x, 2);
@@ -881,6 +969,10 @@ mod tests {
 
     #[test]
     fn matvec_f32_unit_vectors_pick_rows() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // x = e_k (one-hot at index k) should produce y = column-k of W.
         // For row-major W stored as [row0_col0..col2 | row1_col0..col2]:
         //   e_0 picks W[0], W[3]    → y = [1, 4]
@@ -897,6 +989,10 @@ mod tests {
 
     #[test]
     fn matvec_f32_deterministic_under_parallel() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // M4 #275 question — is the parallel implementation byte-identical to
         // sequential? Build a non-trivial dot product where reduce-order
         // matters (large d_in with mixed signs). f32 add is non-associative
@@ -1128,6 +1224,10 @@ mod tests {
     /// sign-mixed inputs.
     #[test]
     fn matvec_f32_is_linear_in_input() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let mut seed = 0xBEEFCAFE1234567Bu64;
         for _ in 0..20 {
             let d_in = 8 + (lcg(&mut seed) as usize % 16);
@@ -1176,7 +1276,7 @@ mod tests {
     ///      bit-exactly.
     #[test]
     fn matvec_f32_antirez_fidelity_gate_switches_reducer() {
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
         // 256-element row: alternating large-magnitude pairs (1e3) and
         // tiny-magnitude pairs (1e-3) with sign flips. The f64 oracle
         // collects sums associatively in f64; the NEON-style 8-wide
@@ -1289,6 +1389,10 @@ mod tests {
     /// length) would shift RMS slightly off 1.0.
     #[test]
     fn rms_norm_unit_gamma_yields_unit_rms() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let mut seed = 0x1010101010101010u64;
         for _ in 0..20 {
             let n = 4 + (lcg(&mut seed) as usize % 100);
@@ -1320,6 +1424,10 @@ mod tests {
     /// relative error — a buggy port (different formula entirely) would fail.
     #[test]
     fn rms_norm_matches_antirez_at_realistic_d_model_4096() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         fn antirez_rms_norm(x: &[f32], gamma: &[f32], eps: f32) -> Vec<f32> {
             let n = x.len();
             // ss in f64 (antirez line 2562)
@@ -1386,6 +1494,10 @@ mod tests {
     /// max(x,0)) would fail one of the limit asserts.
     #[test]
     fn silu_asymptotic_behaviour() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // For x >> 0: silu(x) ≈ x.
         for x in [5.0_f32, 10.0, 20.0, 50.0] {
             let y = silu(x);
@@ -1410,6 +1522,10 @@ mod tests {
     /// in general.
     #[test]
     fn swiglu_distinguishes_gate_from_up() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let gate = vec![2.0_f32];
         let up = vec![-3.0_f32];
         let y1 = swiglu(&gate, &up); // silu(2)*(-3) ≈ 1.762 * -3 ≈ -5.287
@@ -1429,7 +1545,7 @@ mod tests {
         );
     }
 
-    /// M4 #309 — failing-first discrimination test for the rms_norm antirez
+    /// failing-first discrimination test for the rms_norm antirez
     /// f32 multiply-chain fidelity gate. Antirez `rms_norm_weight` (ds4.c:2560)
     /// keeps `scale` in f32 and computes `x[i] * scale * weight[i]` as a f32
     /// chain (`mulss; mulss`), with intermediate rounding between the two
@@ -1438,7 +1554,7 @@ mod tests {
     /// them bit-exactly. Same opt-in pattern as M4 #307/#308.
     #[test]
     fn rms_norm_antirez_fidelity_gate_switches_reducer() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.write().unwrap();
         // Adversarial 128-element block with mixed magnitudes: large + small
         // values so the f64 vs f32 multiply chain produces a different ULP
         // even for moderate elements. γ chosen as a non-trivial weight vector
@@ -1451,14 +1567,11 @@ mod tests {
                 sign * mag * (1.0 + 1e-3 * (i as f32))
             })
             .collect();
-        let gamma: Vec<f32> = (0..n)
-            .map(|i| 0.5_f32 + 1e-4 * (i as f32))
-            .collect();
+        let gamma: Vec<f32> = (0..n).map(|i| 0.5_f32 + 1e-4 * (i as f32)).collect();
         let eps = 1e-6_f32;
 
         // Hand-stamp the f64 oracle (current default).
-        let mean_sq_f64: f64 =
-            x.iter().map(|&v| v as f64 * v as f64).sum::<f64>() / n as f64;
+        let mean_sq_f64: f64 = x.iter().map(|&v| v as f64 * v as f64).sum::<f64>() / n as f64;
         let inv_rms_f64 = 1.0 / (mean_sq_f64 + eps as f64).sqrt();
         let want_f64: Vec<f32> = x
             .iter()
@@ -1513,7 +1626,7 @@ mod tests {
         std::env::remove_var("DS4_RMS_NORM_FIDELITY");
     }
 
-    /// M4 #311 — failing-first discrimination test for the silu antirez
+    /// failing-first discrimination test for the silu antirez
     /// `sigmoid_stable` fidelity gate. Antirez `silu(x) = x * sigmoid_stable(x)`
     /// branches on sign:
     ///   `x >= 0`: `1 / (1 + expf(-x))`
@@ -1525,7 +1638,7 @@ mod tests {
     /// the function bit-exactly.
     #[test]
     fn silu_antirez_fidelity_gate_switches_implementation() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.write().unwrap();
         // Adversarial x values: spread across the typical SwiGLU CLAMP range
         // [-10, +10] plus a few near-zero values where the branch transition
         // is exercised.
@@ -1535,10 +1648,7 @@ mod tests {
             .collect();
 
         // Hand-stamp the default oracle (positive-branch always).
-        let want_default: Vec<f32> = xs
-            .iter()
-            .map(|&x| x / (1.0_f32 + (-x).exp()))
-            .collect();
+        let want_default: Vec<f32> = xs.iter().map(|&x| x / (1.0_f32 + (-x).exp())).collect();
 
         // Hand-stamp the antirez sigmoid_stable chain.
         let want_antirez: Vec<f32> = xs

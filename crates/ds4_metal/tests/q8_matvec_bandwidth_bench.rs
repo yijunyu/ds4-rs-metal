@@ -1,4 +1,4 @@
-//! Phase 0 (decode gap): is our Q8_0 attn-projection matvec at the bandwidth
+//! is our Q8_0 attn-projection matvec at the bandwidth
 //! roofline? Our `ds4_kernel_mul_mv_q8_0_f32` is antirez's `kernel_mul_mv_q8_0_f32`
 //! renamed (build.rs concat + host_name rewrite) — byte-identical source. So the
 //! only thing that could differ from antirez is OUR dispatch (nsg/nxpsg/
@@ -77,7 +77,11 @@ fn q8_matvec_attn_bandwidth() {
             let x_db = scope.upload_f32(&x);
             let mut outs = Vec::with_capacity(n);
             for _ in 0..n {
-                outs.push(scope.matvec_q8_0(&w_db, &x_db, d_in, d_out).expect("matvec"));
+                outs.push(
+                    scope
+                        .matvec_q8_0(&w_db, &x_db, d_in, d_out)
+                        .expect("matvec"),
+                );
             }
             let refs: Vec<&_> = outs.iter().collect();
             let _ = scope.flush_and_read_multi(&refs);
@@ -109,15 +113,24 @@ fn q8_matvec_attn_bandwidth() {
     let (d_in, d_out) = (1024usize, 65536usize);
     let w_bytes = rand_q8_0(d_in, d_out, 0xBADC0DE);
     let x: Vec<f32> = (0..d_in).map(|i| ((i as f32) * 0.013).sin()).collect();
-    eprintln!("\n  === attn_q_b (1024→65536, {:.1} MB) nsg/nxpsg sweep ===", w_bytes.len() as f64 / 1e6);
+    eprintln!(
+        "\n  === attn_q_b (1024→65536, {:.1} MB) nsg/nxpsg sweep ===",
+        w_bytes.len() as f64 / 1e6
+    );
     eprintln!("  nsg  nxpsg   µs/matvec   GB/s   %800   note");
     let _ = (d_in, d_out, &w_bytes, &x); // (q_b dims; per-shape sweep below)
-    // Sweep nsg ∈ {1,2,3,4,8} (nxpsg=16 fixed — it barely moved) across ALL
-    // THREE attn shapes to derive the right nsg heuristic.
+                                         // Sweep nsg ∈ {1,2,3,4,8} (nxpsg=16 fixed — it barely moved) across ALL
+                                         // THREE attn shapes to derive the right nsg heuristic.
     for &(name, d_in, d_out) in shapes {
         let w_bytes = rand_q8_0(d_in, d_out, 0xBADC0DE ^ (d_out as u32));
         let x: Vec<f32> = (0..d_in).map(|i| ((i as f32) * 0.013).sin()).collect();
-        eprintln!("  -- {} (d_in={} d_out={}, {:.1} MB) --", name.trim(), d_in, d_out, w_bytes.len() as f64 / 1e6);
+        eprintln!(
+            "  -- {} (d_in={} d_out={}, {:.1} MB) --",
+            name.trim(),
+            d_in,
+            d_out,
+            w_bytes.len() as f64 / 1e6
+        );
         std::env::set_var("DS4_Q8_NXPSG", "16");
         for nsg in [1i16, 2, 3, 4, 8] {
             std::env::set_var("DS4_Q8_NSG", nsg.to_string());
@@ -127,7 +140,11 @@ fn q8_matvec_attn_bandwidth() {
                 let x_db = scope.upload_f32(&x);
                 let mut outs = Vec::with_capacity(n);
                 for _ in 0..n {
-                    outs.push(scope.matvec_q8_0(&w_db, &x_db, d_in, d_out).expect("matvec"));
+                    outs.push(
+                        scope
+                            .matvec_q8_0(&w_db, &x_db, d_in, d_out)
+                            .expect("matvec"),
+                    );
                 }
                 let refs: Vec<&_> = outs.iter().collect();
                 let _ = scope.flush_and_read_multi(&refs);
@@ -142,10 +159,20 @@ fn q8_matvec_attn_bandwidth() {
             let secs = t0.elapsed().as_secs_f64() / reps as f64;
             let per_us = secs / n as f64 * 1e6;
             let gbps = (w_bytes.len() as f64 * n as f64) / secs / 1e9;
-            let tag = if nsg == 8 { "(ours)" } else if nsg == 4 { "(antirez)" } else { "" };
+            let tag = if nsg == 8 {
+                "(ours)"
+            } else if nsg == 4 {
+                "(antirez)"
+            } else {
+                ""
+            };
             eprintln!(
                 "    nsg={:>2}   {:>8.1} µs   {:>5.0} GB/s   {:>3.0}%  {}",
-                nsg, per_us, gbps, gbps / 800.0 * 100.0, tag
+                nsg,
+                per_us,
+                gbps,
+                gbps / 800.0 * 100.0,
+                tag
             );
         }
     }

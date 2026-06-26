@@ -25,6 +25,11 @@
 
 use anyhow::Result;
 
+/// Launch-contract checking for the Laguna kernels: refuses a dispatch whose
+/// threadgroup geometry violates the contract its kernel was emitted with.
+/// See the design notes.
+pub mod laguna_launch_check;
+
 pub mod cpu_via_dequant;
 #[cfg(target_os = "macos")]
 pub mod decode_runner;
@@ -33,6 +38,9 @@ mod iq2_xxs_tables;
 pub mod quantized_experts;
 #[cfg(target_os = "macos")]
 pub mod single_buffer_encoder;
+
+/// Deterministic decode-graph barrier planner (ggml-metal concurrency port).
+pub mod decode_graph;
 
 #[cfg(target_os = "macos")]
 pub mod deferred;
@@ -43,7 +51,20 @@ pub mod mtp_bundle;
 #[cfg(target_os = "macos")]
 pub mod base_run_bundle;
 
+#[cfg(target_os = "macos")]
+pub mod batched_decode;
+
 pub mod spec_decode;
+
+/// DSpark Phase 5 — speculative-decode step using the DSpark drafter as the draft
+/// source feeding the greedy accept logic, with a byte-identity gate to non-spec greedy.
+pub mod dspark_spec;
+
+/// DSpark speculative-decode driver LOOP (target-agnostic `SpecTarget`/`SpecDrafter`
+/// traits + `greedy_decode`/`spec_decode`), with the byte-identity gate proven on a
+/// deterministic mock target. The real Metal `DecodeSession` + CPU `DraftRealWeights`
+/// are wired into it by the `dspark_spec_ab` example.
+pub mod dspark_spec_loop;
 
 /// CPU logits sampling (temperature/top_k/top_p/min_p + seedable RNG),
 /// ported from antirez ds4.c. Used by the ds4_server HTTP layer.
@@ -54,6 +75,35 @@ pub mod compressor;
 
 #[cfg(target_os = "macos")]
 mod macos;
+
+/// GLM-5.2 (`glm-dsa`) Phase 2 — the two GLM-specific Metal kernels
+/// (interleaved RoPE + sigmoid router scoring) layered on the existing generic
+/// primitives. macOS only.
+#[cfg(target_os = "macos")]
+mod glm5_metal;
+
+pub mod glm5_session;
+/// GLM-5.2 (`glm-dsa`) Phase 2c — the **GPU-resident streaming forward** that
+/// wires the Phase 2b kernels into `ds4_engine::glm5_stream`'s SSD-mmap loader,
+/// so a real GLM-5.2 decode runs its whole compute mass on the Metal GPU while
+/// the weights stream from disk. macOS only. See `forward_last_logits_metal`.
+#[cfg(target_os = "macos")]
+pub mod glm5_stream_metal;
+
+#[cfg(target_os = "macos")]
+pub mod laguna_session;
+/// Qwen2 **dense** (`qwen2` GGUF architecture) decode session — a small,
+/// runs-anywhere model family (e.g. `DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M`, ~1 GB)
+/// exposed with the same open→prefill→step surface as the DeepSeek/GLM runners.
+/// The dense per-token forward reuses the GLM inline-dequant matvec kernels; no
+/// new Metal kernel. macOS only. See `qwen_session::QwenDecodeRunner`.
+#[cfg(target_os = "macos")]
+pub mod qwen_session;
+
+/// Hand-written **bf16 safetensors** engine (single command buffer, GPU-resident)
+/// for dense Qwen2 models — lets the server serve safetensors models alongside
+/// GGUF at ~130 tok/s decode on M1 Ultra. See `bf16::Bf16DecodeRunner`.
+pub mod bf16;
 
 /// Counts collected by [`MetalDispatcher::buffer_audit`]. Used to compare
 /// our per-tensor MTLBuffer pattern against antirez's chunked-views
@@ -72,7 +122,7 @@ pub struct BufferAuditReport {
     /// 7 reusable scratch buffers per unique `(d_in, d_ffn)` MoE shape.
     pub n_moe_scratch_pools: usize,
     pub n_moe_scratch_buffers: usize,
-    /// Phase F task #93: weight cache zero-copy vs memcpy stats.
+    /// weight cache zero-copy vs memcpy stats.
     pub n_weight_no_copy: usize,
     pub n_weight_memcpy: usize,
     pub weight_no_copy_bytes: u64,
@@ -94,7 +144,7 @@ impl BufferAuditReport {
 
 /// Metal back-end dispatcher. Construct via `MetalDispatcher::new`.
 ///
-/// Phase 2 MoE-K Step 5 — view of a layer's expert weights for K-amortized
+/// K Step 5 — view of a layer's expert weights for K-amortized
 /// MoE dispatch. Returned by `MetalDispatcher::expert_weight_bufs`. Held
 /// by reference into the dispatcher; lifetime tied to the dispatcher.
 #[cfg(target_os = "macos")]
@@ -120,6 +170,26 @@ pub struct MetalDispatcher {
 }
 
 impl MetalDispatcher {
+    /// Pipeline reflection for our Q4_K GEMM variants vs a foreign kernel (diagnostic).
+    #[cfg(target_os = "macos")]
+    pub fn report_qwen_gemm_pipeline_stats(&self) {
+        self.inner.report_qwen_gemm_pipeline_stats();
+    }
+
+    /// Compile foreign Metal source and report ggml's `kernel_mul_mm_q4_K_f32` stats.
+    #[cfg(target_os = "macos")]
+    pub fn report_foreign_mul_mm_stats(&self, src: &str) {
+        self.inner.report_foreign_mul_mm_stats(src);
+    }
+
+    /// Preloaded per-layer quantized expert tables (diagnostic — the CPU MoE
+    /// reference in `attn_split_probe` dequantizes these to build a ground-truth
+    /// FFN forward). Indexed by MoE layer. Empty until `load_expert_weights`.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn expert_weights(&self) -> &[crate::quantized_experts::QuantizedExpertWeights] {
+        &self.inner.expert_weights
+    }
+
     /// Initialise the Metal back end. On Linux this always returns
     /// `Err`; on macOS it discovers the system default device and
     /// compiles the kernel library.
@@ -140,6 +210,760 @@ impl MetalDispatcher {
     #[cfg(target_os = "macos")]
     pub fn matvec_q8_0_dense(&self, w: &[u8], x: &[f32], d_out: usize) -> Result<Vec<f32>> {
         self.inner.matvec_q8_0_bytes_impl(w, x, d_out)
+    }
+
+    // ───────────────────────── GLM-5.2 Phase 2 ─────────────────────────
+    // Kernel-parity surface for the GLM-5.2 (`glm-dsa`) forward. The shared
+    // ops (RMS norm, the MLA q_a/q_b/kv_a/k_b/v_b projections, MoE gate/up/down
+    // expert matvecs, output proj) reuse the generic f32 primitives below; the
+    // GLM-specific deltas (interleaved RoPE, sigmoid routing) get dedicated
+    // kernels. Each is validated against `ds4_engine::glm5_ref` in
+    // `tests/glm5_metal_parity.rs`.
+
+    /// f32 RMSNorm (`x / sqrt(mean(x^2)+eps) * gamma`) on Metal. The GLM
+    /// `input_layernorm` / `post_attention_layernorm` / `kv_a_layernorm` /
+    /// `q_a_layernorm` / final norm all map to this. Self-contained inline-MSL
+    /// kernel (no antirez bridge dep), any `dim`. Matches `glm5_ref::rms_norm`
+    /// (single row).
+    #[cfg(target_os = "macos")]
+    /// Batched RMS-norm over `rows` rows of `dim`; bit-identical to `glm_rms_norm` per row.
+    #[cfg(target_os = "macos")]
+    pub fn glm_rms_norm_rows(
+        &self,
+        x: &[f32],
+        gamma: &[f32],
+        rows: usize,
+        dim: usize,
+        eps: f32,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_rms_norm_rows_impl(x, gamma, rows, dim, eps)
+    }
+
+    pub fn glm_rms_norm(&self, x: &[f32], gamma: &[f32], eps: f32) -> Result<Vec<f32>> {
+        self.inner.glm_rms_norm_impl(x, gamma, eps)
+    }
+
+    /// Qwen2 single-query decode attention (GPU). `q`=`[nh*dh]`, `kc`/`vc`=layer KV
+    /// cache `[seq*kv_row]` (`kv_row=nkv*dh`). Returns `attn_out` `[nh*dh]`. GQA via
+    /// `group=nh/nkv`. fp-equivalent to the per-head CPU softmax.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn qwen_attn_decode(
+        &self,
+        q: &[f32],
+        kc: &[f32],
+        vc: &[f32],
+        nh: usize,
+        dh: usize,
+        kv_row: usize,
+        group: usize,
+        seq: usize,
+        scale: f32,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .qwen_attn_decode_impl(q, kc, vc, nh, dh, kv_row, group, seq, scale)
+    }
+
+    /// f32 matvec (`out[n] = sum_k w[n*d_in+k] * x[k]`, weight row-major
+    /// `[d_out, d_in]`) on Metal. Every GLM MLA / MoE / output projection is a
+    /// stack of these. Self-contained inline-MSL kernel (no antirez bridge dep),
+    /// any `d_in`/`d_out`. Matches `glm5_ref::linear` for a single row.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_f32(&self, w: &[f32], x: &[f32], d_out: usize) -> Result<Vec<f32>> {
+        self.inner.glm_matvec_f32_impl(w, x, d_out)
+    }
+
+    /// `out[row] = Σ_k W[row,k]·x[k]` with W in IQ1_S (the GLM weight-prep lever):
+    /// the GPU dequantizes the 50 B blocks inline, so no f32 weight is ever
+    /// materialized or uploaded. `w_bytes = d_out × (d_in/256) × 50`.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_iq1_s(&self, w_bytes: &[u8], x: &[f32], d_out: usize) -> Result<Vec<f32>> {
+        self.inner.glm_matvec_iq1_s_impl(w_bytes, x, d_out)
+    }
+
+    /// FUSED IQ1_S pair_swiglu (gate+up+silu+route, all n_active experts in
+    /// one SIMD-group dispatch). `gate`/`up` = compact n_active experts, no-copy.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_pair_swiglu_iq1_s(
+        &self,
+        gate: &[u8],
+        up: &[u8],
+        x: &[f32],
+        ids: &[i32],
+        weights: &[f32],
+        n_active: usize,
+        d_in: usize,
+        d_ffn: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_pair_swiglu_iq1_s_impl(gate, up, x, ids, weights, n_active, d_in, d_ffn)
+    }
+
+    /// IQ3_XXS (98 B / 256 w) inline-dequant matvec — the MoE ffn_down expert lever.
+    /// `w_bytes = d_out × (d_in/256) × 98`. No f32 weight materialized or uploaded.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_iq3_xxs(&self, w_bytes: &[u8], x: &[f32], d_out: usize) -> Result<Vec<f32>> {
+        self.inner.glm_matvec_iq3_xxs_impl(w_bytes, x, d_out)
+    }
+
+    /// FUSED IQ3_XXS down+sum8 (all n_active experts' down·mid summed in one
+    /// dispatch). `down` = compact n_active experts (no-copy); `mid` = [n_active·d_ffn].
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_down_sum_iq3_xxs(
+        &self,
+        down: &[u8],
+        mid: &[f32],
+        ids: &[i32],
+        n_active: usize,
+        d_ffn: usize,
+        hidden: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_down_sum_iq3_xxs_impl(down, mid, ids, n_active, d_ffn, hidden)
+    }
+
+    /// MoE slot cache: ensure `experts` (id, gate, up, down) resident in slots;
+    /// returns slots + the 3 packed buffers. Miss copies once; hit reuses (no copy).
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_moe_slots_load(
+        &self,
+        layer: usize,
+        cap: usize,
+        gbpe: usize,
+        ubpe: usize,
+        dbpe: usize,
+        experts: &[(u32, &[u8], &[u8], &[u8])],
+    ) -> (Vec<i32>, metal::Buffer, metal::Buffer, metal::Buffer) {
+        self.inner
+            .glm_moe_slots_load(layer as u32, cap, gbpe, ubpe, dbpe, experts)
+    }
+
+    /// (hits, misses) over all MoE slot caches.
+    #[cfg(target_os = "macos")]
+    pub fn glm_moe_slots_stats(&self) -> (u64, u64) {
+        self.inner.glm_moe_slots_stats()
+    }
+
+    // ─────────── Phase 1 pinned hot-expert slab (DS4_MOE_SLAB) ───────────
+    /// True after the one-shot whole-model slab build has run.
+    #[cfg(target_os = "macos")]
+    pub fn glm_moe_slab_is_built(&self) -> bool {
+        self.inner.glm_moe_slab_is_built()
+    }
+
+    /// True iff the slab build succeeded (meaningful only after `is_built`).
+    #[cfg(target_os = "macos")]
+    pub fn glm_moe_slab_is_ok(&self) -> bool {
+        self.inner.glm_moe_slab_is_ok()
+    }
+
+    /// Record the one-shot slab-build outcome.
+    #[cfg(target_os = "macos")]
+    pub fn glm_moe_slab_finish(&self, ok: bool) {
+        self.inner.glm_moe_slab_finish(ok)
+    }
+
+    /// (hot hits, cold misses, resident bytes) over all pinned slabs.
+    #[cfg(target_os = "macos")]
+    pub fn glm_moe_slab_stats(&self) -> (u64, u64, u64) {
+        self.inner.glm_moe_slab_stats()
+    }
+
+    /// Clone a MoE layer's pinned-slab handles for the decode path.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::type_complexity)]
+    pub fn glm_moe_hot_slab_layer(
+        &self,
+        layer: usize,
+    ) -> Option<(
+        metal::Buffer,
+        metal::Buffer,
+        metal::Buffer,
+        Vec<i32>,
+        usize,
+        usize,
+        usize,
+    )> {
+        self.inner.glm_moe_hot_slab_layer(layer as u32)
+    }
+
+    /// Accumulate per-layer hot/cold counts (DS4_MOE_SLAB_PROF summary).
+    #[cfg(target_os = "macos")]
+    pub fn glm_moe_slab_record(&self, layer: usize, hits: u64, misses: u64) {
+        self.inner.glm_moe_slab_record(layer as u32, hits, misses)
+    }
+
+    /// Allocate + fill + pin one MoE layer's hot slab. `hot` = ascending-expert-id
+    /// `(expert_id, gate_bytes, up_bytes, down_bytes)`. Returns resident bytes added.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_moe_hot_slab_build_layer(
+        &self,
+        layer: usize,
+        n_exp: usize,
+        gbpe: usize,
+        ubpe: usize,
+        dbpe: usize,
+        hot: &[(u16, &[u8], &[u8], &[u8])],
+    ) -> Result<u64> {
+        self.inner
+            .glm_moe_hot_slab_build_layer(layer as u32, n_exp, gbpe, ubpe, dbpe, hot)
+    }
+
+    /// IQ1_S pair_swiglu over the resident slot buffers.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_pair_swiglu_iq1_s_buf(
+        &self,
+        gate_buf: &metal::Buffer,
+        up_buf: &metal::Buffer,
+        x: &[f32],
+        slots: &[i32],
+        weights: &[f32],
+        n_active: usize,
+        d_in: usize,
+        d_ffn: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_pair_swiglu_iq1_s_buf(gate_buf, up_buf, x, slots, weights, n_active, d_in, d_ffn)
+    }
+
+    /// IQ3_XXS down+sum8 over the resident down slot buffer.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_down_sum_iq3_xxs_buf(
+        &self,
+        down_buf: &metal::Buffer,
+        mid: &[f32],
+        slots: &[i32],
+        n_active: usize,
+        d_ffn: usize,
+        hidden: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_down_sum_iq3_xxs_buf(down_buf, mid, slots, n_active, d_ffn, hidden)
+    }
+
+    /// per-expert COPIED resident buffer cache: returns the small buffer for
+    /// `key` (= layer/role/expert), copying `bytes` in once on a miss. Hits reuse it.
+    #[cfg(target_os = "macos")]
+    pub fn glm_expert_copied_buffer(&self, key: u64, bytes: &[u8]) -> metal::Buffer {
+        self.inner.glm_expert_copied_buffer(key, bytes)
+    }
+
+    /// IQ1_S pair_swiglu over ONE whole-tensor no-copy buffer per role +
+    /// per-expert byte offsets (antirez whole-tensor + lazy use_resource design).
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_pair_swiglu_iq1_s_addr(
+        &self,
+        gate_buf: &metal::Buffer,
+        up_buf: &metal::Buffer,
+        gate_off: &[u64],
+        up_off: &[u64],
+        x: &[f32],
+        weights: &[f32],
+        n_active: usize,
+        d_in: usize,
+        d_ffn: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_pair_swiglu_iq1_s_addr(
+            gate_buf, up_buf, gate_off, up_off, x, weights, n_active, d_in, d_ffn,
+        )
+    }
+
+    /// IQ3_XXS down+sum8 over ONE whole-tensor buffer + expert offsets.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_down_sum_iq3_xxs_addr(
+        &self,
+        down_buf: &metal::Buffer,
+        down_off: &[u64],
+        mid: &[f32],
+        n_active: usize,
+        d_ffn: usize,
+        hidden: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_down_sum_iq3_xxs_addr(down_buf, down_off, mid, n_active, d_ffn, hidden)
+    }
+
+    /// Wrap a whole tensor's bytes as a cached no-copy resident buffer (by ptr).
+    #[cfg(target_os = "macos")]
+    pub fn glm_tensor_nocopy_buffer(&self, bytes: &[u8]) -> metal::Buffer {
+        self.inner.cached_q8_0_raw_buffer(bytes)
+    }
+
+    /// Residency warmup (DS4_MOE_ADDR_PIN) for the whole-tensor addr buffers.
+    #[cfg(target_os = "macos")]
+    pub fn glm_warm_addr_tensors(&self, bufs: &[&metal::Buffer]) {
+        self.inner.glm_warm_addr_tensors(bufs)
+    }
+
+    /// IQ4_XS (136 B / 256 w) inline-dequant matvec — the MoE ffn_down expert lever
+    /// for the UD dynamic quant. Element-strided → bit-identical to f32-dequant path.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_iq4_xs(&self, w_bytes: &[u8], x: &[f32], d_out: usize) -> Result<Vec<f32>> {
+        self.inner.glm_matvec_iq4_xs_impl(w_bytes, x, d_out)
+    }
+
+    /// GPU MoE routing (Phase 1). Ports `group_expert_select`; returns the selected
+    /// expert indices + normalized/scaled scores. Selection-identical to the host.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_group_select(
+        &self,
+        gates: &[f32],
+        e_bias: &[f32],
+        top_k: usize,
+        n_group: usize,
+        topk_group: usize,
+        routed_scaling_factor: f32,
+        norm_topk_prob: bool,
+    ) -> Result<(Vec<usize>, Vec<f32>)> {
+        let (inds, sel) = self.inner.glm_group_select_impl(
+            gates,
+            e_bias,
+            top_k,
+            n_group,
+            topk_group,
+            routed_scaling_factor,
+            norm_topk_prob,
+        )?;
+        Ok((inds.into_iter().map(|i| i as usize).collect(), sel))
+    }
+
+    /// IQ2_XXS expert-indexed batched matvec. `full_w` = the whole ffn
+    /// tensor (all experts). Returns `[inds.len() · d_out]`. Bit-identical to
+    /// running `glm_matvec_iq2_xxs` per selected expert.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_iq2_xxs_id(
+        &self,
+        full_w: &[u8],
+        x: &[f32],
+        inds: &[i32],
+        d_out: usize,
+        x_stride: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_matvec_iq2_xxs_id_impl(full_w, x, inds, d_out, x_stride)
+    }
+
+    /// IQ1_S expert-indexed batched matvec (gate/up twin).
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_iq1_s_id(
+        &self,
+        full_w: &[u8],
+        x: &[f32],
+        inds: &[i32],
+        d_out: usize,
+        x_stride: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_matvec_iq1_s_id_impl(full_w, x, inds, d_out, x_stride)
+    }
+
+    /// IQ3_XXS expert-indexed batched matvec (down twin). `x_stride` = 0
+    /// for shared input (gate/up); = d_in for per-slot input (down: x[s·d_in+k]).
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_iq3_xxs_id(
+        &self,
+        full_w: &[u8],
+        x: &[f32],
+        inds: &[i32],
+        d_out: usize,
+        x_stride: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_matvec_iq3_xxs_id_impl(full_w, x, inds, d_out, x_stride)
+    }
+
+    /// elementwise `act[i] = silu(gate[i])·up[i]` (relaxed: Metal exp).
+    #[cfg(target_os = "macos")]
+    pub fn glm_silu_mul(&self, gate: &[f32], up: &[f32]) -> Result<Vec<f32>> {
+        self.inner.glm_silu_mul_impl(gate, up)
+    }
+
+    /// MoE scatter: `out[j] = Σ_s sel[s]·downs[s·hidden+j]` (slots in the
+    /// given order; feed ascending-e to match the host accumulation order).
+    #[cfg(target_os = "macos")]
+    pub fn glm_moe_scatter(&self, downs: &[f32], sel: &[f32], hidden: usize) -> Result<Vec<f32>> {
+        self.inner.glm_moe_scatter_impl(downs, sel, hidden)
+    }
+
+    /// IQ2_XXS (66 B / 256 w) inline-dequant matvec — the MoE ffn_gate/up expert
+    /// lever. `w_bytes = d_out × (d_in/256) × 66`.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_iq2_xxs(&self, w_bytes: &[u8], x: &[f32], d_out: usize) -> Result<Vec<f32>> {
+        self.inner.glm_matvec_iq2_xxs_impl(w_bytes, x, d_out)
+    }
+
+    /// Batched i-quant matmuls (`[rows×d_in]`@Wᵀ→`[rows×d_out]`) — the MoE-across-
+    /// tokens lever. Bit-identical to the matching `glm_matvec_*` per row.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matmul_iq1_s(
+        &self,
+        w: &[u8],
+        x: &[f32],
+        rows: usize,
+        d_in: usize,
+        d_out: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_matmul_iq1_s_impl(w, x, rows, d_in, d_out)
+    }
+    #[cfg(target_os = "macos")]
+    pub fn glm_matmul_iq3_xxs(
+        &self,
+        w: &[u8],
+        x: &[f32],
+        rows: usize,
+        d_in: usize,
+        d_out: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_matmul_iq3_xxs_impl(w, x, rows, d_in, d_out)
+    }
+    #[cfg(target_os = "macos")]
+    pub fn glm_matmul_iq2_xxs(
+        &self,
+        w: &[u8],
+        x: &[f32],
+        rows: usize,
+        d_in: usize,
+        d_out: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_matmul_iq2_xxs_impl(w, x, rows, d_in, d_out)
+    }
+
+    /// Q8_0 (34 B / 32 w) inline-dequant matvec — dense P1 lever (q_b/kv_a/indexer).
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_q8_0(&self, w_bytes: &[u8], x: &[f32], d_out: usize) -> Result<Vec<f32>> {
+        self.inner.glm_matvec_q8_0_impl(w_bytes, x, d_out)
+    }
+
+    /// Batched Q8_0 inline-dequant matmul: `[rows×d_in]` @ Wᵀ → `[rows×d_out]` in one
+    /// dispatch. Bit-identical to `glm_matvec_q8_0` per row; the batched-prefill
+    /// primitive (weight read amortized across rows via L2).
+    #[cfg(target_os = "macos")]
+    pub fn glm_matmul_q8_0(
+        &self,
+        w_bytes: &[u8],
+        x: &[f32],
+        rows: usize,
+        d_in: usize,
+        d_out: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_matmul_q8_0_impl(w_bytes, x, rows, d_in, d_out)
+    }
+
+    /// Batched Q5_K matmul; bit-identical to `glm_matvec_q5_k` per row.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matmul_q5_k(
+        &self,
+        w: &[u8],
+        x: &[f32],
+        rows: usize,
+        d_in: usize,
+        d_out: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_matmul_q5_k_impl(w, x, rows, d_in, d_out)
+    }
+    /// Batched Q4_K matmul; bit-identical to `glm_matvec_q4_k` per row.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matmul_q4_k(
+        &self,
+        w: &[u8],
+        x: &[f32],
+        rows: usize,
+        d_in: usize,
+        d_out: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_matmul_q4_k_impl(w, x, rows, d_in, d_out)
+    }
+    /// Batched Q6_K matmul; bit-identical to `glm_matvec_q6_k` per row.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matmul_q6_k(
+        &self,
+        w: &[u8],
+        x: &[f32],
+        rows: usize,
+        d_in: usize,
+        d_out: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_matmul_q6_k_impl(w, x, rows, d_in, d_out)
+    }
+
+    /// Q5_K (176 B / 256 w) inline-dequant matvec — dense P1 lever (o_proj/q_a/shared).
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_q5_k(&self, w_bytes: &[u8], x: &[f32], d_out: usize) -> Result<Vec<f32>> {
+        self.inner.glm_matvec_q5_k_impl(w_bytes, x, d_out)
+    }
+
+    /// Q4_K (144 B / 256 w) inline-dequant matvec — P1 tail (lm_head).
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_q4_k(&self, w_bytes: &[u8], x: &[f32], d_out: usize) -> Result<Vec<f32>> {
+        self.inner.glm_matvec_q4_k_impl(w_bytes, x, d_out)
+    }
+
+    /// Faithful llama.cpp mul_mv_q4_K port (uint16 vec loads + float4 + simd_sum).
+    pub fn glm_matvec_q4_k_llama(
+        &self,
+        w_bytes: &[u8],
+        x: &[f32],
+        d_out: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_matvec_q4_k_llama(w_bytes, x, d_out)
+    }
+
+    pub fn bench_q4k_llama_amortized(
+        &self,
+        w: &[u8],
+        x: &[f32],
+        d_out: usize,
+        reps: usize,
+    ) -> Result<f64> {
+        self.inner.bench_q4k_llama_amortized(w, x, d_out, reps)
+    }
+    pub fn bench_q4k_wide_amortized(
+        &self,
+        w: &[u8],
+        x: &[f32],
+        d_out: usize,
+        reps: usize,
+    ) -> Result<f64> {
+        self.inner.bench_q4k_wide_amortized(w, x, d_out, reps)
+    }
+
+    pub fn bench_q4k_r_amortized(
+        &self,
+        w: &[u8],
+        x: &[f32],
+        d_out: usize,
+        reps: usize,
+    ) -> Result<f64> {
+        self.inner.bench_q4k_r_amortized(w, x, d_out, reps)
+    }
+
+    pub fn bench_q4k_r_distinct_gpu(&self, ws: &[Vec<u8>], x: &[f32], d_out: usize) -> Result<f64> {
+        self.inner.bench_q4k_r_distinct_gpu(ws, x, d_out)
+    }
+
+    pub fn bench_q4k_r_distinct_gpu_accum(
+        &self,
+        ws: &[Vec<u8>],
+        x: &[f32],
+        d_out: usize,
+        accum: bool,
+    ) -> Result<f64> {
+        self.inner
+            .bench_q4k_r_distinct_gpu_accum(ws, x, d_out, accum)
+    }
+
+    /// Q6_K (210 B / 256 w) inline-dequant matvec — P1 tail (shared-down expert).
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_q6_k(&self, w_bytes: &[u8], x: &[f32], d_out: usize) -> Result<Vec<f32>> {
+        self.inner.glm_matvec_q6_k_impl(w_bytes, x, d_out)
+    }
+
+    /// `out[t,o] = Σ_k W[o,k]·X[t,k]` — weight `[out_dim×in_dim]` applied to `n`
+    /// input vectors `[n×in_dim]` → `[n×out_dim]` in one dispatch (absorb-fusion).
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_multi(
+        &self,
+        w: &[f32],
+        x: &[f32],
+        in_dim: usize,
+        out_dim: usize,
+        n: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_matvec_multi_impl(w, x, in_dim, out_dim, n)
+    }
+
+    /// In-kernel MLA absorb: `out[(hh*n_kv+t)*out_dim+o] = Σ_l w[o*s_dd+l*s_l+
+    /// hh*s_hh]·latent[t*kv_lora+l]` for all heads×positions×out in one dispatch.
+    /// Returns `[nh*n_kv*out_dim]` (the k_abs / v_abs layout).
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_absorb(
+        &self,
+        w: &[f32],
+        latent: &[f32],
+        kv_lora: usize,
+        out_dim: usize,
+        n_kv: usize,
+        nh: usize,
+        s_dd: usize,
+        s_l: usize,
+        s_hh: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_absorb_impl(w, latent, kv_lora, out_dim, n_kv, nh, s_dd, s_l, s_hh)
+    }
+
+    /// `glm_absorb` with the weight read from the name-keyed f32 cache (the
+    /// constant k_b/v_b are dequant+uploaded once, reused every token).
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_absorb_cached(
+        &self,
+        name: &str,
+        dequant: impl FnOnce() -> Result<Vec<f32>>,
+        latent: &[f32],
+        kv_lora: usize,
+        out_dim: usize,
+        n_kv: usize,
+        nh: usize,
+        s_dd: usize,
+        s_l: usize,
+        s_hh: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_absorb_cached_impl(
+            name, dequant, latent, kv_lora, out_dim, n_kv, nh, s_dd, s_l, s_hh,
+        )
+    }
+
+    /// `glm_matvec_f32` with the weight read from the name-keyed f32 cache.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_f32_cached(
+        &self,
+        name: &str,
+        dequant: impl FnOnce() -> Result<Vec<f32>>,
+        x: &[f32],
+        d_out: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_matvec_f32_cached_impl(name, dequant, x, d_out)
+    }
+
+    /// `glm_matvec_f32` for a hot MoE expert via the bounded expert LRU (`key`=
+    /// `name#e`). A hit skips dequant + upload; a miss dequants/uploads/inserts.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matvec_f32_expert_cached(
+        &self,
+        key: &str,
+        dequant: impl FnOnce() -> Result<Vec<f32>>,
+        x: &[f32],
+        d_out: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_matvec_f32_expert_cached_impl(key, dequant, x, d_out)
+    }
+
+    /// F32 weight-cache footprint `(entries, total_bytes)`.
+    #[cfg(target_os = "macos")]
+    pub fn glm_f32_cache_bytes(&self) -> (usize, usize) {
+        self.inner.glm_f32_cache_bytes()
+    }
+
+    /// Hot-expert LRU stats `(hits, misses, resident_bytes, entries)`.
+    #[cfg(target_os = "macos")]
+    pub fn glm_expert_lru_stats(&self) -> (u64, u64, usize, usize) {
+        self.inner
+            .glm_expert_lru
+            .lock()
+            .map(|l| l.stats())
+            .unwrap_or((0, 0, 0, 0))
+    }
+
+    /// Pin buffers into the queue's residency set (see MetalState::glm_slab_pin_resident).
+    /// Used by DS4_GLM_PIN_RINGS to pin the persistent KV rings once at allocation.
+    pub fn glm_slab_pin_resident(&self, bufs: &[&metal::Buffer]) -> bool {
+        self.inner.glm_slab_pin_resident(bufs)
+    }
+
+    /// GLM interleaved RoPE (`traditional=True`) on Metal: rotates the first
+    /// `rope_dim` lanes of each `vec_dim`-long row at `positions[r]`, theta
+    /// `theta`. `x.len() == n_rows * vec_dim`, `positions.len() == n_rows`.
+    /// Matches `glm5_ref::rope_apply(RopeConvention::Interleaved)` per row.
+    #[cfg(target_os = "macos")]
+    pub fn glm_rope_interleaved(
+        &self,
+        x: &[f32],
+        positions: &[i32],
+        vec_dim: usize,
+        rope_dim: usize,
+        theta: f32,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_rope_interleaved_impl(x, positions, vec_dim, rope_dim, theta)
+    }
+
+    /// GLM sigmoid router scoring on Metal: returns `(orig, biased)` where
+    /// `orig[e] = sigmoid(logits[e])` and `biased[e] = orig[e] + bias[e]`.
+    /// The elementwise half of `glm5_ref::group_expert_select`; group-select +
+    /// normalize + routed-scale stay on CPU.
+    #[cfg(target_os = "macos")]
+    pub fn glm_router_sigmoid(&self, logits: &[f32], bias: &[f32]) -> Result<(Vec<f32>, Vec<f32>)> {
+        self.inner.glm_router_sigmoid_impl(logits, bias)
+    }
+
+    /// GLM-5.2 Phase 2b — MLA attention on Metal. Given the per-head roped
+    /// `q_nope`/`q_pe`, the absorbed `k_abs`/`v_abs` (= kv_latent@embed_q /
+    /// @unembed_out, computed via `glm_matvec_f32`), the shared roped `k_pe`,
+    /// and a per-(s,t) byte mask (causal ∧ top-k), returns `out[seq, nh, vhd]`.
+    /// Fuses the `glm5_ref::attention` softmax block:
+    /// `softmax_t(scale*(q_nope·k_abs) + scale*(q_pe·k_pe)) @ v_abs`.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_mla_attn(
+        &self,
+        q_nope: &[f32],
+        q_pe: &[f32],
+        k_abs: &[f32],
+        v_abs: &[f32],
+        k_pe: &[f32],
+        mask: &[u8],
+        seq: usize,
+        nh: usize,
+        qk_nope: usize,
+        qk_rope: usize,
+        vhd: usize,
+        scale: f32,
+    ) -> Result<Vec<f32>> {
+        self.inner.glm_mla_attn_impl(
+            q_nope, q_pe, k_abs, v_abs, k_pe, mask, seq, nh, qk_nope, qk_rope, vhd, scale,
+        )
+    }
+
+    /// GLM-5.2 Phase 2b — DSA indexer full-KV score on Metal:
+    /// `scores[s,t] = Σ_h weights[s,h]·relu(q[s,h]·k[t])` masked causal (else
+    /// `−inf`). The one genuinely-new GLM indexer kernel; feed the returned
+    /// `scores[seq,seq]` to the existing argsort / top-k for the selection.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_indexer_score(
+        &self,
+        q: &[f32],
+        k: &[f32],
+        weights: &[f32],
+        mask: &[u8],
+        seq: usize,
+        n_heads: usize,
+        hd: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_indexer_score_impl(q, k, weights, mask, seq, n_heads, hd)
+    }
+
+    /// Resident single-query-row indexer score: scores `q`/`weights` against all
+    /// `seq` cached positions read DIRECTLY off the resident `idx_k` ring (no
+    /// `seq·hd` host readback). Returns `scores[seq]`. Bit-identical to
+    /// `glm_indexer_score`'s last row with an all-1 mask.
+    #[cfg(target_os = "macos")]
+    pub fn glm_indexer_score_row_resident(
+        &self,
+        q: &[f32],
+        weights: &[f32],
+        idx_k: &crate::deferred::DeferredBuf,
+        seq: usize,
+        n_heads: usize,
+        hd: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .glm_indexer_score_row_resident(q, weights, idx_k, seq, n_heads, hd)
     }
 
     /// Dense Q4_0 matvec twin of `matvec_q8_0_dense` (half the weight bytes).
@@ -173,6 +997,17 @@ impl MetalDispatcher {
             .load_expert_weights(gguf, gguf_bytes, n_moe_layers)
     }
 
+    /// Tell the dispatcher where the weights live, so the expert-popularity
+    /// profile is written beside them. Must be called BEFORE
+    /// `load_expert_weights`, which is where the profile is consumed.
+    #[cfg(target_os = "macos")]
+    pub fn set_model_path(&mut self, path: &std::path::Path) {
+        self.inner.model_path = Some(path.to_path_buf());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn set_model_path(&mut self, _path: &std::path::Path) {}
+
     #[cfg(not(target_os = "macos"))]
     pub fn load_expert_weights(
         &mut self,
@@ -183,7 +1018,7 @@ impl MetalDispatcher {
         anyhow::bail!("ds4_metal::MetalDispatcher requires macOS")
     }
 
-    /// Phase 3 — Load MTP drafter expert weights from a separate GGUF
+    /// Load MTP drafter expert weights from a separate GGUF
     /// (antirez DeepSeek-V4-Flash-MTP-*.gguf). Appends one slot to the
     /// expert weight table and returns its index — the caller threads
     /// this `mtp_layer_idx` to `BatchScope::encode_mtp_draft` and the
@@ -209,7 +1044,7 @@ impl MetalDispatcher {
         anyhow::bail!("ds4_metal::MetalDispatcher requires macOS")
     }
 
-    /// Phase 2 MoE-K Step 5 — public accessor for a layer's expert weight
+    /// K Step 5 — public accessor for a layer's expert weight
     /// metal buffers. Used by the K-amortized MoE chain bench to dispatch
     /// `encode_mul_mm_id_*_k` against real-model expert weights without
     /// re-uploading. Returns `(gate_buf, up_buf, down_buf, gate_ttype,
@@ -218,10 +1053,7 @@ impl MetalDispatcher {
     /// Panics if layer_idx is out of range; `load_expert_weights` must
     /// have been called first.
     #[cfg(target_os = "macos")]
-    pub fn expert_weight_bufs(
-        &self,
-        layer_idx: u32,
-    ) -> Result<ExpertWeightBufs<'_>> {
+    pub fn expert_weight_bufs(&self, layer_idx: u32) -> Result<ExpertWeightBufs<'_>> {
         let qew = self
             .inner
             .expert_weights
@@ -246,7 +1078,7 @@ impl MetalDispatcher {
         })
     }
 
-    /// Phase E task #82 — force every expert-weight page resident in
+    /// force every expert-weight page resident in
     /// physical memory before timed decode work.
     ///
     /// `request_model_residency` adds the buffers to an `MTLResidencySet`
@@ -328,7 +1160,7 @@ impl MetalDispatcher {
     #[cfg(not(target_os = "macos"))]
     pub fn commit_residency(&self) {}
 
-    /// Phase F task #90 — GPU-side page warm-up via `kernel_touch_u8_stride`,
+    /// GPU-side page warm-up via `kernel_touch_u8_stride`,
     /// mirroring antirez `ds4_metal_warm_model_views` (`ds4_metal.m:657`).
     /// Dispatches one byte-touch per `stride` bytes for every loaded expert
     /// weight buffer in a single command buffer. Forces the GPU's first-touch
@@ -336,7 +1168,7 @@ impl MetalDispatcher {
     /// don't pay it.
     ///
     /// Antirez's CPU-side equivalent (our existing `warm_up_expert_pages`)
-    /// regressed wall-time per task #82 — CPU reads forced eviction of other
+    /// regressed wall-time — CPU reads forced eviction of other
     /// pages from the unified-memory cache. The GPU-side variant uses the
     /// GPU's own access path so the residency hint is the one Metal cares
     /// about for compute work.
@@ -369,7 +1201,7 @@ impl MetalDispatcher {
         Ok(0)
     }
 
-    /// Phase F task #90 — dispatch `kernel_touch_u8_stride` over an
+    /// dispatch `kernel_touch_u8_stride` over an
     /// arbitrary set of `(buffer, byte_len)` views in a single command
     /// buffer. Public surface so callers (and the smoke test) can warm
     /// any buffer set, not just `expert_weights`. See `warm_up_expert_pages_gpu`
@@ -384,7 +1216,11 @@ impl MetalDispatcher {
         if views.is_empty() {
             return Ok(0);
         }
-        let stride: u64 = if stride_bytes == 0 { 1024 * 1024 } else { stride_bytes };
+        let stride: u64 = if stride_bytes == 0 {
+            1024 * 1024
+        } else {
+            stride_bytes
+        };
         let pipeline = self.inner.ensure_touch_u8_stride_pipeline()?;
 
         let mut total_touches: u64 = 0;
@@ -416,8 +1252,16 @@ impl MetalDispatcher {
             let n = (bytes + stride - 1) / stride;
             enc.set_buffer(0, Some(buf), 0);
             enc.set_buffer(1, Some(&dst), 0);
-            enc.set_bytes(2, std::mem::size_of::<u64>() as u64, &stride as *const u64 as *const _);
-            enc.set_bytes(3, std::mem::size_of::<u64>() as u64, bytes as *const u64 as *const _);
+            enc.set_bytes(
+                2,
+                std::mem::size_of::<u64>() as u64,
+                &stride as *const u64 as *const _,
+            );
+            enc.set_bytes(
+                3,
+                std::mem::size_of::<u64>() as u64,
+                bytes as *const u64 as *const _,
+            );
             enc.set_bytes(
                 4,
                 std::mem::size_of::<u64>() as u64,
@@ -440,7 +1284,7 @@ impl MetalDispatcher {
     // `metal::Buffer` type. The non-macOS `warm_up_expert_pages_gpu` stub
     // returns `Ok(0)` directly.
 
-    /// Phase F task #89 — snapshot the number and size of MTLBuffer
+    /// snapshot the number and size of MTLBuffer
     /// objects this dispatcher has materialized. Includes the expert
     /// weight no-copy views, the f32 weight upload cache, the persistent
     /// KV cache buffers, and the per-shape MoE scratch pools. Used to
@@ -484,12 +1328,61 @@ impl MetalDispatcher {
         r
     }
 
+    /// Metal device limits (Phase-2 feasibility): (max_buffer_length, recommended
+    /// max working-set) in bytes. A shard-mmap no-copy buffer needs the shard ≤ the
+    /// first; a `try_wrap_no_copy` confirms a real page-aligned mmap region wraps.
+    #[cfg(target_os = "macos")]
+    pub fn device_limits(&self) -> (u64, u64) {
+        (
+            self.inner.device.max_buffer_length() as u64,
+            self.inner.device.recommended_max_working_set_size(),
+        )
+    }
+
+    /// The underlying Metal device — for building GPU-resident buffers outside the dispatcher
+    /// (e.g. the GLM expert cache's slot buffers).
+    pub fn metal_device(&self) -> &metal::Device {
+        &self.inner.device
+    }
+
+    // ───────────────────────── Laguna S 2.1 accessors ─────────────────────────
+    /// A registered compute pipeline by `metal_fn` name (from `kernel_registry::KERNELS`,
+    /// auto-created at init from the emitted_lib). Used by the Laguna decode forward.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn laguna_pipeline(&self, name: &str) -> Option<metal::ComputePipelineState> {
+        self.inner.pipelines.get(name).cloned()
+    }
+    /// A zero-copy resident MTLBuffer wrapping raw quantized weight bytes (format-agnostic,
+    /// cached by pointer — repeated tokens reuse the same buffer).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn laguna_weight_buf(&self, bytes: &[u8]) -> metal::Buffer {
+        self.inner.cached_q8_0_raw_buffer(bytes)
+    }
+    /// The shared command queue.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn laguna_queue(&self) -> &metal::CommandQueue {
+        &self.inner.command_queue
+    }
+
+    /// Try to wrap a page-aligned host region as a zero-copy Metal buffer; returns
+    /// the allocated length (0 = failed/null). Used to probe mmap-wrapping viability.
+    #[cfg(target_os = "macos")]
+    pub fn try_wrap_no_copy(&self, ptr: *const u8, len: usize) -> u64 {
+        let buf = self.inner.device.new_buffer_with_bytes_no_copy(
+            ptr as *const std::ffi::c_void,
+            len as u64,
+            metal::MTLResourceOptions::StorageModeShared,
+            None,
+        );
+        buf.length()
+    }
+
     #[cfg(not(target_os = "macos"))]
     pub fn buffer_audit(&self) -> BufferAuditReport {
         BufferAuditReport::default()
     }
 
-    /// Phase E M5.2.3: `flash_attn_decode` reading KV cache from the
+    /// `flash_attn_decode` reading KV cache from the
     /// persistent per-layer buffer (paired with `kv_fp8_store_persistent`).
     ///
     /// The two ops together close the loop: kv_fp8_store_persistent
@@ -533,7 +1426,7 @@ impl MetalDispatcher {
             .expect("ds4_metal::flash_attn_decode_metal_persistent failed")
     }
 
-    /// Phase E M5.2.2: `kv_fp8_store` against the persistent KV buffer.
+    /// `kv_fp8_store` against the persistent KV buffer.
     /// Writes the quantized row into slot `slot` of the layer's
     /// persistent buffer (from `kv_buffer_or_alloc`). The buffer is
     /// returned so callers can chain a read or a downstream op.
@@ -607,7 +1500,10 @@ impl MetalDispatcher {
         debug_assert!(
             start + count <= dst.len() && start + count <= raw_cap as usize * row,
             "read_persistent_kv_slots out of range: start={} count={} dst={} cap_rows={}",
-            start, count, dst.len(), raw_cap as usize * row
+            start,
+            count,
+            dst.len(),
+            raw_cap as usize * row
         );
         unsafe {
             std::ptr::copy_nonoverlapping(
@@ -684,10 +1580,14 @@ impl MetalDispatcher {
         };
         unsafe {
             std::ptr::copy_nonoverlapping(
-                state_kv.as_ptr(), kv_buf.contents() as *mut f32, state_kv.len(),
+                state_kv.as_ptr(),
+                kv_buf.contents() as *mut f32,
+                state_kv.len(),
             );
             std::ptr::copy_nonoverlapping(
-                state_score.as_ptr(), sc_buf.contents() as *mut f32, state_score.len(),
+                state_score.as_ptr(),
+                sc_buf.contents() as *mut f32,
+                state_score.len(),
             );
         }
     }
@@ -714,11 +1614,7 @@ impl MetalDispatcher {
             return;
         }
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                buf.contents() as *const f32,
-                dst.as_mut_ptr(),
-                count,
-            );
+            std::ptr::copy_nonoverlapping(buf.contents() as *const f32, dst.as_mut_ptr(), count);
         }
     }
 
@@ -746,7 +1642,7 @@ impl MetalDispatcher {
         encoder.decode_token_via_first_half(&x, model, state)
     }
 
-    /// Phase E M5.2: get-or-allocate the persistent KV cache buffer for
+    /// get-or-allocate the persistent KV cache buffer for
     /// the given `layer_idx`. First call allocates a fresh
     /// `StorageModeShared` `metal::Buffer` of `byte_size` bytes; later
     /// calls return a clone of the same buffer (debug-asserts the size
@@ -765,46 +1661,37 @@ impl MetalDispatcher {
         self.inner.kv_buffer_or_alloc(layer_idx, byte_size)
     }
 
-    /// M5 Phase D — persistent per-layer compressor `state_kv` buffer.
+    /// persistent per-layer compressor `state_kv` buffer.
     /// See [`crate::deferred::BatchScope::compressor_store_one`].
     #[cfg(target_os = "macos")]
-    pub fn compressor_state_kv_or_alloc(
-        &self,
-        layer_idx: u32,
-        byte_size: usize,
-    ) -> metal::Buffer {
-        self.inner.compressor_state_kv_or_alloc(layer_idx, byte_size)
+    pub fn compressor_state_kv_or_alloc(&self, layer_idx: u32, byte_size: usize) -> metal::Buffer {
+        self.inner
+            .compressor_state_kv_or_alloc(layer_idx, byte_size)
     }
 
-    /// M5 Phase D — persistent per-layer compressor `state_score` buffer.
+    /// persistent per-layer compressor `state_score` buffer.
     #[cfg(target_os = "macos")]
     pub fn compressor_state_score_or_alloc(
         &self,
         layer_idx: u32,
         byte_size: usize,
     ) -> metal::Buffer {
-        self.inner.compressor_state_score_or_alloc(layer_idx, byte_size)
+        self.inner
+            .compressor_state_score_or_alloc(layer_idx, byte_size)
     }
 
-    /// M5 Phase D — persistent per-layer indexer `state_kv` buffer
+    /// persistent per-layer indexer `state_kv` buffer
     /// (ratio==4 layers' separate compressor for indexer scoring).
     #[cfg(target_os = "macos")]
-    pub fn indexer_state_kv_or_alloc(
-        &self,
-        layer_idx: u32,
-        byte_size: usize,
-    ) -> metal::Buffer {
+    pub fn indexer_state_kv_or_alloc(&self, layer_idx: u32, byte_size: usize) -> metal::Buffer {
         self.inner.indexer_state_kv_or_alloc(layer_idx, byte_size)
     }
 
-    /// M5 Phase D — persistent per-layer indexer `state_score` buffer.
+    /// persistent per-layer indexer `state_score` buffer.
     #[cfg(target_os = "macos")]
-    pub fn indexer_state_score_or_alloc(
-        &self,
-        layer_idx: u32,
-        byte_size: usize,
-    ) -> metal::Buffer {
-        self.inner.indexer_state_score_or_alloc(layer_idx, byte_size)
+    pub fn indexer_state_score_or_alloc(&self, layer_idx: u32, byte_size: usize) -> metal::Buffer {
+        self.inner
+            .indexer_state_score_or_alloc(layer_idx, byte_size)
     }
 
     /// Single-cb step 9 — GPU-resident compressed-KV ring (main compressor).
@@ -845,19 +1732,32 @@ impl MetalDispatcher {
     /// TEST-ONLY (Lever A K-flash isolation): see `MetalState::debug_flash_k`.
     #[cfg(target_os = "macos")]
     pub fn debug_flash_k(
-        &self, params: &ds4_engine::attn_dispatch::LayerParams, q: &[f32], ws: &[u16],
-        mask: &[u16], sinks: &[f32], k: usize, n_total: u32,
+        &self,
+        params: &ds4_engine::attn_dispatch::LayerParams,
+        q: &[f32],
+        ws: &[u16],
+        mask: &[u16],
+        sinks: &[f32],
+        k: usize,
+        n_total: u32,
     ) -> Vec<f32> {
-        self.inner.debug_flash_k(params, q, ws, mask, sinks, k, n_total)
+        self.inner
+            .debug_flash_k(params, q, ws, mask, sinks, k, n_total)
     }
 
     /// TEST-ONLY (Lever A K-flash reference): see `MetalState::debug_flash_1`.
     #[cfg(target_os = "macos")]
     pub fn debug_flash_1(
-        &self, params: &ds4_engine::attn_dispatch::LayerParams, q: &[f32], ws: &[u16],
-        n_raw: u32, n_raw_valid: u32, sinks: &[f32],
+        &self,
+        params: &ds4_engine::attn_dispatch::LayerParams,
+        q: &[f32],
+        ws: &[u16],
+        n_raw: u32,
+        n_raw_valid: u32,
+        sinks: &[f32],
     ) -> Vec<f32> {
-        self.inner.debug_flash_1(params, q, ws, n_raw, n_raw_valid, sinks)
+        self.inner
+            .debug_flash_1(params, q, ws, n_raw, n_raw_valid, sinks)
     }
 
     #[cfg(target_os = "macos")]
@@ -872,6 +1772,104 @@ impl MetalDispatcher {
         self.inner.reset_decode_state_pools();
     }
 
+    // ─── Continuous-batching: per-(seq, layer) pool accessors ───────────────
+    // Each of the B batch slots gets its own copy of every per-layer pool so
+    // the sequences never collide on the shared dispatcher. `seq_idx == 0` maps
+    // to the same composite key as the single-stream layer index (see
+    // `MetalState::seq_layer_key`), so these are transparent for B=1.
+
+    /// Reset ONLY batch slot `seq_idx`'s pools (other slots untouched). For
+    /// (re)admitting one sequence into a running batch. See
+    /// `MetalState::reset_decode_state_pools_seq`.
+    #[cfg(target_os = "macos")]
+    pub fn reset_decode_state_pools_seq(&self, seq_idx: u32) {
+        self.inner.reset_decode_state_pools_seq(seq_idx);
+    }
+
+    /// Seq-aware KV cache buffer. See `MetalState::kv_buffer_or_alloc_seq`.
+    #[cfg(target_os = "macos")]
+    pub fn kv_buffer_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.inner
+            .kv_buffer_or_alloc_seq(seq_idx, layer_idx, byte_size)
+    }
+
+    /// Seq-aware compressor `state_kv` pool.
+    #[cfg(target_os = "macos")]
+    pub fn compressor_state_kv_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.inner
+            .compressor_state_kv_or_alloc_seq(seq_idx, layer_idx, byte_size)
+    }
+
+    /// Seq-aware compressor `state_score` pool.
+    #[cfg(target_os = "macos")]
+    pub fn compressor_state_score_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.inner
+            .compressor_state_score_or_alloc_seq(seq_idx, layer_idx, byte_size)
+    }
+
+    /// Seq-aware indexer `state_kv` pool.
+    #[cfg(target_os = "macos")]
+    pub fn indexer_state_kv_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.inner
+            .indexer_state_kv_or_alloc_seq(seq_idx, layer_idx, byte_size)
+    }
+
+    /// Seq-aware indexer `state_score` pool.
+    #[cfg(target_os = "macos")]
+    pub fn indexer_state_score_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.inner
+            .indexer_state_score_or_alloc_seq(seq_idx, layer_idx, byte_size)
+    }
+
+    /// Seq-aware compressed-KV emit ring.
+    #[cfg(target_os = "macos")]
+    pub fn comp_ring_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.inner
+            .comp_ring_or_alloc_seq(seq_idx, layer_idx, byte_size)
+    }
+
+    /// Seq-aware indexer emit ring.
+    #[cfg(target_os = "macos")]
+    pub fn index_comp_ring_or_alloc_seq(
+        &self,
+        seq_idx: u32,
+        layer_idx: u32,
+        byte_size: usize,
+    ) -> metal::Buffer {
+        self.inner
+            .index_comp_ring_or_alloc_seq(seq_idx, layer_idx, byte_size)
+    }
+
     /// Per-head RMS norm (M4 #330e). Mirrors decode_step.rs:656-663 with f32
     /// accumulator. Not part of `KernelDispatcher` because the existing decode
     /// path runs this inline on CPU; this entry point feeds the future
@@ -879,13 +1877,7 @@ impl MetalDispatcher {
     ///
     /// Layout: `x` is `[n_head * head_dim]`. Output is same length.
     #[cfg(target_os = "macos")]
-    pub fn head_rms_norm(
-        &self,
-        x: &[f32],
-        n_head: usize,
-        head_dim: usize,
-        eps: f32,
-    ) -> Vec<f32> {
+    pub fn head_rms_norm(&self, x: &[f32], n_head: usize, head_dim: usize, eps: f32) -> Vec<f32> {
         self.inner.head_rms_norm(x, n_head, head_dim, eps)
     }
 
@@ -999,6 +1991,24 @@ impl MetalDispatcher {
             .tail_lm_head_full_q8(x, gamma, eps, lm_head_q8, vocab_size)
     }
 
+    /// Full-logits Q4_0 lm-head tail: `rms_norm → mul_mv_q4_0(lm_head_q4) →`
+    /// all `vocab_size` logits. The q4-output counterpart of
+    /// `tail_lm_head_full_q8`; lets the sampling decode path drop the ~2.1 GB f32
+    /// lm_head on a q4-on-disk model. Native q4 matvec (the model's real output
+    /// head); coherence-equivalent to the f32-dequant-of-q4 path, not bit-identical.
+    #[cfg(target_os = "macos")]
+    pub fn tail_lm_head_full_q4(
+        &self,
+        x: &[f32],
+        gamma: &[f32],
+        eps: f32,
+        lm_head_q4: &[u8],
+        vocab_size: usize,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .tail_lm_head_full_q4(x, gamma, eps, lm_head_q4, vocab_size)
+    }
+
     /// Q4_0 greedy-decode tail (DS4_LOW_RAM + DS4_Q4_LMHEAD) — reads the
     /// re-quantized `block_q4_0` lm_head (~281 MB) at 4-bit. See
     /// `MetalState::tail_lm_head_argmax_q4`.
@@ -1016,7 +2026,7 @@ impl MetalDispatcher {
             .expect("ds4_metal::tail_lm_head_argmax_q4 encoding failed")
     }
 
-    /// Phase C.3a layer-head slice (M4 #330o). Batch `matvec_f32(w_qa)` →
+    /// head slice (M4 #330o). Batch `matvec_f32(w_qa)` →
     /// `rms_norm(gamma_q)` for the per-layer Q-projection head into ONE
     /// `MTLCommandBuffer` with a single readback. Bit-identical to running
     /// the two ops sequentially through this dispatcher. The intermediate
@@ -1034,7 +2044,7 @@ impl MetalDispatcher {
             .layer_qa_rms_batched(x, w_qa, gamma_q, n_lora_q, eps_rms)
     }
 
-    /// Phase C.3b post-attention chain slice (M4 #330o). Batch
+    /// attention chain slice (M4 #330o). Batch
     /// `matvec_f32(w_gate) → matvec_f32(w_up) → swiglu → (optional
     /// q8_0_round_trip) → matvec_f32(w_down)` into ONE
     /// `MTLCommandBuffer` with a single readback. Saves 3-4
@@ -1057,7 +2067,7 @@ impl MetalDispatcher {
             .shared_chain_batched(ffn_norm, w_gate, w_up, w_down, shared_dim, want_q80)
     }
 
-    /// Phase C.3c output-head slice (M4 #330o). Batch `rms_norm(unit gamma)`
+    /// head slice (M4 #330o). Batch `rms_norm(unit gamma)`
     /// on the full `hc_dim = n_hc * d_embd` HC residual into the intermediate
     /// `flat`, then `matvec_f32(fn_w, flat, n_hc)` into ONE
     /// `MTLCommandBuffer` with a single readback. Returns `pre[n_hc]`;
@@ -1080,7 +2090,7 @@ impl MetalDispatcher {
             .output_hc_head_batched(inp_hc, fn_w, n_hc, d_embd, eps_rms)
     }
 
-    /// M4 #330o Phase C.3d.2 — packs `matvec(w_q_b) + head_rms_norm +
+    /// packs `matvec(w_q_b) + head_rms_norm +
     /// matvec(w_kv)` into one `MTLCommandBuffer`. Returns
     /// `(q_heads, kv_raw_row)`. Bit-identical to sequential trait path
     /// under default-OFF `DS4_HEAD_RMS_F64_FIDELITY=0`. Saves 2
@@ -1100,8 +2110,15 @@ impl MetalDispatcher {
         kv_row: usize,
     ) -> (Vec<f32>, Vec<f32>) {
         self.inner.qkv_b_head_rms_batched(
-            qr_normed_q, w_q_b, q_dim, n_head, head_dim, eps_rms,
-            normed_kv, w_kv, kv_row,
+            qr_normed_q,
+            w_q_b,
+            q_dim,
+            n_head,
+            head_dim,
+            eps_rms,
+            normed_kv,
+            w_kv,
+            kv_row,
         )
     }
 
@@ -1118,7 +2135,8 @@ impl MetalDispatcher {
         h_norm: &[f32],
         n_experts: usize,
     ) -> Vec<f32> {
-        self.inner.router_logits_batched(w_router, h_norm, n_experts)
+        self.inner
+            .router_logits_batched(w_router, h_norm, n_experts)
     }
 }
 
@@ -1169,7 +2187,7 @@ impl ds4_engine::attn_dispatch::AttentionDispatcher for MetalDispatcher {
             .expect("ds4_metal::rope_tail encoding failed");
     }
 
-    /// Phase C-B Slice 4 (M4 #330p) override: pack `kv_rms_norm_row` +
+    /// B Slice 4 (M4 #330p) override: pack `kv_rms_norm_row` +
     /// `rope_tail(KV tail)` into ONE `MTLCommandBuffer`. Saves 1 commit+
     /// wait per layer per token vs the trait default's sequential calls.
     /// Bit-identity gated by
@@ -1193,7 +2211,7 @@ impl ds4_engine::attn_dispatch::AttentionDispatcher for MetalDispatcher {
         kv_row_f32: &[f32],
         view: &mut ds4_engine::attn_dispatch::KvCacheView<'_>,
     ) {
-        // Phase E M5.2.4: unified path — match the GPU shim
+        // unified path — match the GPU shim
         // (`ds4_dsv4_kv_fp8_store`) byte-for-byte. The shim does:
         //   1. per-64-block max-scaled FP8-E4M3FN on the NOPE prefix
         //      (`head_dim - n_rot` floats at row start),
@@ -1221,9 +2239,7 @@ impl ds4_engine::attn_dispatch::AttentionDispatcher for MetalDispatcher {
         let head_dim_u = params.head_dim as usize;
         let n_rot_u = params.n_rot as usize;
         if head_dim_u > n_rot_u {
-            ds4_engine::attn_dispatch::ds4_fp8_kv_quantize_row_inplace(
-                dest, head_dim_u, n_rot_u,
-            );
+            ds4_engine::attn_dispatch::ds4_fp8_kv_quantize_row_inplace(dest, head_dim_u, n_rot_u);
         }
         for d in dest.iter_mut() {
             *d = ds4_engine::attn_dispatch::f16_round_trip_f32(*d);
@@ -1331,6 +2347,14 @@ impl ds4_engine::dispatch::KernelDispatcher for MetalDispatcher {
 
     fn matvec_f32(&self, w: &[f32], x: &[f32], d_out: usize) -> Vec<f32> {
         self.inner.matvec_f32(w, x, d_out)
+    }
+
+    /// Native q8_0 matvec on the GPU (reads the 1-byte/weight blocks directly via
+    /// `ds4_kernel_mul_mv_q8_0_f32`) — overrides the trait's dequant-to-f32 default.
+    /// The quantized-weight path for the DSpark drafter.
+    fn matvec_q8(&self, w_q8: &[u8], x: &[f32], d_out: usize) -> Vec<f32> {
+        self.matvec_q8_0_dense(w_q8, x, d_out)
+            .expect("MetalDispatcher::matvec_q8 (matvec_q8_0_dense)")
     }
 
     fn softplus_sqrt(&self, logits: &[f32]) -> Vec<f32> {
@@ -1473,10 +2497,11 @@ impl ds4_engine::dispatch::KernelDispatcher for MetalDispatcher {
         h_norm: &[f32],
         n_experts: usize,
     ) -> Vec<f32> {
-        self.inner.router_logits_batched(w_router, h_norm, n_experts)
+        self.inner
+            .router_logits_batched(w_router, h_norm, n_experts)
     }
 
-    /// Phase C-B Slice 5-redo (M4 #330p) override: pack
+    /// B Slice 5-redo (M4 #330p) override: pack
     /// `moe_routed_step + shared_chain_batched` into ONE
     /// `MTLCommandBuffer` with one `commit` + one `wait_until_completed`.
     /// The trait default runs the two methods sequentially (2 cbs, 2
@@ -1520,7 +2545,7 @@ impl ds4_engine::dispatch::KernelDispatcher for MetalDispatcher {
         )
     }
 
-    /// Phase C-B (M4 #330p) override: pack the 5-op attention-half QKV
+    /// B (M4 #330p) override: pack the 5-op attention-half QKV
     /// chain into ONE `MTLCommandBuffer`. Saves 1 commit+wait + 2
     /// readbacks vs running `layer_qa_rms_batched + qkv_b_head_rms_batched`
     /// sequentially (the trait default). Smoke-gated by
@@ -1545,8 +2570,8 @@ impl ds4_engine::dispatch::KernelDispatcher for MetalDispatcher {
         // encoding failed"`) — all input shape constraints are documented
         // and enforced in the underlying impl.
         Self::attn_qkv_chain_batched(
-            self, normed, attn_q_a, gamma_q, n_lora_q, attn_q_b, n_head, head_dim,
-            eps_rms, attn_kv, kv_row,
+            self, normed, attn_q_a, gamma_q, n_lora_q, attn_q_b, n_head, head_dim, eps_rms,
+            attn_kv, kv_row,
         )
         .expect("ds4_metal::attn_qkv_chain_batched encoding failed")
     }

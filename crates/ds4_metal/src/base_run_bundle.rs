@@ -27,7 +27,7 @@
 
 #![cfg(target_os = "macos")]
 
-use ds4_engine::decode_step::{ComposedModelWeights, ComposedLayerWeights};
+use ds4_engine::decode_step::{ComposedLayerWeights, ComposedModelWeights};
 
 use crate::deferred::{BaseLayerVerifyBundle, BatchScope, DeferredBuf};
 
@@ -36,25 +36,25 @@ use crate::deferred::{BaseLayerVerifyBundle, BatchScope, DeferredBuf};
 /// builds the reference-bundle for `encode_verify_layers_K`.
 pub struct BaseLayerOwned {
     // Attn-half DeferredBufs (11).
-    pub hc_attn_fn:    DeferredBuf,
+    pub hc_attn_fn: DeferredBuf,
     pub hc_attn_scale: DeferredBuf,
-    pub hc_attn_base:  DeferredBuf,
-    pub attn_norm:     DeferredBuf,
-    pub attn_q_a_q8:   DeferredBuf,
-    pub gamma_q:       DeferredBuf,
-    pub attn_q_b_q8:   DeferredBuf,
-    pub attn_kv_q8:    DeferredBuf,
-    pub gamma_kv:      DeferredBuf,
-    pub attn_sinks:    DeferredBuf,
-    pub w_o_a_q8:      DeferredBuf,
-    pub w_o_b_q8:      DeferredBuf,
+    pub hc_attn_base: DeferredBuf,
+    pub attn_norm: DeferredBuf,
+    pub attn_q_a_q8: DeferredBuf,
+    pub gamma_q: DeferredBuf,
+    pub attn_q_b_q8: DeferredBuf,
+    pub attn_kv_q8: DeferredBuf,
+    pub gamma_kv: DeferredBuf,
+    pub attn_sinks: DeferredBuf,
+    pub w_o_a_q8: DeferredBuf,
+    pub w_o_b_q8: DeferredBuf,
     // FFN-half DeferredBufs (6).
-    pub hc_ffn_fn:     DeferredBuf,
-    pub hc_ffn_scale:  DeferredBuf,
-    pub hc_ffn_base:   DeferredBuf,
-    pub ffn_norm:      DeferredBuf,
-    pub w_router:      DeferredBuf,
-    pub router_bias:   DeferredBuf,
+    pub hc_ffn_fn: DeferredBuf,
+    pub hc_ffn_scale: DeferredBuf,
+    pub hc_ffn_base: DeferredBuf,
+    pub ffn_norm: DeferredBuf,
+    pub w_router: DeferredBuf,
+    pub router_bias: DeferredBuf,
 }
 
 impl BaseLayerOwned {
@@ -66,44 +66,48 @@ impl BaseLayerOwned {
         composed_layer: &'a ComposedLayerWeights,
     ) -> BaseLayerVerifyBundle<'a> {
         BaseLayerVerifyBundle {
-            hc_attn_fn:    &self.hc_attn_fn,
+            hc_attn_fn: &self.hc_attn_fn,
             hc_attn_scale: &self.hc_attn_scale,
-            hc_attn_base:  &self.hc_attn_base,
-            attn_norm:     &self.attn_norm,
-            attn_q_a_q8:   &self.attn_q_a_q8,
-            gamma_q:       &self.gamma_q,
-            attn_q_b_q8:   &self.attn_q_b_q8,
-            attn_kv_q8:    &self.attn_kv_q8,
-            gamma_kv:      &self.gamma_kv,
-            attn_sinks:    &self.attn_sinks,
-            w_o_a_q8:      &self.w_o_a_q8,
-            w_o_b_q8:      &self.w_o_b_q8,
-            hc_ffn_fn:     &self.hc_ffn_fn,
-            hc_ffn_scale:  &self.hc_ffn_scale,
-            hc_ffn_base:   &self.hc_ffn_base,
-            ffn_norm:      &self.ffn_norm,
-            w_router:      &self.w_router,
-            router_bias:   &self.router_bias,
+            hc_attn_base: &self.hc_attn_base,
+            attn_norm: &self.attn_norm,
+            attn_q_a_q8: &self.attn_q_a_q8,
+            gamma_q: &self.gamma_q,
+            attn_q_b_q8: &self.attn_q_b_q8,
+            attn_kv_q8: &self.attn_kv_q8,
+            gamma_kv: &self.gamma_kv,
+            attn_sinks: &self.attn_sinks,
+            w_o_a_q8: &self.w_o_a_q8,
+            w_o_b_q8: &self.w_o_b_q8,
+            hc_ffn_fn: &self.hc_ffn_fn,
+            hc_ffn_scale: &self.hc_ffn_scale,
+            hc_ffn_base: &self.hc_ffn_base,
+            ffn_norm: &self.ffn_norm,
+            w_router: &self.w_router,
+            router_bias: &self.router_bias,
+            // Hash-routing table (DS4 V4 Flash Phase-A layers L0/1/2). `Some`
+            // only for hash layers; drives the batched FFN's hash-route branch.
+            routing_table: composed_layer.moe.routing_table.as_deref(),
+            n_experts_used: composed_layer.moe.n_experts_used,
             // Shared-expert CPU slices live in the engine's layer weights.
-            sh_w_gate:    &composed_layer.attn.w_shared_gate,
-            sh_w_up:      &composed_layer.attn.w_shared_up,
-            sh_w_down:    &composed_layer.attn.w_shared_down,
+            sh_w_gate: &composed_layer.attn.w_shared_gate,
+            sh_w_up: &composed_layer.attn.w_shared_up,
+            sh_w_down: &composed_layer.attn.w_shared_down,
             sh_w_gate_q8: &composed_layer.attn.w_shared_gate_q8,
-            sh_w_up_q8:   &composed_layer.attn.w_shared_up_q8,
+            sh_w_up_q8: &composed_layer.attn.w_shared_up_q8,
             sh_w_down_q8: &composed_layer.attn.w_shared_down_q8,
             // Compressor + indexer CPU slices (DS4_VERIFY_COMPRESSOR path).
-            attn_compressor_kv:      &composed_layer.attn.attn_compressor_kv,
-            attn_compressor_gate:    &composed_layer.attn.attn_compressor_gate,
-            attn_compressor_ape:     &composed_layer.attn.attn_compressor_ape,
-            attn_compressor_norm:    &composed_layer.attn.attn_compressor_norm,
-            indexer_compressor_kv:   &composed_layer.attn.indexer_compressor_kv,
+            attn_compressor_kv: &composed_layer.attn.attn_compressor_kv,
+            attn_compressor_gate: &composed_layer.attn.attn_compressor_gate,
+            attn_compressor_ape: &composed_layer.attn.attn_compressor_ape,
+            attn_compressor_norm: &composed_layer.attn.attn_compressor_norm,
+            indexer_compressor_kv: &composed_layer.attn.indexer_compressor_kv,
             indexer_compressor_gate: &composed_layer.attn.indexer_compressor_gate,
-            indexer_compressor_ape:  &composed_layer.attn.indexer_compressor_ape,
+            indexer_compressor_ape: &composed_layer.attn.indexer_compressor_ape,
             indexer_compressor_norm: &composed_layer.attn.indexer_compressor_norm,
             // No-copy F16 kv/gate bytes (lean weights skip the f32 above).
-            attn_compressor_kv_f16:      composed_layer.attn.attn_compressor_f16().0,
-            attn_compressor_gate_f16:    composed_layer.attn.attn_compressor_f16().1,
-            indexer_compressor_kv_f16:   composed_layer.attn.indexer_compressor_f16().0,
+            attn_compressor_kv_f16: composed_layer.attn.attn_compressor_f16().0,
+            attn_compressor_gate_f16: composed_layer.attn.attn_compressor_f16().1,
+            indexer_compressor_kv_f16: composed_layer.attn.indexer_compressor_f16().0,
             indexer_compressor_gate_f16: composed_layer.attn.indexer_compressor_f16().1,
             attn_sinks_cpu: &composed_layer.attn.attn_sinks,
             // Layer-specific rope/scaling params.
@@ -160,23 +164,26 @@ fn upload_one_layer(scope: &BatchScope<'_>, layer: &ComposedLayerWeights) -> Bas
     BaseLayerOwned {
         // Verifier has no f16 hc-collapse kernel — reconstruct f32 from the
         // lean f16 bytes (no-op Cow::Borrowed when the f32 is present).
-        hc_attn_fn:    scope.weight_f32(&attn.hc_attn_fn_as_f32()),
+        hc_attn_fn: scope.weight_f32(&attn.hc_attn_fn_as_f32()),
         hc_attn_scale: scope.weight_f32(&attn.hc_attn_scale),
-        hc_attn_base:  scope.weight_f32(&attn.hc_attn_base),
-        attn_norm:     scope.weight_f32(&attn.hc_norm_gamma),
-        attn_q_a_q8:   scope.weight_q8_0_raw(&attn.attn_q_a_q8, n_lora_q * d_embd),
-        gamma_q:       scope.weight_f32(&attn.qkv_gamma_q),
-        attn_q_b_q8:   scope.weight_q8_0_raw(&attn.attn_q_b_q8, q_dim * n_lora_q),
-        attn_kv_q8:    scope.weight_q8_0_raw(&attn.attn_kv_q8, n_lora_kv * d_embd),
-        gamma_kv:      scope.weight_f32(&attn.qkv_gamma_kv),
-        attn_sinks:    scope.weight_f32(&attn.attn_sinks),
-        w_o_a_q8:      scope.weight_q8_0_raw(&attn.w_o_a_q8, out_low_dim * group_dim),
-        w_o_b_q8:      scope.weight_q8_0_raw(&attn.w_o_b_q8, d_embd * out_low_dim),
-        hc_ffn_fn:     scope.weight_f32(&attn.hc_ffn_fn),
-        hc_ffn_scale:  scope.weight_f32(&attn.hc_ffn_scale),
-        hc_ffn_base:   scope.weight_f32(&attn.hc_ffn_base),
-        ffn_norm:      scope.weight_f32(&attn.hc_ffn_norm_gamma),
-        w_router:      scope.weight_f32(&moe.w_router_as_f32()),
-        router_bias:   scope.weight_f32(&moe.router_bias),
+        hc_attn_base: scope.weight_f32(&attn.hc_attn_base),
+        attn_norm: scope.weight_f32(&attn.hc_norm_gamma),
+        attn_q_a_q8: scope.weight_q8_0_raw(&attn.attn_q_a_q8, n_lora_q * d_embd),
+        gamma_q: scope.weight_f32(&attn.qkv_gamma_q),
+        attn_q_b_q8: scope.weight_q8_0_raw(&attn.attn_q_b_q8, q_dim * n_lora_q),
+        attn_kv_q8: scope.weight_q8_0_raw(&attn.attn_kv_q8, n_lora_kv * d_embd),
+        gamma_kv: scope.weight_f32(&attn.qkv_gamma_kv),
+        attn_sinks: scope.weight_f32(&attn.attn_sinks),
+        w_o_a_q8: scope.weight_q8_0_raw(&attn.w_o_a_q8, out_low_dim * group_dim),
+        w_o_b_q8: scope.weight_q8_0_raw(&attn.w_o_b_q8, d_embd * out_low_dim),
+        // Lean mode zeroes the f32 hc_ffn_fn (keeps only the f16 twin); the
+        // verifier/batched hc-collapse has no f16 kernel, so reconstruct f32
+        // (no-op Cow::Borrowed when the f32 is present). Same fix as hc_attn_fn.
+        hc_ffn_fn: scope.weight_f32(&attn.hc_ffn_fn_as_f32()),
+        hc_ffn_scale: scope.weight_f32(&attn.hc_ffn_scale),
+        hc_ffn_base: scope.weight_f32(&attn.hc_ffn_base),
+        ffn_norm: scope.weight_f32(&attn.hc_ffn_norm_gamma),
+        w_router: scope.weight_f32(&moe.w_router_as_f32()),
+        router_bias: scope.weight_f32(&moe.router_bias),
     }
 }

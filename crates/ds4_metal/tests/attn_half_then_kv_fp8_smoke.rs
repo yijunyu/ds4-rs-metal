@@ -1,4 +1,4 @@
-//! Phase E M5.4.2 — `BatchScope::kv_fp8_store_persistent` composable
+//! `BatchScope::kv_fp8_store_persistent` composable
 //! smoke test.
 //!
 //! Verifies that chaining `encode_layer_attn_half` +
@@ -22,7 +22,7 @@ fn ds4_params() -> LayerParams {
         d_embd: 4096,
         n_hc: 4,
         n_head: 8,
-        head_dim: 128,    // == n_lora_kv for kv_fp8_store contract
+        head_dim: 128, // == n_lora_kv for kv_fp8_store contract
         n_rot: 16,
         n_lora_q: 64,
         n_lora_kv: 128,
@@ -42,11 +42,7 @@ fn ds4_params() -> LayerParams {
 fn read_buf(buf: &metal::Buffer, n: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; n];
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            buf.contents() as *const f32,
-            out.as_mut_ptr(),
-            n,
-        );
+        std::ptr::copy_nonoverlapping(buf.contents() as *const f32, out.as_mut_ptr(), n);
     }
     out
 }
@@ -116,18 +112,33 @@ fn attn_half_then_kv_fp8_one_cb_matches_two_cb() {
 
     let half = scope
         .encode_layer_attn_half(
-            &prev_hc_b, &hc_fn_b, &scale_b, &base_b, &hc_gamma_b, &unit_gamma_b,
+            &prev_hc_b,
+            &hc_fn_b,
+            &scale_b,
+            &base_b,
+            &hc_gamma_b,
+            &unit_gamma_b,
             false,
-            &attn_q_a_b, &gamma_q_b, &attn_q_b_b, &attn_kv_b, &gamma_kv_b,
-            n_hc, d_embd, n_lora_q, n_head, head_dim, kv_row,
-            p.hc_sinkhorn_iter as i32, p.hc_eps, p.rms_eps,
-            &p, pos,
+            &attn_q_a_b,
+            &gamma_q_b,
+            &attn_q_b_b,
+            &attn_kv_b,
+            &gamma_kv_b,
+            n_hc,
+            d_embd,
+            n_lora_q,
+            n_head,
+            head_dim,
+            kv_row,
+            p.hc_sinkhorn_iter as i32,
+            p.hc_eps,
+            p.rms_eps,
+            &p,
+            pos,
         )
         .expect("encode_layer_attn_half (A)");
     let cache_a = scope
-        .kv_fp8_store_persistent(
-            layer_idx_a, &half.kv_normed_rotated, &p, raw_cap, slot,
-        )
+        .kv_fp8_store_persistent(layer_idx_a, &half.kv_normed_rotated, &p, raw_cap, slot)
         .expect("kv_fp8_store_persistent (A)");
     // Flush; cache_a is the persistent buffer's deferred handle.
     let _ = scope.flush_and_read_multi(&[&cache_a]);
@@ -150,20 +161,34 @@ fn attn_half_then_kv_fp8_one_cb_matches_two_cb() {
     let gamma_kv_b2 = scope_b.upload_f32(&qkv_gamma_kv);
     let half_b = scope_b
         .encode_layer_attn_half(
-            &prev_hc_b2, &hc_fn_b2, &scale_b2, &base_b2, &hc_gamma_b2,
+            &prev_hc_b2,
+            &hc_fn_b2,
+            &scale_b2,
+            &base_b2,
+            &hc_gamma_b2,
             &unit_gamma_b2,
             false,
-            &attn_q_a_b2, &gamma_q_b2, &attn_q_b_b2, &attn_kv_b2, &gamma_kv_b2,
-            n_hc, d_embd, n_lora_q, n_head, head_dim, kv_row,
-            p.hc_sinkhorn_iter as i32, p.hc_eps, p.rms_eps,
-            &p, pos,
+            &attn_q_a_b2,
+            &gamma_q_b2,
+            &attn_q_b_b2,
+            &attn_kv_b2,
+            &gamma_kv_b2,
+            n_hc,
+            d_embd,
+            n_lora_q,
+            n_head,
+            head_dim,
+            kv_row,
+            p.hc_sinkhorn_iter as i32,
+            p.hc_eps,
+            p.rms_eps,
+            &p,
+            pos,
         )
         .expect("encode_layer_attn_half (B)");
     let kv_rotated_b = scope_b.flush_and_read(&half_b.kv_normed_rotated);
 
-    let cache_b = disp.kv_fp8_store_persistent(
-        layer_idx_b, &p, &kv_rotated_b, raw_cap, slot,
-    );
+    let cache_b = disp.kv_fp8_store_persistent(layer_idx_b, &p, &kv_rotated_b, raw_cap, slot);
     let cache_b_full = read_buf(&cache_b, (raw_cap as usize) * kv_row);
 
     assert_eq!(cache_a_full.len(), cache_b_full.len());

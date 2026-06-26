@@ -53,9 +53,9 @@ pub mod consts {
     pub const N_HC: u64 = 4;
     pub const N_HEAD: u64 = 64;
     pub const N_HEAD_DIM: u64 = 512;
-    pub const N_OUT_GROUP: u64 = 8;       // DS4_N_OUT_GROUP
-    pub const N_LORA_Q: u64 = 1024;       // DS4_N_LORA_Q
-    pub const N_LORA_O: u64 = 1024;       // DS4_N_LORA_O
+    pub const N_OUT_GROUP: u64 = 8; // DS4_N_OUT_GROUP
+    pub const N_LORA_Q: u64 = 1024; // DS4_N_LORA_Q
+    pub const N_LORA_O: u64 = 1024; // DS4_N_LORA_O
     pub const N_EXPERT: u64 = 256;
     pub const N_FF_EXP: u64 = 2048;
 }
@@ -93,7 +93,10 @@ impl MtpTensor {
         if end > mtp_gguf_bytes.len() {
             bail!(
                 "MtpTensor {}: byte range [{}, {}) exceeds GGUF size {}",
-                self.info.name, start, end, mtp_gguf_bytes.len()
+                self.info.name,
+                start,
+                end,
+                mtp_gguf_bytes.len()
             );
         }
         Ok(&mtp_gguf_bytes[start..end])
@@ -108,8 +111,13 @@ impl MtpTensor {
         let n = self.n_elements() as usize;
         match self.info.ttype {
             GgmlType::F32 => {
-                anyhow::ensure!(raw.len() == n * 4,
-                    "MtpTensor {}: F32 bytes {} != 4*{}", self.info.name, raw.len(), n);
+                anyhow::ensure!(
+                    raw.len() == n * 4,
+                    "MtpTensor {}: F32 bytes {} != 4*{}",
+                    self.info.name,
+                    raw.len(),
+                    n
+                );
                 let mut out = vec![0.0f32; n];
                 for (i, c) in raw.chunks_exact(4).enumerate() {
                     out[i] = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
@@ -117,8 +125,13 @@ impl MtpTensor {
                 Ok(out)
             }
             GgmlType::F16 => {
-                anyhow::ensure!(raw.len() == n * 2,
-                    "MtpTensor {}: F16 bytes {} != 2*{}", self.info.name, raw.len(), n);
+                anyhow::ensure!(
+                    raw.len() == n * 2,
+                    "MtpTensor {}: F16 bytes {} != 2*{}",
+                    self.info.name,
+                    raw.len(),
+                    n
+                );
                 let mut out = vec![0.0f32; n];
                 for (i, c) in raw.chunks_exact(2).enumerate() {
                     out[i] = f16_bits_to_f32(u16::from_le_bytes([c[0], c[1]]));
@@ -126,8 +139,13 @@ impl MtpTensor {
                 Ok(out)
             }
             GgmlType::BF16 => {
-                anyhow::ensure!(raw.len() == n * 2,
-                    "MtpTensor {}: BF16 bytes {} != 2*{}", self.info.name, raw.len(), n);
+                anyhow::ensure!(
+                    raw.len() == n * 2,
+                    "MtpTensor {}: BF16 bytes {} != 2*{}",
+                    self.info.name,
+                    raw.len(),
+                    n
+                );
                 let mut out = vec![0.0f32; n];
                 for (i, c) in raw.chunks_exact(2).enumerate() {
                     let bits = u16::from_le_bytes([c[0], c[1]]);
@@ -136,11 +154,20 @@ impl MtpTensor {
                 Ok(out)
             }
             GgmlType::Q8_0 => {
-                anyhow::ensure!(n % 32 == 0,
-                    "MtpTensor {}: Q8_0 n_elems {} not %32", self.info.name, n);
+                anyhow::ensure!(
+                    n % 32 == 0,
+                    "MtpTensor {}: Q8_0 n_elems {} not %32",
+                    self.info.name,
+                    n
+                );
                 let n_blocks = n / 32;
-                anyhow::ensure!(raw.len() == n_blocks * 34,
-                    "MtpTensor {}: Q8_0 bytes {} != 34*{}", self.info.name, raw.len(), n_blocks);
+                anyhow::ensure!(
+                    raw.len() == n_blocks * 34,
+                    "MtpTensor {}: Q8_0 bytes {} != 34*{}",
+                    self.info.name,
+                    raw.len(),
+                    n_blocks
+                );
                 let mut out = Vec::with_capacity(n);
                 for ib in 0..n_blocks {
                     let blk = &raw[ib * 34..(ib + 1) * 34];
@@ -155,7 +182,8 @@ impl MtpTensor {
             other => bail!(
                 "MtpTensor {}: dequant_f32 doesn't handle {:?} — for routed-expert quants \
                  (Q4_K/IQ2_XXS/Q2_K), load via MetalDispatcher::load_mtp_expert_weights",
-                self.info.name, other
+                self.info.name,
+                other
             ),
         }
     }
@@ -177,7 +205,11 @@ impl MtpTensor {
             }
             GgmlType::Q4_K | GgmlType::Q2_K => {
                 anyhow::ensure!(n % 256 == 0, "Q4_K/Q2_K n_elems {} not %256", n);
-                let block_bytes = if self.info.ttype == GgmlType::Q4_K { 144 } else { 84 };
+                let block_bytes = if self.info.ttype == GgmlType::Q4_K {
+                    144
+                } else {
+                    84
+                };
                 Ok((n / 256) * block_bytes)
             }
             GgmlType::IQ2_XXS => {
@@ -195,13 +227,25 @@ fn f16_bits_to_f32(bits: u16) -> f32 {
     let exp = (bits >> 10) & 0x1f;
     let mant = bits & 0x3ff;
     let f = if exp == 0 {
-        if mant == 0 { 0.0 } else { (mant as f32) * 2f32.powi(-24) }
+        if mant == 0 {
+            0.0
+        } else {
+            (mant as f32) * 2f32.powi(-24)
+        }
     } else if exp == 31 {
-        if mant == 0 { f32::INFINITY } else { f32::NAN }
+        if mant == 0 {
+            f32::INFINITY
+        } else {
+            f32::NAN
+        }
     } else {
         ((mant as f32 + 1024.0) * 2f32.powi(exp as i32 - 25)) as f32
     };
-    if sign != 0 { -f } else { f }
+    if sign != 0 {
+        -f
+    } else {
+        f
+    }
 }
 
 /// The full MTP weight table. Owned `MtpTensor` views into the mmap; the
@@ -277,37 +321,37 @@ impl MtpWeights {
         };
 
         let w = Self {
-            e_proj:         find("mtp.0.e_proj.weight")?,
-            h_proj:         find("mtp.0.h_proj.weight")?,
-            enorm:          find("mtp.0.enorm.weight")?,
-            hnorm:          find("mtp.0.hnorm.weight")?,
-            norm:           find("mtp.0.norm.weight")?,
-            hc_head_base:   find("mtp.0.hc_head_base.weight")?,
-            hc_head_fn:     find("mtp.0.hc_head_fn.weight")?,
-            hc_head_scale:  find("mtp.0.hc_head_scale.weight")?,
-            hc_attn_fn:     find("mtp.0.hc_attn_fn.weight")?,
-            hc_attn_scale:  find("mtp.0.hc_attn_scale.weight")?,
-            hc_attn_base:   find("mtp.0.hc_attn_base.weight")?,
-            attn_norm:      find("mtp.0.attn_norm.weight")?,
-            attn_q_a:       find("mtp.0.attn_q_a.weight")?,
-            attn_q_a_norm:  find("mtp.0.attn_q_a_norm.weight")?,
-            attn_q_b:       find("mtp.0.attn_q_b.weight")?,
-            attn_kv:        find("mtp.0.attn_kv.weight")?,
+            e_proj: find("mtp.0.e_proj.weight")?,
+            h_proj: find("mtp.0.h_proj.weight")?,
+            enorm: find("mtp.0.enorm.weight")?,
+            hnorm: find("mtp.0.hnorm.weight")?,
+            norm: find("mtp.0.norm.weight")?,
+            hc_head_base: find("mtp.0.hc_head_base.weight")?,
+            hc_head_fn: find("mtp.0.hc_head_fn.weight")?,
+            hc_head_scale: find("mtp.0.hc_head_scale.weight")?,
+            hc_attn_fn: find("mtp.0.hc_attn_fn.weight")?,
+            hc_attn_scale: find("mtp.0.hc_attn_scale.weight")?,
+            hc_attn_base: find("mtp.0.hc_attn_base.weight")?,
+            attn_norm: find("mtp.0.attn_norm.weight")?,
+            attn_q_a: find("mtp.0.attn_q_a.weight")?,
+            attn_q_a_norm: find("mtp.0.attn_q_a_norm.weight")?,
+            attn_q_b: find("mtp.0.attn_q_b.weight")?,
+            attn_kv: find("mtp.0.attn_kv.weight")?,
             attn_kv_a_norm: find("mtp.0.attn_kv_a_norm.weight")?,
-            attn_sinks:     find("mtp.0.attn_sinks.weight")?,
-            attn_output_a:  find("mtp.0.attn_output_a.weight")?,
-            attn_output_b:  find("mtp.0.attn_output_b.weight")?,
-            hc_ffn_fn:      find("mtp.0.hc_ffn_fn.weight")?,
-            hc_ffn_scale:   find("mtp.0.hc_ffn_scale.weight")?,
-            hc_ffn_base:    find("mtp.0.hc_ffn_base.weight")?,
-            ffn_norm:       find("mtp.0.ffn_norm.weight")?,
-            ffn_gate_inp:   find("mtp.0.ffn_gate_inp.weight")?,
+            attn_sinks: find("mtp.0.attn_sinks.weight")?,
+            attn_output_a: find("mtp.0.attn_output_a.weight")?,
+            attn_output_b: find("mtp.0.attn_output_b.weight")?,
+            hc_ffn_fn: find("mtp.0.hc_ffn_fn.weight")?,
+            hc_ffn_scale: find("mtp.0.hc_ffn_scale.weight")?,
+            hc_ffn_base: find("mtp.0.hc_ffn_base.weight")?,
+            ffn_norm: find("mtp.0.ffn_norm.weight")?,
+            ffn_gate_inp: find("mtp.0.ffn_gate_inp.weight")?,
             ffn_exp_probs_b: find("mtp.0.exp_probs_b.bias")?,
-            ffn_gate_exps:  find("mtp.0.ffn_gate_exps.weight")?,
-            ffn_up_exps:    find("mtp.0.ffn_up_exps.weight")?,
-            ffn_down_exps:  find("mtp.0.ffn_down_exps.weight")?,
+            ffn_gate_exps: find("mtp.0.ffn_gate_exps.weight")?,
+            ffn_up_exps: find("mtp.0.ffn_up_exps.weight")?,
+            ffn_down_exps: find("mtp.0.ffn_down_exps.weight")?,
             ffn_gate_shexp: find("mtp.0.ffn_gate_shexp.weight")?,
-            ffn_up_shexp:   find("mtp.0.ffn_up_shexp.weight")?,
+            ffn_up_shexp: find("mtp.0.ffn_up_shexp.weight")?,
             ffn_down_shexp: find("mtp.0.ffn_down_shexp.weight")?,
 
             n_experts: 0,
@@ -325,22 +369,37 @@ impl MtpWeights {
         let d_ffn = w.ffn_gate_exps.info.dims[1];
 
         if w.ffn_up_exps.info.dims != w.ffn_gate_exps.info.dims {
-            bail!("MTP: ffn_up_exps dims {:?} != ffn_gate_exps dims {:?}",
-                w.ffn_up_exps.info.dims, w.ffn_gate_exps.info.dims);
+            bail!(
+                "MTP: ffn_up_exps dims {:?} != ffn_gate_exps dims {:?}",
+                w.ffn_up_exps.info.dims,
+                w.ffn_gate_exps.info.dims
+            );
         }
         if w.ffn_down_exps.info.dims[0] != consts::N_FF_EXP
             || w.ffn_down_exps.info.dims[1] != consts::N_EMBD
             || w.ffn_down_exps.info.dims[2] != n_experts
         {
-            bail!("MTP: ffn_down_exps dims {:?} unexpected (want [{}, {}, {}])",
-                w.ffn_down_exps.info.dims, consts::N_FF_EXP, consts::N_EMBD, n_experts);
+            bail!(
+                "MTP: ffn_down_exps dims {:?} unexpected (want [{}, {}, {}])",
+                w.ffn_down_exps.info.dims,
+                consts::N_FF_EXP,
+                consts::N_EMBD,
+                n_experts
+            );
         }
         if w.ffn_gate_exps.info.ttype != w.ffn_up_exps.info.ttype {
-            bail!("MTP routed gate/up experts use different quant types: gate={:?} up={:?}",
-                w.ffn_gate_exps.info.ttype, w.ffn_up_exps.info.ttype);
+            bail!(
+                "MTP routed gate/up experts use different quant types: gate={:?} up={:?}",
+                w.ffn_gate_exps.info.ttype,
+                w.ffn_up_exps.info.ttype
+            );
         }
 
-        Ok(MtpWeights { n_experts, d_ffn, ..w })
+        Ok(MtpWeights {
+            n_experts,
+            d_ffn,
+            ..w
+        })
     }
 
     /// Per-tensor shape + ttype assertions, mirroring antirez
@@ -351,41 +410,69 @@ impl MtpWeights {
         let q_dim = consts::N_HEAD * consts::N_HEAD_DIM;
         let out_low_dim = consts::N_OUT_GROUP * consts::N_LORA_O;
 
-        check(&w.hc_head_base,   GgmlType::F32, &[consts::N_HC])?;
-        check_plain(&w.hc_head_fn,           &[hc_dim, consts::N_HC])?;
-        check(&w.hc_head_scale,  GgmlType::F32, &[1])?;
-        check(&w.e_proj,         GgmlType::Q8_0, &[consts::N_EMBD, consts::N_EMBD])?;
-        check(&w.h_proj,         GgmlType::Q8_0, &[consts::N_EMBD, consts::N_EMBD])?;
-        check(&w.enorm,          GgmlType::F32, &[consts::N_EMBD])?;
-        check(&w.hnorm,          GgmlType::F32, &[consts::N_EMBD])?;
-        check(&w.norm,           GgmlType::F32, &[consts::N_EMBD])?;
+        check(&w.hc_head_base, GgmlType::F32, &[consts::N_HC])?;
+        check_plain(&w.hc_head_fn, &[hc_dim, consts::N_HC])?;
+        check(&w.hc_head_scale, GgmlType::F32, &[1])?;
+        check(&w.e_proj, GgmlType::Q8_0, &[consts::N_EMBD, consts::N_EMBD])?;
+        check(&w.h_proj, GgmlType::Q8_0, &[consts::N_EMBD, consts::N_EMBD])?;
+        check(&w.enorm, GgmlType::F32, &[consts::N_EMBD])?;
+        check(&w.hnorm, GgmlType::F32, &[consts::N_EMBD])?;
+        check(&w.norm, GgmlType::F32, &[consts::N_EMBD])?;
 
-        check_plain(&w.hc_attn_fn,            &[hc_dim, hc_mix_dim])?;
-        check(&w.hc_attn_scale,  GgmlType::F32, &[3])?;
-        check(&w.hc_attn_base,   GgmlType::F32, &[hc_mix_dim])?;
-        check(&w.attn_norm,      GgmlType::F32, &[consts::N_EMBD])?;
-        check(&w.attn_q_a,       GgmlType::Q8_0, &[consts::N_EMBD, consts::N_LORA_Q])?;
-        check(&w.attn_q_a_norm,  GgmlType::F32, &[consts::N_LORA_Q])?;
-        check(&w.attn_q_b,       GgmlType::Q8_0, &[consts::N_LORA_Q, q_dim])?;
-        check(&w.attn_kv,        GgmlType::Q8_0, &[consts::N_EMBD, consts::N_HEAD_DIM])?;
+        check_plain(&w.hc_attn_fn, &[hc_dim, hc_mix_dim])?;
+        check(&w.hc_attn_scale, GgmlType::F32, &[3])?;
+        check(&w.hc_attn_base, GgmlType::F32, &[hc_mix_dim])?;
+        check(&w.attn_norm, GgmlType::F32, &[consts::N_EMBD])?;
+        check(
+            &w.attn_q_a,
+            GgmlType::Q8_0,
+            &[consts::N_EMBD, consts::N_LORA_Q],
+        )?;
+        check(&w.attn_q_a_norm, GgmlType::F32, &[consts::N_LORA_Q])?;
+        check(&w.attn_q_b, GgmlType::Q8_0, &[consts::N_LORA_Q, q_dim])?;
+        check(
+            &w.attn_kv,
+            GgmlType::Q8_0,
+            &[consts::N_EMBD, consts::N_HEAD_DIM],
+        )?;
         check(&w.attn_kv_a_norm, GgmlType::F32, &[consts::N_HEAD_DIM])?;
-        check(&w.attn_sinks,     GgmlType::F32, &[consts::N_HEAD])?;
-        check(&w.attn_output_a,  GgmlType::Q8_0, &[
-            consts::N_HEAD_DIM * (consts::N_HEAD / consts::N_OUT_GROUP),
-            out_low_dim,
-        ])?;
-        check(&w.attn_output_b,  GgmlType::Q8_0, &[out_low_dim, consts::N_EMBD])?;
+        check(&w.attn_sinks, GgmlType::F32, &[consts::N_HEAD])?;
+        check(
+            &w.attn_output_a,
+            GgmlType::Q8_0,
+            &[
+                consts::N_HEAD_DIM * (consts::N_HEAD / consts::N_OUT_GROUP),
+                out_low_dim,
+            ],
+        )?;
+        check(
+            &w.attn_output_b,
+            GgmlType::Q8_0,
+            &[out_low_dim, consts::N_EMBD],
+        )?;
 
-        check_plain(&w.hc_ffn_fn,             &[hc_dim, hc_mix_dim])?;
-        check(&w.hc_ffn_scale,   GgmlType::F32, &[3])?;
-        check(&w.hc_ffn_base,    GgmlType::F32, &[hc_mix_dim])?;
-        check(&w.ffn_norm,       GgmlType::F32, &[consts::N_EMBD])?;
-        check_plain(&w.ffn_gate_inp,          &[consts::N_EMBD, consts::N_EXPERT])?;
+        check_plain(&w.hc_ffn_fn, &[hc_dim, hc_mix_dim])?;
+        check(&w.hc_ffn_scale, GgmlType::F32, &[3])?;
+        check(&w.hc_ffn_base, GgmlType::F32, &[hc_mix_dim])?;
+        check(&w.ffn_norm, GgmlType::F32, &[consts::N_EMBD])?;
+        check_plain(&w.ffn_gate_inp, &[consts::N_EMBD, consts::N_EXPERT])?;
         check(&w.ffn_exp_probs_b, GgmlType::F32, &[consts::N_EXPERT])?;
 
-        check(&w.ffn_gate_shexp, GgmlType::Q8_0, &[consts::N_EMBD, consts::N_FF_EXP])?;
-        check(&w.ffn_up_shexp,   GgmlType::Q8_0, &[consts::N_EMBD, consts::N_FF_EXP])?;
-        check(&w.ffn_down_shexp, GgmlType::Q8_0, &[consts::N_FF_EXP, consts::N_EMBD])?;
+        check(
+            &w.ffn_gate_shexp,
+            GgmlType::Q8_0,
+            &[consts::N_EMBD, consts::N_FF_EXP],
+        )?;
+        check(
+            &w.ffn_up_shexp,
+            GgmlType::Q8_0,
+            &[consts::N_EMBD, consts::N_FF_EXP],
+        )?;
+        check(
+            &w.ffn_down_shexp,
+            GgmlType::Q8_0,
+            &[consts::N_FF_EXP, consts::N_EMBD],
+        )?;
 
         Ok(())
     }
@@ -395,13 +482,17 @@ fn check(t: &MtpTensor, want_type: GgmlType, want_dims: &[u64]) -> Result<()> {
     if t.info.ttype != want_type {
         bail!(
             "MTP tensor {} type mismatch: got {:?}, want {:?}",
-            t.info.name, t.info.ttype, want_type
+            t.info.name,
+            t.info.ttype,
+            want_type
         );
     }
     if t.info.dims != want_dims {
         bail!(
             "MTP tensor {} shape mismatch: got {:?}, want {:?}",
-            t.info.name, t.info.dims, want_dims
+            t.info.name,
+            t.info.dims,
+            want_dims
         );
     }
     Ok(())
@@ -414,13 +505,16 @@ fn check_plain(t: &MtpTensor, want_dims: &[u64]) -> Result<()> {
     if !plain {
         bail!(
             "MTP tensor {} expected plain (F32/F16/BF16), got {:?}",
-            t.info.name, t.info.ttype
+            t.info.name,
+            t.info.ttype
         );
     }
     if t.info.dims != want_dims {
         bail!(
             "MTP tensor {} shape mismatch: got {:?}, want {:?}",
-            t.info.name, t.info.dims, want_dims
+            t.info.name,
+            t.info.dims,
+            want_dims
         );
     }
     Ok(())

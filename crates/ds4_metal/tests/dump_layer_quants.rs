@@ -2,12 +2,12 @@
 
 #![cfg(target_os = "macos")]
 
-use std::path::PathBuf;
 use ds4_engine::attn_dispatch::DefaultsDs4;
 use ds4_engine::decode_step::ComposedModelWeights;
 use ds4_engine::gguf::{validate_ds4_layout, GgufFile};
 use ds4_engine::layer_view::LayerViews;
 use ds4_metal::MetalDispatcher;
+use std::path::PathBuf;
 
 #[test]
 fn dump_layer_quants() {
@@ -19,7 +19,9 @@ fn dump_layer_quants() {
         Ok(p) => PathBuf::from(p),
         Err(_) => return,
     };
-    if !gguf_path.is_file() { return; }
+    if !gguf_path.is_file() {
+        return;
+    }
 
     let manifest = validate_ds4_layout(&gguf_path).expect("validate_ds4_layout");
     let views = LayerViews::open(&gguf_path, manifest.n_layers).expect("LayerViews::open");
@@ -27,7 +29,8 @@ fn dump_layer_quants() {
     let _model = ComposedModelWeights::from_views(&views, &manifest, defaults).expect("model");
     let mut disp = MetalDispatcher::new().expect("MetalDispatcher::new");
     let gguf = GgufFile::open(&gguf_path).expect("GgufFile::open");
-    disp.load_expert_weights(&gguf, views.bytes.as_ref(), manifest.n_layers).expect("load");
+    disp.load_expert_weights(&gguf, views.bytes.as_ref(), manifest.n_layers)
+        .expect("load");
 
     if let Ok(i0) = disp.expert_weight_bufs(0) {
         let n = (manifest.n_experts as u64).max(1);

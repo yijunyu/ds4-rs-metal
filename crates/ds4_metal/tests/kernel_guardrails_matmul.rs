@@ -22,7 +22,10 @@ fn random_q8_0(d_in: usize, d_out: usize, seed: u32) -> Vec<u8> {
     let row_bytes = nb * 34;
     let mut w = vec![0u8; d_out * row_bytes];
     let mut rng = seed;
-    let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+    let mut next = || {
+        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        rng
+    };
     for r in 0..d_out {
         for b in 0..nb {
             let off = r * row_bytes + b * 34;
@@ -46,7 +49,10 @@ fn random_q8_0(d_in: usize, d_out: usize, seed: u32) -> Vec<u8> {
 fn matmul_k_q8_0_guardrails() {
     let disp = match MetalDispatcher::new() {
         Ok(d) => d,
-        Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {e}"); return; }
+        Err(e) => {
+            eprintln!("skip: MetalDispatcher::new failed: {e}");
+            return;
+        }
     };
     let (d_in, d_out, k) = (512usize, 256usize, 256usize);
     let w = random_q8_0(d_in, d_out, 0x1234);
@@ -62,14 +68,18 @@ fn matmul_k_q8_0_guardrails() {
             let s = disp.batch_scope();
             let w_db = s.weight_q8_0_raw(&w, d_in * d_out);
             let x_db = s.upload_f32(&x);
-            let mm = s.matmul_k_q8_0(&w_db, &x_db, d_in, d_out, k).expect("matmul_k");
+            let mm = s
+                .matmul_k_q8_0(&w_db, &x_db, d_in, d_out, k)
+                .expect("matmul_k");
             s.flush_and_read(&mm)
         },
         |r| {
             let s = disp.batch_scope();
             let w1 = s.weight_q8_0_raw(&w, d_in * d_out);
             let xr = s.upload_f32(&x[r * d_in..(r + 1) * d_in]);
-            let mv = s.matvec_k_q8_0(&w1, &xr, d_in, d_out, 1).expect("matvec K=1");
+            let mv = s
+                .matvec_k_q8_0(&w1, &xr, d_in, d_out, 1)
+                .expect("matvec K=1");
             s.flush_and_read(&mv)
         },
     );
@@ -79,7 +89,9 @@ fn matmul_k_q8_0_guardrails() {
         let s = disp.batch_scope();
         let w_db = s.weight_q8_0_raw(&w, d_in * d_out);
         let x_db = s.upload_f32(&x);
-        let mm = s.matmul_k_q8_0(&w_db, &x_db, d_in, d_out, k).expect("matmul_k");
+        let mm = s
+            .matmul_k_q8_0(&w_db, &x_db, d_in, d_out, k)
+            .expect("matmul_k");
         s.flush_and_read(&mm)
     });
 
@@ -97,7 +109,9 @@ fn matmul_k_q8_0_guardrails() {
         let s = disp.batch_scope();
         let w_db = s.weight_q8_0_raw(&w, d_in * d_out);
         let x_db = s.upload_f32(&x);
-        let mm = s.matmul_k_q8_0(&w_db, &x_db, d_in, d_out, k).expect("matmul_k");
+        let mm = s
+            .matmul_k_q8_0(&w_db, &x_db, d_in, d_out, k)
+            .expect("matmul_k");
         s.flush_and_read(&mm)
     });
 }

@@ -1,4 +1,4 @@
-//! M4 #365 Phase D Slice 2 — realistic-workload fusion microbench.
+//! realistic-workload fusion microbench.
 //!
 //! M4 #348's `submit_overhead.rs` measured per-op submit+wait latency with
 //! trivial noop kernels (1-thread writeback) and found ~145 µs/op. That

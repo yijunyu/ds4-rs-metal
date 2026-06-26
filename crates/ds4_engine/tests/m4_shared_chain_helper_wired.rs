@@ -1,4 +1,4 @@
-//! M4 #330o Phase C.3b.3 helper-wired equivalence gate.
+//! 3 helper-wired equivalence gate.
 //!
 //! After C.3b.3 `decode_attn_ffn_post_with` routes the shared-expert FFN body
 //! (gate matvec + up matvec + SwiGLU + optional q8_0 + down matvec) through
@@ -46,7 +46,10 @@ impl EnvGuard {
         } else {
             std::env::remove_var("DS4_Q8_0_ACT");
         }
-        Self { prev_silu, prev_q80 }
+        Self {
+            prev_silu,
+            prev_q80,
+        }
     }
 }
 impl Drop for EnvGuard {
@@ -125,8 +128,12 @@ fn make_layer_with_shared(params: LayerParams, shared_dim: u32) -> AttnLayerWeig
         w_o_b: vec![0.2; d_embd * out_low_dim],
         attn_sinks: vec![-1e9; params.n_head as usize],
         w_shared_gate: (0..sd * d_embd).map(|i| 0.1 + (i as f32) * 0.013).collect(),
-        w_shared_up: (0..sd * d_embd).map(|i| 0.05 + (i as f32) * 0.017).collect(),
-        w_shared_down: (0..d_embd * sd).map(|i| 0.07 + (i as f32) * 0.011).collect(),
+        w_shared_up: (0..sd * d_embd)
+            .map(|i| 0.05 + (i as f32) * 0.017)
+            .collect(),
+        w_shared_down: (0..d_embd * sd)
+            .map(|i| 0.07 + (i as f32) * 0.011)
+            .collect(),
         shared_dim,
         shared_clamp: 7.0,
         params,
@@ -153,11 +160,10 @@ fn make_ffn_pre(d_embd: usize, n_hc: usize, seed: f32) -> FfnPreOut {
     // hc_split_ffn layout used by decode_attn_ffn_post_with:
     //   [pre n_hc] [post n_hc] [comb n_hc*n_hc]
     let total = 2 * n_hc + n_hc * n_hc;
-    let hc_split_ffn: Vec<f32> = (0..total)
-        .map(|i| 0.1 + (i as f32 + seed) * 0.07)
+    let hc_split_ffn: Vec<f32> = (0..total).map(|i| 0.1 + (i as f32 + seed) * 0.07).collect();
+    let ffn_normed: Vec<f32> = (0..d_embd)
+        .map(|i| (i as f32 * 0.07 + seed * 0.13).sin())
         .collect();
-    let ffn_normed: Vec<f32> =
-        (0..d_embd).map(|i| (i as f32 * 0.07 + seed * 0.13).sin()).collect();
     FfnPreOut {
         ffn_normed,
         hc_split_ffn,

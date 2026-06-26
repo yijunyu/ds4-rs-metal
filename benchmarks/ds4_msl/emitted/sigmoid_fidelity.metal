@@ -1,4 +1,4 @@
-// M4 #330j — sigmoid_stable (antirez ds4.c:4736) elementwise on Metal.
+// sigmoid_stable (antirez ds4.c:4736) elementwise on Metal.
 //
 // Used by `output_hc_head_one` (ds4.c:7654-7681) — the gated sigmoid
 // closed in M4 #315. The encoder calls this as a primitive between

@@ -1,4 +1,4 @@
-//! M5 Phase D — `kernel_dsv4_softmax_pool` MSL port smoke.
+//! `kernel_dsv4_softmax_pool` MSL port smoke.
 //!
 //! Compares our inline-MSL port (verbatim from antirez
 //! `dsv4_misc.metal:1012-1043`) against a CPU oracle of the same

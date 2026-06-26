@@ -1,4 +1,4 @@
-//! M4 #330f — macOS-only Metal q8_0_round_trip smoke test.
+//! macOS-only Metal q8_0_round_trip smoke test.
 //!
 //! Validates `MetalDispatcher::q8_0_round_trip` against the CPU oracle in
 //! `ds4_engine::forward::q8_0_round_trip`. The kernel MUST be byte-exact

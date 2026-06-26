@@ -1,4 +1,4 @@
-//! M5 Phase D — GPU orchestrator port of antirez `compressor_decode_one`
+//! GPU orchestrator port of antirez `compressor_decode_one`
 //! (`attn_dispatch.rs:2058`).
 //!
 //! Drop-in replacement for the CPU function: same inputs, same
@@ -152,7 +152,9 @@ pub fn compressor_decode_one_metal(
     // hold. Fall back to CPU when they don't (rare; covers any
     // hypothetical layer config where in_dim is not f4-aligned).
     let matvec_ok = in_dim % 4 == 0 && width_u % 2 == 0;
-    let fuse = use_pool && matvec_ok && ratio == 4
+    let fuse = use_pool
+        && matvec_ok
+        && ratio == 4
         && std::env::var("DS4_COMPRESSOR_FUSE").ok().as_deref() != Some("0");
     if fuse {
         // One cb: matvec(kv,sc) → store_db(+APE) into resident pools →
@@ -160,11 +162,15 @@ pub fn compressor_decode_one_metal(
         // upload. Pools resync the CPU mirror for rotation + tests.
         let bytes = state_kv.len() * std::mem::size_of::<f32>();
         let (pk, ps) = if is_indexer {
-            (dispatcher.indexer_state_kv_or_alloc(layer_idx, bytes),
-             dispatcher.indexer_state_score_or_alloc(layer_idx, bytes))
+            (
+                dispatcher.indexer_state_kv_or_alloc(layer_idx, bytes),
+                dispatcher.indexer_state_score_or_alloc(layer_idx, bytes),
+            )
         } else {
-            (dispatcher.compressor_state_kv_or_alloc(layer_idx, bytes),
-             dispatcher.compressor_state_score_or_alloc(layer_idx, bytes))
+            (
+                dispatcher.compressor_state_kv_or_alloc(layer_idx, bytes),
+                dispatcher.compressor_state_score_or_alloc(layer_idx, bytes),
+            )
         };
         // store_one kernel reads APE [ratio, width]; comp.w_ape is
         // [width, ratio] — transpose into kernel layout.
@@ -182,15 +188,40 @@ pub fn compressor_decode_one_metal(
             .expect("fuse matvec kv");
         let sc_db = comp_matvec(&scope, comp.w_gate, comp.w_gate_f16, &x_db, in_dim, width_u)
             .expect("fuse matvec sc");
-        scope.compressor_store_one_db(&kv_db, &sc_db, ape_bytes, &pk, &ps,
-            width_u as u32, ratio, pos, false).expect("fuse store");
+        scope
+            .compressor_store_one_db(
+                &kv_db,
+                &sc_db,
+                ape_bytes,
+                &pk,
+                &ps,
+                width_u as u32,
+                ratio,
+                pos,
+                false,
+            )
+            .expect("fuse store");
         let emit = if should_compress {
-            let pooled_db = scope.compressor_pool_ratio4(&pk, &ps, head_dim).expect("fuse pool");
+            let pooled_db = scope
+                .compressor_pool_ratio4(&pk, &ps, head_dim)
+                .expect("fuse pool");
             let pooled = scope.flush_and_read(&pooled_db);
             sync_pool_to_mirror(&pk, state_kv);
             sync_pool_to_mirror(&ps, state_score);
-            Some(finish_emit(dispatcher, params, comp, pooled, state_kv, state_score,
-                width_u, ratio, pos, Some(&pk), Some(&ps), None))
+            Some(finish_emit(
+                dispatcher,
+                params,
+                comp,
+                pooled,
+                state_kv,
+                state_score,
+                width_u,
+                ratio,
+                pos,
+                Some(&pk),
+                Some(&ps),
+                None,
+            ))
         } else {
             scope.wait_all_and_drop();
             sync_pool_to_mirror(&pk, state_kv);
@@ -339,8 +370,18 @@ pub fn compressor_decode_one_metal(
     };
 
     Some(finish_emit(
-        dispatcher, params, comp, pooled, state_kv, state_score, width_u, ratio, pos,
-        pool_kv.as_ref(), pool_sc.as_ref(), gpu_out_comp,
+        dispatcher,
+        params,
+        comp,
+        pooled,
+        state_kv,
+        state_score,
+        width_u,
+        ratio,
+        pos,
+        pool_kv.as_ref(),
+        pool_sc.as_ref(),
+        gpu_out_comp,
     ))
 }
 
@@ -405,10 +446,26 @@ pub fn compressor_encode_in_scope(
     let width_u = coff * comp.head_dim as usize;
     let in_dim = normed_db.len();
     let kv_db = comp_matvec(scope, comp.w_kv, comp.w_kv_f16, normed_db, in_dim, width_u)?;
-    let sc_db = comp_matvec(scope, comp.w_gate, comp.w_gate_f16, normed_db, in_dim, width_u)?;
+    let sc_db = comp_matvec(
+        scope,
+        comp.w_gate,
+        comp.w_gate_f16,
+        normed_db,
+        in_dim,
+        width_u,
+    )?;
     compressor_encode_with_proj(
-        scope, dispatcher, params, comp, &kv_db, &sc_db, state_kv_len, pos, layer_idx,
-        is_indexer, ring,
+        scope,
+        dispatcher,
+        params,
+        comp,
+        &kv_db,
+        &sc_db,
+        state_kv_len,
+        pos,
+        layer_idx,
+        is_indexer,
+        ring,
     )
 }
 
@@ -461,11 +518,18 @@ pub fn compressor_encode_with_proj(
             ape[r * width_u + j] = comp.w_ape[j * ratio as usize + r];
         }
     }
-    let ape_bytes =
-        unsafe { std::slice::from_raw_parts(ape.as_ptr() as *const u8, ape.len() * 4) };
+    let ape_bytes = unsafe { std::slice::from_raw_parts(ape.as_ptr() as *const u8, ape.len() * 4) };
 
     scope.compressor_store_one_db(
-        kv_db, sc_db, ape_bytes, &pk, &ps, width_u as u32, ratio, pos, false,
+        kv_db,
+        sc_db,
+        ape_bytes,
+        &pk,
+        &ps,
+        width_u as u32,
+        ratio,
+        pos,
+        false,
     )?;
     // On emit, pool the 2-window state → pooled[head_dim], and (default-on,
     // DS4_COMPRESSOR_FINISH_GPU) chain the emit-row RMS-norm + rope_tail in
@@ -506,12 +570,19 @@ pub fn compressor_encode_with_proj(
         None
     };
     Ok((
-        CompressorScopeHandle { pk, ps, should_compress, width_u, ratio, finish_gpu },
+        CompressorScopeHandle {
+            pk,
+            ps,
+            should_compress,
+            width_u,
+            ratio,
+            finish_gpu,
+        },
         emit_db,
     ))
 }
 
-/// Phase 2: after the caller flushed the scope (so `store_one` and any
+/// after the caller flushed the scope (so `store_one` and any
 /// `pool_ratio4` completed, and `pooled` holds the read-back pooled row),
 /// resync the CPU state mirrors from the resident pools and, on emit, run
 /// the [`finish_emit`] tail (RMS + rope_tail + optional FP8 + ratio==4

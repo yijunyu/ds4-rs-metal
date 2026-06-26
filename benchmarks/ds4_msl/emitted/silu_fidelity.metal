@@ -1,4 +1,4 @@
-// M4 #330i — silu (antirez sigmoid_stable fidelity).
+// silu (antirez sigmoid_stable fidelity).
 //
 // Two parallel kernels covering both branches of the M4 #311 gate.
 // Caller (host) decides which to dispatch based on DS4_SILU_FIDELITY:

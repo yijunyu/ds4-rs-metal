@@ -1,4 +1,4 @@
-//! M4 #330p Phase C-B Slice 4 — `kv_norm_rope_batched` smoke test.
+//! `kv_norm_rope_batched` smoke test.
 //!
 //! Fuses `kv_rms_norm_row + rope_tail(KV tail)` into one MTLCommandBuffer.
 //! This test asserts bit-identity vs running the two trait methods

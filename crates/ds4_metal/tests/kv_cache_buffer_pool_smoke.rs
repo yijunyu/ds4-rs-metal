@@ -1,4 +1,4 @@
-//! Phase E M5.2 — persistent KV cache buffer pool smoke test.
+//! persistent KV cache buffer pool smoke test.
 //!
 //! Verifies `MetalDispatcher::kv_buffer_or_alloc(layer_idx, byte_size)`:
 //!   1. allocates a buffer of the requested size on first call
@@ -26,7 +26,11 @@ fn kv_buffer_or_alloc_returns_same_buffer_for_same_layer() {
     let a = disp.kv_buffer_or_alloc(0, bytes);
     let b = disp.kv_buffer_or_alloc(0, bytes);
     // The two clones must wrap the same NSObject.
-    assert_eq!(a.as_ptr() as usize, b.as_ptr() as usize, "layer-0 pointer mismatch");
+    assert_eq!(
+        a.as_ptr() as usize,
+        b.as_ptr() as usize,
+        "layer-0 pointer mismatch"
+    );
 }
 
 #[test]
@@ -54,11 +58,7 @@ fn kv_buffer_or_alloc_data_persists_across_get_calls() {
     // Write a known pattern.
     let pattern: Vec<f32> = (0..n).map(|i| (i as f32) * 0.125 - 1.0).collect();
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            pattern.as_ptr(),
-            buf.contents() as *mut f32,
-            n,
-        );
+        std::ptr::copy_nonoverlapping(pattern.as_ptr(), buf.contents() as *mut f32, n);
     }
 
     // Drop the clone, re-fetch, verify same data.
@@ -66,11 +66,7 @@ fn kv_buffer_or_alloc_data_persists_across_get_calls() {
     let buf2 = disp.kv_buffer_or_alloc(42, bytes);
     let mut readback = vec![0.0f32; n];
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            buf2.contents() as *const f32,
-            readback.as_mut_ptr(),
-            n,
-        );
+        std::ptr::copy_nonoverlapping(buf2.contents() as *const f32, readback.as_mut_ptr(), n);
     }
     assert_eq!(readback, pattern, "buffer data did not persist");
 }

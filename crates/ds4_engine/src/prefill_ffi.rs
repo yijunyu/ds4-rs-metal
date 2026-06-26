@@ -10,13 +10,18 @@
 //! exposes a stub module so the rest of `ds4_engine` can `pub use` it from
 //! `lib.rs` without `#[cfg(...)]` everywhere.
 
-#[cfg(target_os = "macos")]
+// The real FFI bridge links against the vendored antirez `ds4.c`/`ds4_metal.m`,
+// which build.rs only compiles when the pinned upstream sources are present
+// (cfg `ds4_have_upstream`). When they aren't — e.g. an isolated worktree doing
+// GLM-5.2 Metal kernel-parity work that never calls the prefill bridge — we
+// fall back to the same `stub` used on non-macOS, so the crate still builds.
+#[cfg(all(target_os = "macos", ds4_have_upstream))]
 pub use macos::*;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(all(target_os = "macos", ds4_have_upstream)))]
 pub use stub::*;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", ds4_have_upstream))]
 mod macos {
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_int, c_void};
@@ -123,6 +128,13 @@ mod macos {
         ) -> c_int;
         pub fn ds4_session_pos(s: *mut Ds4Session) -> c_int;
         pub fn ds4_token_eos(e: *mut Ds4Engine) -> c_int;
+        /// Decode ONE token id → its UTF-8 piece. Returns a malloc'd C string the
+        /// caller MUST `free`; `*len` (if non-null) = byte length excl. NUL.
+        pub fn ds4_token_text(e: *mut Ds4Engine, token: c_int, len: *mut usize) -> *mut c_char;
+    }
+
+    extern "C" {
+        fn free(p: *mut c_void);
     }
 
     /// Safe wrapper: load a GGUF model and return an engine handle.
@@ -209,6 +221,24 @@ mod macos {
 
         pub fn eos_token(&self) -> i32 {
             unsafe { ds4_token_eos(self.ptr) }
+        }
+
+        /// Detokenize one token id into its UTF-8 piece (lossy on invalid bytes).
+        pub fn token_text(&self, token: i32) -> String {
+            let mut len: usize = 0;
+            let p = unsafe { ds4_token_text(self.ptr, token, &mut len) };
+            if p.is_null() {
+                return String::new();
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(p as *const u8, len) };
+            let s = String::from_utf8_lossy(bytes).into_owned();
+            unsafe { free(p as *mut c_void) };
+            s
+        }
+
+        /// Detokenize a token sequence into text.
+        pub fn detokenize(&self, tokens: &[i32]) -> String {
+            tokens.iter().map(|&t| self.token_text(t)).collect()
         }
     }
 
@@ -308,7 +338,7 @@ mod macos {
     fn _assert_no_send_sync(_e: &Engine, _s: &Session, _: *const c_void) {}
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(all(target_os = "macos", ds4_have_upstream)))]
 mod stub {
     use std::path::Path;
 

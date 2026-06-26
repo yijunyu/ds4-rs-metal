@@ -218,7 +218,10 @@ impl Vocab {
     /// [`StreamingDecoder`] for incremental detokenize. Unknown id → empty.
     pub fn token_bytes(&self, id: u32) -> Vec<u8> {
         match self.id_to_token.get(id as usize) {
-            Some(s) => s.chars().map(|ch| gpt2_codepoint_to_byte(ch as u32)).collect(),
+            Some(s) => s
+                .chars()
+                .map(|ch| gpt2_codepoint_to_byte(ch as u32))
+                .collect(),
             None => Vec::new(),
         }
     }
@@ -321,6 +324,39 @@ impl Vocab {
         Ok(st)
     }
 
+    /// Resolve GLM-5.2 (`glm-dsa`) special-token ids. GLM uses a different marker
+    /// set than DeepSeek: `[gMASK]`/`<sop>` prefix, `<|user|>`/`<|assistant|>`
+    /// role markers, `<|endoftext|>` eos, `<think>`/`</think>`. `bos` (the gMASK
+    /// prefix) is optional. Errors only if the role markers or eos are missing.
+    pub fn special_tokens_glm(&self) -> Result<SpecialTokens> {
+        let g_mask = self.token_id("[gMASK]");
+        let eos = {
+            let e = self.token_id("<|endoftext|>");
+            if e >= 0 {
+                e
+            } else {
+                self.token_id("<|user|>")
+            }
+        };
+        let st = SpecialTokens {
+            bos: g_mask, // [gMASK] prefix (optional; -1 tolerated by the GLM prompt builder)
+            eos,
+            user: self.token_id("<|user|>"),
+            assistant: self.token_id("<|assistant|>"),
+            think_start: self.token_id("<think>"),
+            think_end: self.token_id("</think>"),
+            dsml: -1,
+        };
+        for (name, id) in [
+            ("eos", st.eos),
+            ("user", st.user),
+            ("assistant", st.assistant),
+        ] {
+            anyhow::ensure!(id >= 0, "GLM vocab missing required special token: {name}");
+        }
+        Ok(st)
+    }
+
     /// Build the "## Tools" instruction block injected into the prompt when the
     /// request carries tools (ds4_server.c:1995-2020). `tool_schemas` is the
     /// caller-formatted schema text (one per tool).
@@ -343,6 +379,25 @@ JSON format, set `string=\"false\"`.\n\n\
     /// Build the full prompt token stream from chat `messages`, mirroring
     /// `encode_chat_prompt` + `ds4_chat_append_message` (ds4.c:14841-14970):
     /// `bos` + [max-reasoning prefix] + system text + per-message role markers +
+    /// The tools block for CHATML models (Qwen), which are trained on the
+    /// Hermes convention and know nothing about DSML.
+    ///
+    /// Handing a Qwen model the DSML instructions — which is what happened
+    /// before this existed — asks it to emit a format it has never seen. It
+    /// improvises: measured with Codex on Qwen3.6, one turn produced a
+    /// `<tool_call>` with no `name` field and the next produced no call at all,
+    /// just the program in a markdown fence. Neither can be executed, so the
+    /// agent silently does nothing while looking like it works.
+    ///
+    /// The wording mirrors the Qwen chat template, because that is the text the
+    /// model was tuned against; paraphrasing it is a good way to lose the
+    /// behaviour again.
+    pub fn tools_prompt_block_chatml(tool_schemas: &str) -> String {
+        format!(
+            "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{tool_schemas}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{{\"name\": <function-name>, \"arguments\": <args-json-object>}}\n</tool_call>\n"
+        )
+    }
+
     /// `<｜Assistant｜>` + (`<think>` if thinking else `</think>`). `tools`, when
     /// present, is appended as the "## Tools" block after the system text.
     pub fn build_chat_prompt(
@@ -408,6 +463,314 @@ JSON format, set `string=\"false\"`.\n\n\
         out
     }
 
+    /// Build a GLM-5.2 chat prompt: `[gMASK]<sop>` prefix, then per message a
+    /// `<|role|>\n{content}` block, ending with `<|assistant|>\n` to start the
+    /// model's turn. Mirrors the GLM-4.5/5 chat template (thinking left to the
+    /// model). `system`/`developer` → `<|system|>`, `tool`/`function` →
+    /// `<|observation|>`, everything else → `<|user|>`.
+    pub fn build_chat_prompt_glm(
+        &self,
+        st: &SpecialTokens,
+        messages: &[ChatMessage<'_>],
+    ) -> Vec<i32> {
+        let mut out: Vec<i32> = Vec::new();
+        if st.bos >= 0 {
+            out.push(st.bos); // [gMASK]
+        }
+        let sop = self.token_id("<sop>");
+        if sop >= 0 {
+            out.push(sop);
+        }
+        let sys = self.token_id("<|system|>");
+        let obs = self.token_id("<|observation|>");
+        for m in messages {
+            let marker = match m.role {
+                "system" | "developer" => sys,
+                "assistant" => st.assistant,
+                "tool" | "function" => obs,
+                _ => st.user,
+            };
+            if marker >= 0 {
+                out.push(marker);
+            }
+            self.encode_into(&format!("\n{}", m.content), &mut out);
+        }
+        // Start the assistant turn.
+        out.push(st.assistant);
+        self.encode_into("\n", &mut out);
+        out
+    }
+
+    /// Resolve Qwen2 (`DeepSeek-R1-Distill-Qwen`) special-token ids. R1-Distill
+    /// uses the **DeepSeek** chat template (NOT Qwen `<|im_start|>`): the same
+    /// `<｜begin▁of▁sentence｜>` bos, `<｜User｜>`/`<｜Assistant｜>` role markers,
+    /// `<think>`/`</think>` reasoning, `<｜end▁of▁sentence｜>` eos. So this is a
+    /// thin wrapper over [`Self::special_tokens`]; kept as a named entry point so
+    /// the server's arch dispatch reads symmetrically (`_qwen` alongside `_glm`).
+    pub fn special_tokens_qwen(&self) -> Result<SpecialTokens> {
+        // R1-Distill-Qwen shares the DeepSeek-R1 markers (bos + `<｜User｜>` /
+        // `<｜Assistant｜>`). Standard Qwen2.5 (coder / instruct) uses ChatML
+        // (`<|im_start|>` / `<|im_end|>`, NO bos), so resolve those instead.
+        if self.token_id("<｜Assistant｜>") >= 0 {
+            return self.special_tokens();
+        }
+        let im_start = self.token_id("<|im_start|>");
+        let im_end = self.token_id("<|im_end|>");
+        let eot = self.token_id("<|endoftext|>");
+        let eos = if im_end >= 0 { im_end } else { eot };
+        anyhow::ensure!(
+            im_start >= 0 && eos >= 0,
+            "vocab has neither DeepSeek-R1 nor ChatML (<|im_start|>/<|im_end|>) chat markers"
+        );
+        Ok(SpecialTokens {
+            bos: -1, // Qwen2.5/Qwen3 have no BOS
+            eos,
+            user: -1,
+            assistant: -1,
+            // Qwen3 has native thinking (`<think>`/`</think>`); Qwen2.5 lacks them (→ -1).
+            think_start: self.token_id("<think>"),
+            think_end: self.token_id("</think>"),
+            dsml: -1,
+        })
+    }
+
+    /// Build a Qwen2 chat prompt. R1-Distill-Qwen shares the DeepSeek-R1 template
+    /// (bos + `<｜User｜>`/`<｜Assistant｜>` + `<think>`); standard Qwen2.5 (coder /
+    /// instruct) uses **ChatML**: `<|im_start|>{role}\n{content}<|im_end|>\n` turns
+    /// then a trailing `<|im_start|>assistant\n`. Detected by the vocab's markers.
+    pub fn build_chat_prompt_qwen(
+        &self,
+        st: &SpecialTokens,
+        messages: &[ChatMessage<'_>],
+        think: ThinkMode,
+        tools: Option<&str>,
+    ) -> Vec<i32> {
+        if self.token_id("<｜Assistant｜>") >= 0 {
+            return self.build_chat_prompt(st, messages, think, tools);
+        }
+        // ChatML (Qwen2.5). `<|im_start|>`/`<|im_end|>` pushed as ids; role names +
+        // content + newlines encoded as text.
+        let im_start = self.token_id("<|im_start|>");
+        let im_end = self.token_id("<|im_end|>");
+        let mut out: Vec<i32> = Vec::new();
+        let turn = |this: &Self, out: &mut Vec<i32>, role: &str, content: &str| {
+            if im_start >= 0 {
+                out.push(im_start);
+            }
+            this.encode_into(role, out);
+            this.encode_into("\n", out);
+            this.encode_into(content, out);
+            if im_end >= 0 {
+                out.push(im_end);
+            }
+            this.encode_into("\n", out);
+        };
+        // TOOLS GO IN THE SYSTEM TURN, and they were previously not emitted at
+        // all on this path: the ChatML builder took no `tools` argument, so an
+        // agent's tool definitions were dropped and the model was asked to use
+        // tools it had never been told existed. Appending to the caller's own
+        // system turn (rather than adding a second one) keeps the ChatML shape
+        // the template expects.
+        let tools_block = tools.map(Self::tools_prompt_block_chatml);
+        let has_system = messages
+            .iter()
+            .any(|m| m.role == "system" || m.role == "developer");
+        if !has_system {
+            let mut sys =
+                "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.".to_string();
+            if let Some(t) = &tools_block {
+                sys.push_str("\n\n");
+                sys.push_str(t);
+            }
+            turn(self, &mut out, "system", &sys);
+        }
+        let mut tools_emitted = has_system && tools_block.is_none();
+        for m in messages {
+            let role = match m.role {
+                "system" | "developer" => "system",
+                "assistant" => "assistant",
+                _ => "user", // user / tool / function / unknown
+            };
+            if role == "system" && !tools_emitted {
+                tools_emitted = true;
+                let mut c = m.content.to_string();
+                if let Some(t) = &tools_block {
+                    c.push_str("\n\n");
+                    c.push_str(t);
+                }
+                turn(self, &mut out, role, &c);
+            } else {
+                turn(self, &mut out, role, m.content);
+            }
+        }
+        if im_start >= 0 {
+            out.push(im_start);
+        }
+        self.encode_into("assistant\n", &mut out);
+        out
+    }
+
+    /// Resolve Laguna (Poolside `laguna` arch) special-token ids. Mirrors the
+    /// `DS4_MODEL_FAMILY_LAGUNA` branch of `vocab_load` (ds4.c:36636-36660): BOS/EOS
+    /// are both the `〈|EOS|〉` marker (bos_token_id == eos_token_id == 2 in the gguf),
+    /// the assistant turn opens with `<assistant>` and closes with `</assistant>`
+    /// (eot), reasoning uses `<think>`/`</think>`. Unlike GLM/DeepSeek there are NO
+    /// `<system>`/`<user>` special ids — those tags are plain BPE text (`user`/`dsml`
+    /// left -1), matching `special_token_at`'s `token < 0` skip.
+    pub fn special_tokens_laguna(&self) -> Result<SpecialTokens> {
+        let eos = self.token_id("〈|EOS|〉");
+        let st = SpecialTokens {
+            bos: eos, // laguna prefixes the EOS marker as its BOS (bos_id == eos_id)
+            eos,
+            user: -1, // <user>/<system> are plain BPE text in laguna (no special id)
+            assistant: self.token_id("<assistant>"),
+            think_start: self.token_id("<think>"),
+            think_end: self.token_id("</think>"),
+            dsml: -1,
+        };
+        for (name, id) in [
+            ("eos", st.eos),
+            ("assistant", st.assistant),
+            ("think_end", st.think_end),
+        ] {
+            anyhow::ensure!(
+                id >= 0,
+                "Laguna vocab missing required special token: {name}"
+            );
+        }
+        Ok(st)
+    }
+
+    /// Build a Laguna chat prompt. Faithful port of antirez's
+    /// `render_laguna_chat_prompt_text` (ds4_server.c:2658) + the special-token-aware
+    /// `tokenize_rendered_chat_vocab` (ds4.c:36871): the text is rendered once
+    /// (`〈|EOS|〉` prefix, `<system>…</system>` block with the Poolside default when no
+    /// system message is given, `<user>…</user>` turns, and a trailing `<assistant>` +
+    /// `<think>`/`</think>` to start the model's turn), then tokenized in a SINGLE pass
+    /// so BPE merges span the `<system>`/`<user>` tags exactly as the engine does. Only
+    /// `〈|EOS|〉`, `<assistant>`, `</assistant>`, `<think>`, `</think>`, `<tool_call>`,
+    /// `</tool_call>` are emitted as special ids; everything else is BPE.
+    pub fn build_chat_prompt_laguna(
+        &self,
+        _st: &SpecialTokens,
+        messages: &[ChatMessage<'_>],
+        think: ThinkMode,
+    ) -> Vec<i32> {
+        let text = self.render_laguna_text(messages, think);
+        self.tokenize_laguna_rendered(&text)
+    }
+
+    /// Render the laguna chat prompt to text (mirrors `render_laguna_chat_prompt_text`).
+    fn render_laguna_text(&self, messages: &[ChatMessage<'_>], think: ThinkMode) -> String {
+        let thinking = think.enabled();
+        let default_system =
+            "You are a helpful, conversationally-fluent assistant made by Poolside. \
+You are here to be helpful to users through natural language conversations.";
+        // A leading system/developer message overrides the Poolside default.
+        let mut system: &str = default_system;
+        let mut start = 0;
+        if let Some(m) = messages.first() {
+            if m.role == "system" || m.role == "developer" {
+                system = m.content;
+                start = 1;
+            }
+        }
+        let sys_nonspace = system.chars().any(|c| !c.is_whitespace());
+        let mut out = String::new();
+        out.push_str("〈|EOS|〉");
+        // The <system> block is emitted when there is system text or thinking is on
+        // (tools are not part of the count path).
+        if sys_nonspace || thinking {
+            out.push_str("<system>");
+            if sys_nonspace {
+                out.push_str(system.trim_end());
+            }
+            out.push_str("</system>\n");
+        }
+        let mut pending_assistant = false;
+        for m in &messages[start..] {
+            match m.role {
+                "system" | "developer" => {
+                    out.push_str("<system>");
+                    out.push_str(m.content);
+                    out.push_str("</system>\n");
+                }
+                "assistant" => {
+                    out.push_str("<assistant>");
+                    out.push_str(if thinking {
+                        "<think></think>"
+                    } else {
+                        "</think>"
+                    });
+                    out.push_str(m.content);
+                    out.push_str("</assistant>\n");
+                    pending_assistant = false;
+                }
+                "tool" | "function" => {
+                    out.push_str("<tool_response>");
+                    out.push_str(m.content);
+                    out.push_str("</tool_response>\n");
+                    pending_assistant = true;
+                }
+                _ => {
+                    // user (and any unknown role)
+                    out.push_str("<user>");
+                    out.push_str(m.content);
+                    out.push_str("</user>\n");
+                    pending_assistant = true;
+                }
+            }
+        }
+        if pending_assistant {
+            out.push_str("<assistant>");
+            out.push_str(if thinking { "<think>" } else { "</think>" });
+        }
+        out
+    }
+
+    /// Special-token-aware tokenize of a rendered laguna prompt (mirrors
+    /// `tokenize_rendered_chat_vocab`): non-special spans are BPE-encoded contiguously
+    /// so merges cross the `<system>`/`<user>` tags, and each recognised marker becomes
+    /// its single id. First-match-in-order wins, matching `special_token_at`.
+    fn tokenize_laguna_rendered(&self, text: &str) -> Vec<i32> {
+        let specials: Vec<(&str, i32)> = [
+            "〈|EOS|〉",
+            "<assistant>",
+            "</assistant>",
+            "<think>",
+            "</think>",
+            "<tool_call>",
+            "</tool_call>",
+        ]
+        .iter()
+        .map(|s| (*s, self.token_id(s)))
+        .filter(|(_, id)| *id >= 0)
+        .collect();
+
+        let bytes = text.as_bytes();
+        let mut out: Vec<i32> = Vec::new();
+        let mut span_start = 0usize;
+        let mut p = 0usize;
+        'outer: while p < bytes.len() {
+            for (tok, id) in &specials {
+                if bytes[p..].starts_with(tok.as_bytes()) {
+                    if p > span_start {
+                        self.encode_into(&text[span_start..p], &mut out);
+                    }
+                    out.push(*id);
+                    p += tok.len();
+                    span_start = p;
+                    continue 'outer;
+                }
+            }
+            p += 1;
+        }
+        if span_start < bytes.len() {
+            self.encode_into(&text[span_start..], &mut out);
+        }
+        out
+    }
+
     /// `encode` into an existing i32 buffer (used by the chat template).
     fn encode_into(&self, text: &str, out: &mut Vec<i32>) {
         for id in self.encode(text) {
@@ -426,7 +789,10 @@ pub struct StreamingDecoder<'v> {
 
 impl<'v> StreamingDecoder<'v> {
     pub fn new(vocab: &'v Vocab) -> Self {
-        Self { vocab, buf: Vec::new() }
+        Self {
+            vocab,
+            buf: Vec::new(),
+        }
     }
 
     /// Push one token id; return any newly-complete UTF-8 text (may be empty if

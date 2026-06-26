@@ -1,4 +1,4 @@
-//! M4 #330e — macOS-only Metal head_rms_norm smoke test.
+//! macOS-only Metal head_rms_norm smoke test.
 //!
 //! Validates `MetalDispatcher::head_rms_norm` against the CPU oracle from
 //! decode_step.rs:656-663 (f32 accumulator path; matches the default-OFF

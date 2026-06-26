@@ -1,4 +1,4 @@
-//! Phase E M5.4.5-prep — `BatchScope::encode_moe_and_shared_chain` smoke test.
+//! `BatchScope::encode_moe_and_shared_chain` smoke test.
 //!
 //! Numerical equivalence against the inherent
 //! `moe_and_shared_chain_batched_inherent` requires real GGUF-backed
@@ -73,7 +73,7 @@ fn encode_moe_and_shared_chain_errors_when_weights_missing() {
 
 #[test]
 fn encode_moe_and_shared_chain_with_router_bufs_errors_when_weights_missing() {
-    // M5 task #98 — parity smoke for the GPU-router-bufs variant.
+    // parity smoke for the GPU-router-bufs variant.
     // Bit-equivalence with the CPU-slice path is structural (same
     // kernels, same args; only the data binding for selected/weights
     // changes); the real-GGUF check in `trace_cpu_vs_dequant_real_gguf`
@@ -111,7 +111,9 @@ fn encode_moe_and_shared_chain_with_router_bufs_errors_when_weights_missing() {
         &sh_w_down,
         shared_dim,
         false,
-        &[], &[], &[],
+        &[],
+        &[],
+        &[],
     );
 
     let err = match result {

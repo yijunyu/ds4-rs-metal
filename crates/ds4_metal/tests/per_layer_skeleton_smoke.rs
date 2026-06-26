@@ -1,4 +1,4 @@
-//! Phase E M5.3 — per-layer encoder skeleton smoke test.
+//! per-layer encoder skeleton smoke test.
 //!
 //! Proves that two existing chains (`hc_collapse_norm` and
 //! `attn_qkv_chain` via the new `encode_attn_qkv_chain`) compose
@@ -21,11 +21,11 @@ fn ds4_params() -> LayerParams {
         layer_idx: 0,
         d_embd: 4096,
         n_hc: 4,
-        n_head: 8,        // smaller than DS4 prod (128) to keep test fast
+        n_head: 8, // smaller than DS4 prod (128) to keep test fast
         head_dim: 64,
         n_rot: 16,
-        n_lora_q: 64,     // (n_lora_q % 4 == 0, % 2 == 0)
-        n_lora_kv: 128,   // (% 2 == 0)
+        n_lora_q: 64,   // (n_lora_q % 4 == 0, % 2 == 0)
+        n_lora_kv: 128, // (% 2 == 0)
         hc_sinkhorn_iter: 20,
         hc_eps: 1e-6,
         rms_eps: 1e-5,
@@ -95,21 +95,35 @@ fn hc_collapse_then_attn_qkv_one_cb_matches_two_cb() {
 
     let (_split, _cur, normed_a) = scope
         .hc_collapse_norm(
-            &prev_hc_b, &hc_fn_b, &scale_b, &base_b, &hc_gamma_b,
-            n_hc, d_embd, p.hc_sinkhorn_iter as i32,
-            p.hc_eps, p.rms_eps, &unit_gamma_b,
+            &prev_hc_b,
+            &hc_fn_b,
+            &scale_b,
+            &base_b,
+            &hc_gamma_b,
+            n_hc,
+            d_embd,
+            p.hc_sinkhorn_iter as i32,
+            p.hc_eps,
+            p.rms_eps,
+            &unit_gamma_b,
             false,
         )
         .expect("hc_collapse_norm chain");
     let (qr_normed_a_buf, q_heads_a_buf, kv_raw_row_a_buf) = scope
         .encode_attn_qkv_chain(
-            &normed_a, &attn_q_a_b, &gamma_q_b, &attn_q_b_b, &attn_kv_b,
-            n_lora_q, n_head, head_dim, p.rms_eps, kv_row,
+            &normed_a,
+            &attn_q_a_b,
+            &gamma_q_b,
+            &attn_q_b_b,
+            &attn_kv_b,
+            n_lora_q,
+            n_head,
+            head_dim,
+            p.rms_eps,
+            kv_row,
         )
         .expect("encode_attn_qkv_chain");
-    let outs = scope.flush_and_read_multi(&[
-        &qr_normed_a_buf, &q_heads_a_buf, &kv_raw_row_a_buf,
-    ]);
+    let outs = scope.flush_and_read_multi(&[&qr_normed_a_buf, &q_heads_a_buf, &kv_raw_row_a_buf]);
     let qr_normed_a = &outs[0];
     let q_heads_a = &outs[1];
     let kv_raw_row_a = &outs[2];
@@ -126,9 +140,17 @@ fn hc_collapse_then_attn_qkv_one_cb_matches_two_cb() {
     let unit_gamma_b2 = scope_b.upload_f32(&unit_gamma_hc);
     let (_split2, _cur2, normed_buf_b) = scope_b
         .hc_collapse_norm(
-            &prev_hc_b2, &hc_fn_b2, &scale_b2, &base_b2, &hc_gamma_b2,
-            n_hc, d_embd, p.hc_sinkhorn_iter as i32,
-            p.hc_eps, p.rms_eps, &unit_gamma_b2,
+            &prev_hc_b2,
+            &hc_fn_b2,
+            &scale_b2,
+            &base_b2,
+            &hc_gamma_b2,
+            n_hc,
+            d_embd,
+            p.hc_sinkhorn_iter as i32,
+            p.hc_eps,
+            p.rms_eps,
+            &unit_gamma_b2,
             false,
         )
         .expect("hc_collapse_norm chain (B)");
@@ -136,9 +158,16 @@ fn hc_collapse_then_attn_qkv_one_cb_matches_two_cb() {
 
     let (qr_normed_b, q_heads_b, kv_raw_row_b) = disp
         .attn_qkv_chain_batched(
-            &normed_b_vec, &attn_q_a, &gamma_q, n_lora_q,
-            &attn_q_b, n_head, head_dim, p.rms_eps,
-            &attn_kv, kv_row,
+            &normed_b_vec,
+            &attn_q_a,
+            &gamma_q,
+            n_lora_q,
+            &attn_q_b,
+            n_head,
+            head_dim,
+            p.rms_eps,
+            &attn_kv,
+            kv_row,
         )
         .expect("attn_qkv_chain_batched (B)");
 
@@ -148,14 +177,26 @@ fn hc_collapse_then_attn_qkv_one_cb_matches_two_cb() {
     // cb as the upstream hc_collapse_norm.
     assert_eq!(qr_normed_a.len(), qr_normed_b.len());
     for (i, (a, b)) in qr_normed_a.iter().zip(qr_normed_b.iter()).enumerate() {
-        assert_eq!(a.to_bits(), b.to_bits(), "qr_normed[{i}] fused={a} sequential={b}");
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "qr_normed[{i}] fused={a} sequential={b}"
+        );
     }
     assert_eq!(q_heads_a.len(), q_heads_b.len());
     for (i, (a, b)) in q_heads_a.iter().zip(q_heads_b.iter()).enumerate() {
-        assert_eq!(a.to_bits(), b.to_bits(), "q_heads[{i}] fused={a} sequential={b}");
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "q_heads[{i}] fused={a} sequential={b}"
+        );
     }
     assert_eq!(kv_raw_row_a.len(), kv_raw_row_b.len());
     for (i, (a, b)) in kv_raw_row_a.iter().zip(kv_raw_row_b.iter()).enumerate() {
-        assert_eq!(a.to_bits(), b.to_bits(), "kv_raw_row[{i}] fused={a} sequential={b}");
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "kv_raw_row[{i}] fused={a} sequential={b}"
+        );
     }
 }
