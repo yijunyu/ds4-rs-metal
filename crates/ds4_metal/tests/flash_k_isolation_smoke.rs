@@ -14,10 +14,24 @@ use ds4_metal::MetalDispatcher;
 
 fn params(n_head: u32) -> LayerParams {
     LayerParams {
-        layer_idx: 0, d_embd: 16, n_hc: 4, n_head, head_dim: 512, n_rot: 0,
-        n_lora_q: 16, n_lora_kv: 512, hc_sinkhorn_iter: 2, hc_eps: 1e-6, rms_eps: 1e-5,
-        rope_orig_ctx: 4096, rope_freq_base: 10000.0, rope_freq_scale: 1.0,
-        rope_ext_factor: 0.0, rope_attn_factor: 1.0, compress_ratio: 1, n_out_group: 2,
+        layer_idx: 0,
+        d_embd: 16,
+        n_hc: 4,
+        n_head,
+        head_dim: 512,
+        n_rot: 0,
+        n_lora_q: 16,
+        n_lora_kv: 512,
+        hc_sinkhorn_iter: 2,
+        hc_eps: 1e-6,
+        rms_eps: 1e-5,
+        rope_orig_ctx: 4096,
+        rope_freq_base: 10000.0,
+        rope_freq_scale: 1.0,
+        rope_ext_factor: 0.0,
+        rope_attn_factor: 1.0,
+        compress_ratio: 1,
+        n_out_group: 2,
     }
 }
 
@@ -26,14 +40,23 @@ fn half_from_f32(f: f32) -> u16 {
     let s = ((b >> 16) & 0x8000) as u16;
     let e = ((b >> 23) & 0xff) as i32 - 127 + 15;
     let m = (b >> 13) & 0x3ff;
-    if e <= 0 { return s; }
-    if e >= 0x1f { return s | 0x7c00; }
+    if e <= 0 {
+        return s;
+    }
+    if e >= 0x1f {
+        return s | 0x7c00;
+    }
     s | ((e as u16) << 10) | m as u16
 }
 
 fn randf(n: usize, seed: u32) -> Vec<f32> {
     let mut r = seed;
-    (0..n).map(|_| { r = r.wrapping_mul(1664525).wrapping_add(1013904223); ((r >> 9) & 0x7fff) as f32 / 32768.0 - 0.5 }).collect()
+    (0..n)
+        .map(|_| {
+            r = r.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((r >> 9) & 0x7fff) as f32 / 32768.0 - 0.5
+        })
+        .collect()
 }
 
 #[test]
@@ -69,7 +92,8 @@ fn flash_k_matches_per_position() {
         let qr = &q[r * nh as usize * hd..(r + 1) * nh as usize * hd];
         let refr = disp.debug_flash_1(&p, qr, &ws, vis[r], vis[r], &sinks);
         let row = &out_k[r * nh as usize * hd..(r + 1) * nh as usize * hd];
-        let mut num = 0.0f32; let mut den = 0.0f32;
+        let mut num = 0.0f32;
+        let mut den = 0.0f32;
         for j in 0..nh as usize * hd {
             assert!(row[j].is_finite() && refr[j].is_finite(), "nan r={r} j={j}");
             num = num.max((row[j] - refr[j]).abs());
@@ -79,6 +103,9 @@ fn flash_k_matches_per_position() {
         max_rel = max_rel.max(rel);
         eprintln!("flash_k r={r} vis={} rel={rel:.3e}", vis[r]);
     }
-    assert!(max_rel < 5e-3, "flash_k vs per-position rel={max_rel:.3e} — ne01=K dispatch wrong");
+    assert!(
+        max_rel < 5e-3,
+        "flash_k vs per-position rel={max_rel:.3e} — ne01=K dispatch wrong"
+    );
     eprintln!("flash_k_matches_per_position OK: K={k} n_total={n_total} max_rel={max_rel:.2e}");
 }

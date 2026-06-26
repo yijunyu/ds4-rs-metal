@@ -1,6 +1,6 @@
-//! M4 #365 Phase D Slice 2 — realistic-workload fusion microbench.
+//! realistic-workload fusion microbench.
 //!
-//! M4 #348's `submit_overhead.rs` measured per-op submit+wait latency with
+//! 's `submit_overhead.rs` measured per-op submit+wait latency with
 //! trivial noop kernels (1-thread writeback) and found ~145 µs/op. That
 //! is the *driver* floor. Real DS4 decode ops (rms_norm over d_embd=7168,
 //! matvec_f32 over [7168 × 7168], etc.) do enough compute that the wait
@@ -247,7 +247,7 @@ fn main() -> Result<()> {
     eprintln!("  batched_in_one_cmdbuf = Phase D Span-A destination (6-op fuse → batch=6 row).");
     eprintln!("  multi_cmdbuf_one_wait = cheap alternative if encoder-reuse isn't possible.");
     eprintln!();
-    eprintln!("DS4 today: 1333 commit+wait per token (M4 #348/#350).");
+    eprintln!("DS4 today: 1333 commit+wait per token.");
     eprintln!("With Phase D Span-A fuse: ~1333 - 5*43 = 1118 commit+wait per token.");
     eprintln!("Tok/s gain estimate = ops_per_s(batched@6) / ops_per_s(per_op_submit_wait).");
 

@@ -19,7 +19,12 @@ pub struct SampleParams {
 
 impl Default for SampleParams {
     fn default() -> Self {
-        Self { temperature: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 }
+        Self {
+            temperature: 1.0,
+            top_k: 0,
+            top_p: 1.0,
+            min_p: 0.0,
+        }
     }
 }
 
@@ -67,6 +72,27 @@ pub fn argmax(logits: &[f32]) -> i32 {
         }
     }
     best
+}
+
+/// Partial-selection top_p path. DEFAULT-ON; `DS4_FAST_SAMPLE=0` is the escape hatch
+/// back to the full-vocab sort. The fast path is bit-identical by construction (it only
+/// truncates the candidate set at a strict non-tie boundary, else grows K or full-sorts —
+/// see `sample_full_vocab`), so default-on changes throughput, not output. Cached after
+/// first read.
+fn fast_sample_enabled() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static STATE: AtomicU8 = AtomicU8::new(0); // 0=unknown,1=off,2=on
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = std::env::var("DS4_FAST_SAMPLE")
+                .map(|v| v != "0")
+                .unwrap_or(true);
+            STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+    }
 }
 
 /// Entry point — mirrors `sample_top_p_min_p`. `temperature <= 0` → argmax.
@@ -235,7 +261,40 @@ fn sample_full_vocab(
         return best;
     }
     // Descending by prob (equiv. to descending by logit since exp is monotone).
-    cand.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let desc =
+        |a: &(i32, f32), b: &(i32, f32)| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal);
+    // FAST PATH (DS4_FAST_SAMPLE): the cumulative walk below only ever touches
+    // cand[0..filtered], and `filtered` is tiny for a peaked LLM distribution
+    // (top_p=0.95 is reached in ~tens–hundreds of tokens). Sorting the ENTIRE
+    // ~152k-token vocab (~2.4 ms/tok on M1U) is wasted work. Instead partition the
+    // top-K to the front (`select_nth_unstable`), sort only those K, and grow K
+    // until the top-K prob mass covers top_p — with a boundary-tie guard so the
+    // K-th element is strictly separated from the (K+1)-th (else the unstable
+    // partition could place a different equal-prob element at the boundary than a
+    // full sort would). When covered, the prefix cand[0..K] is byte-identical to
+    // what a full descending sort produces, and the walk never reads past it.
+    // Falls back to the full sort when K reaches the candidate count.
+    if fast_sample_enabled() && cand.len() > 2048 {
+        let target = top_p * sum; // unnormalized cumulative mass to reach
+        let mut k = 512usize;
+        loop {
+            if k >= cand.len() {
+                cand.sort_unstable_by(desc);
+                break;
+            }
+            cand.select_nth_unstable_by(k, &desc); // cand[0..k] = k largest (unordered)
+            let boundary_tie = cand[k - 1].1 == cand[k].1;
+            let topk_sum: f32 = cand[..k].iter().map(|c| c.1).sum();
+            if topk_sum >= target && !boundary_tie {
+                cand.truncate(k);
+                cand.sort_unstable_by(desc);
+                break;
+            }
+            k = k.saturating_mul(4).min(cand.len());
+        }
+    } else {
+        cand.sort_unstable_by(desc);
+    }
 
     let min_prob = (cand[0].1 / sum) * if min_p > 0.0 { min_p } else { 0.0 };
     let mut filtered_sum = 0.0f32;
@@ -272,7 +331,10 @@ mod tests {
     fn temp_zero_is_argmax() {
         let logits = [0.1f32, 3.0, -1.0, 2.9];
         let mut rng = SampleRng::new(1);
-        let p = SampleParams { temperature: 0.0, ..Default::default() };
+        let p = SampleParams {
+            temperature: 0.0,
+            ..Default::default()
+        };
         assert_eq!(sample(&logits, &p, &mut rng), 1);
         assert_eq!(argmax(&logits), 1);
     }
@@ -280,7 +342,12 @@ mod tests {
     #[test]
     fn seeded_sampling_is_deterministic() {
         let logits: Vec<f32> = (0..100).map(|i| (i as f32) * 0.01).collect();
-        let p = SampleParams { temperature: 1.0, top_k: 40, top_p: 0.95, min_p: 0.05 };
+        let p = SampleParams {
+            temperature: 1.0,
+            top_k: 40,
+            top_p: 0.95,
+            min_p: 0.05,
+        };
         let mut a = SampleRng::new(42);
         let mut b = SampleRng::new(42);
         let sa: Vec<i32> = (0..16).map(|_| sample(&logits, &p, &mut a)).collect();

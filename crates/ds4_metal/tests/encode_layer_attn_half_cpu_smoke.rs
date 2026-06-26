@@ -1,4 +1,4 @@
-//! Phase E M5.4.5.1 — `SingleBufferEncoder::encode_layer_attn_half_cpu`
+//! `SingleBufferEncoder::encode_layer_attn_half_cpu`
 //! smoke test.
 //!
 //! Drives the per-layer attn-half through the new `SingleBufferEncoder`
@@ -9,7 +9,7 @@
 //!     → `BatchScope::encode_layer_attn_half` + `kv_fp8_store_persistent`
 //!     in ONE command buffer, flushed once.
 //!
-//!   Path B: inherent two-cb sequence (the path M4 #330p left in place):
+//! Path B: inherent two-cb sequence (the path left in place):
 //!     1. `MetalDispatcher::attn_qkv_chain_batched`   (cb1)
 //!     2. `MetalDispatcher::kv_norm_rope_chain`       (cb2)
 //!     3. `MetalDispatcher::kv_fp8_store_persistent`  (cb3)
@@ -25,7 +25,7 @@
 //! independent kv_fp8_store_persistent.
 //!
 //! This is the bit-identical proof for the M5.4.5.1 wiring on which
-//! M5.4.5.2's multi-layer driver will stand.
+//! 2's multi-layer driver will stand.
 //!
 //! macOS-only.
 
@@ -174,8 +174,7 @@ fn encode_layer_attn_half_cpu_matches_inherent_path() {
         .kv_norm_rope_chain(&kv_raw_row_b, &qkv_gamma_kv, &p, pos, p.rms_eps)
         .expect("kv_norm_rope_chain (B)");
     let layer_idx_b: u32 = 201;
-    let cache_buf_b =
-        disp.kv_fp8_store_persistent(layer_idx_b, &p, &kv_rotated_b, raw_cap, slot);
+    let cache_buf_b = disp.kv_fp8_store_persistent(layer_idx_b, &p, &kv_rotated_b, raw_cap, slot);
     let cache_b_full = read_buf(&cache_buf_b, (raw_cap as usize) * kv_row);
 
     // ── Bit-identical equivalence ─────────────────────────────────

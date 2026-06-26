@@ -1,9 +1,9 @@
-//! M4 #330f — macOS-only Metal q8_0_round_trip smoke test.
+//! macOS-only Metal q8_0_round_trip smoke test.
 //!
 //! Validates `MetalDispatcher::q8_0_round_trip` against the CPU oracle in
 //! `ds4_engine::forward::q8_0_round_trip`. The kernel MUST be byte-exact
 //! because antirez uses q8_0 round-trip as the int8-dot pre-image at six
-//! gated callsites (M4 #299/#302/#303/#304/#306). A 1-ULP drift here
+//! gated callsites. A 1-ULP drift here
 //! breaks every downstream gate.
 //!
 //! Coverage:

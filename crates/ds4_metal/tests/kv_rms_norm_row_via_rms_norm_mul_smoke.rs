@@ -1,4 +1,4 @@
-//! Phase E M3 (M4 #330p) — verify `BatchScope::rms_norm_mul` covers
+//! verify `BatchScope::rms_norm_mul` covers
 //! `AttentionDispatcher::kv_rms_norm_row` semantics at production shape.
 //!
 //! `kv_rms_norm_row`'s default impl (attn_dispatch.rs:369-384) is a plain
@@ -17,9 +17,7 @@
 
 #![cfg(target_os = "macos")]
 
-use ds4_engine::attn_dispatch::{
-    AttentionDispatcher, CpuAttentionDispatcher, LayerParams,
-};
+use ds4_engine::attn_dispatch::{AttentionDispatcher, CpuAttentionDispatcher, LayerParams};
 use ds4_metal::MetalDispatcher;
 
 fn ds4_params(n_lora_kv: u32) -> LayerParams {

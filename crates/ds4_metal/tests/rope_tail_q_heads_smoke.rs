@@ -1,4 +1,4 @@
-//! Phase F task #86 — `BatchScope::rope_tail_q_heads_in_place` smoke.
+//! `BatchScope::rope_tail_q_heads_in_place` smoke.
 //!
 //! Validates that applying rope_tail to all n_head heads of a
 //! `[n_head, head_dim]` row-major buffer in ONE GPU dispatch matches
@@ -91,9 +91,7 @@ fn run_case(backward: bool, pos: u32) {
             "rope_q[{i}] (backward={backward} pos={pos}): gpu={g} cpu={c} |diff|={d}"
         );
     }
-    eprintln!(
-        "rope_tail_q_heads backward={backward} pos={pos}: max_abs={max_abs}"
-    );
+    eprintln!("rope_tail_q_heads backward={backward} pos={pos}: max_abs={max_abs}");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! M4 #365 Phase D Slice 1 — bit-identity test for `attn_prefix_batched`.
+//! bit-identity test for `attn_prefix_batched`.
 //!
 //! Asserts that routing Span A through the new optional trait method
 //! (DS4_ATTN_PREFIX_BATCHED=1) produces bit-equal outputs to the sequential
@@ -6,8 +6,8 @@
 //! dispatches into one MTLCommandBuffer.
 
 use ds4_engine::attn_dispatch::{
-    decode_attn_prefix_with, AttnLayerWeights, AttnStepInputs, CpuAttentionDispatcher,
-    KvCacheView, LayerParams,
+    decode_attn_prefix_with, AttnLayerWeights, AttnStepInputs, CpuAttentionDispatcher, KvCacheView,
+    LayerParams,
 };
 
 fn tiny_params() -> LayerParams {
@@ -154,12 +154,7 @@ fn run_prefix(batched: bool) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
             n_selected: 0,
         },
     );
-    (
-        out.after_attn_hc,
-        out.hc_split_attn,
-        out.normed,
-        storage,
-    )
+    (out.after_attn_hc, out.hc_split_attn, out.normed, storage)
 }
 
 #[test]

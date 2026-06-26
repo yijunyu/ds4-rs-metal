@@ -17,7 +17,10 @@ fn random_q8_0(d_in: usize, d_out: usize, seed: u32) -> Vec<u8> {
     let row_bytes = nb * 34;
     let mut w = vec![0u8; d_out * row_bytes];
     let mut rng = seed;
-    let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+    let mut next = || {
+        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        rng
+    };
     for r in 0..d_out {
         for b in 0..nb {
             let off = r * row_bytes + b * 34;
@@ -40,17 +43,23 @@ fn half_from_f32(f: f32) -> u16 {
     let sign = ((bits >> 16) & 0x8000) as u16;
     let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
     let mant = (bits >> 13) & 0x3ff;
-    if exp <= 0 { return sign; }
-    if exp >= 0x1f { return sign | 0x7c00; }
+    if exp <= 0 {
+        return sign;
+    }
+    if exp >= 0x1f {
+        return sign | 0x7c00;
+    }
     sign | ((exp as u16) << 10) | mant as u16
 }
 
 fn random_x(n: usize, seed: u32) -> Vec<f32> {
     let mut rng = seed;
-    (0..n).map(|_| {
-        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-        ((rng >> 9) & 0x7fff) as f32 / 32768.0 - 0.5
-    }).collect()
+    (0..n)
+        .map(|_| {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((rng >> 9) & 0x7fff) as f32 / 32768.0 - 0.5
+        })
+        .collect()
 }
 
 fn run_case(disp: &MetalDispatcher, d_in: usize, d_out: usize, k: usize) {
@@ -60,7 +69,9 @@ fn run_case(disp: &MetalDispatcher, d_in: usize, d_out: usize, k: usize) {
     let scope = disp.batch_scope();
     let w_db = scope.weight_q8_0_raw(&w, d_in * d_out);
     let x_db = scope.upload_f32(&x);
-    let mm = scope.matmul_k_q8_0(&w_db, &x_db, d_in, d_out, k).expect("matmul_k_q8_0");
+    let mm = scope
+        .matmul_k_q8_0(&w_db, &x_db, d_in, d_out, k)
+        .expect("matmul_k_q8_0");
     let mm_out = scope.flush_and_read(&mm);
     assert_eq!(mm_out.len(), k * d_out, "matmul_k output shape");
 
@@ -70,13 +81,18 @@ fn run_case(disp: &MetalDispatcher, d_in: usize, d_out: usize, k: usize) {
         let scope = disp.batch_scope();
         let w1 = scope.weight_q8_0_raw(&w, d_in * d_out);
         let xr = scope.upload_f32(&x[r * d_in..(r + 1) * d_in]);
-        let ref_r = scope.matvec_k_q8_0(&w1, &xr, d_in, d_out, 1).expect("matvec K=1");
+        let ref_r = scope
+            .matvec_k_q8_0(&w1, &xr, d_in, d_out, 1)
+            .expect("matvec K=1");
         let ref_out = scope.flush_and_read(&ref_r);
         let row = &mm_out[r * d_out..(r + 1) * d_out];
         let mut num = 0.0f32;
         let mut den = 0.0f32;
         for j in 0..d_out {
-            assert!(row[j].is_finite(), "nan at d_out={d_in}/{d_out} k={k} r={r} j={j}");
+            assert!(
+                row[j].is_finite(),
+                "nan at d_out={d_in}/{d_out} k={k} r={r} j={j}"
+            );
             num = num.max((row[j] - ref_out[j]).abs());
             den = den.max(ref_out[j].abs());
         }

@@ -1,13 +1,13 @@
-// M4 #330j — sigmoid_stable (antirez ds4.c:4736) elementwise on Metal.
+// sigmoid_stable (antirez ds4.c:4736) elementwise on Metal.
 //
 // Used by `output_hc_head_one` (ds4.c:7654-7681) — the gated sigmoid
-// closed in M4 #315. The encoder calls this as a primitive between
+// closed in . The encoder calls this as a primitive between
 // the per-head `pre*scale + base` linear and the n_hc-wide weighted
 // sum that closes the HC fold.
 //
 // Two parallel kernels covering both ways the gate is set:
-//   - `ds4_sigmoid_default_f32`  = 1/(1+exp(-x))      (positive-branch always)
-//   - `ds4_sigmoid_fidelity_f32` = antirez sign-branched
+// - `ds4_sigmoid_default_f32`  = 1/(1+exp(-x))      (positive-branch always)
+// - `ds4_sigmoid_fidelity_f32` = antirez sign-branched
 //
 // As with silu, the split avoids a host-side branch inside the kernel
 // body — the encoder binds the right symbol once at startup based on

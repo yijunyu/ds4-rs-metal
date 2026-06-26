@@ -80,7 +80,8 @@ fn encode_indexer_scores_matches_cpu_reference() {
         let ring_db = scope.upload_f32(&ring);
         let scores_db = scope
             .encode_indexer_scores(
-                &qr_db, &cur_db, &w_q_b, &w_proj, None, None, &ring_db, n_comp, n_head, head_dim, &p, 0,
+                &qr_db, &cur_db, &w_q_b, &w_proj, None, None, &ring_db, n_comp, n_head, head_dim,
+                &p, 0,
             )
             .expect("encode_indexer_scores");
         scope.flush_and_read(&scores_db)
@@ -193,7 +194,12 @@ fn encode_indexer_topk_matches_cpu_greedy() {
             .expect("encode_indexer_topk");
         scope.flush_and_read_i32(&sel_db).into_iter().collect()
     };
-    assert_eq!(gpu_sel.len(), top_k, "GPU selected {} != top_k", gpu_sel.len());
+    assert_eq!(
+        gpu_sel.len(),
+        top_k,
+        "GPU selected {} != top_k",
+        gpu_sel.len()
+    );
 
     // CPU greedy (mirror of the top-k pass in indexer_allowed_decode_one).
     let mut allowed = vec![false; n_comp];
@@ -208,12 +214,17 @@ fn encode_indexer_topk_matches_cpu_greedy() {
         }
         allowed[best] = true;
     }
-    let cpu_sel: std::collections::HashSet<i32> =
-        (0..n_comp).filter(|&c| allowed[c]).map(|c| c as i32).collect();
+    let cpu_sel: std::collections::HashSet<i32> = (0..n_comp)
+        .filter(|&c| allowed[c])
+        .map(|c| c as i32)
+        .collect();
 
     let inter = gpu_sel.intersection(&cpu_sel).count();
     eprintln!("topk: n_comp={n_comp} top_k={top_k} intersection={inter}/{top_k}");
-    assert_eq!(inter, top_k, "GPU greedy top-k differs from CPU: {inter}/{top_k} shared");
+    assert_eq!(
+        inter, top_k,
+        "GPU greedy top-k differs from CPU: {inter}/{top_k} shared"
+    );
 }
 
 /// Reproduce the e2e regime: small n_comp (just above top_k), top_k=16, with
@@ -254,8 +265,7 @@ fn encode_indexer_topk_small_ncomp_cases() {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         order.truncate(top_k);
-        let cpu_set: std::collections::HashSet<i32> =
-            order.into_iter().map(|i| i as i32).collect();
+        let cpu_set: std::collections::HashSet<i32> = order.into_iter().map(|i| i as i32).collect();
         // GPU greedy top-k.
         let gpu_set: std::collections::HashSet<i32> = {
             let scope = disp.batch_scope();
@@ -266,7 +276,10 @@ fn encode_indexer_topk_small_ncomp_cases() {
             scope.flush_and_read_i32(&sel).into_iter().collect()
         };
         let inter = gpu_set.intersection(&cpu_set).count();
-        eprintln!("  small-case n_comp={n_comp} {kind}: gpu_len={} inter={inter}/{top_k}", gpu_set.len());
+        eprintln!(
+            "  small-case n_comp={n_comp} {kind}: gpu_len={} inter={inter}/{top_k}",
+            gpu_set.len()
+        );
         assert_eq!(
             inter, top_k,
             "n_comp={n_comp} {kind}: GPU top-k != CPU sort ({inter}/{top_k})"

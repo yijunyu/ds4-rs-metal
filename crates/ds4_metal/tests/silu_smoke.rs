@@ -1,4 +1,4 @@
-//! M4 #330i — macOS-only Metal silu smoke test.
+//! macOS-only Metal silu smoke test.
 //!
 //! Two modes:
 //!   - default  → `x / (1 + exp(-x))`           positive-branch always
@@ -31,8 +31,8 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
 /// Sample inputs spanning both branches with extremes and small magnitudes.
 fn sample_inputs() -> Vec<f32> {
     vec![
-        -100.0, -20.0, -10.0, -5.0, -2.5, -1.0, -0.5, -0.1, -1e-4, -1e-6,
-        0.0, 1e-6, 1e-4, 0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 100.0,
+        -100.0, -20.0, -10.0, -5.0, -2.5, -1.0, -0.5, -0.1, -1e-4, -1e-6, 0.0, 1e-6, 1e-4, 0.1,
+        0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 100.0,
     ]
 }
 
@@ -65,7 +65,7 @@ fn silu_fidelity_matches_antirez_cpu_oracle() {
 fn silu_modes_diverge_on_some_input() {
     // The two kernels MUST produce at least one differing bit-pattern
     // across the sampled inputs — otherwise the fidelity gate is dead-
-    // wired and we'd silently revert M4 #311. We don't pin a specific
+    // wired and we'd silently revert . We don't pin a specific
     // delta because Metal's f32 `exp` has implementation latitude and
     // can collapse the two formulae at any single point.
     let _g = SILU_ENV_LOCK.lock().unwrap();

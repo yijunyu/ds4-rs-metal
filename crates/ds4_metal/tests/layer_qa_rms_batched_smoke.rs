@@ -1,4 +1,4 @@
-//! M4 #330o — Phase C.3a layer-head qa+rms batched encoder smoke tests.
+//! head qa+rms batched encoder smoke tests.
 //!
 //! `layer_qa_rms_batched` packs `matvec_f32(w_qa) → rms_norm(gamma_q)` for the
 //! per-layer Q-projection head into ONE `MTLCommandBuffer`. These tests verify

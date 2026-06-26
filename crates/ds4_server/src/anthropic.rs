@@ -8,15 +8,18 @@ use std::io::Result as IoResult;
 use std::net::TcpStream;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ds4_engine::tokenizer::ThinkMode;
 use crate::backend::sampling::SampleParams;
+use ds4_engine::tokenizer::ThinkMode;
 
-use crate::gen::{GenEvent, GenReq};
+use crate::gen::{clamp_max_tokens, GenEvent, GenReq};
 use crate::http;
 use crate::tools_dsml::ToolCall;
 
 pub fn gen_id() -> String {
-    let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     format!("msg_{n:x}")
 }
 
@@ -36,10 +39,13 @@ fn block_text(v: &Value) -> String {
         Value::Array(blocks) => blocks
             .iter()
             .filter_map(|b| {
-                b.get("text").and_then(|t| t.as_str()).map(String::from).or_else(|| {
-                    // tool_result content can itself be a string or block array.
-                    b.get("content").map(block_text)
-                })
+                b.get("text")
+                    .and_then(|t| t.as_str())
+                    .map(String::from)
+                    .or_else(|| {
+                        // tool_result content can itself be a string or block array.
+                        b.get("content").map(block_text)
+                    })
             })
             .collect::<Vec<_>>()
             .join(""),
@@ -49,7 +55,11 @@ fn block_text(v: &Value) -> String {
 
 fn think_mode(req: &Value) -> ThinkMode {
     // Anthropic `thinking: {type: "enabled"|"disabled", budget_tokens}`.
-    match req.get("thinking").and_then(|t| t.get("type")).and_then(|s| s.as_str()) {
+    match req
+        .get("thinking")
+        .and_then(|t| t.get("type"))
+        .and_then(|s| s.as_str())
+    {
         Some("disabled") => ThinkMode::None,
         Some("enabled") => ThinkMode::High,
         _ => ThinkMode::High, // DS4 reasons by default
@@ -66,9 +76,16 @@ pub fn parse_messages_request(req: &Value, ctx: u32) -> Result<(GenReq, bool), S
             messages.push(("system".to_string(), s));
         }
     }
-    let arr = req.get("messages").and_then(|m| m.as_array()).ok_or("missing `messages`")?;
+    let arr = req
+        .get("messages")
+        .and_then(|m| m.as_array())
+        .ok_or("missing `messages`")?;
     for m in arr {
-        let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("user").to_string();
+        let role = m
+            .get("role")
+            .and_then(|r| r.as_str())
+            .unwrap_or("user")
+            .to_string();
         let content = m.get("content").map(block_text).unwrap_or_default();
         messages.push((role, content));
     }
@@ -79,35 +96,74 @@ pub fn parse_messages_request(req: &Value, ctx: u32) -> Result<(GenReq, bool), S
     let stream = req.get("stream").and_then(|s| s.as_bool()).unwrap_or(false);
     let think = think_mode(req);
     let params = if think.enabled() {
-        SampleParams { temperature: 1.0, top_k: 0, top_p: 0.95, min_p: 0.0 }
+        SampleParams {
+            temperature: 1.0,
+            top_k: 0,
+            top_p: 0.95,
+            min_p: crate::default_min_p(),
+        }
     } else {
         SampleParams {
-            temperature: req.get("temperature").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+            temperature: req
+                .get("temperature")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.0) as f32,
             top_k: req.get("top_k").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
             top_p: req.get("top_p").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
-            min_p: 0.0,
+            // No client field for this in the Anthropic/Responses schemas, so the
+            // server default is the only way min-p ever applies to Claude Code or Codex.
+            min_p: crate::default_min_p(),
         }
     };
-    let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
-    let requested = req.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(4096) as u32;
-    let max_tokens = requested.min(ctx.saturating_sub(64)).max(1);
+    let seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1);
+    let max_tokens = clamp_max_tokens(req.get("max_tokens").and_then(|v| v.as_u64()), 4096, ctx);
     let stop = match req.get("stop_sequences") {
-        Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect(),
         _ => Vec::new(),
     };
-    let tools = req.get("tools").and_then(|t| t.as_array()).filter(|a| !a.is_empty()).map(|arr| {
-        arr.iter()
-            .filter_map(|t| {
-                let name = t.get("name")?.as_str()?;
-                let desc = t.get("description").and_then(|d| d.as_str()).unwrap_or("");
-                let schema = t.get("input_schema").map(|p| p.to_string()).unwrap_or_else(|| "{}".into());
-                Some(format!("### {name}\n{desc}\nParameters (JSON Schema): {schema}\n"))
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    });
+    let tools = req
+        .get("tools")
+        .and_then(|t| t.as_array())
+        .filter(|a| !a.is_empty())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    // Same JSON shape as the Responses path, so both agents put the
+                    // model in the format its template expects rather than in prose.
+                    let name = t.get("name")?.as_str()?;
+                    let desc = t.get("description").and_then(|d| d.as_str()).unwrap_or("");
+                    let params = t
+                        .get("input_schema")
+                        .cloned()
+                        .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+                    Some(
+                        json!({"type": "function",
+                            "function": {"name": name, "description": desc, "parameters": params}})
+                        .to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
 
-    Ok((GenReq { messages, params, seed, max_tokens, think, stop, tools }, stream))
+    Ok((
+        GenReq {
+            messages,
+            params,
+            seed,
+            max_tokens,
+            think,
+            stop,
+            tools,
+        },
+        stream,
+    ))
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -128,7 +184,13 @@ pub struct AnthSink {
 
 impl AnthSink {
     pub fn new(model: &str) -> Self {
-        Self { open: Block::None, index: 0, id: gen_id(), model: model.to_string(), started: false }
+        Self {
+            open: Block::None,
+            index: 0,
+            id: gen_id(),
+            model: model.to_string(),
+            started: false,
+        }
     }
 
     fn ensure_started(&mut self, s: &mut TcpStream) -> IoResult<()> {
@@ -173,7 +235,8 @@ impl AnthSink {
         http::write_sse_event(
             s,
             "content_block_start",
-            &json!({"type": "content_block_start", "index": self.index, "content_block": cb}).to_string(),
+            &json!({"type": "content_block_start", "index": self.index, "content_block": cb})
+                .to_string(),
         )?;
         self.open = kind;
         Ok(())
@@ -183,6 +246,8 @@ impl AnthSink {
     pub fn on(&mut self, s: &mut TcpStream, ev: GenEvent) -> IoResult<()> {
         self.ensure_started(s)?;
         match ev {
+            // No early-usage concept in the Anthropic stream; ignore.
+            GenEvent::Prefilled { .. } => Ok(()),
             GenEvent::Reasoning(t) => {
                 self.open_block(s, Block::Thinking)?;
                 http::write_sse_event(
@@ -229,7 +294,11 @@ impl AnthSink {
                 }
                 Ok(())
             }
-            GenEvent::Done { finish_reason, completion_tokens, .. } => {
+            GenEvent::Done {
+                finish_reason,
+                completion_tokens,
+                ..
+            } => {
                 self.close_block(s)?;
                 http::write_sse_event(
                     s,
@@ -239,13 +308,32 @@ impl AnthSink {
                             "usage": {"output_tokens": completion_tokens}})
                     .to_string(),
                 )?;
-                http::write_sse_event(s, "message_stop", &json!({"type": "message_stop"}).to_string())
+                http::write_sse_event(
+                    s,
+                    "message_stop",
+                    &json!({"type": "message_stop"}).to_string(),
+                )
             }
-            GenEvent::Error(e) => http::write_sse_event(
-                s,
-                "error",
-                &json!({"type": "error", "error": {"type": "api_error", "message": e}}).to_string(),
-            ),
+            // `error` is not terminal for this protocol either: Claude Code ends a
+            // turn on `message_stop`, so an error followed by a closed socket left
+            // it waiting — measured at 15 minutes with nothing on screen and the
+            // engine idle, for what was only an oversized prompt. Close whatever
+            // block is open (the SSE state machine requires it) and then stop the
+            // message, so the client both ends the turn and shows the reason.
+            GenEvent::Error(e) => {
+                http::write_sse_event(
+                    s,
+                    "error",
+                    &json!({"type": "error", "error": {"type": "api_error", "message": e}})
+                        .to_string(),
+                )?;
+                self.close_block(s)?;
+                http::write_sse_event(
+                    s,
+                    "message_stop",
+                    &json!({"type": "message_stop"}).to_string(),
+                )
+            }
         }
     }
 }

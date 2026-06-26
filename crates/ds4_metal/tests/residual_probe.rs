@@ -10,8 +10,8 @@
 //! [DS4_PROBE_POS=N]. macOS-only.
 #![cfg(target_os = "macos")]
 
-use std::path::PathBuf;
 use ds4_metal::decode_runner::DecodeRunner;
+use std::path::PathBuf;
 
 #[test]
 fn residual_divergence_probe_test() {
@@ -20,7 +20,10 @@ fn residual_divergence_probe_test() {
         return;
     };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF={p} not a file — skipping."); return; }
+    if !path.is_file() {
+        eprintln!("DS4_GGUF={p} not a file — skipping.");
+        return;
+    }
     let prompt_path = std::env::var("DS4_PROBE_PROMPT").unwrap_or_else(|_| {
         "benchmarks/ds4_msl/upstream/ds4/tests/test-vectors/prompts/long_memory_archive.txt".into()
     });
@@ -29,19 +32,35 @@ fn residual_divergence_probe_test() {
 
     let gguf = ds4_engine::gguf::GgufFile::open(&path).expect("gguf");
     let vocab = ds4_engine::tokenizer::Vocab::from_gguf(&gguf).expect("vocab");
-    let prompt: Vec<i32> = vocab.encode(text.trim_end_matches('\n')).into_iter().map(|t| t as i32).collect();
+    let prompt: Vec<i32> = vocab
+        .encode(text.trim_end_matches('\n'))
+        .into_iter()
+        .map(|t| t as i32)
+        .collect();
     eprintln!("[resid-probe] prompt tokens = {}", prompt.len());
 
-    let target_pos: usize = std::env::var("DS4_PROBE_POS").ok().and_then(|v| v.parse().ok())
+    let target_pos: usize = std::env::var("DS4_PROBE_POS")
+        .ok()
+        .and_then(|v| v.parse().ok())
         .unwrap_or(prompt.len().saturating_sub(2));
 
     let runner = DecodeRunner::open(&path, 128).expect("open");
-    let ratios: Vec<u32> = runner.composed.layers.iter().map(|l| l.attn.params.compress_ratio).collect();
+    let ratios: Vec<u32> = runner
+        .composed
+        .layers
+        .iter()
+        .map(|l| l.attn.params.compress_ratio)
+        .collect();
 
-    let div = runner.residual_divergence_probe(&prompt, target_pos).expect("probe");
+    let div = runner
+        .residual_divergence_probe(&prompt, target_pos)
+        .expect("probe");
 
     eprintln!("[resid-probe] per-layer INPUT residual divergence (chunk vs per-token) @ pos {target_pos}:");
-    eprintln!("[resid-probe] {:>3} {:>6} {:>10} {:>11}", "L", "ratio", "cos", "maxΔ");
+    eprintln!(
+        "[resid-probe] {:>3} {:>6} {:>10} {:>11}",
+        "L", "ratio", "cos", "maxΔ"
+    );
     // first REAL drift = first layer with 0.5 < cos < 0.999. cos≈0 at the early
     // hash-routed layers is a CAPTURE artifact (state.cur_hc representation for the
     // Phase-A hash layers), NOT divergence — confirmed because the first cos==1.0
@@ -49,9 +68,16 @@ fn residual_divergence_probe_test() {
     let mut first_drift: Option<usize> = None;
     let mut worst = (1.0f64, usize::MAX);
     for &(l, c, m) in &div {
-        if (0.5..0.999).contains(&c) && first_drift.is_none() { first_drift = Some(l); }
-        if c > 0.5 && c < worst.0 { worst = (c, l); }
-        eprintln!("[resid-probe] {l:>3} {:>6} {c:>10.6} {m:>11.3e}", ratios.get(l).copied().unwrap_or(0));
+        if (0.5..0.999).contains(&c) && first_drift.is_none() {
+            first_drift = Some(l);
+        }
+        if c > 0.5 && c < worst.0 {
+            worst = (c, l);
+        }
+        eprintln!(
+            "[resid-probe] {l:>3} {:>6} {c:>10.6} {m:>11.3e}",
+            ratios.get(l).copied().unwrap_or(0)
+        );
     }
     eprintln!(
         "[resid-probe] FIRST real drift (0.5<cos<0.999) @ layer {:?}; WORST cos={:.6} @ layer {} (ratio {}). \

@@ -1,4 +1,4 @@
-//! Phase 2 MoE-K Option A — synthetic smoke for the Q4_K fused K chain.
+//! K Option A — synthetic smoke for the Q4_K fused K chain.
 //!
 //! The DS4 V4 Flash q2 quantization uses IQ2_XXS+Q2_K across all 43 layers
 //! (per `tests/dump_layer_quants.rs`). The Q4_K variant of pair_swiglu_K +
@@ -14,8 +14,8 @@
 
 #![cfg(target_os = "macos")]
 
-use std::time::Instant;
 use ds4_metal::MetalDispatcher;
+use std::time::Instant;
 
 #[test]
 #[allow(non_snake_case)]
@@ -26,7 +26,10 @@ fn encode_moe_chain_fused_K_q4_K_synthetic_smoke() {
     }
     let disp = match MetalDispatcher::new() {
         Ok(d) => d,
-        Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+        Err(e) => {
+            eprintln!("skip: MetalDispatcher::new failed: {}", e);
+            return;
+        }
     };
 
     // Production-like dims. d_in / d_ffn must be %256 for q4_K (QK_K=256).
@@ -39,7 +42,7 @@ fn encode_moe_chain_fused_K_q4_K_synthetic_smoke() {
     let q4k_bytes_per_row = (d_in / 256) * 144;
     let q4k_down_bytes_per_row = (d_ffn / 256) * 144;
     let gate_up_total = n_experts * d_ffn * q4k_bytes_per_row;
-    let down_total    = n_experts * d_in  * q4k_down_bytes_per_row;
+    let down_total = n_experts * d_in * q4k_down_bytes_per_row;
 
     let mut rng: u32 = 0xC0DE_C0DE;
     let mut next_byte = || -> u8 {
@@ -47,13 +50,28 @@ fn encode_moe_chain_fused_K_q4_K_synthetic_smoke() {
         (rng >> 24) as u8
     };
     let mut w_gate: Vec<u8> = (0..gate_up_total).map(|_| next_byte()).collect();
-    let mut w_up:   Vec<u8> = (0..gate_up_total).map(|_| next_byte()).collect();
+    let mut w_up: Vec<u8> = (0..gate_up_total).map(|_| next_byte()).collect();
     let mut w_down: Vec<u8> = (0..down_total).map(|_| next_byte()).collect();
     // Q4_K block header: 2 bytes d (half) + 2 bytes dmin (half) + 12 bytes
     // scales. Set d/dmin to half(0.5) to keep values bounded.
-    for chunk in w_gate.chunks_mut(144) { chunk[0] = 0; chunk[1] = 0x38; chunk[2] = 0; chunk[3] = 0x38; }
-    for chunk in w_up.chunks_mut(144)   { chunk[0] = 0; chunk[1] = 0x38; chunk[2] = 0; chunk[3] = 0x38; }
-    for chunk in w_down.chunks_mut(144) { chunk[0] = 0; chunk[1] = 0x38; chunk[2] = 0; chunk[3] = 0x38; }
+    for chunk in w_gate.chunks_mut(144) {
+        chunk[0] = 0;
+        chunk[1] = 0x38;
+        chunk[2] = 0;
+        chunk[3] = 0x38;
+    }
+    for chunk in w_up.chunks_mut(144) {
+        chunk[0] = 0;
+        chunk[1] = 0x38;
+        chunk[2] = 0;
+        chunk[3] = 0x38;
+    }
+    for chunk in w_down.chunks_mut(144) {
+        chunk[0] = 0;
+        chunk[1] = 0x38;
+        chunk[2] = 0;
+        chunk[3] = 0x38;
+    }
 
     eprintln!(
         "\nencode_moe_chain_fused_K_q4_K_q4_K smoke at n_experts={} d_in={} d_ffn={}",
@@ -79,10 +97,13 @@ fn encode_moe_chain_fused_K_q4_K_synthetic_smoke() {
                 let j = i + (next_byte() as usize % (n_experts - i));
                 picks.swap(i, j);
             }
-            for slot in 0..k_top { selected.push(picks[slot]); }
+            for slot in 0..k_top {
+                selected.push(picks[slot]);
+            }
         }
         let weights: Vec<f32> = (0..k * k_top)
-            .map(|_| (next_byte() as f32) / 255.0 + 0.05).collect();
+            .map(|_| (next_byte() as f32) / 255.0 + 0.05)
+            .collect();
         let x_k: Vec<f32> = (0..k * d_in)
             .map(|i| ((i as f32 * 0.013).sin() * 0.3).clamp(-0.5, 0.5))
             .collect();
@@ -91,8 +112,8 @@ fn encode_moe_chain_fused_K_q4_K_synthetic_smoke() {
         for _ in 0..(warmup_iters + bench_iters) {
             let scope = disp.batch_scope();
             let wg = scope.weight_q8_0_raw(&w_gate, n_experts * d_ffn * d_in);
-            let wu = scope.weight_q8_0_raw(&w_up,   n_experts * d_ffn * d_in);
-            let wd = scope.weight_q8_0_raw(&w_down, n_experts * d_in  * d_ffn);
+            let wu = scope.weight_q8_0_raw(&w_up, n_experts * d_ffn * d_in);
+            let wd = scope.weight_q8_0_raw(&w_down, n_experts * d_in * d_ffn);
             let x_db = scope.upload_f32(&x_k);
             let wt_db = scope.upload_f32(&weights);
             let sel_db = scope.alloc_i32(k * k_top);
@@ -104,25 +125,34 @@ fn encode_moe_chain_fused_K_q4_K_synthetic_smoke() {
                 );
             }
             let t0 = Instant::now();
-            let out = scope.encode_moe_chain_fused_K_q4_K_q4_K(
-                &x_db, &sel_db, &wt_db,
-                &wg, &wu, &wd,
-                n_experts, d_in, d_ffn, k,
-            ).expect("encode_moe_chain_fused_K_q4_K_q4_K");
+            let out = scope
+                .encode_moe_chain_fused_K_q4_K_q4_K(
+                    &x_db, &sel_db, &wt_db, &wg, &wu, &wd, n_experts, d_in, d_ffn, k,
+                )
+                .expect("encode_moe_chain_fused_K_q4_K_q4_K");
             let result = scope.flush_and_read(&out);
             iter_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
             if iter_ms.len() == warmup_iters + 1 {
                 assert_eq!(result.len(), k * d_in, "q4_K_q4_K out shape");
                 let nan_count = result.iter().filter(|v| !v.is_finite()).count();
-                let max_abs = result.iter().filter(|v| v.is_finite())
+                let max_abs = result
+                    .iter()
+                    .filter(|v| v.is_finite())
                     .fold(0.0f32, |a, &v| a.max(v.abs()));
-                eprintln!("    K={}: max_abs={:.3e}  nan_count={}", k, max_abs, nan_count);
+                eprintln!(
+                    "    K={}: max_abs={:.3e}  nan_count={}",
+                    k, max_abs, nan_count
+                );
             }
         }
         let bench_only = &iter_ms[warmup_iters..];
         let mean = bench_only.iter().copied().sum::<f64>() / bench_only.len() as f64;
-        eprintln!("  K={}: mean={:.3} ms   μs/K-pos={:.1}",
-            k, mean, mean * 1000.0 / k as f64);
+        eprintln!(
+            "  K={}: mean={:.3} ms   μs/K-pos={:.1}",
+            k,
+            mean,
+            mean * 1000.0 / k as f64
+        );
         means_ms.push(mean);
     }
 
@@ -130,7 +160,9 @@ fn encode_moe_chain_fused_K_q4_K_synthetic_smoke() {
     eprintln!("\nQ4_K fused-K chain K-amortization (synthetic) vs K=1:");
     for (i, &k) in ks.iter().enumerate() {
         let ratio = means_ms[i] / ((k as f64) * m1);
-        let eff = if k == 1 { 100.0 } else {
+        let eff = if k == 1 {
+            100.0
+        } else {
             (1.0 - (ratio - 1.0 / k as f64) / (1.0 - 1.0 / k as f64)) * 100.0
         };
         eprintln!(

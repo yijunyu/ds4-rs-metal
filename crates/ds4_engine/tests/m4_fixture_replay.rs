@@ -1,4 +1,4 @@
-//! M4 #292 — offline antirez-fixture replay harness (Linux-side bisect).
+//! offline antirez-fixture replay harness (Linux-side bisect).
 //!
 //! Captures antirez `cur_hc` per-(layer, slot) fingerprints into committed
 //! fixtures (one file per prompt × pos) and replays our CPU oracle on the

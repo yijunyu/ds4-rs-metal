@@ -17,7 +17,14 @@ pub struct BenchRow {
     pub prefill_tokens: Option<u32>,
     pub prefill_tok_s: Option<f64>,
     pub decode_tokens: u32,
-    pub decode_tok_s: f64,
+    /// `None` when decode never ran, or ran but produced no tokens.
+    ///
+    /// Deliberately `Option`, like its `prefill_tok_s` sibling: a bare f64 falls back to
+    /// 0.0, and 0.000 in a results CSV is indistinguishable from a genuine collapse. The
+    /// A1 harness (2026-07-14) reported "0.013 tok/s" for two different configs that had
+    /// measured nothing at all, and it nearly drove a wrong engineering conclusion. No
+    /// data must render as NA.
+    pub decode_tok_s: Option<f64>,
     pub total_s: f64,
     pub wall_clock_iso: String,
 }
@@ -35,13 +42,13 @@ impl BenchRow {
             v.map(|n| format!("{n:.3}")).unwrap_or_else(|| "NA".into())
         }
         format!(
-            "{},{},{},{},{},{:.3},{:.3},{}",
+            "{},{},{},{},{},{},{:.3},{}",
             self.scenario,
             self.run,
             opt_u32(self.prefill_tokens),
             opt_f64(self.prefill_tok_s),
             self.decode_tokens,
-            self.decode_tok_s,
+            opt_f64(self.decode_tok_s),
             self.total_s,
             self.wall_clock_iso
         )
@@ -96,6 +103,12 @@ impl DecodeTimer {
     }
 
     pub fn finish(self) -> BenchRow {
+        /// A rate exists only if time passed AND tokens came out; otherwise there is no
+        /// measurement to report.
+        fn rate(tokens: u32, secs: f64) -> Option<f64> {
+            (secs > 0.0 && tokens > 0).then(|| tokens as f64 / secs)
+        }
+
         let now = Instant::now();
         let total_s = now.duration_since(self.start).as_secs_f64();
 
@@ -103,30 +116,16 @@ impl DecodeTimer {
             (Some(ps), Some(ds)) => {
                 let prefill_s = ds.duration_since(ps).as_secs_f64();
                 let decode_s = now.duration_since(ds).as_secs_f64();
-                let prefill_rate = self.prefill_tokens.map(|t| {
-                    if prefill_s > 0.0 {
-                        t as f64 / prefill_s
-                    } else {
-                        0.0
-                    }
-                });
-                let decode_rate = if decode_s > 0.0 {
-                    self.decode_tokens as f64 / decode_s
-                } else {
-                    0.0
-                };
+                let prefill_rate = self.prefill_tokens.and_then(|t| rate(t, prefill_s));
+                let decode_rate = rate(self.decode_tokens, decode_s);
                 (prefill_rate, decode_rate)
             }
             (None, Some(ds)) => {
                 let decode_s = now.duration_since(ds).as_secs_f64();
-                let decode_rate = if decode_s > 0.0 {
-                    self.decode_tokens as f64 / decode_s
-                } else {
-                    0.0
-                };
-                (None, decode_rate)
+                (None, rate(self.decode_tokens, decode_s))
             }
-            _ => (None, 0.0),
+            // Decode never started: there is nothing to report, not a rate of zero.
+            _ => (None, None),
         };
 
         BenchRow {
@@ -199,7 +198,7 @@ mod tests {
             prefill_tokens: Some(64),
             prefill_tok_s: Some(123.456),
             decode_tokens: 64,
-            decode_tok_s: 33.5,
+            decode_tok_s: Some(33.5),
             total_s: 2.1,
             wall_clock_iso: "2026-05-12T10:00:00Z".into(),
         };
@@ -220,7 +219,7 @@ mod tests {
             prefill_tokens: None,
             prefill_tok_s: None,
             decode_tokens: 32,
-            decode_tok_s: 30.0,
+            decode_tok_s: Some(30.0),
             total_s: 1.0,
             wall_clock_iso: "2026-05-12T10:00:00Z".into(),
         };
@@ -241,7 +240,8 @@ mod tests {
         sleep(Duration::from_millis(10));
         let row = t.finish();
         assert_eq!(row.decode_tokens, 5);
-        assert!(row.decode_tok_s > 0.0, "rate = {}", row.decode_tok_s);
+        let rate = row.decode_tok_s.expect("a real decode must report a rate");
+        assert!(rate > 0.0, "rate = {rate}");
     }
 
     #[test]

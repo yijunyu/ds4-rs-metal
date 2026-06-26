@@ -1,4 +1,4 @@
-//! M4 #365 Phase D Slice 1 — Metal-side bit-identity test for
+//! Metal-side bit-identity test for
 //! `attn_prefix_batched`.
 //!
 //! Confirms that on macOS the default `attn_prefix_batched` impl (which
@@ -12,7 +12,7 @@
 #![cfg(target_os = "macos")]
 
 use ds4_engine::attn_dispatch::{
-    precompute_rope_tail_table, apply_rope_tail_with_table, AttentionDispatcher, HcKind,
+    apply_rope_tail_with_table, precompute_rope_tail_table, AttentionDispatcher, HcKind,
     KvCacheView, LayerParams,
 };
 use ds4_metal::MetalDispatcher;
@@ -57,9 +57,15 @@ fn metal_attn_prefix_batched_matches_sequential() {
     let n_lora_kv = p.n_lora_kv as usize;
     let n_rot = p.n_rot as usize;
 
-    let cur_hc: Vec<f32> = (0..hc_dim).map(|i| ((i as f32) * 0.023).sin() * 0.5).collect();
-    let kv_raw_row: Vec<f32> = (0..n_lora_kv).map(|i| ((i as f32) * 0.07).cos() * 0.3).collect();
-    let q_heads: Vec<f32> = (0..q_dim).map(|i| ((i as f32) * 0.041).sin() * 0.2).collect();
+    let cur_hc: Vec<f32> = (0..hc_dim)
+        .map(|i| ((i as f32) * 0.023).sin() * 0.5)
+        .collect();
+    let kv_raw_row: Vec<f32> = (0..n_lora_kv)
+        .map(|i| ((i as f32) * 0.07).cos() * 0.3)
+        .collect();
+    let q_heads: Vec<f32> = (0..q_dim)
+        .map(|i| ((i as f32) * 0.041).sin() * 0.2)
+        .collect();
     let hc_attn_fn: Vec<f32> = (0..hc_dim * mix_hc)
         .map(|i| ((i as f32) * 0.013).sin() * 0.1)
         .collect();
@@ -196,12 +202,7 @@ fn metal_attn_prefix_batched_matches_sequential() {
         after_attn_hc_seq.len(),
         "after_attn_hc length"
     );
-    for (i, (b, r)) in out
-        .after_attn_hc
-        .iter()
-        .zip(&after_attn_hc_seq)
-        .enumerate()
-    {
+    for (i, (b, r)) in out.after_attn_hc.iter().zip(&after_attn_hc_seq).enumerate() {
         assert_eq!(
             b.to_bits(),
             r.to_bits(),
@@ -213,7 +214,7 @@ fn metal_attn_prefix_batched_matches_sequential() {
     assert_eq!(storage_bat, storage_seq, "kv storage diff");
 }
 
-/// M4 #365 Phase D Slice 2 — bit-identity coverage of the indexer-selected
+/// bit-identity coverage of the indexer-selected
 /// path: `kv_comp_rows` + `comp_selected` both non-None. This is what fires
 /// on DS4 layers ≥3 (`compress_ratio == 4`); the basic test above covers
 /// only the layer-0 (`None`/`None`) case. Adding this widens the gate so a
@@ -236,9 +237,15 @@ fn metal_attn_prefix_batched_matches_sequential_with_indexer() {
     let n_lora_kv = p.n_lora_kv as usize;
     let n_rot = p.n_rot as usize;
 
-    let cur_hc: Vec<f32> = (0..hc_dim).map(|i| ((i as f32) * 0.029).sin() * 0.4).collect();
-    let kv_raw_row: Vec<f32> = (0..n_lora_kv).map(|i| ((i as f32) * 0.061).cos() * 0.25).collect();
-    let q_heads: Vec<f32> = (0..q_dim).map(|i| ((i as f32) * 0.037).sin() * 0.18).collect();
+    let cur_hc: Vec<f32> = (0..hc_dim)
+        .map(|i| ((i as f32) * 0.029).sin() * 0.4)
+        .collect();
+    let kv_raw_row: Vec<f32> = (0..n_lora_kv)
+        .map(|i| ((i as f32) * 0.061).cos() * 0.25)
+        .collect();
+    let q_heads: Vec<f32> = (0..q_dim)
+        .map(|i| ((i as f32) * 0.037).sin() * 0.18)
+        .collect();
     let hc_attn_fn: Vec<f32> = (0..hc_dim * mix_hc)
         .map(|i| ((i as f32) * 0.011).sin() * 0.08)
         .collect();
@@ -384,19 +391,17 @@ fn metal_attn_prefix_batched_matches_sequential_with_indexer() {
         after_attn_hc_seq.len(),
         "after_attn_hc length (indexer)"
     );
-    for (i, (b, r)) in out
-        .after_attn_hc
-        .iter()
-        .zip(&after_attn_hc_seq)
-        .enumerate()
-    {
+    for (i, (b, r)) in out.after_attn_hc.iter().zip(&after_attn_hc_seq).enumerate() {
         assert_eq!(
             b.to_bits(),
             r.to_bits(),
             "after_attn_hc indexer bit-diff at i={i}: batched={b} seq={r}"
         );
     }
-    assert_eq!(out.hc_split_attn, hc_split_attn_seq, "hc_split_attn indexer diff");
+    assert_eq!(
+        out.hc_split_attn, hc_split_attn_seq,
+        "hc_split_attn indexer diff"
+    );
     assert_eq!(out.normed, normed_seq, "normed indexer diff");
     assert_eq!(storage_bat, storage_seq, "kv storage indexer diff");
 }

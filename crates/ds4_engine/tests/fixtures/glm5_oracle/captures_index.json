@@ -1,0 +1,566 @@
+{
+ "L0.attn_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 0,
+  "n": 1024
+ },
+ "L0.h_after_attn": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 4096,
+  "n": 1024
+ },
+ "L0.hidden": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 8192,
+  "n": 1024
+ },
+ "L0.input_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 12288,
+  "n": 1024
+ },
+ "L0.mlp_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 16384,
+  "n": 1024
+ },
+ "L0.post_attn_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 20480,
+  "n": 1024
+ },
+ "L0.topk": {
+  "dtype": "i64",
+  "shape": [
+   1,
+   1,
+   8,
+   4
+  ],
+  "offset": 24576,
+  "n": 32
+ },
+ "L1.attn_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 24832,
+  "n": 1024
+ },
+ "L1.h_after_attn": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 28928,
+  "n": 1024
+ },
+ "L1.hidden": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 33024,
+  "n": 1024
+ },
+ "L1.input_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 37120,
+  "n": 1024
+ },
+ "L1.mlp_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 41216,
+  "n": 1024
+ },
+ "L1.post_attn_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 45312,
+  "n": 1024
+ },
+ "L1.router_inds": {
+  "dtype": "i64",
+  "shape": [
+   8,
+   2
+  ],
+  "offset": 49408,
+  "n": 16
+ },
+ "L1.router_scores": {
+  "dtype": "f32",
+  "shape": [
+   8,
+   2
+  ],
+  "offset": 49536,
+  "n": 16
+ },
+ "L1.topk": {
+  "dtype": "i64",
+  "shape": [
+   1,
+   1,
+   8,
+   4
+  ],
+  "offset": 49600,
+  "n": 32
+ },
+ "L2.attn_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 49856,
+  "n": 1024
+ },
+ "L2.h_after_attn": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 53952,
+  "n": 1024
+ },
+ "L2.hidden": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 58048,
+  "n": 1024
+ },
+ "L2.input_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 62144,
+  "n": 1024
+ },
+ "L2.mlp_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 66240,
+  "n": 1024
+ },
+ "L2.post_attn_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 70336,
+  "n": 1024
+ },
+ "L2.router_inds": {
+  "dtype": "i64",
+  "shape": [
+   8,
+   2
+  ],
+  "offset": 74432,
+  "n": 16
+ },
+ "L2.router_scores": {
+  "dtype": "f32",
+  "shape": [
+   8,
+   2
+  ],
+  "offset": 74560,
+  "n": 16
+ },
+ "L2.topk": {
+  "dtype": "i64",
+  "shape": [
+   1,
+   1,
+   8,
+   4
+  ],
+  "offset": 74624,
+  "n": 32
+ },
+ "L3.attn_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 74880,
+  "n": 1024
+ },
+ "L3.h_after_attn": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 78976,
+  "n": 1024
+ },
+ "L3.hidden": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 83072,
+  "n": 1024
+ },
+ "L3.input_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 87168,
+  "n": 1024
+ },
+ "L3.mlp_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 91264,
+  "n": 1024
+ },
+ "L3.post_attn_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 95360,
+  "n": 1024
+ },
+ "L3.router_inds": {
+  "dtype": "i64",
+  "shape": [
+   8,
+   2
+  ],
+  "offset": 99456,
+  "n": 16
+ },
+ "L3.router_scores": {
+  "dtype": "f32",
+  "shape": [
+   8,
+   2
+  ],
+  "offset": 99584,
+  "n": 16
+ },
+ "L3.topk": {
+  "dtype": "i64",
+  "shape": [
+   1,
+   1,
+   8,
+   4
+  ],
+  "offset": 99648,
+  "n": 32
+ },
+ "L4.attn_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 99904,
+  "n": 1024
+ },
+ "L4.h_after_attn": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 104000,
+  "n": 1024
+ },
+ "L4.hidden": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 108096,
+  "n": 1024
+ },
+ "L4.input_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 112192,
+  "n": 1024
+ },
+ "L4.mlp_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 116288,
+  "n": 1024
+ },
+ "L4.post_attn_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 120384,
+  "n": 1024
+ },
+ "L4.router_inds": {
+  "dtype": "i64",
+  "shape": [
+   8,
+   2
+  ],
+  "offset": 124480,
+  "n": 16
+ },
+ "L4.router_scores": {
+  "dtype": "f32",
+  "shape": [
+   8,
+   2
+  ],
+  "offset": 124608,
+  "n": 16
+ },
+ "L4.topk": {
+  "dtype": "i64",
+  "shape": [
+   1,
+   1,
+   8,
+   4
+  ],
+  "offset": 124672,
+  "n": 32
+ },
+ "L5.attn_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 124928,
+  "n": 1024
+ },
+ "L5.h_after_attn": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 129024,
+  "n": 1024
+ },
+ "L5.hidden": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 133120,
+  "n": 1024
+ },
+ "L5.input_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 137216,
+  "n": 1024
+ },
+ "L5.mlp_out": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 141312,
+  "n": 1024
+ },
+ "L5.post_attn_ln": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 145408,
+  "n": 1024
+ },
+ "L5.router_inds": {
+  "dtype": "i64",
+  "shape": [
+   8,
+   2
+  ],
+  "offset": 149504,
+  "n": 16
+ },
+ "L5.router_scores": {
+  "dtype": "f32",
+  "shape": [
+   8,
+   2
+  ],
+  "offset": 149632,
+  "n": 16
+ },
+ "L5.topk": {
+  "dtype": "i64",
+  "shape": [
+   1,
+   1,
+   8,
+   4
+  ],
+  "offset": 149696,
+  "n": 32
+ },
+ "embed": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 149952,
+  "n": 1024
+ },
+ "final_norm": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   128
+  ],
+  "offset": 154048,
+  "n": 1024
+ },
+ "logits": {
+  "dtype": "f32",
+  "shape": [
+   1,
+   8,
+   1024
+  ],
+  "offset": 158144,
+  "n": 8192
+ },
+ "mask": {
+  "dtype": "i64",
+  "shape": [
+   8,
+   8
+  ],
+  "offset": 190912,
+  "n": 64
+ },
+ "tokens": {
+  "dtype": "i64",
+  "shape": [
+   1,
+   8
+  ],
+  "offset": 191424,
+  "n": 8
+ }
+}

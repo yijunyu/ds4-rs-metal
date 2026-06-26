@@ -99,8 +99,8 @@ fn indexer_gpu_long_context_parity_and_bench() {
     let manifest = validate_ds4_layout(&path).expect("validate DS4 layout");
     let views = LayerViews::open(&path, manifest.n_layers).expect("mmap GGUF views");
     let defaults = DefaultsDs4::ds4_v4_flash();
-    let model =
-        ComposedModelWeights::from_views(&views, &manifest, defaults).expect("ComposedModelWeights");
+    let model = ComposedModelWeights::from_views(&views, &manifest, defaults)
+        .expect("ComposedModelWeights");
     let mut disp = MetalDispatcher::new().expect("MetalDispatcher::new");
     let gguf = GgufFile::open(&path).expect("open GGUF");
     disp.load_expert_weights(&gguf, views.bytes.as_ref(), manifest.n_layers)
@@ -112,8 +112,7 @@ fn indexer_gpu_long_context_parity_and_bench() {
     );
     let (cur_cpu, cpu_avg, n_post) =
         run_decode(&model, &disp, raw_cap, n_tokens, threshold_pos, false);
-    let (cur_gpu, gpu_avg, _) =
-        run_decode(&model, &disp, raw_cap, n_tokens, threshold_pos, true);
+    let (cur_gpu, gpu_avg, _) = run_decode(&model, &disp, raw_cap, n_tokens, threshold_pos, true);
     std::env::remove_var("DS4_GPU_INDEXER");
     std::env::remove_var("DS4_N_INDEXER_TOP_K_OVERRIDE");
 
@@ -126,8 +125,14 @@ fn indexer_gpu_long_context_parity_and_bench() {
     let rel = max_diff / max_abs.max(1e-9);
     eprintln!("===== long-context indexer (top_k={top_k}) summary =====");
     eprintln!("  post-threshold tokens measured: {n_post}");
-    eprintln!("  CPU indexer: {cpu_avg:.2} ms/token  ({:.2} tok/s)", 1000.0 / cpu_avg);
-    eprintln!("  GPU indexer: {gpu_avg:.2} ms/token  ({:.2} tok/s)", 1000.0 / gpu_avg);
+    eprintln!(
+        "  CPU indexer: {cpu_avg:.2} ms/token  ({:.2} tok/s)",
+        1000.0 / cpu_avg
+    );
+    eprintln!(
+        "  GPU indexer: {gpu_avg:.2} ms/token  ({:.2} tok/s)",
+        1000.0 / gpu_avg
+    );
     eprintln!("  cur_hc parity: max_abs_diff={max_diff:.3e} max|cpu|={max_abs:.3e} rel={rel:.3e}");
     // Tolerance = the project's standard GPU-vs-CPU decode bar (rel < 0.50;
     // chained-vs-reference is historically ~0.21). The GPU score op itself is
@@ -154,14 +159,22 @@ fn staged_decode_run_to_run_deterministic() {
     }
     let path = match std::env::var("DS4_GGUF") {
         Ok(p) => PathBuf::from(p),
-        Err(_) => { eprintln!("skip: DS4_GGUF unset"); return; }
+        Err(_) => {
+            eprintln!("skip: DS4_GGUF unset");
+            return;
+        }
     };
-    if !path.is_file() { eprintln!("skip: DS4_GGUF not a file"); return; }
+    if !path.is_file() {
+        eprintln!("skip: DS4_GGUF not a file");
+        return;
+    }
     let top_k: u32 = 16;
     std::env::set_var("DS4_N_INDEXER_TOP_K_OVERRIDE", top_k.to_string());
     let threshold_pos = top_k * 4;
     let n_tokens: u32 = std::env::var("DS4_INDEXER_BENCH_N")
-        .ok().and_then(|s| s.parse().ok()).unwrap_or(threshold_pos + 24);
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(threshold_pos + 24);
 
     let manifest = validate_ds4_layout(&path).expect("validate");
     let views = LayerViews::open(&path, manifest.n_layers).expect("views");
@@ -169,7 +182,8 @@ fn staged_decode_run_to_run_deterministic() {
     let model = ComposedModelWeights::from_views(&views, &manifest, defaults).expect("model");
     let mut disp = MetalDispatcher::new().expect("disp");
     let gguf = GgufFile::open(&path).expect("gguf");
-    disp.load_expert_weights(&gguf, views.bytes.as_ref(), manifest.n_layers).expect("experts");
+    disp.load_expert_weights(&gguf, views.bytes.as_ref(), manifest.n_layers)
+        .expect("experts");
     let raw_cap = n_tokens + 64;
 
     // Two GPU (scores-only) runs, fresh state each, SAME dispatcher.
@@ -180,8 +194,13 @@ fn staged_decode_run_to_run_deterministic() {
 
     let max_abs = a.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
     let mut md = 0.0f32;
-    for (x, y) in a.iter().zip(b.iter()) { md = md.max((x - y).abs()); }
+    for (x, y) in a.iter().zip(b.iter()) {
+        md = md.max((x - y).abs());
+    }
     let rel = md / max_abs.max(1e-9);
     eprintln!("run-to-run: max_abs_diff={md:.3e} max|a|={max_abs:.3e} rel={rel:.3e}");
-    assert!(rel < 1e-4, "staged decode not deterministic run-to-run: rel={rel:.3e}");
+    assert!(
+        rel < 1e-4,
+        "staged decode not deterministic run-to-run: rel={rel:.3e}"
+    );
 }

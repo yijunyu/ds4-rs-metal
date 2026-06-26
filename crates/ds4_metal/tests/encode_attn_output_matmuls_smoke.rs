@@ -1,4 +1,4 @@
-//! Phase E M5.4.3 — `BatchScope::encode_attn_output_matmuls` smoke test.
+//! `BatchScope::encode_attn_output_matmuls` smoke test.
 //!
 //! Verifies that the composable two-stage attention output projection
 //! (per-group matvecs + dense matvec) produces bit-identical output
@@ -15,7 +15,7 @@ use ds4_metal::MetalDispatcher;
 #[test]
 fn encode_attn_output_matmuls_matches_inherent() {
     let disp = MetalDispatcher::new().expect("MetalDispatcher::new");
-    // Shapes mirror M4 #330o C.3f production: n_groups=8, n_lora_o=4
+    // Shapes mirror C.3f production: n_groups=8, n_lora_o=4
     // (NR0=2 compatible), group_dim=128 (head_dim=64 × 2 heads), d_embd=4096.
     // Keep it smaller for test speed but preserve divisibility constraints.
     let n_groups = 4;
@@ -44,8 +44,7 @@ fn encode_attn_output_matmuls_matches_inherent() {
             let row = (g * n_lora_o + l) * group_dim;
             let mut acc = 0.0f64;
             for d in 0..group_dim {
-                acc += (w_o_a[row + d] as f64)
-                    * (heads[g * group_dim + d] as f64);
+                acc += (w_o_a[row + d] as f64) * (heads[g * group_dim + d] as f64);
             }
             attn_low_cpu[g * n_lora_o + l] = acc as f32;
         }
@@ -67,8 +66,14 @@ fn encode_attn_output_matmuls_matches_inherent() {
     let w_o_b_b = scope.upload_f32(&w_o_b);
     let (attn_low_buf, attn_out_buf) = scope
         .encode_attn_output_matmuls(
-            &heads_b, &w_o_a_b, &w_o_b_b,
-            n_groups, n_lora_o, group_dim, out_low_dim, d_embd,
+            &heads_b,
+            &w_o_a_b,
+            &w_o_b_b,
+            n_groups,
+            n_lora_o,
+            group_dim,
+            out_low_dim,
+            d_embd,
         )
         .expect("encode_attn_output_matmuls");
     let outs = scope.flush_and_read_multi(&[&attn_low_buf, &attn_out_buf]);

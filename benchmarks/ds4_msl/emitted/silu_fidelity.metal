@@ -1,10 +1,10 @@
-// M4 #330i — silu (antirez sigmoid_stable fidelity).
+// silu (antirez sigmoid_stable fidelity).
 //
-// Two parallel kernels covering both branches of the M4 #311 gate.
+// Two parallel kernels covering both branches of the gate.
 // Caller (host) decides which to dispatch based on DS4_SILU_FIDELITY:
 //
-//   ds4_silu_default_f32   = x / (1 + exp(-x))            (positive-branch always)
-//   ds4_silu_fidelity_f32  = x * sigmoid_stable(x)        (antirez ds4.c:4736)
+// ds4_silu_default_f32   = x / (1 + exp(-x))            (positive-branch always)
+// ds4_silu_fidelity_f32  = x * sigmoid_stable(x)        (antirez ds4.c:4736)
 //
 // The split avoids a host-side branch inside the kernel body. Both
 // kernels operate elementwise; one thread per element. Output layout
@@ -14,7 +14,7 @@
 // routed-MoE mid (when activation == silu). Byte-exactness against
 // `ds4_engine::forward::silu` is required at every callsite — the
 // gate's purpose is bit-fidelity with antirez, so anything sloppier
-// silently re-opens the very divergence M4 #311 closed.
+// silently re-opens the very divergence closed.
 
 #include <metal_stdlib>
 using namespace metal;

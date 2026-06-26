@@ -1,4 +1,4 @@
-//! M4 #330p Phase C-B Slice 2 — `attn_qkv_chain_batched` smoke test.
+//! `attn_qkv_chain_batched` smoke test.
 //!
 //! `attn_qkv_chain_batched` (defined in `crates/ds4_metal/src/deferred.rs`)
 //! fuses the attention-half QKV chain into ONE `MTLCommandBuffer` via
@@ -75,22 +75,13 @@ fn attn_qkv_chain_matches_sequential_small() {
     // Fused path: one cb.
     let (qr_normed_b, q_heads_b, kv_raw_row_b) = disp
         .attn_qkv_chain_batched(
-            &normed,
-            &attn_q_a,
-            &gamma_q,
-            n_lora_q,
-            &attn_q_b,
-            n_head,
-            head_dim,
-            eps,
-            &attn_kv,
+            &normed, &attn_q_a, &gamma_q, n_lora_q, &attn_q_b, n_head, head_dim, eps, &attn_kv,
             kv_row,
         )
         .expect("attn_qkv_chain_batched");
 
     // Sequential reference: two cbs via the existing _batched ops.
-    let qr_normed_ref =
-        disp.layer_qa_rms_batched(&normed, &attn_q_a, &gamma_q, n_lora_q, eps);
+    let qr_normed_ref = disp.layer_qa_rms_batched(&normed, &attn_q_a, &gamma_q, n_lora_q, eps);
     let (q_heads_ref, kv_raw_row_ref) = disp.qkv_b_head_rms_batched(
         &qr_normed_ref,
         &attn_q_b,
@@ -127,21 +118,12 @@ fn attn_qkv_chain_matches_sequential_ds4_shape() {
 
     let (qr_normed_b, q_heads_b, kv_raw_row_b) = disp
         .attn_qkv_chain_batched(
-            &normed,
-            &attn_q_a,
-            &gamma_q,
-            n_lora_q,
-            &attn_q_b,
-            n_head,
-            head_dim,
-            eps,
-            &attn_kv,
+            &normed, &attn_q_a, &gamma_q, n_lora_q, &attn_q_b, n_head, head_dim, eps, &attn_kv,
             kv_row,
         )
         .expect("attn_qkv_chain_batched");
 
-    let qr_normed_ref =
-        disp.layer_qa_rms_batched(&normed, &attn_q_a, &gamma_q, n_lora_q, eps);
+    let qr_normed_ref = disp.layer_qa_rms_batched(&normed, &attn_q_a, &gamma_q, n_lora_q, eps);
     let (q_heads_ref, kv_raw_row_ref) = disp.qkv_b_head_rms_batched(
         &qr_normed_ref,
         &attn_q_b,
@@ -178,15 +160,7 @@ fn attn_qkv_chain_produces_nonzero_output() {
 
     let (qr_normed, q_heads, kv_raw_row) = disp
         .attn_qkv_chain_batched(
-            &normed,
-            &attn_q_a,
-            &gamma_q,
-            n_lora_q,
-            &attn_q_b,
-            n_head,
-            head_dim,
-            eps,
-            &attn_kv,
+            &normed, &attn_q_a, &gamma_q, n_lora_q, &attn_q_b, n_head, head_dim, eps, &attn_kv,
             kv_row,
         )
         .expect("attn_qkv_chain_batched");

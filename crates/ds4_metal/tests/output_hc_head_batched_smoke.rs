@@ -1,4 +1,4 @@
-//! M4 #330o — Phase C.3c output-head batched encoder smoke tests.
+//! head batched encoder smoke tests.
 //!
 //! `output_hc_head_batched` packs `rms_norm(unit gamma) → matvec_f32(fn_w)`
 //! for the once-per-token post-layer-loop HC fold (antirez

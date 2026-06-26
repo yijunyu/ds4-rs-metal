@@ -1,6 +1,6 @@
 //! Buffer-alignment microbenchmark for Apple Silicon Metal.
 //!
-//! Validates M4 #360 hypothesis: that wrapping mmap regions via
+//! Validates hypothesis: that wrapping mmap regions via
 //! `newBufferWithBytesNoCopy` with a NON-page-aligned base pointer
 //! (offset by GGUF's 32-byte tensor alignment) is materially slower
 //! than wrapping a page-aligned base — even though Apple's docs say
@@ -112,9 +112,7 @@ fn main() -> Result<()> {
 
     let page = page_size();
     eprintln!("getpagesize() = {} bytes", page);
-    eprintln!(
-        "Apple silicon expectation: 16384. If different, hypothesis #360 still applies."
-    );
+    eprintln!("Apple silicon expectation: 16384. If different, hypothesis #360 still applies.");
 
     // Synthesize a 2 GiB region via mmap so we have realistic page-table
     // pressure. Fill with non-zero junk so the kernel doesn't get clever.
@@ -130,7 +128,10 @@ fn main() -> Result<()> {
         )
     };
     if region == map_failed() {
-        return Err(anyhow!("mmap 2 GiB failed: {}", std::io::Error::last_os_error()));
+        return Err(anyhow!(
+            "mmap 2 GiB failed: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     // Fill so pages get committed and we measure GPU read cost, not first-fault.
     unsafe {
@@ -351,8 +352,12 @@ fn main() -> Result<()> {
 
     eprintln!();
     eprintln!("Interpretation:");
-    eprintln!("  If B ≫ A and C ≫ A: alignment is the load-bearing factor (any aligned base wins).");
-    eprintln!("  If B ≫ A and C ≈ A: buffer COUNT matters too (must consolidate into shared views).");
+    eprintln!(
+        "  If B ≫ A and C ≫ A: alignment is the load-bearing factor (any aligned base wins)."
+    );
+    eprintln!(
+        "  If B ≫ A and C ≈ A: buffer COUNT matters too (must consolidate into shared views)."
+    );
     eprintln!("  If A ≈ B ≈ C: neither matters; revisit #358 (encoder fan-out).");
 
     unsafe {

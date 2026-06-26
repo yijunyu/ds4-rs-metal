@@ -1,14 +1,14 @@
-// M4 #330f — q8_0_round_trip: per-32-elt-block activation quantization round-trip.
+// q8_0_round_trip: per-32-elt-block activation quantization round-trip.
 //
 // Mirrors forward.rs::q8_0_round_trip verbatim:
-//   for each block of 32 (last block may be partial):
-//     amax = max(|x_i|)
-//     d    = amax / 127.0
-//     out_i = clamp(rint(x_i / d), -128, 127) * d         (banker's rounding)
-//     if amax == 0: out_i = 0
+// for each block of 32 (last block may be partial):
+// amax = max(|x_i|)
+// d    = amax / 127.0
+// out_i = clamp(rint(x_i / d), -128, 127) * d         (banker's rounding)
+// if amax == 0: out_i = 0
 //
 // This MUST be byte-exact against the CPU oracle because antirez uses
-// it as the int8-dot pre-image; M4 #299/#302/#303/#304/#306 all gate on
+// it as the int8-dot pre-image; all gate on
 // q8_0 fidelity. The kernel uses `rint(x)` (Metal IEEE round-half-to-
 // even) which matches C `lrintf` under default FE_TONEAREST.
 //
@@ -18,9 +18,9 @@
 // is handled in-kernel via `last_block_len`.
 //
 // Uniforms:
-//   buffer(2) = n_elts          (uint)
-//   buffer(3) = n_full_blocks   (uint)  // n_elts / 32
-//   buffer(4) = last_block_len  (uint)  // n_elts % 32 (0 if exact)
+// buffer(2) = n_elts          (uint)
+// buffer(3) = n_full_blocks   (uint)  // n_elts / 32
+// buffer(4) = last_block_len  (uint)  // n_elts % 32 (0 if exact)
 
 #include <metal_stdlib>
 using namespace metal;

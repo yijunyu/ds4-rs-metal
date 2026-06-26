@@ -1,4 +1,4 @@
-//! M5 task #100 foundation — `BatchScope::commit_wait_read_multi` smoke.
+//! foundation — `BatchScope::commit_wait_read_multi` smoke.
 //!
 //! Demonstrates the "checkpoint" semantic:
 //!   - encode some ops → checkpoint (read one intermediate to CPU)
@@ -22,7 +22,9 @@ const D_IN: usize = 512;
 const D_OUT: usize = 256;
 
 fn deterministic_inputs() -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    let x: Vec<f32> = (0..D_IN).map(|i| ((i as f32) * 0.013).sin() * 0.3).collect();
+    let x: Vec<f32> = (0..D_IN)
+        .map(|i| ((i as f32) * 0.013).sin() * 0.3)
+        .collect();
     let w: Vec<f32> = (0..D_IN * D_OUT)
         .map(|i| ((i as f32) * 0.007).cos() * 0.05)
         .collect();

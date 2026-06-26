@@ -1,4 +1,4 @@
-//! Phase E M4 (M4 #330p) — `router_finalize` lock-in test.
+//! `router_finalize` lock-in test.
 //!
 //! Discovery during M4: `MetalDispatcher::router_finalize` is already a
 //! GPU path. The trait override (`lib.rs:467`) delegates to
@@ -28,9 +28,7 @@ fn build_inputs() -> (Vec<f32>, Vec<f32>) {
         .collect();
     // bias is centered around zero. Some negative biases should
     // demote certain probs from the top-6 — exercises the bias gating.
-    let bias: Vec<f32> = (0..n)
-        .map(|i| ((i as f32 * 0.011).cos() * 0.3))
-        .collect();
+    let bias: Vec<f32> = (0..n).map(|i| ((i as f32 * 0.011).cos() * 0.3)).collect();
     (probs, bias)
 }
 
@@ -60,7 +58,11 @@ fn router_finalize_matches_cpu_at_ds4_shape() {
     // Weights, when re-aligned to the GPU's selected order, should be
     // bit-close to the CPU output. Build CPU's (idx → weight) map.
     use std::collections::HashMap;
-    let cpu_map: HashMap<usize, f32> = cpu_sel.iter().zip(cpu_w.iter()).map(|(&i, &w)| (i, w)).collect();
+    let cpu_map: HashMap<usize, f32> = cpu_sel
+        .iter()
+        .zip(cpu_w.iter())
+        .map(|(&i, &w)| (i, w))
+        .collect();
     for (i, &sel) in gpu_sel.iter().enumerate() {
         let cw = *cpu_map.get(&sel).unwrap_or(&f32::NAN);
         let gw = gpu_w[i];
@@ -82,6 +84,9 @@ fn router_finalize_weights_all_positive() {
     let (_sel, weights) = disp.router_finalize(&probs, &bias, 6);
     assert_eq!(weights.len(), 6);
     for &w in &weights {
-        assert!(w > 0.0 && w.is_finite(), "non-positive/non-finite weight {w}");
+        assert!(
+            w > 0.0 && w.is_finite(),
+            "non-positive/non-finite weight {w}"
+        );
     }
 }

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Embedded Info.plist for the bare `ds4-server` Mach-O.
+
+  Linked into the binary's __TEXT,__info_plist section by build.rs (macOS only) and
+  sealed by codesign. The macOS App Sandbox (libsystem_secinit / _libsecinit_appsandbox)
+  reads CFBundleIdentifier FROM THIS SECTION to name the process's sandbox container.
+  A sandboxed bare executable without it traps with `brk 1` before main() —
+  "Unable to get bundle identifier ... Info.plist ... has no value for
+  kCFBundleIdentifierKey" — which is exactly how the MAS build's SMAppService
+  LaunchAgent crash-looped (see docs/HANDOFF_2026-07-21.md and the
+  ds4-server-2026-07-22 SIGTRAP crash report).
+
+  The identifier is a child of the app's (org.purs.Ds4LocalLLM) and matches the
+  LaunchAgent Label and the codesign --identifier in apps/Ds4LocalLLM/project.yml.
+  Container access to the shared group is granted separately by the
+  application-groups entitlement in ds4-server.MAS.entitlements.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>org.purs.Ds4LocalLLM.engine</string>
+	<key>CFBundleName</key>
+	<string>ds4-server</string>
+	<key>CFBundleExecutable</key>
+	<string>ds4-server</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>8</string>
+</dict>
+</plist>

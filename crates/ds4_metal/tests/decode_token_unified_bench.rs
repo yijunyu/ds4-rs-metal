@@ -1,4 +1,4 @@
-//! Phase E M5.4.5.bench — token-level bench of
+//! token-level bench of
 //! `MetalDispatcher::decode_token_unified` vs the trait-dispatch
 //! `decode_step_with_attn` reference.
 //!
@@ -103,7 +103,7 @@ fn decode_token_unified_multi_step_bench() {
         .load_expert_weights(&gguf, views.bytes.as_ref(), manifest.n_layers)
         .expect("load_expert_weights (unified)");
 
-    // Task #82: page-warm experiment — measured to make the bench
+    // Page-warm experiment — measured to make the bench
     // SLOWER, not faster, despite forcing 77.91GB of mmap pages
     // resident in 7.7s. Conclusion: memory residency is NOT the
     // dominant source of moe_shared_chain's per-call wait variance.
@@ -129,7 +129,7 @@ fn decode_token_unified_multi_step_bench() {
         );
     }
 
-    // Phase F task #90 — GPU warm-up via kernel_touch_u8_stride (antirez
+    // GPU warm-up via kernel_touch_u8_stride (antirez
     // ds4_metal.m:657). Replaces the broken CPU warm-up from #82: instead
     // of CPU reads (which evict other pages), we dispatch one byte-touch
     // per stride from the GPU itself, mirroring antirez's warm_model_views.
@@ -164,7 +164,7 @@ fn decode_token_unified_multi_step_bench() {
     let mut state_ref = AttnStepState::new(&model, raw_cap);
     let mut state_uni = AttnStepState::new(&model, raw_cap);
 
-    // Phase F task #87 — opt-in `DS4_BENCH_POS_SEED=N` seeds both
+    // opt-in `DS4_BENCH_POS_SEED=N` seeds both
     // states' `pos` and `kv_pos` to N and prefills `kv_storage` /
     // persistent KV buffers with N rows of deterministic data per
     // layer. This makes the FIRST timed decode step see n_raw=N+1;
@@ -203,8 +203,7 @@ fn decode_token_unified_multi_step_bench() {
             state_ref.kv_pos[layer_idx] = pos_seed;
             state_uni.kv_pos[layer_idx] = pos_seed;
             // Persistent buffers used by `flash_attn_decode_persistent`.
-            let cache_byte_len =
-                (raw_cap as usize) * row * std::mem::size_of::<f32>();
+            let cache_byte_len = (raw_cap as usize) * row * std::mem::size_of::<f32>();
             for d in [&disp_ref, &disp_uni] {
                 let buf = d.kv_buffer_or_alloc(layer_idx as u32, cache_byte_len);
                 unsafe {
@@ -225,7 +224,7 @@ fn decode_token_unified_multi_step_bench() {
     let mut agreed = 0u32;
     let mut argmax_pairs: Vec<(usize, usize)> = Vec::with_capacity(n_tokens as usize);
 
-    // Phase F task #88 — `DS4_BENCH_UNI_FIRST=1` swaps the per-step
+    // `DS4_BENCH_UNI_FIRST=1` swaps the per-step
     // order so uni runs BEFORE ref. Useful for diagnosing the
     // [[m5-bench-order-artifact]] — moe wait grows monotonically with
     // cumulative cb count, so whichever path runs first gets the fast
@@ -306,16 +305,22 @@ fn decode_token_unified_multi_step_bench() {
             uni_us as f64 / 1000.0,
         );
 
-        // Phase F task #94 — dump logit distribution + top-5 for both
+        // dump logit distribution + top-5 for both
         // paths so we can tell "uni is degenerate" from "uni is noisy".
         // Argmax pairs like (11621, 33) could mean uni's vector is
         // dominated by a few small indices (broken) OR is fine but
         // happens to peak elsewhere (just noisy across 43 layers).
         let summarize = |label: &str, lg: &[f32]| {
-            let mut top: Vec<(f32, usize)> =
-                lg.iter().copied().enumerate().map(|(i, v)| (v, i)).collect();
+            let mut top: Vec<(f32, usize)> = lg
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, v)| (v, i))
+                .collect();
             top.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-            let top5: Vec<String> = top.iter().take(5)
+            let top5: Vec<String> = top
+                .iter()
+                .take(5)
                 .map(|(v, i)| format!("{i}:{v:+.3}"))
                 .collect();
             let n = lg.len() as f64;
@@ -325,16 +330,28 @@ fn decode_token_unified_multi_step_bench() {
             let mx = lg.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
             eprintln!(
                 "  {label}: top5=[{}] | mean={mean:+.3} std={:.3} min={mn:+.3} max={mx:+.3}",
-                top5.join(" "), var.sqrt(),
+                top5.join(" "),
+                var.sqrt(),
             );
         };
         summarize("ref", &logits_ref);
         summarize("uni", &logits_uni);
         // Cosine similarity between the two logit vectors.
-        let dot: f64 = logits_ref.iter().zip(&logits_uni)
-            .map(|(&a, &b)| a as f64 * b as f64).sum();
-        let na: f64 = logits_ref.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt();
-        let nb: f64 = logits_uni.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt();
+        let dot: f64 = logits_ref
+            .iter()
+            .zip(&logits_uni)
+            .map(|(&a, &b)| a as f64 * b as f64)
+            .sum();
+        let na: f64 = logits_ref
+            .iter()
+            .map(|&v| (v as f64).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let nb: f64 = logits_uni
+            .iter()
+            .map(|&v| (v as f64).powi(2))
+            .sum::<f64>()
+            .sqrt();
         let cos = if na * nb > 0.0 { dot / (na * nb) } else { 0.0 };
         eprintln!("  cos(ref,uni)={cos:+.4}");
     }
@@ -352,7 +369,7 @@ fn decode_token_unified_multi_step_bench() {
     );
     eprintln!("argmax_pairs: {:?}", argmax_pairs);
 
-    // Phase F task #89 — buffer audit. Reports the MTLBuffer count
+    // buffer audit. Reports the MTLBuffer count
     // each dispatcher has materialized after a full decode step. Used
     // to compare against antirez's 1-2 chunked-view design (per
     // [[m5-antirez-insights]] §(2)).
@@ -372,7 +389,7 @@ fn decode_token_unified_multi_step_bench() {
             r.n_moe_scratch_buffers,
             r.n_moe_scratch_pools,
         );
-        // Phase F task #93 — zero-copy vs memcpy breakdown.
+        // zero-copy vs memcpy breakdown.
         eprintln!(
             "weight_cache[{label}]: no_copy={}/{:.2}GB memcpy={}/{:.2}GB \
              (no_copy saves duplicate RAM)",

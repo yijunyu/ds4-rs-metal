@@ -1,4 +1,4 @@
-//! M4 #330o — Phase C.3g shared_expert_impl single-cmdbuf smoke tests.
+//! Phase C.3g shared_expert_impl single-cmdbuf smoke tests.
 //!
 //! `shared_expert_impl` (the path used when `DS4_SILU_FIDELITY=1`) now
 //! packs `(w_gate · ffn_norm)` + `(w_up · ffn_norm)` into ONE
@@ -53,7 +53,7 @@ fn shared_expert_swiglu_seq(
 ) -> Vec<f32> {
     let g = dispatcher.matvec_f32(w_gate, ffn_norm, sd);
     let u = dispatcher.matvec_f32(w_up, ffn_norm, sd);
-    // SwiGLU: silu_default(g[i]) * u[i] (the M4 #313 default-OFF branch).
+    // SwiGLU: silu_default(g[i]) * u[i] (the default-OFF branch).
     // We compare via `shared_expert` which runs the full impl, so we
     // only need the matvec parity check here — the swiglu post-amble
     // is shared with the packed path.

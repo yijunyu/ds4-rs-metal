@@ -7,8 +7,8 @@
 //!  DS4_COMP_PREFILL_NO_FILL=1]
 #![cfg(target_os = "macos")]
 
-use std::path::PathBuf;
 use ds4_metal::decode_runner::{DecodeRunner, DecodeSession};
+use std::path::PathBuf;
 
 #[test]
 fn comp_prefill_in_model_finite() {
@@ -16,12 +16,27 @@ fn comp_prefill_in_model_finite() {
         eprintln!("DS4_COMP_PREFILL_FINITE unset — skipping.");
         return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(160);
-    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(512);
-    let chunk: usize = std::env::var("DS4_TEST_CHUNK").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(160);
+    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(512);
+    let chunk: usize = std::env::var("DS4_TEST_CHUNK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(128);
     let prompt: Vec<i32> = (1..=n_prompt).collect();
 
     std::env::set_var("DS4_LEAN_WEIGHTS", "0");

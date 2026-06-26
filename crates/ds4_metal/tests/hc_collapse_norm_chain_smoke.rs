@@ -1,4 +1,4 @@
-//! Phase E M5-prep — `BatchScope::hc_collapse_norm` chain test.
+//! `BatchScope::hc_collapse_norm` chain test.
 //!
 //! Composes 3 BatchScope ops into a single-cb GPU equivalent of
 //! `AttentionDispatcher::hc_collapse_norm`:
@@ -15,9 +15,7 @@
 
 #![cfg(target_os = "macos")]
 
-use ds4_engine::attn_dispatch::{
-    AttentionDispatcher, CpuAttentionDispatcher, HcKind, LayerParams,
-};
+use ds4_engine::attn_dispatch::{AttentionDispatcher, CpuAttentionDispatcher, HcKind, LayerParams};
 use ds4_metal::MetalDispatcher;
 
 fn ds4_params() -> LayerParams {
@@ -55,9 +53,7 @@ fn build_inputs(p: &LayerParams) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec
         .map(|i| (i as f32 * 0.0011).sin() * 0.05)
         .collect();
     let hc_scale: Vec<f32> = vec![1.0, 0.5, 2.0];
-    let hc_base: Vec<f32> = (0..mix_hc)
-        .map(|i| 0.1 + (i as f32) * 0.01)
-        .collect();
+    let hc_base: Vec<f32> = (0..mix_hc).map(|i| 0.1 + (i as f32) * 0.01).collect();
     let hc_norm_gamma: Vec<f32> = (0..d_embd)
         .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
         .collect();

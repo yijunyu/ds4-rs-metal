@@ -34,7 +34,9 @@ fn run_case(disp: &MetalDispatcher, n_comp: usize, top_k: usize, seed: u64) {
     // scores are signed dot products).
     let scores: Vec<f32> = (0..n_comp)
         .map(|i| {
-            let x = (i as u64).wrapping_mul(2654435761).wrapping_add(seed.wrapping_mul(40503));
+            let x = (i as u64)
+                .wrapping_mul(2654435761)
+                .wrapping_add(seed.wrapping_mul(40503));
             let f = ((x >> 11) as f32) / (1u64 << 21) as f32; // [0,1)
             (f - 0.5) * 6.0 // [-3, 3)
         })

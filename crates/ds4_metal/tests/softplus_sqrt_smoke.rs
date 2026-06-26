@@ -1,4 +1,4 @@
-//! M4 #330k — macOS-only Metal softplus_sqrt smoke test.
+//! macOS-only Metal softplus_sqrt smoke test.
 //!
 //! Two modes:
 //!   - default  → sqrt(stable_softplus(x))         numerically-stable identity
@@ -43,8 +43,8 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
 /// log1p(exp) interior region. Excludes degenerate values.
 fn sample_inputs() -> Vec<f32> {
     vec![
-        -100.0, -50.0, -25.0, -20.5, -20.0, -19.5, -10.0, -5.0, -1.0, -0.1, -1e-4,
-        0.0, 1e-4, 0.1, 1.0, 5.0, 10.0, 19.5, 20.0, 20.5, 25.0, 50.0, 100.0,
+        -100.0, -50.0, -25.0, -20.5, -20.0, -19.5, -10.0, -5.0, -1.0, -0.1, -1e-4, 0.0, 1e-4, 0.1,
+        1.0, 5.0, 10.0, 19.5, 20.0, 20.5, 25.0, 50.0, 100.0,
     ]
 }
 
@@ -55,7 +55,10 @@ fn softplus_sqrt_default_matches_cpu() {
     let m = d.softplus_sqrt_fidelity(&x, false);
     let c: Vec<f32> = x.iter().map(|&xi| softplus_sqrt_cpu(xi, false)).collect();
     let err = max_abs_diff(&m, &c);
-    assert!(err < 1e-5, "default softplus_sqrt: L∞ = {err}, expected < 1e-5");
+    assert!(
+        err < 1e-5,
+        "default softplus_sqrt: L∞ = {err}, expected < 1e-5"
+    );
 }
 
 #[test]
@@ -65,7 +68,10 @@ fn softplus_sqrt_fidelity_matches_cpu() {
     let m = d.softplus_sqrt_fidelity(&x, true);
     let c: Vec<f32> = x.iter().map(|&xi| softplus_sqrt_cpu(xi, true)).collect();
     let err = max_abs_diff(&m, &c);
-    assert!(err < 1e-5, "fidelity softplus_sqrt: L∞ = {err}, expected < 1e-5");
+    assert!(
+        err < 1e-5,
+        "fidelity softplus_sqrt: L∞ = {err}, expected < 1e-5"
+    );
 }
 
 #[test]

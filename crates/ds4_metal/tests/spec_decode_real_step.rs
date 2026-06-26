@@ -22,9 +22,7 @@ use ds4_engine::layer_view::LayerViews;
 use ds4_engine::mtp::MtpWeights;
 use ds4_metal::base_run_bundle::upload_base_layers_to_scope;
 use ds4_metal::mtp_bundle::{run_mtp_chain_drafts, MtpDraftBundle};
-use ds4_metal::spec_decode::{
-    accept_longest_prefix_greedy, prefill_to_residual,
-};
+use ds4_metal::spec_decode::{accept_longest_prefix_greedy, prefill_to_residual};
 use ds4_metal::MetalDispatcher;
 
 /// Build the BPE vocab from the GGUF tokenizer metadata and encode `text`.
@@ -36,9 +34,16 @@ fn build_vocab_and_encode(g: &GgufFile, text: &str) -> Result<Vec<i32>> {
 
     let str_array = |key: &str| -> Result<Vec<String>> {
         match g.get_meta(key) {
-            Some(MetaValue::Array { values, .. }) => Ok(values.iter().filter_map(|v| {
-                if let MetaValue::String(s) = v { Some(s.clone()) } else { None }
-            }).collect()),
+            Some(MetaValue::Array { values, .. }) => Ok(values
+                .iter()
+                .filter_map(|v| {
+                    if let MetaValue::String(s) = v {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect()),
             _ => bail!("GGUF missing string-array metadata: {}", key),
         }
     };
@@ -58,31 +63,49 @@ fn build_vocab_and_encode(g: &GgufFile, text: &str) -> Result<Vec<i32>> {
             MetaValue::U64(v) => Some(*v as i32),
             _ => None,
         };
-        if let Some(b) = bos_id { ids.insert(0, b); }
+        if let Some(b) = bos_id {
+            ids.insert(0, b);
+        }
     }
     anyhow::ensure!(!ids.is_empty(), "tokenizer produced no tokens for prompt");
     Ok(ids)
 }
 
 fn extract_lm_head_q8_bytes(g: &GgufFile, bytes: &[u8]) -> Result<Vec<u8>> {
-    let ti = g.tensors.iter()
+    let ti = g
+        .tensors
+        .iter()
         .find(|t| t.name == "output.weight" || t.name == "lm_head.weight")
         .ok_or_else(|| anyhow!("base GGUF missing output.weight/lm_head.weight"))?;
     let n_elems: u64 = ti.dims.iter().product();
-    if n_elems % 32 != 0 { bail!("lm_head n_elems {} not %32", n_elems); }
+    if n_elems % 32 != 0 {
+        bail!("lm_head n_elems {} not %32", n_elems);
+    }
     let byte_len = (n_elems / 32) * 34;
     let start = (g.tensor_data_offset + ti.offset) as usize;
     Ok(bytes[start..start + byte_len as usize].to_vec())
 }
 
-fn extract_token_embd_f32(g: &GgufFile, bytes: &[u8], vocab: usize, d_model: usize) -> Result<Vec<f32>> {
-    let ti = g.tensors.iter()
+fn extract_token_embd_f32(
+    g: &GgufFile,
+    bytes: &[u8],
+    vocab: usize,
+    d_model: usize,
+) -> Result<Vec<f32>> {
+    let ti = g
+        .tensors
+        .iter()
         .find(|t| t.name == "token_embd.weight")
         .ok_or_else(|| anyhow!("base GGUF missing token_embd.weight"))?;
     let n_elems = (vocab * d_model) as u64;
     let actual: u64 = ti.dims.iter().product();
     if actual != n_elems {
-        bail!("token_embd dims {:?} != vocab*d_model = {}*{}", ti.dims, vocab, d_model);
+        bail!(
+            "token_embd dims {:?} != vocab*d_model = {}*{}",
+            ti.dims,
+            vocab,
+            d_model
+        );
     }
     let start = (g.tensor_data_offset + ti.offset) as usize;
     match ti.ttype {
@@ -110,29 +133,54 @@ fn f16_bits_to_f32(bits: u16) -> f32 {
     let sign = (bits >> 15) & 0x1;
     let exp = (bits >> 10) & 0x1f;
     let mant = bits & 0x3ff;
-    let f = if exp == 0 { if mant == 0 { 0.0 } else { (mant as f32) * 2f32.powi(-24) } }
-            else if exp == 31 { if mant == 0 { f32::INFINITY } else { f32::NAN } }
-            else { (mant as f32 + 1024.0) * 2f32.powi(exp as i32 - 25) };
-    if sign != 0 { -f } else { f }
+    let f = if exp == 0 {
+        if mant == 0 {
+            0.0
+        } else {
+            (mant as f32) * 2f32.powi(-24)
+        }
+    } else if exp == 31 {
+        if mant == 0 {
+            f32::INFINITY
+        } else {
+            f32::NAN
+        }
+    } else {
+        (mant as f32 + 1024.0) * 2f32.powi(exp as i32 - 25)
+    };
+    if sign != 0 {
+        -f
+    } else {
+        f
+    }
 }
 
 #[test]
 fn spec_decode_real_step_bench() {
     if std::env::var("DS4_BENCH_SPEC").ok().as_deref() != Some("1") {
-        eprintln!("DS4_BENCH_SPEC unset — skipping. \
-                   Set =1 + DS4_GGUF + DS4_MTP_GGUF to run.");
+        eprintln!(
+            "DS4_BENCH_SPEC unset — skipping. \
+                   Set =1 + DS4_GGUF + DS4_MTP_GGUF to run."
+        );
         return;
     }
     let base_path = match std::env::var("DS4_GGUF") {
         Ok(p) => PathBuf::from(p),
-        Err(_) => { eprintln!("DS4_GGUF unset — skipping"); return; }
+        Err(_) => {
+            eprintln!("DS4_GGUF unset — skipping");
+            return;
+        }
     };
     let mtp_path = match std::env::var("DS4_MTP_GGUF") {
         Ok(p) => PathBuf::from(p),
-        Err(_) => { eprintln!("DS4_MTP_GGUF unset — skipping"); return; }
+        Err(_) => {
+            eprintln!("DS4_MTP_GGUF unset — skipping");
+            return;
+        }
     };
     if !base_path.is_file() || !mtp_path.is_file() {
-        eprintln!("base or MTP GGUF not found — skipping"); return;
+        eprintln!("base or MTP GGUF not found — skipping");
+        return;
     }
 
     let result = (|| -> Result<()> {
@@ -141,17 +189,26 @@ fn spec_decode_real_step_bench() {
         let views = LayerViews::open(&base_path, manifest.n_layers)?;
         let defaults = DefaultsDs4::ds4_v4_flash();
         let model = ComposedModelWeights::from_views(&views, &manifest, defaults)?;
-        eprintln!("base loaded: d_model={} vocab={} n_layers={}",
-            model.d_model, model.vocab_size, model.layers.len());
+        eprintln!(
+            "base loaded: d_model={} vocab={} n_layers={}",
+            model.d_model,
+            model.vocab_size,
+            model.layers.len()
+        );
 
         let base_gguf = GgufFile::open(&base_path)?;
         let lm_head_q8 = extract_lm_head_q8_bytes(&base_gguf, views.bytes.as_ref())?;
         let token_embd = extract_token_embd_f32(
-            &base_gguf, views.bytes.as_ref(), model.vocab_size, model.d_model,
+            &base_gguf,
+            views.bytes.as_ref(),
+            model.vocab_size,
+            model.d_model,
         )?;
-        eprintln!("extracted lm_head Q8 ({:.1} MB), token_embd f32 ({:.1} MB)",
+        eprintln!(
+            "extracted lm_head Q8 ({:.1} MB), token_embd f32 ({:.1} MB)",
             lm_head_q8.len() as f64 / 1e6,
-            (token_embd.len() * 4) as f64 / 1e6);
+            (token_embd.len() * 4) as f64 / 1e6
+        );
 
         let mut disp = MetalDispatcher::new()?;
         disp.load_expert_weights(&base_gguf, views.bytes.as_ref(), manifest.n_layers)?;
@@ -161,8 +218,10 @@ fn spec_decode_real_step_bench() {
         let mtp_slot = disp.load_mtp_expert_weights(&mtp_gguf, &mtp_bytes)?;
         let mtp = MtpWeights::from_gguf(&mtp_gguf)?;
         let bundle = MtpDraftBundle::from_mtp(&mtp, &mtp_bytes, lm_head_q8, model.vocab_size)?;
-        eprintln!("MTP loaded at slot {} (n_experts={} d_ffn={})",
-            mtp_slot, mtp.n_experts, mtp.d_ffn);
+        eprintln!(
+            "MTP loaded at slot {} (n_experts={} d_ffn={})",
+            mtp_slot, mtp.n_experts, mtp.d_ffn
+        );
 
         // Prompt: real text (DS4_BENCH_SPEC_PROMPT="some text") tokenized via the
         // GGUF BPE vocab, else a synthetic [0..N) prompt (DS4_BENCH_SPEC_PROMPT_LEN,
@@ -170,13 +229,18 @@ fn spec_decode_real_step_bench() {
         // meaningful accept rate — the synthetic prompt is incoherent so the MTP
         // drafter degenerates and only drafts[0] ever matches (~20% ceiling).
         let prompt_len: i32 = std::env::var("DS4_BENCH_SPEC_PROMPT_LEN")
-            .ok().and_then(|s| s.parse().ok()).unwrap_or(16);
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(16);
         let prompt_tokens: Vec<i32> = match std::env::var("DS4_BENCH_SPEC_PROMPT") {
             Ok(text) if !text.is_empty() => {
                 let toks = build_vocab_and_encode(&base_gguf, &text)?;
-                eprintln!("tokenized prompt ({} chars) → {} tokens: {:?}",
-                    text.len(), toks.len(),
-                    &toks[..toks.len().min(24)]);
+                eprintln!(
+                    "tokenized prompt ({} chars) → {} tokens: {:?}",
+                    text.len(),
+                    toks.len(),
+                    &toks[..toks.len().min(24)]
+                );
                 anyhow::ensure!(
                     toks.iter().all(|&t| (t as usize) < model.vocab_size),
                     "tokenizer produced out-of-vocab id",
@@ -189,13 +253,14 @@ fn spec_decode_real_step_bench() {
         let raw_cap: u32 = 256;
         eprintln!("\nprefilling {}-token prompt...", prompt_tokens.len());
         let t_prefill = Instant::now();
-        let (prev_hc_single, mut prefill_state) = prefill_to_residual(
-            &disp, &model, &token_embd, &prompt_tokens, raw_cap,
-        )?;
-        eprintln!("prefill: {} tokens in {:.2}s ({:.1} tok/s)",
+        let (prev_hc_single, mut prefill_state) =
+            prefill_to_residual(&disp, &model, &token_embd, &prompt_tokens, raw_cap)?;
+        eprintln!(
+            "prefill: {} tokens in {:.2}s ({:.1} tok/s)",
             prompt_tokens.len(),
             t_prefill.elapsed().as_secs_f64(),
-            prompt_tokens.len() as f64 / t_prefill.elapsed().as_secs_f64());
+            prompt_tokens.len() as f64 / t_prefill.elapsed().as_secs_f64()
+        );
 
         // CRITICAL: seed the GPU persistent KV cache with the prefill prefix.
         // The CPU decode path keeps KV in prefill_state.kv_storage; the
@@ -211,7 +276,10 @@ fn spec_decode_real_step_bench() {
         // full re-seed was the cause of the per-iter time climbing 245ms→1700ms
         // within a run. Prior slots are already correct on GPU (verifier-written
         // + back-synced), so re-storing them is pure waste.
-        let populate_kv_fp8 = |disp: &MetalDispatcher, state: &ds4_engine::decode_step::AttnStepState, from: u32, upto: u32| {
+        let populate_kv_fp8 = |disp: &MetalDispatcher,
+                               state: &ds4_engine::decode_step::AttnStepState,
+                               from: u32,
+                               upto: u32| {
             for (li, layer) in model.layers.iter().enumerate() {
                 let p = &layer.attn.params;
                 let row = p.n_lora_kv as usize;
@@ -219,7 +287,11 @@ fn spec_decode_real_step_bench() {
                 for slot in from..upto {
                     let s = slot as usize;
                     let _ = disp.kv_fp8_store_persistent(
-                        li as u32, p, &kv[s * row..(s + 1) * row], raw_cap, slot,
+                        li as u32,
+                        p,
+                        &kv[s * row..(s + 1) * row],
+                        raw_cap,
+                        slot,
                     );
                 }
             }
@@ -244,7 +316,9 @@ fn spec_decode_real_step_bench() {
         // Flash MTP block mirrors base layer-0 attention shape).
         let mtp_layer_params = model.layers[0].attn.params.clone();
         let n_iters: usize = std::env::var("DS4_BENCH_SPEC_ITERS")
-            .ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(3);
         // K=4 is the sweet spot on diverse real text. E2E A/B (Roman-history
         // prompt, fused glue): K=4 = 8.07 tok/s @ 40.6% accept vs K=8 = 5.27
         // tok/s @ 20.3%. Both accept the SAME 26 tokens — K=8 burns 2× the
@@ -252,10 +326,15 @@ fn spec_decode_real_step_bench() {
         // past draft[2-3], so the extra verify cost is pure loss. Override
         // with DS4_BENCH_SPEC_K; supported K ∈ {1,2,4,8} (K=3 panics matvec_k).
         let k: usize = std::env::var("DS4_BENCH_SPEC_K")
-            .ok().and_then(|s| s.parse().ok()).unwrap_or(4);
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4);
         std::env::set_var("DS4_MOE_K_PATH", "fused");
 
-        eprintln!("\nspec-decode loop: K={} iters={} (DS4_MOE_K_PATH=fused)", k, n_iters);
+        eprintln!(
+            "\nspec-decode loop: K={} iters={} (DS4_MOE_K_PATH=fused)",
+            k, n_iters
+        );
         let mut n_drafted: usize = 0;
         let mut n_accepted: usize = 0;
         let mut emitted: Vec<i32> = Vec::new();
@@ -277,9 +356,13 @@ fn spec_decode_real_step_bench() {
         // 3rd element: decode_step's FIRST in-batch comp emit row per ratio==4
         // layer (= comp_kv_ring[prefill_n_comp]), for the emit-row comparison
         // (DS4_COMPARE_EMIT) against the verifier's GPU ring.
-        let faithful_ref: Option<(Vec<i32>, Vec<Vec<f32>>, std::collections::HashMap<usize, Vec<f32>>)> = if std::env::var("DS4_FAITHFUL_CHECK").is_ok() {
+        let faithful_ref: Option<(
+            Vec<i32>,
+            Vec<Vec<f32>>,
+            std::collections::HashMap<usize, Vec<f32>>,
+        )> = if std::env::var("DS4_FAITHFUL_CHECK").is_ok() {
             use ds4_engine::decode_step::{
-                decode_step_with_attn_to_residual, DecodeConfig, sample_argmax,
+                decode_step_with_attn_to_residual, sample_argmax, DecodeConfig,
             };
             let cfg = DecodeConfig::default();
             let shp = bundle.shape;
@@ -300,13 +383,22 @@ fn spec_decode_real_step_bench() {
                     let sc_db = sc.weight_f32(model.output_hc_scale.as_ref().unwrap());
                     let ba_db = sc.weight_f32(model.output_hc_base.as_ref().unwrap());
                     let fnorm = sc.weight_f32(&model.final_norm_gamma);
-                    let lm = sc.weight_q8_0_raw(&bundle.base_lm_head_q8,
-                        model.d_model * model.vocab_size);
+                    let lm = sc
+                        .weight_q8_0_raw(&bundle.base_lm_head_q8, model.d_model * model.vocab_size);
                     let mut sc = sc;
                     let logits_db = sc.encode_mtp_output_head(
-                        &phc, &ug, &fn_db, &sc_db, &ba_db, &fnorm, &lm,
-                        model.d_model, shp.n_hc, model.vocab_size,
-                        shp.rms_eps, shp.hc_eps,
+                        &phc,
+                        &ug,
+                        &fn_db,
+                        &sc_db,
+                        &ba_db,
+                        &fnorm,
+                        &lm,
+                        model.d_model,
+                        shp.n_hc,
+                        model.vocab_size,
+                        shp.rms_eps,
+                        shp.hc_eps,
                     )?;
                     let logits = sc.flush_and_read(&logits_db);
                     sample_argmax(&logits) as i32
@@ -315,7 +407,9 @@ fn spec_decode_real_step_bench() {
                 // advance: decode_step(next) at pos base_pos+i → cur_hc for next
                 let pos = base_pos + i as u32;
                 rs.pos = pos;
-                for kp in rs.kv_pos.iter_mut() { *kp = pos % raw_cap; }
+                for kp in rs.kv_pos.iter_mut() {
+                    *kp = pos % raw_cap;
+                }
                 let es = (next as usize) * model.d_model;
                 let embed = token_embd[es..es + model.d_model].to_vec();
                 decode_step_with_attn_to_residual(
@@ -325,7 +419,11 @@ fn spec_decode_real_step_bench() {
                 // residual predicting base_pos+i+1 (= verifier row i's cur_hc).
                 ref_resid.push(cur_hc.clone());
             }
-            eprintln!("[FAITHFUL] base greedy ref ({} toks) = {:?}", ref_seq.len(), ref_seq);
+            eprintln!(
+                "[FAITHFUL] base greedy ref ({} toks) = {:?}",
+                ref_seq.len(),
+                ref_seq
+            );
             // Capture decode_step's first in-batch comp emit per ratio==4 layer
             // (= comp_kv_ring row at index prefill n_comp).
             let mut ref_emit: std::collections::HashMap<usize, Vec<f32>> =
@@ -337,8 +435,13 @@ fn spec_decode_real_step_bench() {
                     let nprev = prefill_state.n_comp[li] as usize;
                     let ring = &rs.comp_kv_ring[li];
                     if std::env::var("DS4_COMPARE_EMIT").is_ok() {
-                        eprintln!("[emit-cap] layer {:2}: prefill_n_comp={} rs.n_comp={} ring_rows={}",
-                            li, nprev, rs.n_comp[li], ring.len() / hd);
+                        eprintln!(
+                            "[emit-cap] layer {:2}: prefill_n_comp={} rs.n_comp={} ring_rows={}",
+                            li,
+                            nprev,
+                            rs.n_comp[li],
+                            ring.len() / hd
+                        );
                     }
                     if ring.len() >= (nprev + 1) * hd {
                         ref_emit.insert(li, ring[nprev * hd..(nprev + 1) * hd].to_vec());
@@ -352,17 +455,23 @@ fn spec_decode_real_step_bench() {
                 let p = &layer.attn.params;
                 if p.compress_ratio == 4 {
                     disp.populate_compressor_state(
-                        li as u32, &prefill_state.comp_state_kv[li],
-                        &prefill_state.comp_state_score[li], false,
+                        li as u32,
+                        &prefill_state.comp_state_kv[li],
+                        &prefill_state.comp_state_score[li],
+                        false,
                     );
                     disp.populate_compressor_state(
-                        li as u32, &prefill_state.index_state_kv[li],
-                        &prefill_state.index_state_score[li], true,
+                        li as u32,
+                        &prefill_state.index_state_kv[li],
+                        &prefill_state.index_state_score[li],
+                        true,
                     );
                     if prefill_state.n_comp[li] > 0 {
                         disp.populate_comp_ring(
-                            li as u32, &prefill_state.comp_kv_ring[li],
-                            raw_cap as usize, p.head_dim as usize,
+                            li as u32,
+                            &prefill_state.comp_kv_ring[li],
+                            raw_cap as usize,
+                            p.head_dim as usize,
                         );
                     }
                 }
@@ -373,33 +482,45 @@ fn spec_decode_real_step_bench() {
             // focused 2-token decode (ref_seq[0]@base_pos then ref_seq[1]@base_pos+1)
             // on a clone sets the same KV the verifier row 1 attends. normed is
             // pre-compressor, so the GPU pool state is irrelevant here.
-            if let Some(dl) = std::env::var("DS4_DUMP_RESID_LAYER").ok()
+            if let Some(dl) = std::env::var("DS4_DUMP_RESID_LAYER")
+                .ok()
                 .or_else(|| std::env::var("DS4_DUMP_NORMED_LAYER").ok())
                 .or_else(|| std::env::var("DS4_DUMP_FLASH_LAYER").ok())
                 .and_then(|s| s.parse::<usize>().ok())
             {
-                use ds4_engine::decode_step::{NORMED_CAPTURE, LAYER_RESID_CAPTURE};
-                use ds4_engine::attn_dispatch::{FLASH_CAPTURE, ATTN_OUT_CAPTURE};
+                use ds4_engine::attn_dispatch::{ATTN_OUT_CAPTURE, FLASH_CAPTURE};
+                use ds4_engine::decode_step::{LAYER_RESID_CAPTURE, NORMED_CAPTURE};
                 let prn = |label: &str, tok: i32, pos: u32, v: &[f32]| {
                     if v.len() >= 6 {
-                        let rms = (v.iter().map(|&x| (x as f64) * (x as f64))
-                            .sum::<f64>() / v.len() as f64).sqrt();
-                        eprintln!("[{}] layer {} token{}@pos{}: rms={:.4e} head={:?}",
-                            label, dl, tok, pos, rms, &v[..6]);
+                        let rms = (v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>()
+                            / v.len() as f64)
+                            .sqrt();
+                        eprintln!(
+                            "[{}] layer {} token{}@pos{}: rms={:.4e} head={:?}",
+                            label,
+                            dl,
+                            tok,
+                            pos,
+                            rms,
+                            &v[..6]
+                        );
                     }
                 };
                 let mut rs2 = prefill_state.clone();
                 for (j, &tok) in ref_seq.iter().take(2).enumerate() {
                     let pos = base_pos + j as u32;
                     rs2.pos = pos;
-                    for kp in rs2.kv_pos.iter_mut() { *kp = pos % raw_cap; }
+                    for kp in rs2.kv_pos.iter_mut() {
+                        *kp = pos % raw_cap;
+                    }
                     // All row-1 (ref_seq[1]=6397, j==1) captures, to match the
                     // verifier's row-1 flash/attn_out/after_attn dumps.
                     if j == 1 {
                         FLASH_CAPTURE.with(|c| *c.borrow_mut() = (dl, Vec::new()));
                         ATTN_OUT_CAPTURE.with(|c| *c.borrow_mut() = (dl, Vec::new()));
                         NORMED_CAPTURE.with(|c| *c.borrow_mut() = (dl, Vec::new()));
-                        LAYER_RESID_CAPTURE.with(|c| *c.borrow_mut() = (dl, Vec::new(), Vec::new()));
+                        LAYER_RESID_CAPTURE
+                            .with(|c| *c.borrow_mut() = (dl, Vec::new(), Vec::new()));
                     }
                     let es = (tok as usize) * model.d_model;
                     let embed = token_embd[es..es + model.d_model].to_vec();
@@ -419,9 +540,11 @@ fn spec_decode_real_step_bench() {
                 NORMED_CAPTURE.with(|c| *c.borrow_mut() = (usize::MAX, Vec::new()));
                 prn("ds-normed", t1, p1, &ds_normed);
                 let (ds_aa, ds_af) = LAYER_RESID_CAPTURE.with(|c| {
-                    let b = c.borrow(); (b.1.clone(), b.2.clone())
+                    let b = c.borrow();
+                    (b.1.clone(), b.2.clone())
                 });
-                LAYER_RESID_CAPTURE.with(|c| *c.borrow_mut() = (usize::MAX, Vec::new(), Vec::new()));
+                LAYER_RESID_CAPTURE
+                    .with(|c| *c.borrow_mut() = (usize::MAX, Vec::new(), Vec::new()));
                 prn("ds-afterattn", t1, p1, &ds_aa);
                 prn("ds-afterffn", t1, p1, &ds_af);
             }
@@ -464,7 +587,9 @@ fn spec_decode_real_step_bench() {
                 let mut hist = prompt_tokens.clone();
                 hist.extend_from_slice(&emitted);
                 let max_ng: usize = std::env::var("DS4_PLD_NGRAM")
-                    .ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(3);
                 let mut d = ds4_metal::spec_decode::prompt_lookup_draft(&hist, k, max_ng, 1);
                 let n_hit = d.len();
                 while d.len() < k {
@@ -480,10 +605,18 @@ fn spec_decode_real_step_bench() {
                     token_embd[s..s + model.d_model].to_vec()
                 };
                 run_mtp_chain_drafts(
-                    &disp, &prev_hc, last_token, mtp_pos, mtp_slot_cursor,
-                    mtp_n_raw, k,
-                    &bundle, &mut extract_embed, &mtp_layer_params,
-                    mtp_slot, raw_cap,
+                    &disp,
+                    &prev_hc,
+                    last_token,
+                    mtp_pos,
+                    mtp_slot_cursor,
+                    mtp_n_raw,
+                    k,
+                    &bundle,
+                    &mut extract_embed,
+                    &mtp_layer_params,
+                    mtp_slot,
+                    raw_cap,
                 )?
             };
             n_drafted += k;
@@ -500,22 +633,28 @@ fn spec_decode_real_step_bench() {
             // mirror, per ratio==4 layer. The window (compressor_state_kv/score)
             // is needed for the per-draft EMIT (store_one slides over it); the
             // ring is what the flash attends. Both start at zero/garbage on GPU.
-            let seed_comp = |disp: &MetalDispatcher, st: &ds4_engine::decode_step::AttnStepState| {
-                for (li, layer) in model.layers.iter().enumerate() {
-                    let p = &layer.attn.params;
-                    if p.compress_ratio == 4 {
-                        disp.populate_compressor_state(
-                            li as u32, &st.comp_state_kv[li], &st.comp_state_score[li], false,
-                        );
-                        if st.n_comp[li] > 0 {
-                            disp.populate_comp_ring(
-                                li as u32, &st.comp_kv_ring[li],
-                                raw_cap as usize, p.head_dim as usize,
+            let seed_comp =
+                |disp: &MetalDispatcher, st: &ds4_engine::decode_step::AttnStepState| {
+                    for (li, layer) in model.layers.iter().enumerate() {
+                        let p = &layer.attn.params;
+                        if p.compress_ratio == 4 {
+                            disp.populate_compressor_state(
+                                li as u32,
+                                &st.comp_state_kv[li],
+                                &st.comp_state_score[li],
+                                false,
                             );
+                            if st.n_comp[li] > 0 {
+                                disp.populate_comp_ring(
+                                    li as u32,
+                                    &st.comp_kv_ring[li],
+                                    raw_cap as usize,
+                                    p.head_dim as usize,
+                                );
+                            }
                         }
                     }
-                }
-            };
+                };
             let comp_n_vec: Vec<u32> = if verify_comp {
                 seed_comp(&disp, &prefill_state);
                 // SEED COMPARISON (DS4_COMPARE_EMIT, iter 0): after seeding, the
@@ -525,16 +664,25 @@ fn spec_decode_real_step_bench() {
                 if iter == 0 && std::env::var("DS4_COMPARE_EMIT").is_ok() {
                     for li in [2usize, 4, 6] {
                         let p = &model.layers[li].attn.params;
-                        if p.compress_ratio != 4 { continue; }
+                        if p.compress_ratio != 4 {
+                            continue;
+                        }
                         let n = prefill_state.comp_state_kv[li].len();
                         let kv_buf = disp.compressor_state_kv_or_alloc(li as u32, n * 4);
                         let sc_buf = disp.compressor_state_score_or_alloc(li as u32, n * 4);
-                        let gpu_kv = unsafe { std::slice::from_raw_parts(kv_buf.contents() as *const f32, n) };
-                        let gpu_sc = unsafe { std::slice::from_raw_parts(sc_buf.contents() as *const f32, n) };
+                        let gpu_kv = unsafe {
+                            std::slice::from_raw_parts(kv_buf.contents() as *const f32, n)
+                        };
+                        let gpu_sc = unsafe {
+                            std::slice::from_raw_parts(sc_buf.contents() as *const f32, n)
+                        };
                         let cmp = |gpu: &[f32], cpu: &[f32]| -> (f32, f64) {
                             let (mut ma, mut s2) = (0.0f32, 0.0f64);
                             for (a, b) in cpu.iter().zip(gpu.iter()) {
-                                let d = (a - b).abs(); if d > ma { ma = d; }
+                                let d = (a - b).abs();
+                                if d > ma {
+                                    ma = d;
+                                }
                                 s2 += (*a as f64) * (*a as f64);
                             }
                             (ma, (s2 / cpu.len().max(1) as f64).sqrt())
@@ -550,8 +698,7 @@ fn spec_decode_real_step_bench() {
             } else {
                 Vec::new()
             };
-            let comp_n_opt: Option<&[u32]> =
-                if verify_comp { Some(&comp_n_vec) } else { None };
+            let comp_n_opt: Option<&[u32]> = if verify_comp { Some(&comp_n_vec) } else { None };
 
             // Build base verifier layer bundles + output-head DeferredBufs.
             let t_verify = Instant::now();
@@ -565,7 +712,9 @@ fn spec_decode_real_step_bench() {
             // profiling (slope of chain_ms vs N = true per-layer cost in the
             // chain). Numerics break when truncated — timing diagnostic only.
             let n_verify_layers: usize = std::env::var("DS4_VERIFY_N_LAYERS")
-                .ok().and_then(|s| s.parse().ok()).unwrap_or(model.layers.len())
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(model.layers.len())
                 .min(model.layers.len());
             // DS4_VERIFY_SAME_LAYER=1: repeat layer 0 N times instead of 43
             // distinct layers. Touches ONE layer's weight working set →
@@ -617,16 +766,33 @@ fn spec_decode_real_step_bench() {
             let layer_params_iter = layer_bundles.iter().map(|_| {});
             let _ = layer_params_iter;
 
-            let mut scope = scope;  // shadow as mut for &mut self calls
+            let mut scope = scope; // shadow as mut for &mut self calls
             let t_chain = Instant::now();
             let cur_hc_k = scope.encode_verify_layers_K(
-                &prev_hc_k_db, &layer_bundles, &unit_gamma_hc_db,
-                shape.n_hc, shape.n_embd, shape.n_lora_q,
-                shape.n_head, shape.head_dim, shape.kv_row,
-                shape.n_groups, shape.n_lora_o, shape.group_dim, shape.out_low_dim,
-                shape.n_experts, shape.d_ffn, shape.shared_dim,
-                shape.sinkhorn_iters, shape.hc_eps, shape.rms_eps, shape.flash_scale,
-                raw_cap, base_slot, base_pos, k,
+                &prev_hc_k_db,
+                &layer_bundles,
+                &unit_gamma_hc_db,
+                shape.n_hc,
+                shape.n_embd,
+                shape.n_lora_q,
+                shape.n_head,
+                shape.head_dim,
+                shape.kv_row,
+                shape.n_groups,
+                shape.n_lora_o,
+                shape.group_dim,
+                shape.out_low_dim,
+                shape.n_experts,
+                shape.d_ffn,
+                shape.shared_dim,
+                shape.sinkhorn_iters,
+                shape.hc_eps,
+                shape.rms_eps,
+                shape.flash_scale,
+                raw_cap,
+                base_slot,
+                base_pos,
+                k,
                 comp_n_opt,
             )?;
             // Profiling split: encode_verify_layers_K returns after CPU-side
@@ -644,28 +810,42 @@ fn spec_decode_real_step_bench() {
             // (c) Verifier output head — needs base model's output_hc_* + final_norm + lm_head.
             // ComposedModelWeights has these as f32. lm_head_q8 was already extracted as
             // raw Q8_0; for the verifier we need DeferredBufs from the bundle.
-            let hc_head_fn_vec = model.output_hc_fn.as_ref()
+            let hc_head_fn_vec = model
+                .output_hc_fn
+                .as_ref()
                 .ok_or_else(|| anyhow!("base model missing output_hc_fn (required for HC head)"))?;
-            let hc_head_scale_vec = model.output_hc_scale.as_ref()
+            let hc_head_scale_vec = model
+                .output_hc_scale
+                .as_ref()
                 .ok_or_else(|| anyhow!("base model missing output_hc_scale"))?;
-            let hc_head_base_vec = model.output_hc_base.as_ref()
+            let hc_head_base_vec = model
+                .output_hc_base
+                .as_ref()
                 .ok_or_else(|| anyhow!("base model missing output_hc_base"))?;
 
-            let hc_head_fn_db    = scope.weight_f32(hc_head_fn_vec);
+            let hc_head_fn_db = scope.weight_f32(hc_head_fn_vec);
             let hc_head_scale_db = scope.weight_f32(hc_head_scale_vec);
-            let hc_head_base_db  = scope.weight_f32(hc_head_base_vec);
-            let final_norm_db    = scope.weight_f32(&model.final_norm_gamma);
+            let hc_head_base_db = scope.weight_f32(hc_head_base_vec);
+            let final_norm_db = scope.weight_f32(&model.final_norm_gamma);
             // Reuse the MTP draft bundle's base_lm_head_q8 — same bytes,
             // identity-cached upload via cached_weight_buffer.
-            let lm_head_db = scope.weight_q8_0_raw(&bundle.base_lm_head_q8,
-                model.d_model * model.vocab_size);
+            let lm_head_db =
+                scope.weight_q8_0_raw(&bundle.base_lm_head_q8, model.d_model * model.vocab_size);
 
             let verify_logits_k = scope.encode_verify_output_head_K(
-                &cur_hc_k, &unit_gamma_hc_db,
-                &hc_head_fn_db, &hc_head_scale_db, &hc_head_base_db,
-                &final_norm_db, &lm_head_db,
-                model.d_model, n_hc, model.vocab_size, k,
-                shape.rms_eps, shape.hc_eps,
+                &cur_hc_k,
+                &unit_gamma_hc_db,
+                &hc_head_fn_db,
+                &hc_head_scale_db,
+                &hc_head_base_db,
+                &final_norm_db,
+                &lm_head_db,
+                model.d_model,
+                n_hc,
+                model.vocab_size,
+                k,
+                shape.rms_eps,
+                shape.hc_eps,
             )?;
 
             // logits_0 from prev_hc → predict position base_pos = verify
@@ -673,23 +853,27 @@ fn spec_decode_real_step_bench() {
             // base's output_hc_* for HC head, final_norm_γ in the 5th stage
             // (where MTP would use mtp.norm), and base.lm_head Q8.
             let logits_0_db = scope.encode_mtp_output_head(
-                &prev_hc_db, &unit_gamma_hc_db,
-                &hc_head_fn_db, &hc_head_scale_db, &hc_head_base_db,
-                /*mtp_norm_gamma=*/&final_norm_db,
+                &prev_hc_db,
+                &unit_gamma_hc_db,
+                &hc_head_fn_db,
+                &hc_head_scale_db,
+                &hc_head_base_db,
+                /*mtp_norm_gamma=*/ &final_norm_db,
                 &lm_head_db,
-                model.d_model, n_hc, model.vocab_size,
-                shape.rms_eps, shape.hc_eps,
+                model.d_model,
+                n_hc,
+                model.vocab_size,
+                shape.rms_eps,
+                shape.hc_eps,
             )?;
 
             let t_flush = Instant::now();
-            let outs = scope.flush_and_read_multi(
-                &[&verify_logits_k, &cur_hc_k, &logits_0_db],
-            );
+            let outs = scope.flush_and_read_multi(&[&verify_logits_k, &cur_hc_k, &logits_0_db]);
             let flush_ms = t_flush.elapsed().as_secs_f64() * 1000.0;
             let verify_ms = t_verify.elapsed().as_secs_f64() * 1000.0;
-            let verifier_logits = &outs[0];      // [K, vocab]
-            let cur_hc_k_vec = &outs[1];          // [K, hc_dim]
-            let logits_0 = &outs[2];              // [vocab]
+            let verifier_logits = &outs[0]; // [K, vocab]
+            let cur_hc_k_vec = &outs[1]; // [K, hc_dim]
+            let logits_0 = &outs[2]; // [vocab]
 
             // Stitch full_logits = [logits_0, verifier_logits[0..K-1]] so
             // full_logits[k] verifies drafts[k] (= candidate for position
@@ -701,16 +885,13 @@ fn spec_decode_real_step_bench() {
             full_logits.extend_from_slice(logits_0);
             for k_idx in 0..(k - 1) {
                 let row_start = k_idx * model.vocab_size;
-                full_logits.extend_from_slice(
-                    &verifier_logits[row_start..row_start + model.vocab_size],
-                );
+                full_logits
+                    .extend_from_slice(&verifier_logits[row_start..row_start + model.vocab_size]);
             }
             assert_eq!(full_logits.len(), k * model.vocab_size);
 
             // (d) Accept.
-            let result = accept_longest_prefix_greedy(
-                &drafts, &full_logits, model.vocab_size,
-            );
+            let result = accept_longest_prefix_greedy(&drafts, &full_logits, model.vocab_size);
             n_accepted += result.accept_len;
             emitted.extend(&result.emitted);
             // DS4_ACCEPT_PROFILE: per-position accept accounting. The verifier
@@ -725,7 +906,9 @@ fn spec_decode_real_step_bench() {
                     let want = ds4_metal::spec_decode::argmax_f32(row) as i32;
                     let got = drafts[p];
                     pos_total[p] += 1;
-                    if got == want { pos_hit[p] += 1; }
+                    if got == want {
+                        pos_hit[p] += 1;
+                    }
                     // CONDITIONAL: draft[p] hit rate GIVEN all prior drafts were
                     // correct. Isolates the drafter's inherent p-ahead accuracy
                     // (correct context) from error-compounding (wrong context).
@@ -734,15 +917,26 @@ fn spec_decode_real_step_bench() {
                     // it's COMPOUNDING (later drafts fed wrong prior tokens).
                     if prefix_ok {
                         cond_total[p] += 1;
-                        if got == want { cond_hit[p] += 1; } else { prefix_ok = false; }
+                        if got == want {
+                            cond_hit[p] += 1;
+                        } else {
+                            prefix_ok = false;
+                        }
                     }
-                    if got != want && iter_first_div == usize::MAX { iter_first_div = p; }
+                    if got != want && iter_first_div == usize::MAX {
+                        iter_first_div = p;
+                    }
                 }
                 let _ = iter_first_div;
             }
-            eprintln!("  iter {}: drafts={:?} accept_len={} emit={:?} ({:.1} ms)",
-                iter, drafts, result.accept_len, result.emitted,
-                t_iter.elapsed().as_secs_f64() * 1000.0);
+            eprintln!(
+                "  iter {}: drafts={:?} accept_len={} emit={:?} ({:.1} ms)",
+                iter,
+                drafts,
+                result.accept_len,
+                result.emitted,
+                t_iter.elapsed().as_secs_f64() * 1000.0
+            );
             if prof {
                 eprintln!("    profile: draft={:.0}ms verify={:.0}ms (upload={:.0}ms chain={:.0}ms [cpu_encode={:.0}ms gpu={:.0}ms] head+flush={:.0}ms)",
                     draft_ms, verify_ms, upload_ms, chain_ms, encode_ms, chain_ms - encode_ms, flush_ms);
@@ -769,29 +963,53 @@ fn spec_decode_real_step_bench() {
                         eprintln!("  [emit-cmp] verifier GPU comp ring in-batch emit vs decode_step comp_kv_ring:");
                         for (li, layer) in model.layers.iter().enumerate() {
                             let p = &layer.attn.params;
-                            if p.compress_ratio != 4 { continue; }
+                            if p.compress_ratio != 4 {
+                                continue;
+                            }
                             let hd = p.head_dim as usize;
                             let nprev = prefill_state.n_comp[li] as usize;
-                            let ref_row = match ref_emit.get(&li) { Some(r) => r, None => continue };
+                            let ref_row = match ref_emit.get(&li) {
+                                Some(r) => r,
+                                None => continue,
+                            };
                             // read GPU ring rows [0..nprev+1); take row nprev.
                             let mut ring = vec![0.0f32; (nprev + 1) * hd];
-                            disp.read_comp_ring(li as u32, raw_cap as usize, hd, nprev + 1, &mut ring);
+                            disp.read_comp_ring(
+                                li as u32,
+                                raw_cap as usize,
+                                hd,
+                                nprev + 1,
+                                &mut ring,
+                            );
                             let ver_row = &ring[nprev * hd..(nprev + 1) * hd];
                             let (mut ma, mut s2) = (0.0f32, 0.0f64);
                             for (a, b) in ref_row.iter().zip(ver_row.iter()) {
-                                let d = (a - b).abs(); if d > ma { ma = d; }
+                                let d = (a - b).abs();
+                                if d > ma {
+                                    ma = d;
+                                }
                                 s2 += (*a as f64) * (*a as f64);
                             }
                             let rms = (s2 / hd as f64).sqrt();
-                            eprintln!("    layer {:2}: max_abs={:.3e} rms_ref={:.3e} rel={:.3e} ({})",
-                                li, ma, rms, ma as f64 / rms.max(1e-9),
-                                if (ma as f64 / rms.max(1e-9)) < 0.05 { "MATCH" } else { "DIVERGE" });
+                            eprintln!(
+                                "    layer {:2}: max_abs={:.3e} rms_ref={:.3e} rel={:.3e} ({})",
+                                li,
+                                ma,
+                                rms,
+                                ma as f64 / rms.max(1e-9),
+                                if (ma as f64 / rms.max(1e-9)) < 0.05 {
+                                    "MATCH"
+                                } else {
+                                    "DIVERGE"
+                                }
+                            );
                         }
                     }
                     eprintln!("  [row-bisect] (drafts vs base greedy; verifier_logits[k] predicts pos base_pos+k+1)");
                     for kk in 0..k {
                         // verifier_logits[kk] argmax (row kk, predicts base_pos+kk+1).
-                        let vrow = &verifier_logits[kk * model.vocab_size..(kk + 1) * model.vocab_size];
+                        let vrow =
+                            &verifier_logits[kk * model.vocab_size..(kk + 1) * model.vocab_size];
                         let v_arg = ds4_metal::spec_decode::argmax_f32(vrow) as i32;
                         let base_next = ref_seq.get(kk + 1).copied().unwrap_or(-1);
                         // cur_hc row kk vs decode_step residual ref_resid[kk].
@@ -799,7 +1017,10 @@ fn spec_decode_real_step_bench() {
                         if kk < ref_resid.len() {
                             let vhc = &cur_hc_k_vec[kk * hc_dim..(kk + 1) * hc_dim];
                             for (a, b) in ref_resid[kk].iter().zip(vhc.iter()) {
-                                let d = (a - b).abs(); if d > ma { ma = d; }
+                                let d = (a - b).abs();
+                                if d > ma {
+                                    ma = d;
+                                }
                                 s2 += (*a as f64) * (*a as f64);
                             }
                         }
@@ -829,39 +1050,60 @@ fn spec_decode_real_step_bench() {
                 use ds4_engine::decode_step::{decode_step_with_attn_to_residual, DecodeConfig};
                 let mut st = prefill_state.clone();
                 st.pos = base_pos;
-                for kp in st.kv_pos.iter_mut() { *kp = base_slot; }
+                for kp in st.kv_pos.iter_mut() {
+                    *kp = base_slot;
+                }
                 let d0 = drafts[0];
                 let es = (d0 as usize) * model.d_model;
                 let embed = token_embd[es..es + model.d_model].to_vec();
                 let cfg = DecodeConfig::default();
                 let _ = decode_step_with_attn_to_residual(
-                    &disp, &disp, embed.clone(), &model, &mut st, &cfg, raw_cap,
+                    &disp,
+                    &disp,
+                    embed.clone(),
+                    &model,
+                    &mut st,
+                    &cfg,
+                    raw_cap,
                 )?;
                 // Compare the RESIDUAL cur_hc directly (isolates the layer chain
                 // from the output head). decode_step truncates to DS4_DECODE_N_LAYERS;
                 // the verifier truncates to DS4_VERIFY_N_LAYERS — set them equal to
                 // bisect which layer first diverges.
-                let ref_hc = &st.cur_hc;                       // [hc_dim] after L decode layers
-                let ver_hc = &cur_hc_k_vec[0..ref_hc.len()];   // verifier row 0 after L layers
+                let ref_hc = &st.cur_hc; // [hc_dim] after L decode layers
+                let ver_hc = &cur_hc_k_vec[0..ref_hc.len()]; // verifier row 0 after L layers
                 let mut max_abs = 0.0f32;
                 let mut sum_ref2 = 0.0f64;
                 let mut first_div: Option<usize> = None;
                 for (i, (a, b)) in ref_hc.iter().zip(ver_hc.iter()).enumerate() {
                     let d = (a - b).abs();
-                    if d > max_abs { max_abs = d; }
+                    if d > max_abs {
+                        max_abs = d;
+                    }
                     sum_ref2 += (*a as f64) * (*a as f64);
-                    if first_div.is_none() && d > 1e-2 { first_div = Some(i); }
+                    if first_div.is_none() && d > 1e-2 {
+                        first_div = Some(i);
+                    }
                 }
                 let rms_ref = (sum_ref2 / ref_hc.len() as f64).sqrt();
                 let rel = max_abs as f64 / rms_ref.max(1e-9);
-                eprintln!("  [consistency] cur_hc: verifier row0 vs decode_step(drafts[0]={}) \
+                eprintln!(
+                    "  [consistency] cur_hc: verifier row0 vs decode_step(drafts[0]={}) \
                     @ DECODE_N_LAYERS={} VERIFY_N_LAYERS={}:\n    \
                     max_abs={:.3e} rms_ref={:.3e} rel={:.3e} first_div_idx={:?} ({})",
                     d0,
                     std::env::var("DS4_DECODE_N_LAYERS").unwrap_or_else(|_| "all".into()),
                     std::env::var("DS4_VERIFY_N_LAYERS").unwrap_or_else(|_| "all".into()),
-                    max_abs, rms_ref, rel, first_div,
-                    if (rel) < 0.05 { "MATCH (within 5% rel)" } else { "DIVERGE" });
+                    max_abs,
+                    rms_ref,
+                    rel,
+                    first_div,
+                    if (rel) < 0.05 {
+                        "MATCH (within 5% rel)"
+                    } else {
+                        "DIVERGE"
+                    }
+                );
 
                 // OP-LEVEL bisect (layer 0): compare the FIRST op, hc_collapse_norm.
                 // ref = MetalDispatcher::hc_collapse_norm (what decode_step uses);
@@ -875,15 +1117,18 @@ fn spec_decode_real_step_bench() {
                     let hc_dim = n_hc * model.d_model;
                     let mut prev_hc = vec![0.0f32; hc_dim];
                     for h in 0..n_hc {
-                        prev_hc[h * model.d_model..(h + 1) * model.d_model]
-                            .copy_from_slice(&embed);
+                        prev_hc[h * model.d_model..(h + 1) * model.d_model].copy_from_slice(&embed);
                     }
                     // ref (decode_step's dispatcher path)
                     let (_c, normed_ref, _s) = disp.hc_collapse_norm(
-                        p0, HcKind::Attn,
-                        &a0.hc_attn_fn, &a0.hc_attn_scale, &a0.hc_attn_base,
-                        &prev_hc, Some(&a0.hc_norm_gamma),
-                    );  // CPU returns (cur, normed, split)
+                        p0,
+                        HcKind::Attn,
+                        &a0.hc_attn_fn,
+                        &a0.hc_attn_scale,
+                        &a0.hc_attn_base,
+                        &prev_hc,
+                        Some(&a0.hc_norm_gamma),
+                    ); // CPU returns (cur, normed, split)
                     let split_ref = &_s;
                     // ver (K-position path, K=1) — returns (split, cur, normed)
                     let sc = disp.batch_scope();
@@ -895,19 +1140,35 @@ fn spec_decode_real_step_bench() {
                     let ug = sc.weight_f32(&unit_gamma_hc_vec);
                     let mut sc = sc;
                     let (split_k, _ck, normed_k) = sc.hc_collapse_norm_k(
-                        &phc, &wfn, &wsc, &wba, &wgm,
-                        n_hc, model.d_model, shape.sinkhorn_iters, shape.hc_eps, shape.rms_eps,
-                        &ug, 1, false,
+                        &phc,
+                        &wfn,
+                        &wsc,
+                        &wba,
+                        &wgm,
+                        n_hc,
+                        model.d_model,
+                        shape.sinkhorn_iters,
+                        shape.hc_eps,
+                        shape.rms_eps,
+                        &ug,
+                        1,
+                        false,
                     )?;
                     let hc_outs = sc.flush_and_read_multi(&[&normed_k, &split_k]);
                     let normed_ver = &hc_outs[0];
                     let split_ver = &hc_outs[1];
-                    let mut ma = 0.0f32; let mut s2 = 0.0f64; let mut fd: Option<usize> = None;
+                    let mut ma = 0.0f32;
+                    let mut s2 = 0.0f64;
+                    let mut fd: Option<usize> = None;
                     for (i, (r, v)) in normed_ref.iter().zip(normed_ver.iter()).enumerate() {
                         let d = (r - v).abs();
-                        if d > ma { ma = d; }
+                        if d > ma {
+                            ma = d;
+                        }
                         s2 += (*r as f64) * (*r as f64);
-                        if fd.is_none() && d > 1e-3 { fd = Some(i); }
+                        if fd.is_none() && d > 1e-3 {
+                            fd = Some(i);
+                        }
                     }
                     let rms = (s2 / normed_ref.len() as f64).sqrt();
                     // SPLIT comparison (post + comb sections feed hc_expand).
@@ -916,22 +1177,42 @@ fn spec_decode_real_step_bench() {
                         let (mut sma, mut ss2) = (0.0f32, 0.0f64);
                         for i in 0..n {
                             let d = (split_ref[i] - split_ver[i]).abs();
-                            if d > sma { sma = d; }
+                            if d > sma {
+                                sma = d;
+                            }
                             ss2 += (split_ref[i] as f64).powi(2);
                         }
                         let srms = (ss2 / n as f64).sqrt();
-                        eprintln!("  [op-bisect] hc_collapse SPLIT (mix_hc={}): ref={:?} ver={:?}\n    \
+                        eprintln!(
+                            "  [op-bisect] hc_collapse SPLIT (mix_hc={}): ref={:?} ver={:?}\n    \
                             max_abs={:.3e} rms={:.3e} rel={:.3e} ({})",
-                            n, &split_ref[..n.min(12)], &split_ver[..n.min(12)],
-                            sma, srms, sma as f64 / srms.max(1e-9),
-                            if (sma as f64 / srms.max(1e-9)) < 0.05 { "MATCH" }
-                            else { "DIVERGE → bug is IN hc_collapse split (post/comb sections)" });
+                            n,
+                            &split_ref[..n.min(12)],
+                            &split_ver[..n.min(12)],
+                            sma,
+                            srms,
+                            sma as f64 / srms.max(1e-9),
+                            if (sma as f64 / srms.max(1e-9)) < 0.05 {
+                                "MATCH"
+                            } else {
+                                "DIVERGE → bug is IN hc_collapse split (post/comb sections)"
+                            }
+                        );
                     }
-                    eprintln!("  [op-bisect] hc_collapse_norm (layer0, first op): \
+                    eprintln!(
+                        "  [op-bisect] hc_collapse_norm (layer0, first op): \
                         len={} max_abs={:.3e} rms_ref={:.3e} rel={:.3e} first_div={:?} ({})",
-                        normed_ref.len(), ma, rms, ma as f64 / rms.max(1e-9), fd,
-                        if (ma as f64 / rms.max(1e-9)) < 0.05 { "MATCH → bug is DOWNSTREAM (qkv/flash)" }
-                        else { "DIVERGE → bug is IN hc_collapse_norm" });
+                        normed_ref.len(),
+                        ma,
+                        rms,
+                        ma as f64 / rms.max(1e-9),
+                        fd,
+                        if (ma as f64 / rms.max(1e-9)) < 0.05 {
+                            "MATCH → bug is DOWNSTREAM (qkv/flash)"
+                        } else {
+                            "DIVERGE → bug is IN hc_collapse_norm"
+                        }
+                    );
 
                     // OP 2: qkv chain. ref = decode_step's attn_qkv_chain_batched
                     // (f32 weights); ver = encode_attn_qkv_chain_k (Q8 weights).
@@ -946,8 +1227,16 @@ fn spec_decode_real_step_bench() {
                     let q_dim = n_head * head_dim;
                     let (_qr, q_heads_ref, kv_raw_ref) = KernelDispatcher::attn_qkv_chain_batched(
                         &disp,
-                        &normed_ref, &a0.attn_q_a, &a0.qkv_gamma_q, n_lora_q,
-                        &a0.attn_q_b, n_head, head_dim, shape.rms_eps, &a0.attn_kv, kv_row,
+                        &normed_ref,
+                        &a0.attn_q_a,
+                        &a0.qkv_gamma_q,
+                        n_lora_q,
+                        &a0.attn_q_b,
+                        n_head,
+                        head_dim,
+                        shape.rms_eps,
+                        &a0.attn_kv,
+                        kv_row,
                     );
                     let sc2 = disp.batch_scope();
                     sc2.set_q8_proj(true);
@@ -957,23 +1246,46 @@ fn spec_decode_real_step_bench() {
                     let qb = sc2.weight_q8_0_raw(&a0.attn_q_b_q8, q_dim * n_lora_q);
                     let kvw = sc2.weight_q8_0_raw(&a0.attn_kv_q8, kv_row * d_embd);
                     let (_qrk, q_heads_k, _kvk) = sc2.encode_attn_qkv_chain_k(
-                        &nd, &qa, &gq, &qb, &kvw,
-                        n_lora_q, n_head, head_dim, shape.rms_eps, kv_row, d_embd, 1,
+                        &nd,
+                        &qa,
+                        &gq,
+                        &qb,
+                        &kvw,
+                        n_lora_q,
+                        n_head,
+                        head_dim,
+                        shape.rms_eps,
+                        kv_row,
+                        d_embd,
+                        1,
                     )?;
                     let q_heads_ver = sc2.flush_and_read(&q_heads_k);
                     let (mut ma2, mut s22, mut fd2) = (0.0f32, 0.0f64, None::<usize>);
                     for (i, (r, v)) in q_heads_ref.iter().zip(q_heads_ver.iter()).enumerate() {
                         let d = (r - v).abs();
-                        if d > ma2 { ma2 = d; }
+                        if d > ma2 {
+                            ma2 = d;
+                        }
                         s22 += (*r as f64) * (*r as f64);
-                        if fd2.is_none() && d > 1e-2 { fd2 = Some(i); }
+                        if fd2.is_none() && d > 1e-2 {
+                            fd2 = Some(i);
+                        }
                     }
                     let rms2 = (s22 / q_heads_ref.len() as f64).sqrt();
-                    eprintln!("  [op-bisect] qkv chain q_heads (layer0): \
+                    eprintln!(
+                        "  [op-bisect] qkv chain q_heads (layer0): \
                         len={} max_abs={:.3e} rms_ref={:.3e} rel={:.3e} first_div={:?} ({})",
-                        q_heads_ref.len(), ma2, rms2, ma2 as f64 / rms2.max(1e-9), fd2,
-                        if (ma2 as f64 / rms2.max(1e-9)) < 0.10 { "MATCH (≤10%, Q8 noise) → bug in FLASH" }
-                        else { "DIVERGE → bug is IN qkv chain" });
+                        q_heads_ref.len(),
+                        ma2,
+                        rms2,
+                        ma2 as f64 / rms2.max(1e-9),
+                        fd2,
+                        if (ma2 as f64 / rms2.max(1e-9)) < 0.10 {
+                            "MATCH (≤10%, Q8 noise) → bug in FLASH"
+                        } else {
+                            "DIVERGE → bug is IN qkv chain"
+                        }
+                    );
 
                     // OP 3: ATTN-HALF output (splits attn-half vs ffn/MoE half).
                     // ref = decode_step with DS4_DISABLE_FFN → cur_hc = attn-only
@@ -982,9 +1294,17 @@ fn spec_decode_real_step_bench() {
                     std::env::set_var("DS4_DISABLE_FFN", "1");
                     let mut st2 = prefill_state.clone();
                     st2.pos = base_pos;
-                    for kp in st2.kv_pos.iter_mut() { *kp = base_slot; }
+                    for kp in st2.kv_pos.iter_mut() {
+                        *kp = base_slot;
+                    }
                     let _ = decode_step_with_attn_to_residual(
-                        &disp, &disp, embed.clone(), &model, &mut st2, &cfg, raw_cap,
+                        &disp,
+                        &disp,
+                        embed.clone(),
+                        &model,
+                        &mut st2,
+                        &cfg,
+                        raw_cap,
                     )?;
                     std::env::remove_var("DS4_DISABLE_FFN");
                     let attn_only_ref = st2.cur_hc.clone();
@@ -1002,28 +1322,65 @@ fn spec_decode_real_step_bench() {
                     let w_qb = sc3.weight_q8_0_raw(&a0.attn_q_b_q8, q_dim * n_lora_q);
                     let w_kv = sc3.weight_q8_0_raw(&a0.attn_kv_q8, kv_row * d_embd);
                     let w_gkv = sc3.weight_f32(&a0.qkv_gamma_kv);
-                    let w_oa = sc3.weight_q8_0_raw(&a0.w_o_a_q8, shape.out_low_dim * shape.group_dim);
+                    let w_oa =
+                        sc3.weight_q8_0_raw(&a0.w_o_a_q8, shape.out_low_dim * shape.group_dim);
                     let w_ob = sc3.weight_q8_0_raw(&a0.w_o_b_q8, d_embd * shape.out_low_dim);
                     let w_sinks = sc3.weight_f32(&a0.attn_sinks);
                     let mut sc3 = sc3;
                     let (half3, attn_out_k3) = sc3.encode_attn_chain_k(
-                        &phc3, &w_hcfn, &w_hcsc, &w_hcba, &w_anorm, &w_ug,
-                        &w_qa, &w_gq, &w_qb, &w_kv, &w_gkv, &w_oa, &w_ob,
-                        n_hc, d_embd, n_lora_q, n_head, head_dim, kv_row,
-                        shape.n_groups, shape.n_lora_o, shape.group_dim, shape.out_low_dim,
-                        shape.sinkhorn_iters, shape.hc_eps, shape.rms_eps, shape.flash_scale,
-                        0, p0, raw_cap, base_slot, base_pos, base_pos, &w_sinks, 1,
+                        &phc3,
+                        &w_hcfn,
+                        &w_hcsc,
+                        &w_hcba,
+                        &w_anorm,
+                        &w_ug,
+                        &w_qa,
+                        &w_gq,
+                        &w_qb,
+                        &w_kv,
+                        &w_gkv,
+                        &w_oa,
+                        &w_ob,
+                        n_hc,
+                        d_embd,
+                        n_lora_q,
+                        n_head,
+                        head_dim,
+                        kv_row,
+                        shape.n_groups,
+                        shape.n_lora_o,
+                        shape.group_dim,
+                        shape.out_low_dim,
+                        shape.sinkhorn_iters,
+                        shape.hc_eps,
+                        shape.rms_eps,
+                        shape.flash_scale,
+                        0,
+                        p0,
+                        raw_cap,
+                        base_slot,
+                        base_pos,
+                        base_pos,
+                        &w_sinks,
+                        1,
                         None,
                     )?;
                     let after_attn_k = sc3.hc_expand_attn_split(
-                        &attn_out_k3, &phc3, &half3.split_k, n_hc, d_embd,
+                        &attn_out_k3,
+                        &phc3,
+                        &half3.split_k,
+                        n_hc,
+                        d_embd,
                     )?;
                     // Read after_attn (OP3), kv_normed (OP4), AND the internal
                     // split (to confirm encode_attn_chain_k's hc_collapse used
                     // the corrected sinkhorn). attn_out too (to compare vs CPU).
-                    let sc3_outs = sc3.flush_and_read_multi(
-                        &[&after_attn_k, &half3.kv_normed_rotated_k, &half3.split_k, &attn_out_k3],
-                    );
+                    let sc3_outs = sc3.flush_and_read_multi(&[
+                        &after_attn_k,
+                        &half3.kv_normed_rotated_k,
+                        &half3.split_k,
+                        &attn_out_k3,
+                    ]);
                     let after_attn_ver = &sc3_outs[0];
                     let kv_norm_ver = &sc3_outs[1];
                     let split_internal = &sc3_outs[2];
@@ -1036,23 +1393,37 @@ fn spec_decode_real_step_bench() {
                         // in the real chain vs decode_step).
                         let ss: f64 = attn_out_internal.iter().map(|&v| (v as f64).powi(2)).sum();
                         let rms = (ss / attn_out_internal.len() as f64).sqrt();
-                        let mut ranked: Vec<(usize, f32)> = attn_out_internal.iter().copied().enumerate().collect();
+                        let mut ranked: Vec<(usize, f32)> =
+                            attn_out_internal.iter().copied().enumerate().collect();
                         ranked.sort_by(|a, b| b.1.abs().partial_cmp(&a.1.abs()).unwrap());
-                        eprintln!("  [op3-debug] VERIFIER attn_out rms={:.4} top3={:?}", rms, &ranked[..3]);
+                        eprintln!(
+                            "  [op3-debug] VERIFIER attn_out rms={:.4} top3={:?}",
+                            rms,
+                            &ranked[..3]
+                        );
                     }
                     // CPU after_attn from the SAME internal attn_out + split + prev_hc.
                     {
-                        let post = &split_internal[n_hc..2*n_hc];
-                        let comb = &split_internal[2*n_hc..];
+                        let post = &split_internal[n_hc..2 * n_hc];
+                        let comb = &split_internal[2 * n_hc..];
                         let mut cpu_aa = vec![0.0f32; n_hc * d_embd];
-                        for dst in 0..n_hc { for e in 0..d_embd {
-                            let mut acc = post[dst] * attn_out_internal[e];
-                            for src in 0..n_hc { acc += comb[dst + src*n_hc] * prev_hc[src*d_embd + e]; }
-                            cpu_aa[dst*d_embd+e] = acc;
-                        }}
-                        let mut m = 0.0f32; let mut s = 0.0f64;
+                        for dst in 0..n_hc {
+                            for e in 0..d_embd {
+                                let mut acc = post[dst] * attn_out_internal[e];
+                                for src in 0..n_hc {
+                                    acc += comb[dst + src * n_hc] * prev_hc[src * d_embd + e];
+                                }
+                                cpu_aa[dst * d_embd + e] = acc;
+                            }
+                        }
+                        let mut m = 0.0f32;
+                        let mut s = 0.0f64;
                         for (a, b) in cpu_aa.iter().zip(after_attn_ver.iter()) {
-                            let dd = (a-b).abs(); if dd > m { m = dd; } s += (*a as f64).powi(2);
+                            let dd = (a - b).abs();
+                            if dd > m {
+                                m = dd;
+                            }
+                            s += (*a as f64).powi(2);
                         }
                         let rr = (s / cpu_aa.len() as f64).sqrt();
                         eprintln!("  [op3-debug] verifier after_attn vs CPU-of-its-own-(attn_out,split,prev_hc): max_abs={:.3e} rel={:.3e} (if MATCH, the verifier internals are self-consistent → OP3 ref mismatch)", m, m as f64/rr.max(1e-9));
@@ -1060,44 +1431,79 @@ fn spec_decode_real_step_bench() {
                     let (mut ma3, mut s23, mut fd3) = (0.0f32, 0.0f64, None::<usize>);
                     for (i, (r, v)) in attn_only_ref.iter().zip(after_attn_ver.iter()).enumerate() {
                         let d = (r - v).abs();
-                        if d > ma3 { ma3 = d; }
+                        if d > ma3 {
+                            ma3 = d;
+                        }
                         s23 += (*r as f64) * (*r as f64);
-                        if fd3.is_none() && d > 1e-2 { fd3 = Some(i); }
+                        if fd3.is_none() && d > 1e-2 {
+                            fd3 = Some(i);
+                        }
                     }
                     let rms3 = (s23 / attn_only_ref.len() as f64).sqrt();
-                    eprintln!("  [op-bisect] attn-half after_attn (layer0): \
+                    eprintln!(
+                        "  [op-bisect] attn-half after_attn (layer0): \
                         len={} max_abs={:.3e} rms_ref={:.3e} rel={:.3e} first_div={:?} ({})",
-                        attn_only_ref.len(), ma3, rms3, ma3 as f64 / rms3.max(1e-9), fd3,
-                        if (ma3 as f64 / rms3.max(1e-9)) < 0.10 { "MATCH → attn-half OK, bug is in FFN/MoE half" }
-                        else { "DIVERGE → bug is IN attn-half (flash/kv/rope/output-proj)" });
+                        attn_only_ref.len(),
+                        ma3,
+                        rms3,
+                        ma3 as f64 / rms3.max(1e-9),
+                        fd3,
+                        if (ma3 as f64 / rms3.max(1e-9)) < 0.10 {
+                            "MATCH → attn-half OK, bug is in FFN/MoE half"
+                        } else {
+                            "DIVERGE → bug is IN attn-half (flash/kv/rope/output-proj)"
+                        }
+                    );
 
                     // OP 4: kv_normed_rotated (splits kv-rms/rope from {q-rope, flash}).
                     // ref = decode_step's kv path: qkv_rms_norm_rows (rms w/ gamma_kv)
                     // + rope_tail @ base_pos, on the matched kv_raw. ver = the
                     // verifier's half.kv_normed_rotated_k (exposed).
                     let (_qrn, mut kv_norm_ref) = AttentionDispatcher::qkv_rms_norm_rows(
-                        &disp, p0, &vec![0.0f32; n_lora_q], &kv_raw_ref,
-                        &a0.qkv_gamma_q, &a0.qkv_gamma_kv,
+                        &disp,
+                        p0,
+                        &vec![0.0f32; n_lora_q],
+                        &kv_raw_ref,
+                        &a0.qkv_gamma_q,
+                        &a0.qkv_gamma_kv,
                     );
                     // decode_step ropes ONLY the [n_lora_kv-n_rot .. n_lora_kv] tail
                     // slice (attn_dispatch.rs:410/580), not the full row.
                     let n_rot = p0.n_rot as usize;
                     AttentionDispatcher::rope_tail(
-                        &disp, p0, &mut kv_norm_ref[kv_row - n_rot..kv_row], base_pos, false,
+                        &disp,
+                        p0,
+                        &mut kv_norm_ref[kv_row - n_rot..kv_row],
+                        base_pos,
+                        false,
                     );
                     let (mut ma4, mut s24, mut fd4) = (0.0f32, 0.0f64, None::<usize>);
                     for (i, (r, v)) in kv_norm_ref.iter().zip(kv_norm_ver.iter()).enumerate() {
                         let d = (r - v).abs();
-                        if d > ma4 { ma4 = d; }
+                        if d > ma4 {
+                            ma4 = d;
+                        }
                         s24 += (*r as f64) * (*r as f64);
-                        if fd4.is_none() && d > 1e-2 { fd4 = Some(i); }
+                        if fd4.is_none() && d > 1e-2 {
+                            fd4 = Some(i);
+                        }
                     }
                     let rms4 = (s24 / kv_norm_ref.len().max(1) as f64).sqrt();
-                    eprintln!("  [op-bisect] kv_normed_rotated (layer0): \
+                    eprintln!(
+                        "  [op-bisect] kv_normed_rotated (layer0): \
                         len={}/{} max_abs={:.3e} rms_ref={:.3e} rel={:.3e} first_div={:?} ({})",
-                        kv_norm_ref.len(), kv_norm_ver.len(), ma4, rms4, ma4 as f64 / rms4.max(1e-9), fd4,
-                        if (ma4 as f64 / rms4.max(1e-9)) < 0.10 { "MATCH → kv-path OK, bug is q-rope or FLASH" }
-                        else { "DIVERGE → bug is IN kv-rms/rope" });
+                        kv_norm_ref.len(),
+                        kv_norm_ver.len(),
+                        ma4,
+                        rms4,
+                        ma4 as f64 / rms4.max(1e-9),
+                        fd4,
+                        if (ma4 as f64 / rms4.max(1e-9)) < 0.10 {
+                            "MATCH → kv-path OK, bug is q-rope or FLASH"
+                        } else {
+                            "DIVERGE → bug is IN kv-rms/rope"
+                        }
+                    );
 
                     // OP 5: q-rope (splits q-rope from FLASH). Apply both ropes to
                     // the matched pre-rope q_heads_ref. ref = decode_step per-head
@@ -1107,27 +1513,46 @@ fn spec_decode_real_step_bench() {
                     for h in 0..n_head {
                         let base = h * head_dim + (head_dim - n_rot);
                         AttentionDispatcher::rope_tail(
-                            &disp, p0, &mut q_rope_ref[base..base + n_rot], base_pos, false,
+                            &disp,
+                            p0,
+                            &mut q_rope_ref[base..base + n_rot],
+                            base_pos,
+                            false,
                         );
                     }
                     let sc4 = disp.batch_scope();
                     let qh = sc4.upload_f32(&q_heads_ref);
                     let mut sc4 = sc4;
-                    sc4.rope_tail_q_heads_in_place_k(&qh, n_head, head_dim, p0, base_pos, 1, false)?;
+                    sc4.rope_tail_q_heads_in_place_k(
+                        &qh, n_head, head_dim, p0, base_pos, 1, false,
+                    )?;
                     let q_rope_ver = sc4.flush_and_read(&qh);
                     let (mut ma5, mut s25, mut fd5) = (0.0f32, 0.0f64, None::<usize>);
                     for (i, (r, v)) in q_rope_ref.iter().zip(q_rope_ver.iter()).enumerate() {
                         let d = (r - v).abs();
-                        if d > ma5 { ma5 = d; }
+                        if d > ma5 {
+                            ma5 = d;
+                        }
                         s25 += (*r as f64) * (*r as f64);
-                        if fd5.is_none() && d > 1e-2 { fd5 = Some(i); }
+                        if fd5.is_none() && d > 1e-2 {
+                            fd5 = Some(i);
+                        }
                     }
                     let rms5 = (s25 / q_rope_ref.len() as f64).sqrt();
-                    eprintln!("  [op-bisect] q-rope (layer0): \
+                    eprintln!(
+                        "  [op-bisect] q-rope (layer0): \
                         len={} max_abs={:.3e} rms_ref={:.3e} rel={:.3e} first_div={:?} ({})",
-                        q_rope_ref.len(), ma5, rms5, ma5 as f64 / rms5.max(1e-9), fd5,
-                        if (ma5 as f64 / rms5.max(1e-9)) < 0.10 { "MATCH → q-rope OK → bug is the MLA FLASH kernel" }
-                        else { "DIVERGE → bug is IN q-rope (rope_tail_q_heads_in_place_k)" });
+                        q_rope_ref.len(),
+                        ma5,
+                        rms5,
+                        ma5 as f64 / rms5.max(1e-9),
+                        fd5,
+                        if (ma5 as f64 / rms5.max(1e-9)) < 0.10 {
+                            "MATCH → q-rope OK → bug is the MLA FLASH kernel"
+                        } else {
+                            "DIVERGE → bug is IN q-rope (rope_tail_q_heads_in_place_k)"
+                        }
+                    );
                 }
             }
 
@@ -1168,10 +1593,14 @@ fn spec_decode_real_step_bench() {
             // 2s→33s "stalls" — that was a COLD/contended outlier; DS4_ADVANCE_PROFILE
             // showed decode_token_unified warms 1694→640→92ms and the back-sync is 0ms.]
             let advance_unified = std::env::var("DS4_ADVANCE_UNIFIED").as_deref() != Ok("0");
-            let decode_one = |st: &mut ds4_engine::decode_step::AttnStepState, tok: i32, pos: u32|
-                -> anyhow::Result<()> {
+            let decode_one = |st: &mut ds4_engine::decode_step::AttnStepState,
+                              tok: i32,
+                              pos: u32|
+             -> anyhow::Result<()> {
                 st.pos = pos;
-                for kp in st.kv_pos.iter_mut() { *kp = pos % raw_cap; }
+                for kp in st.kv_pos.iter_mut() {
+                    *kp = pos % raw_cap;
+                }
                 let es = (tok as usize) * model.d_model;
                 let embed = token_embd[es..es + model.d_model].to_vec();
                 if advance_unified {
@@ -1184,12 +1613,20 @@ fn spec_decode_real_step_bench() {
                     for (li, layer) in model.layers.iter().enumerate() {
                         let row = layer.attn.params.n_lora_kv as usize;
                         disp.read_persistent_kv_slots(
-                            li as u32, raw_cap, row, slot, 1, &mut st.kv_storage[li],
+                            li as u32,
+                            raw_cap,
+                            row,
+                            slot,
+                            1,
+                            &mut st.kv_storage[li],
                         );
                     }
                     if adv_prof {
-                        eprintln!("    [adv] decode_token_unified={:.0}ms kv_backsync={:.0}ms",
-                            decode_ms, tb.elapsed().as_secs_f64() * 1000.0);
+                        eprintln!(
+                            "    [adv] decode_token_unified={:.0}ms kv_backsync={:.0}ms",
+                            decode_ms,
+                            tb.elapsed().as_secs_f64() * 1000.0
+                        );
                     }
                 } else {
                     let _ = decode_step_with_attn_to_residual(
@@ -1206,8 +1643,12 @@ fn spec_decode_real_step_bench() {
                 if accept_len > 0 {
                     for (li, kvs) in prefill_state.kv_storage.iter_mut().enumerate() {
                         disp.read_persistent_kv_slots(
-                            li as u32, raw_cap, kv_row_adv,
-                            base_slot, accept_len as u32, kvs,
+                            li as u32,
+                            raw_cap,
+                            kv_row_adv,
+                            base_slot,
+                            accept_len as u32,
+                            kvs,
                         );
                     }
                 }
@@ -1226,7 +1667,9 @@ fn spec_decode_real_step_bench() {
             base_pos = base_pos_pre + result.advance_count as u32;
             base_slot = base_pos % raw_cap;
             prefill_state.pos = base_pos;
-            for kp in prefill_state.kv_pos.iter_mut() { *kp = base_pos % raw_cap; }
+            for kp in prefill_state.kv_pos.iter_mut() {
+                *kp = base_pos % raw_cap;
+            }
             // Re-sync the GPU buffer for the NEXT iter's verifier with ONLY the
             // newly emitted tokens' slots [base_pos_pre, base_pos) — the prefix
             // is already correct on GPU. (Seeding [0, base_pos) every iter was
@@ -1241,8 +1684,7 @@ fn spec_decode_real_step_bench() {
             // MTP row was never written by the drafter (drafter only emits
             // drafts), so on correction we keep accept_len; on all-accept we
             // keep K.
-            mtp_n_raw = (mtp_n_raw + accept_len as u32)
-                .min(raw_cap.saturating_sub(1));
+            mtp_n_raw = (mtp_n_raw + accept_len as u32).min(raw_cap.saturating_sub(1));
             last_token = result.next_seed_token;
         }
         std::env::remove_var("DS4_MOE_K_PATH");
@@ -1251,11 +1693,22 @@ fn spec_decode_real_step_bench() {
         let tok_per_sec = emitted.len() as f64 / elapsed;
         let accept_rate = n_accepted as f64 / n_drafted as f64;
         eprintln!("\n=== spec-decode result ===");
-        eprintln!("  emitted: {} tokens in {:.3}s → {:.2} tok/s",
-            emitted.len(), elapsed, tok_per_sec);
-        eprintln!("  accept rate: {}/{} = {:.1}%", n_accepted, n_drafted, accept_rate * 100.0);
+        eprintln!(
+            "  emitted: {} tokens in {:.3}s → {:.2} tok/s",
+            emitted.len(),
+            elapsed,
+            tok_per_sec
+        );
+        eprintln!(
+            "  accept rate: {}/{} = {:.1}%",
+            n_accepted,
+            n_drafted,
+            accept_rate * 100.0
+        );
         if std::env::var("DS4_ACCEPT_PROFILE").is_ok() {
-            eprintln!("  [accept-profile] per draft-position hit rate (drafter vs faithful verifier):");
+            eprintln!(
+                "  [accept-profile] per draft-position hit rate (drafter vs faithful verifier):"
+            );
             for p in 0..k {
                 let t = pos_total[p].max(1);
                 let ct = cond_total[p].max(1);
@@ -1273,14 +1726,25 @@ fn spec_decode_real_step_bench() {
             let lmp = (0..n).take_while(|&i| emitted[i] == ref_seq[i]).count();
             eprintln!("\n[FAITHFUL] spec emitted = {:?}", emitted);
             eprintln!("[FAITHFUL] base greedy  = {:?}", &ref_seq[..n]);
-            eprintln!("[FAITHFUL] longest matching prefix = {}/{}  ({})", lmp, n,
-                if lmp == n { "FULLY FAITHFUL — verifier emits base greedy" }
-                else { "DIVERGES at the position above the mismatch" });
+            eprintln!(
+                "[FAITHFUL] longest matching prefix = {}/{}  ({})",
+                lmp,
+                n,
+                if lmp == n {
+                    "FULLY FAITHFUL — verifier emits base greedy"
+                } else {
+                    "DIVERGES at the position above the mismatch"
+                }
+            );
         }
 
         eprintln!("  vs baseline 18.82 tok/s (K=1, blit-shim MoE):");
         let speedup = tok_per_sec / 18.82;
-        eprintln!("    → {:.2}x speedup ({:+.0}%)", speedup, (speedup - 1.0) * 100.0);
+        eprintln!(
+            "    → {:.2}x speedup ({:+.0}%)",
+            speedup,
+            (speedup - 1.0) * 100.0
+        );
 
         Ok(())
     })();

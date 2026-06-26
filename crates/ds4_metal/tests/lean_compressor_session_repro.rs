@@ -62,9 +62,12 @@ fn lean_compressor_session_matches_nonlean() {
         let _pf = std::time::Instant::now();
         sess.prefill(&prompt).expect("prefill");
         if std::env::var("DS4_TEST_SINGLE").is_ok() {
-            eprintln!("[prefill-timing] {} tok in {:.2}s ({:.1} ms/tok)",
-                prompt.len(), _pf.elapsed().as_secs_f64(),
-                _pf.elapsed().as_secs_f64() * 1000.0 / prompt.len() as f64);
+            eprintln!(
+                "[prefill-timing] {} tok in {:.2}s ({:.1} ms/tok)",
+                prompt.len(),
+                _pf.elapsed().as_secs_f64(),
+                _pf.elapsed().as_secs_f64() * 1000.0 / prompt.len() as f64
+            );
         }
         let mut out = Vec::with_capacity(n_decode);
         // Profile mode times the decode loop (excludes prefill) → decode tok/s
@@ -74,7 +77,9 @@ fn lean_compressor_session_matches_nonlean() {
         for i in 0..n_decode {
             let tok = argmax(sess.logits());
             out.push(tok);
-            if timing && i == 1 { t_start = Some(std::time::Instant::now()); }
+            if timing && i == 1 {
+                t_start = Some(std::time::Instant::now());
+            }
             sess.step(tok).expect("step");
         }
         if let Some(t0) = t_start {
@@ -82,7 +87,10 @@ fn lean_compressor_session_matches_nonlean() {
             let n = (n_decode - 1) as f64; // tokens 1..n_decode timed
             eprintln!(
                 "[decode-timing] ctx={} {:.2} tok/s ({} tokens in {:.3}s)",
-                prompt.len(), n / secs, n_decode - 1, secs
+                prompt.len(),
+                n / secs,
+                n_decode - 1,
+                secs
             );
         }
         out

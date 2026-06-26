@@ -57,6 +57,110 @@ thread_local! {
     /// the verifier's per-layer residual to decode_step's.
     pub static LAYER_RESID_CAPTURE: RefCell<(usize, Vec<f32>, Vec<f32>)> =
         const { RefCell::new((usize::MAX, Vec::new(), Vec::new())) };
+
+    /// CLEAN per-layer output capture (probe-only). When `Some`, the oracle
+    /// `decode_step_with_attn*` pushes each layer's output residual (`after_ffn_hc`
+    /// = `state.cur_hc`) — a NON-resident, non-drain reference for comparing the
+    /// batched decoder per layer without perturbing a GPU resident chain.
+    pub static ORACLE_RESID_CAP: RefCell<Option<Vec<Vec<f32>>>> =
+        const { RefCell::new(None) };
+
+    /// DSpark target-layer tap (gated, default-disarmed). When `armed`, the decode
+    /// loop in `decode_step_with_attn_to_residual` captures the hc-mean-collapsed
+    /// `[d]` residual *after* each layer in `targets` into the matching `captured`
+    /// slot (in `targets` order), so `dspark_tap_take_main_hidden` can concat them
+    /// into the DSpark `main_hidden` `[targets.len() * d]`. The normal decode path
+    /// pays only a single cached-bool read at loop start when disarmed — see the
+    /// `dspark_targets` snapshot in `decode_step_with_attn_to_residual`.
+    pub static DSPARK_TAP: RefCell<DsparkTap> = const { RefCell::new(DsparkTap::new()) };
+}
+/// Arm/disarm the oracle per-layer output capture.
+pub fn oracle_resid_cap_set(on: bool) {
+    ORACLE_RESID_CAP.with(|c| *c.borrow_mut() = if on { Some(Vec::new()) } else { None });
+}
+/// Take the captured per-layer oracle outputs (clears the capture).
+pub fn oracle_resid_cap_take() -> Option<Vec<Vec<f32>>> {
+    ORACLE_RESID_CAP.with(|c| c.borrow_mut().take())
+}
+
+/// State of the [`DSPARK_TAP`] thread-local. `captured[i]` is the hc-mean-collapsed
+/// `[d]` residual after layer `targets[i]` (or `None` until that layer runs).
+#[derive(Clone, Debug)]
+pub struct DsparkTap {
+    pub armed: bool,
+    pub targets: Vec<usize>,
+    pub captured: Vec<Option<Vec<f32>>>,
+}
+impl DsparkTap {
+    const fn new() -> Self {
+        Self {
+            armed: false,
+            targets: Vec::new(),
+            captured: Vec::new(),
+        }
+    }
+}
+
+/// Arm the DSpark target-layer tap for the current thread. After the next
+/// `decode_step_with_attn[_to_residual]`, [`dspark_tap_take_main_hidden`] yields
+/// `main_hidden` = concat of the hc-mean-collapsed residuals after each `targets`
+/// layer (production: `dspark::consts::TARGET_LAYER_IDS` = `[40,41,42]`).
+pub fn dspark_tap_arm(targets: &[usize]) {
+    DSPARK_TAP.with(|c| {
+        *c.borrow_mut() = DsparkTap {
+            armed: true,
+            targets: targets.to_vec(),
+            captured: vec![None; targets.len()],
+        };
+    });
+}
+
+/// Disarm the DSpark tap and drop any captured residuals.
+pub fn dspark_tap_disarm() {
+    DSPARK_TAP.with(|c| *c.borrow_mut() = DsparkTap::new());
+}
+
+/// Drain the DSpark tap into the concatenated `main_hidden` `[targets.len() * d]`,
+/// disarming it. Returns `None` if the tap was not armed or any target layer was
+/// not reached (e.g. the model has fewer layers than `max(targets)+1`).
+pub fn dspark_tap_take_main_hidden() -> Option<Vec<f32>> {
+    DSPARK_TAP.with(|c| {
+        let mut t = c.borrow_mut();
+        if !t.armed {
+            return None;
+        }
+        let caps = std::mem::take(&mut t.captured);
+        *t = DsparkTap::new();
+        let mut out = Vec::new();
+        for cap in caps {
+            out.extend(cap?); // any missing target → None
+        }
+        Some(out)
+    })
+}
+
+/// DSpark hc-mean collapse: average the `n_hc` hyper-connection copies of an
+/// `[n_hc * d]` HC residual into a single `[d]` vector. This is the plain
+/// arithmetic mean over the hc dim (`h.mean(dim=2)` in DSpark `inference/model.py`)
+/// that `main_proj` consumes — NOT the learned `output_hc_head_one` collapse.
+pub fn hc_mean_collapse(cur_hc: &[f32], n_hc: usize, d: usize) -> Vec<f32> {
+    debug_assert_eq!(
+        cur_hc.len(),
+        n_hc * d,
+        "hc_mean_collapse: cur_hc must be n_hc*d"
+    );
+    let mut out = vec![0.0f32; d];
+    for h in 0..n_hc {
+        let slot = &cur_hc[h * d..(h + 1) * d];
+        for (o, &v) in out.iter_mut().zip(slot) {
+            *o += v;
+        }
+    }
+    let inv = 1.0 / n_hc as f32;
+    for o in out.iter_mut() {
+        *o *= inv;
+    }
+    out
 }
 
 /// Arm the in-process HC-slot recorder for the current thread. Returns
@@ -93,14 +197,14 @@ pub struct LayerWeights {
     // Pre-FFN norm
     pub ffn_norm_gamma: Vec<f32>, // [d_model]
     // MoE router
-    pub w_router: Vec<f32>,    // [n_experts][d_model]
+    pub w_router: Vec<f32>, // [n_experts][d_model]
     /// No-copy F16 mmap bytes for `w_router` (`moe_router` is F16 in the GGUF).
     /// Present only in lean mode for NON-hash-routed layers (the GPU
     /// `encode_router_logits` matvec reads it via `matvec_f16`); empty for
     /// hash-routed layers (which keep the f32 for `run_ffn_half`) and non-lean.
     pub w_router_f16: std::borrow::Cow<'static, [u8]>,
     pub router_bias: Vec<f32>, // [n_experts]
-    // M4 #289: hash routing table for early MoE layers (antirez ds4.c:5155-5157).
+    // hash routing table for early MoE layers (antirez ds4.c:5155-5157).
     // When present, `selected[i] = routing_table[token_id, i]`, bypassing top-k
     // and bias entirely; weights still come from probs via
     // `hash_router_weights_from_probs`. Layers without this table fall through
@@ -298,7 +402,7 @@ pub struct ComposedModelWeights {
 
 impl ComposedModelWeights {
     /// Build a `ComposedModelWeights` from a `LayerViews` + DS4 defaults
-    /// (M4 #225 Phase B3b). Designed for the **Metal production path** where
+    /// ( Phase B3b). Designed for the **Metal production path** where
     /// `MetalDispatcher` ignores the f32 routed-expert slices and reads from
     /// `QuantizedExpertWeights` instead. For the CPU oracle path (which DOES
     /// consume the f32 routed-expert slices) use the synthetic builders in
@@ -368,9 +472,7 @@ impl ComposedModelWeights {
             // SAFETY as the attn q8 borrow — DecodeRunner retains the mmap past
             // `composed`; MAP_SHARED keeps the pages clean file-backed).
             let s: &[u8] = views.bytes_for(lm_head_h)?;
-            std::borrow::Cow::Borrowed(unsafe {
-                std::mem::transmute::<&[u8], &'static [u8]>(s)
-            })
+            std::borrow::Cow::Borrowed(unsafe { std::mem::transmute::<&[u8], &'static [u8]>(s) })
         } else {
             std::borrow::Cow::Borrowed(&[])
         };
@@ -384,7 +486,10 @@ impl ComposedModelWeights {
             std::env::var("DS4_Q4_LMHEAD").ok().as_deref() == Some("1") && lm_head_is_q8;
         let lm_head_q4: Vec<u8> = if lm_head_is_q4 {
             let q4 = views.bytes_for(lm_head_h)?.to_vec();
-            eprintln!("ds4_engine: q4 lm_head from disk ({} MB)", q4.len() / (1024 * 1024));
+            eprintln!(
+                "ds4_engine: q4 lm_head from disk ({} MB)",
+                q4.len() / (1024 * 1024)
+            );
             q4
         } else if want_q4_requant {
             let q4 = crate::layer_view::requant_q8_0_to_q4_0(&lm_head_q8_src)?;
@@ -399,8 +504,11 @@ impl ComposedModelWeights {
         };
         let q4_active = !lm_head_q4.is_empty();
         // Keep the q8 bytes only when q8 is the live tail (no q4 in play).
-        let lm_head_q8 =
-            if want_q4_requant { std::borrow::Cow::Borrowed(&[][..]) } else { lm_head_q8_src };
+        let lm_head_q8 = if want_q4_requant {
+            std::borrow::Cow::Borrowed(&[][..])
+        } else {
+            lm_head_q8_src
+        };
 
         // f32 lm_head: needed only by full-logits/sampling + the CPU reference.
         // Dropped (~2 GB) when q4 is active, or under DS4_LOW_RAM on a q8 model
@@ -414,15 +522,49 @@ impl ComposedModelWeights {
             && !want_q4_requant
             && std::env::var("DS4_Q8_LMHEAD").ok().as_deref() != Some("0")
             && std::env::var("DS4_Q8_0_ACT").ok().as_deref() != Some("1");
-        let lm_head = if q4_active || (low_ram && lm_head_is_q8) || lean_lmhead {
+        // q4-on-disk lm_head: the q4 full-logits tail (`tail_lm_head_full_q4`)
+        // reads the ~281 MB q4 bytes directly, so we DROP the ~2 GB f32 dequant.
+        // The q4 matvec is the model's NATIVE output-head computation (the f32
+        // we used to dequant was itself dequant(q4)) — coherence-equivalent, no
+        // quality loss. (Previously kept ~2 GB f32 here because the full-logits
+        // tail only had f32/q8 paths.) Like the q8 drop,
+        // this disables the CPU-reference decode (which needs the f32), but the
+        // server uses the encoder tail, not the CPU reference. DS4_Q4_LMHEAD_FULL=0
+        // is the escape hatch: it forces the f32 tail, so we must KEEP the f32 then
+        // (matches the encoder's `use_q4` gate on the same env var).
+        let q4_full_tail =
+            q4_active && std::env::var("DS4_Q4_LMHEAD_FULL").ok().as_deref() != Some("0");
+        let lm_head = if q4_full_tail || (low_ram && lm_head_is_q8) || lean_lmhead {
             if lm_head_is_q8 {
                 let saved_mb = lm_head_h.n_elems().saturating_mul(4) / (1024 * 1024);
                 eprintln!(
                     "ds4_engine: dropped f32 lm_head (~{saved_mb} MB); \
                      greedy quantized tail only (full-logits/CPU-reference disabled)"
                 );
+            } else if q4_active {
+                let saved_mb = lm_head_q4.len() / 18 * 32 * 4 / (1024 * 1024);
+                eprintln!(
+                    "ds4_engine: q4 lm_head — dropped f32 dequant (~{saved_mb} MB); \
+                     q4 full-logits tail serves logits ({} MB q4 resident)",
+                    lm_head_q4.len() / (1024 * 1024)
+                );
             }
             Vec::new()
+        } else if q4_active {
+            // DS4_Q4_LMHEAD_FULL=0 escape hatch: dequant q4→f32 (~2 GB) so the f32
+            // full-logits tail has its weight. dequant_f32_simple bails on Q4_0.
+            let nb = lm_head_q4.len() / 18;
+            let mut f = Vec::with_capacity(nb * 32);
+            for ib in 0..nb {
+                f.extend_from_slice(&crate::layer_view::dequant_q4_0_block(
+                    &lm_head_q4[ib * 18..(ib + 1) * 18],
+                ));
+            }
+            eprintln!(
+                "ds4_engine: DS4_Q4_LMHEAD_FULL=0 — kept f32 dequant of q4 lm_head (~{} MB)",
+                f.len() * 4 / (1024 * 1024)
+            );
+            f
         } else {
             views.dequant_f32_simple(lm_head_h)?
         };
@@ -472,8 +614,20 @@ impl ComposedModelWeights {
             }
             let shared_dim = crate::gguf::meta_u32(&g, &["deepseek4.expert_feed_forward_length"])
                 .unwrap_or(params.d_embd);
+            // Shared-expert SwiGLU clamp: use what the MODEL declares
+            // (`deepseek4.swiglu_clamp_shexp`, per layer), else 0.0 = unclamped.
+            //
+            // The literal 7.0 that used to sit here was inert — every consumer
+            // dropped the value (the CPU `shared_expert` took it as `_clamp`, the
+            // GPU chain hardcoded `limit: 0.0`), so the effective clamp has always
+            // been "none". Now that both consumers honour the parameter, passing
+            // 7.0 for a model that never asked for it would silently change every
+            // pre-MXFP4 DS4 result; 0.0 keeps them bit-identical.
+            let shared_clamp = crate::gguf::ds4_shared_swiglu_clamp(&g)
+                .and_then(|v| v.get(i as usize).copied())
+                .unwrap_or(0.0);
             let attn = crate::attn_dispatch::AttnLayerWeights::from_layer_view(
-                views, view, params, shared_dim, /*shared_clamp=*/ 7.0, lean,
+                views, view, params, shared_dim, shared_clamp, lean,
             )?;
 
             // No-copy F16 router (`moe_router` is F16). Borrow only for NON-hash
@@ -485,16 +639,16 @@ impl ComposedModelWeights {
             // (the f16 router corrupts the resident path — the last f16 source after
             // hc/compressor; see attn_dispatch.rs from_layer_view). Tiny (router is
             // ~0.01 GB), keeps f16 router everywhere else.
-            let comp_f16_on = std::env::var("DS4_COMPRESSOR_F16").map(|v| v != "0").unwrap_or(true)
+            let comp_f16_on = std::env::var("DS4_COMPRESSOR_F16")
+                .map(|v| v != "0")
+                .unwrap_or(true)
                 && !(std::env::var("DS4_FUSED_COMP").ok().as_deref() != Some("0")
                     && params.compress_ratio != 0
                     && params.compress_ratio != 4);
             let is_hash_layer = view.get("moe_routing_table").is_some();
             let w_router_f16: std::borrow::Cow<'static, [u8]> = match view.get("moe_router") {
                 Some(h)
-                    if comp_f16_on
-                        && !is_hash_layer
-                        && h.ttype == crate::gguf::GgmlType::F16 =>
+                    if comp_f16_on && !is_hash_layer && h.ttype == crate::gguf::GgmlType::F16 =>
                 {
                     let s: &[u8] = views.bytes_for(h)?;
                     let s: &'static [u8] =
@@ -547,7 +701,7 @@ impl ComposedModelWeights {
                 }
             };
 
-            // M4 #289: load hash routing table (`ffn_gate_tid2eid`) for layers
+            // load hash routing table (`ffn_gate_tid2eid`) for layers
             // where it exists (layers 0/1/2 of DS4 V4 Flash). Antirez switches
             // on presence at ds4.c:5155-5157. Layout: row-major [vocab, k]
             // with k = n_experts_used, I32 element type.
@@ -581,7 +735,11 @@ impl ComposedModelWeights {
                 n_experts_used,
                 // MoE-side attn norm gamma — a duplicate of the attn-half
                 // `hc_norm_gamma` only the trait/verifier path reads. Lean skips.
-                attn_norm_gamma: if lean { Vec::new() } else { attn.hc_norm_gamma.clone() },
+                attn_norm_gamma: if lean {
+                    Vec::new()
+                } else {
+                    attn.hc_norm_gamma.clone()
+                },
                 w_attn: Vec::new(),
                 ffn_norm_gamma,
                 w_router,
@@ -644,14 +802,14 @@ pub struct AttnStepState {
     pub comp_kv_ring: Vec<Vec<f32>>,
     /// Number of valid compressed rows in `comp_kv_ring[layer]`.
     pub n_comp: Vec<u32>,
-    /// Indexer compressor `state_kv` per layer (M4 #267). Same shape rules as
+    /// Indexer compressor `state_kv` per layer. Same shape rules as
     /// `comp_state_kv` but uses `head_dim = DS4_N_INDEXER_HEAD_DIM = 128`.
     /// Populated only on ratio==4 layers; empty Vec elsewhere.
     pub index_state_kv: Vec<Vec<f32>>,
-    /// Indexer compressor `state_score` per layer (M4 #267). Same shape as
+    /// Indexer compressor `state_score` per layer. Same shape as
     /// `index_state_kv`; initialised to DS4_NEG_INF.
     pub index_state_score: Vec<Vec<f32>>,
-    /// Ring of emitted indexer compressed KV rows per layer (M4 #267). Each
+    /// Ring of emitted indexer compressed KV rows per layer. Each
     /// emit appends `DS4_N_INDEXER_HEAD_DIM=128` floats.
     pub index_comp_kv_ring: Vec<Vec<f32>>,
     /// Number of valid indexer compressed rows in `index_comp_kv_ring[layer]`.
@@ -664,6 +822,29 @@ pub struct AttnStepState {
 }
 
 impl AttnStepState {
+    /// A fully-empty state (no per-layer mirrors). Only useful as a
+    /// placeholder for the legacy `BatchSeqState::new(slot)` (raw-flash-only)
+    /// path; the comp-aware batched decoder must use
+    /// `AttnStepState::new(model, raw_cap)` so the per-layer compressor mirrors
+    /// exist. All Vecs are empty / `pos = 0`.
+    pub fn empty() -> Self {
+        Self {
+            cur_hc: Vec::new(),
+            kv_storage: Vec::new(),
+            kv_pos: Vec::new(),
+            pos: 0,
+            comp_state_kv: Vec::new(),
+            comp_state_score: Vec::new(),
+            comp_kv_ring: Vec::new(),
+            n_comp: Vec::new(),
+            index_state_kv: Vec::new(),
+            index_state_score: Vec::new(),
+            index_comp_kv_ring: Vec::new(),
+            n_index_comp: Vec::new(),
+            index_comp_ring_gpu_rows: Vec::new(),
+        }
+    }
+
     /// Initialise state for a fresh decode (`pos = 0`, empty KV).
     pub fn new(model: &ComposedModelWeights, raw_cap: u32) -> Self {
         let n_layers = model.layers.len();
@@ -676,8 +857,7 @@ impl AttnStepState {
         let mut index_comp_kv_ring = Vec::with_capacity(n_layers);
         // Indexer compressor uses head_dim = DS4_N_INDEXER_HEAD_DIM (= 128),
         // independent of the layer's attention head_dim (typically 512).
-        const IDX_HEAD_DIM: usize =
-            crate::attn_dispatch::DS4_N_INDEXER_HEAD_DIM as usize;
+        const IDX_HEAD_DIM: usize = crate::attn_dispatch::DS4_N_INDEXER_HEAD_DIM as usize;
         for layer in &model.layers {
             let p = &layer.attn.params;
             let row = p.n_lora_kv as usize;
@@ -703,7 +883,7 @@ impl AttnStepState {
                 // start empty and grow on emit.
                 comp_kv_ring.push(Vec::new());
                 // Indexer compressor: only ratio==4 layers have indexer
-                // weights (M4 #267). On other compressed layers we still
+                // weights. On other compressed layers we still
                 // allocate empty Vecs so the per-layer index keeps aligning
                 // with comp_state_kv.
                 if ratio == 4 {
@@ -762,17 +942,16 @@ where
     K: KernelDispatcher,
     A: AttentionDispatcher,
 {
-    // M4 #330n — Phase C.2: factor decode into "produce final residual"
+    // factor decode into "produce final residual"
     // + "tail (rms_norm + q8_0? + lm_head matvec)". The SingleBufferEncoder
-    // (M4 #330l/#330m) reuses the residual half and replaces the tail with
+    // reuses the residual half and replaces the tail with
     // a single-`MTLCommandBuffer` `tail_lm_head_batched` call. The trait
     // path keeps its byte-for-byte semantics (residual tap, q8_0 gate,
     // state.pos bump order all unchanged).
-    let final_hidden =
-        decode_step_with_attn_to_residual(k, a, x, model, state, cfg, raw_cap)?;
+    let final_hidden = decode_step_with_attn_to_residual(k, a, x, model, state, cfg, raw_cap)?;
     let normed = k.rms_norm(&final_hidden, &model.final_norm_gamma, cfg.eps_rms);
 
-    // M4 #271: residual taps before the final lm_head matvec.
+    // residual taps before the final lm_head matvec.
     // Set DS4_DUMP_RESIDUAL_TAPS=POS to dump cur_hc / final_hidden / normed
     // + their top-10 abs-value dims when state.pos == POS. Always-cheap reduction.
     //
@@ -811,7 +990,7 @@ where
         }
     }
 
-    // M4 #299: lm_head is Q8_0 in DS4 V4 Flash. Antirez quantizes the activation
+    // lm_head is Q8_0 in DS4 V4 Flash. Antirez quantizes the activation
     // (`normed`) to block_q8_0 before the int8-dot. Mirror that lossiness when
     // DS4_Q8_0_ACT=1 so the f32 oracle matches antirez's int8 ground truth.
     let want_q80 = std::env::var("DS4_Q8_0_ACT").ok().as_deref() == Some("1");
@@ -827,7 +1006,7 @@ where
     Ok(k.matvec_f32(&model.lm_head, &normed_for_lm, model.vocab_size))
 }
 
-/// M4 #330n — Phase C.2. Run `decode_step_with_attn` *up to and including*
+/// Phase C.2. Run `decode_step_with_attn` *up to and including*
 /// the post-layer-loop HC fold (`output_hc_head_one`), returning the
 /// `[d_embd]` residual. `state.pos` is bumped exactly once, the same way
 /// `decode_step_with_attn` bumps it. The caller is responsible for the
@@ -841,7 +1020,7 @@ where
 ///     `MTLCommandBuffer`.
 ///
 /// Byte-equivalent decode through either caller — `tail_lm_head_batched`
-/// is bit-identical to the sequential trait calls (M4 #330m smoke).
+/// is bit-identical to the sequential trait calls ( smoke).
 pub fn decode_step_with_attn_to_residual<K, A>(
     k: &K,
     a: &A,
@@ -863,7 +1042,7 @@ where
         );
     }
 
-    // M4 #292: publish state.pos so debug probes inside the dispatcher (which
+    // publish state.pos so debug probes inside the dispatcher (which
     // does not have direct access to `state`) can filter on it.
     crate::attn_dispatch::CURRENT_POS_HINT.with(|c| c.set(state.pos as u32));
 
@@ -896,13 +1075,23 @@ where
     // (compare cur_hc after L layers vs the K-position verifier at the same L).
     // Numerics/logits are invalid when truncated — diagnostic only.
     let decode_n_layers: usize = std::env::var("DS4_DECODE_N_LAYERS")
-        .ok().and_then(|s| s.parse().ok()).unwrap_or(model.layers.len())
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(model.layers.len())
         .min(model.layers.len());
     // DS4_DISABLE_COMPRESSOR skips the compressor + indexer attention paths so
     // decode_step does PURE raw SWA attention — matching the K-position
     // verifier (flash_attn_k_mla, raw only). Used to test whether the verifier's
     // divergence is the missing compressor/indexer. Diagnostic only.
-    let disable_comp = std::env::var("DS4_DISABLE_COMPRESSOR").is_ok();
+    let disable_comp = crate::env_flags::flag_enabled("DS4_DISABLE_COMPRESSOR", false);
+
+    // DSpark target-layer tap (gated, default-off). Snapshot the armed target set
+    // ONCE before the loop so the per-layer capture only runs when armed — the
+    // normal decode path pays a single bool/clone read here, nothing per layer.
+    let dspark_targets: Option<Vec<usize>> = DSPARK_TAP.with(|c| {
+        let t = c.borrow();
+        t.armed.then(|| t.targets.clone())
+    });
 
     for (layer_idx, layer) in model.layers.iter().enumerate().take(decode_n_layers) {
         // Verifier-bisection: publish the current layer for the flash tap.
@@ -912,7 +1101,7 @@ where
         let kv_row = p.n_lora_kv as usize;
         let q_dim = p.q_dim();
 
-        // Phase B2: real Q/K/V projections per antirez `ds4.c:4452-4497`.
+        // real Q/K/V projections per antirez `ds4.c:4452-4497`.
         //
         // 1. normed_x = hc_collapse_norm(cur_hc).normed  — single d_embd vector.
         // 2. qr        = attn_q_a · normed_x             — [n_lora_q].
@@ -928,7 +1117,7 @@ where
             && !layer.attn.attn_q_b.is_empty()
             && !layer.attn.attn_kv.is_empty();
         let mut normed_for_comp: Option<Vec<f32>> = None;
-        // M4 #267 — capture the LoRA Q rms_normed value for the indexer.
+        // capture the LoRA Q rms_normed value for the indexer.
         // Antirez `layer_attention_raw_swa_one` (ds4.c:6788, 6834-6838) feeds
         // `qr_norm` (== `rms_norm(qr, qkv_gamma_q)`) into the indexer; we
         // surface it here so the call site below doesn't re-rms_norm `qr`.
@@ -952,14 +1141,14 @@ where
                     cc.1 = normed.clone();
                 }
             });
-            // M4 #299: antirez attn LoRA weights are Q8_0; mirror its
+            // antirez attn LoRA weights are Q8_0; mirror its
             // activation-side q8_0 rounding when DS4_Q8_0_ACT=1.
             let want_q80 = std::env::var("DS4_Q8_0_ACT").ok().as_deref() == Some("1");
             let head_rms_f64 =
                 std::env::var("DS4_HEAD_RMS_F64_FIDELITY").ok().as_deref() == Some("1");
             let n_head = p.n_head as usize;
             let head_dim = p.head_dim as usize;
-            // M4 #330p Phase C-B Slice 3: when neither fidelity gate is on
+            // when neither fidelity gate is on
             // (the default), the entire 5-op attention-half QKV chain
             // (matvec_qa → rms_norm → matvec_qb → head_rms_norm → matvec_kv)
             // is fused into ONE MTLCommandBuffer via
@@ -1041,7 +1230,7 @@ where
                 };
                 (qr_normed, q_heads, kv_raw_row)
             };
-            // M4 #267: surface qr_normed for the indexer call below.
+            // surface qr_normed for the indexer call below.
             qr_norm_for_indexer = Some(qr_normed);
             normed_for_comp = Some(normed);
             (kv_raw_row, q_heads)
@@ -1052,7 +1241,7 @@ where
             (kv_raw_row, q_heads)
         };
 
-        // ── 1a. Compressor (M4 #266). For ratio∈{4,128} non-dense layers
+        // ── 1a. Compressor. For ratio∈{4,128} non-dense layers
         //       project `normed` through attn_compressor_{kv,gate,ape},
         //       update per-layer state, and on emit (every `ratio` steps)
         //       append a pooled+rms_normed+rope-tailed row to the comp ring.
@@ -1092,7 +1281,7 @@ where
             }
         }
 
-        // ── 1b. Indexer (M4 #267). On ratio==4 layers, run a parallel
+        // ── 1b. Indexer. On ratio==4 layers, run a parallel
         //       indexer compressor over `indexer_compressor_{kv,gate,ape,
         //       norm}` (head_dim = DS4_N_INDEXER_HEAD_DIM = 128), then call
         //       `indexer_allowed_decode_one` with the resulting compressed
@@ -1212,7 +1401,7 @@ where
             prefix
         };
 
-        // ── 2a. FFN-half hc_collapse_norm → ffn_normed (M4 #283 fix). ──
+        // ── 2a. FFN-half hc_collapse_norm → ffn_normed ( fix). ──
         // Antirez (ds4.c:9233-9302) feeds the FFN-half `_ffn_norm` (= our
         // `ffn_normed`) directly into router + MoE + shared_expert. The
         // earlier driver fed `rms_norm(prefix.normed, ffn_norm_gamma)` which
@@ -1223,7 +1412,7 @@ where
 
         // ── 2b. MoE/router half on `ffn_normed`. ───────────────────────
         let h_norm = &ffn_pre.ffn_normed;
-        // C.3e (M4 #330o): one batched call replaces
+        // C.3e: one batched call replaces
         // `matvec(w_router) → softplus_sqrt`. On Metal this packs both
         // ops into one MTLCommandBuffer with a single readback (saves
         // 1 cwr/layer = 43 cwr/token). Bit-identical to the sequential
@@ -1231,7 +1420,7 @@ where
         let probs = crate::op_time!("router_logits_batched", {
             k.router_logits_batched(&layer.moe.w_router, h_norm, layer.moe.n_experts)
         });
-        // M4 #289: hash-mode routing for layers where `ffn_gate_tid2eid` is
+        // hash-mode routing for layers where `ffn_gate_tid2eid` is
         // present (DS4 V4 Flash layers 0/1/2). Antirez ds4.c:5155-5157 picks
         // `selected[i] = routing_table[token_id*k + i]` and derives weights
         // from probs only (no bias). All other layers fall through to the
@@ -1269,7 +1458,7 @@ where
                 k.router_finalize(&probs, &layer.moe.router_bias, layer.moe.n_experts_used)
             })
         };
-        // M4 #287 follow-up: router stage dump for L0 pos bisect.
+        // follow-up: router stage dump for L0 pos bisect.
         // DS4_DUMP_ROUTER=POS — fires at incoming `state.pos == POS` and only
         // for the layer specified in DS4_DUMP_ROUTER_LAYER (default 0).
         {
@@ -1295,11 +1484,10 @@ where
                         });
                         r.into_iter().take(5).collect()
                     };
-                    // C.3e (M4 #330o): the production path goes through
+                    // C.3e: the production path goes through
                     // `router_logits_batched` and only returns `probs`.
                     // Recompute pre-softplus logits here just for the dump.
-                    let logits =
-                        k.matvec_f32(&layer.moe.w_router, h_norm, layer.moe.n_experts);
+                    let logits = k.matvec_f32(&layer.moe.w_router, h_norm, layer.moe.n_experts);
                     eprintln!(
                         "ROUTER_LOGITS il={layer_idx} pos={} n={} rms={:.5} top5={:?}",
                         state.pos,
@@ -1361,7 +1549,7 @@ where
                 }
             }
         }
-        // Phase C-B Slice 5-redo (M4 #330p): when not in
+        // B Slice 5-redo: when not in
         // DS4_SILU_FIDELITY=1 mode, fuse `moe_routed_step` and
         // `shared_chain_batched` into ONE MTLCommandBuffer on the Metal
         // backend (saves 1 wait/layer ~25-100 ms — see
@@ -1370,51 +1558,50 @@ where
         // `shared_down_hc_expand_add` instead of `shared_chain_batched`.
         let silu_fidelity = std::env::var("DS4_SILU_FIDELITY").ok().as_deref() == Some("1");
         let want_q80 = std::env::var("DS4_Q8_0_ACT").ok().as_deref() == Some("1");
-        let (routed_out, precomputed_shared_out): (Vec<f32>, Option<Vec<f32>>) =
-            if silu_fidelity {
-                let r = crate::op_time!("moe_routed_step", {
-                    k.moe_routed_step(
-                        layer_idx as u32,
-                        h_norm,
-                        &selected,
-                        &weights,
-                        &layer.moe.w_gate_exps,
-                        &layer.moe.w_up_exps,
-                        &layer.moe.w_down_exps,
-                        layer.moe.d_ffn.map_or(0, |n| n.get()),
-                    )
-                });
-                (r, None)
+        let (routed_out, precomputed_shared_out): (Vec<f32>, Option<Vec<f32>>) = if silu_fidelity {
+            let r = crate::op_time!("moe_routed_step", {
+                k.moe_routed_step(
+                    layer_idx as u32,
+                    h_norm,
+                    &selected,
+                    &weights,
+                    &layer.moe.w_gate_exps,
+                    &layer.moe.w_up_exps,
+                    &layer.moe.w_down_exps,
+                    layer.moe.d_ffn.map_or(0, |n| n.get()),
+                )
+            });
+            (r, None)
+        } else {
+            let ffn_in_owned;
+            let ffn_in: &[f32] = if want_q80 {
+                ffn_in_owned = crate::forward::q8_0_round_trip(&ffn_pre.ffn_normed);
+                &ffn_in_owned
             } else {
-                let ffn_in_owned;
-                let ffn_in: &[f32] = if want_q80 {
-                    ffn_in_owned = crate::forward::q8_0_round_trip(&ffn_pre.ffn_normed);
-                    &ffn_in_owned
-                } else {
-                    &ffn_pre.ffn_normed
-                };
-                let (r, s) = crate::op_time!("moe_and_shared_chain_batched", {
-                    k.moe_and_shared_chain_batched(
-                        layer_idx as u32,
-                        h_norm,
-                        &selected,
-                        &weights,
-                        &layer.moe.w_gate_exps,
-                        &layer.moe.w_up_exps,
-                        &layer.moe.w_down_exps,
-                        layer.moe.d_ffn.map_or(0, |n| n.get()),
-                        ffn_in,
-                        &layer.attn.w_shared_gate,
-                        &layer.attn.w_shared_up,
-                        &layer.attn.w_shared_down,
-                        layer.attn.shared_dim,
-                        want_q80,
-                    )
-                });
-                (r, Some(s))
+                &ffn_pre.ffn_normed
             };
+            let (r, s) = crate::op_time!("moe_and_shared_chain_batched", {
+                k.moe_and_shared_chain_batched(
+                    layer_idx as u32,
+                    h_norm,
+                    &selected,
+                    &weights,
+                    &layer.moe.w_gate_exps,
+                    &layer.moe.w_up_exps,
+                    &layer.moe.w_down_exps,
+                    layer.moe.d_ffn.map_or(0, |n| n.get()),
+                    ffn_in,
+                    &layer.attn.w_shared_gate,
+                    &layer.attn.w_shared_up,
+                    &layer.attn.w_shared_down,
+                    layer.attn.shared_dim,
+                    want_q80,
+                )
+            });
+            (r, Some(s))
+        };
 
-        // M4 #292: per-layer routed_out + ffn_normed RMS at a target pos.
+        // per-layer routed_out + ffn_normed RMS at a target pos.
         // Set DS4_DUMP_MOE_TAPS=POS to fire at state.pos == POS.
         if let Ok(t) = std::env::var("DS4_DUMP_MOE_TAPS") {
             if let Ok(target) = t.parse::<u32>() {
@@ -1445,7 +1632,7 @@ where
         // DS4_DISABLE_FFN: skip the FFN/MoE contribution so cur_hc = attn-only
         // (= prefix.after_attn_hc). Used to split attn-half vs ffn-half when
         // bisecting the verifier — diagnostic only.
-        let after_ffn_hc = if std::env::var("DS4_DISABLE_FFN").is_ok() {
+        let after_ffn_hc = if crate::env_flags::flag_enabled("DS4_DISABLE_FFN", false) {
             prefix.after_attn_hc.clone()
         } else {
             crate::op_time!("decode_attn_ffn_post", {
@@ -1471,9 +1658,32 @@ where
             }
         });
 
+        // CLEAN per-layer output capture (probe): push this layer's output
+        // residual for a non-drain oracle reference (see ORACLE_RESID_CAP).
+        ORACLE_RESID_CAP.with(|c| {
+            if let Some(v) = c.borrow_mut().as_mut() {
+                v.push(after_ffn_hc.clone());
+            }
+        });
+
         // Update threaded state for the next layer. hc_split is not
         // carried — antirez recomputes it per layer inside hc_collapse_norm.
         state.cur_hc = after_ffn_hc;
+
+        // DSpark target-layer tap: capture the hc-mean-collapsed `[d]` residual
+        // AFTER this layer (= `state.cur_hc`, the output residual of `layer_idx`)
+        // when it is one of the DSpark target layers. Runs only when armed.
+        if let Some(targets) = dspark_targets.as_ref() {
+            if let Some(slot) = targets.iter().position(|&l| l == layer_idx) {
+                let collapsed = hc_mean_collapse(&state.cur_hc, n_hc, d_embd);
+                DSPARK_TAP.with(|c| {
+                    let mut t = c.borrow_mut();
+                    if slot < t.captured.len() {
+                        t.captured[slot] = Some(collapsed);
+                    }
+                });
+            }
+        }
 
         // Optional per-layer residual diagnostics (env-gated). Prints
         // RMS / min / max / mean of `state.cur_hc` so we can spot anomalous
@@ -1513,12 +1723,12 @@ where
             );
         }
 
-        // M4 #272: per-slot RMS / top-3 abs / top-3 dims at a target pos.
+        // per-slot RMS / top-3 abs / top-3 dims at a target pos.
         // Set DS4_DUMP_HC_PER_SLOT=POS to fire only at state.pos == POS.
         // Goal: find the first layer where one slot's magnitude diverges,
         // pinpointing the kernel responsible for the pos=3 logit drift.
         //
-        // M4 #292: in addition to the stderr dump, push each sample into
+        // in addition to the stderr dump, push each sample into
         // the thread-local `HC_SLOT_RECORDER` when armed. Lets Linux
         // tests assert against captured antirez fixtures without parsing
         // stderr. The env var still drives BOTH paths (recorder is a
@@ -1792,6 +2002,10 @@ mod tests {
 
     #[test]
     fn decode_layer_zero_attn_zero_ffn_is_passthrough() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Attention W=0, FFN router weights uniform but no useful work because
         // the moe block produces silu(x)*x for identity gate=up; we check that
         // the *shape* is preserved and the structural pipeline runs without error.
@@ -1857,6 +2071,10 @@ mod tests {
 
     #[test]
     fn decode_step_runs_n_layers_without_error() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let d = 4;
         let model = ModelWeights {
             layers: (0..3).map(|_| tiny_layer(d, d, 4, 2)).collect(),
@@ -1875,6 +2093,10 @@ mod tests {
 
     #[test]
     fn decode_step_rejects_wrong_d_model() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let d = 4;
         let model = ModelWeights {
             layers: vec![tiny_layer(d, d, 4, 2)],
@@ -1901,6 +2123,10 @@ mod tests {
 
     #[test]
     fn decode_one_token_returns_valid_vocab_id() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let d = 4;
         let model = ModelWeights {
             layers: (0..2).map(|_| tiny_layer(d, d, 4, 2)).collect(),
@@ -1916,6 +2142,10 @@ mod tests {
 
     #[test]
     fn decode_step_dispatch_counts_match_expected_pattern() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Each layer dispatches: 2× rms_norm, 2× matvec_f32, 1× softplus_sqrt,
         // 1× router_finalize, 1× moe_routed_step = 7 calls.
         // Full decode_step over N layers adds 1 rms_norm + 1 matvec at the
@@ -1945,6 +2175,10 @@ mod tests {
 
     #[test]
     fn tracing_dispatcher_full_decode_layer_event_pattern() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Validate that the trace from one decode_layer matches the expected
         // 7-event sequence: rms_norm, matvec, rms_norm, matvec, softplus_sqrt,
         // router_finalize, moe_routed_step.
@@ -1994,6 +2228,10 @@ mod tests {
 
     #[test]
     fn triple_stacked_decorators_in_full_decode_step() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // This is the exact harness shape Mac validation will use:
         //   Recording⊕Tracing⊕Timing wrapping a back-end dispatcher.
         // On Linux the back end is CpuDispatcher; on Mac it'll be
@@ -2032,6 +2270,10 @@ mod tests {
 
     #[test]
     fn per_kernel_timing_dispatcher_records_full_decode_step() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         use crate::dispatch::PerKernelTimingDispatcher;
         let d = 4;
         let n_layers = 3;
@@ -2062,6 +2304,10 @@ mod tests {
 
     #[test]
     fn decode_step_with_cpu_dispatcher_matches_direct() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // CpuDispatcher must yield bit-identical logits to the direct path.
         let d = 4;
         let model = ModelWeights {
@@ -2413,6 +2659,10 @@ mod tests {
 
     #[test]
     fn decode_step_with_kv_matches_plain_decode_step() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // The CPU-side KV-cache placeholder is a no-op pass-through.
         let d = 4;
         let model = ModelWeights {
@@ -2441,6 +2691,10 @@ mod tests {
 
     #[test]
     fn output_hc_head_one_matches_hand_computed_reference() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY).
+        // Gate-flipping tests take write(); we take read() so the gate cannot change
+        // mid-test, while staying parallel with other readers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Tiny n_hc=2, d_embd=3 case. Compute the antirez expression by hand
         // and compare against `output_hc_head_one`.
         let n_hc = 2usize;

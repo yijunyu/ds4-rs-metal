@@ -1,5 +1,5 @@
 //! Deferred-execution scope for fusing multiple kernel dispatches into a
-//! single `MTLCommandBuffer` (M4 #330p, Phase C-A).
+//! single `MTLCommandBuffer` ( , Phase C-A).
 //!
 //! Background: the trait `KernelDispatcher` methods on `MetalDispatcher`
 //! each return `Vec<f32>`, which forces a commit + waitUntilCompleted +
@@ -38,7 +38,7 @@ use crate::macos::{
 // `drain_trace_dump_and_reset`. Zero cost when DS4_DRAIN_TRACE is unset.
 fn drain_trace_on() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("DS4_DRAIN_TRACE").is_ok())
+    *V.get_or_init(|| ds4_engine::env_flags::flag_enabled("DS4_DRAIN_TRACE", false))
 }
 
 /// DS4_ZERO_SCRATCH=1 (diagnostic): zero-initialize every `alloc_f32` scratch
@@ -46,7 +46,26 @@ fn drain_trace_on() -> bool {
 /// unwritten scratch region (read-before-write of garbage) vs a genuine race.
 fn zero_scratch_enabled() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("DS4_ZERO_SCRATCH").map(|v| v != "0").unwrap_or(false))
+    *V.get_or_init(|| {
+        std::env::var("DS4_ZERO_SCRATCH")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+    })
+}
+
+/// Store the RAW KV window as a plain FP16 round-trip (matches antirez
+/// `kv_cache_push_raw`, ds4.c:8354) — the SPEC-CORRECT precision. fp8/E4M3 is
+/// spec'd only for the *compressed* KV non-rope part (ds4.c:2447); our old fp8 raw
+/// window (~23% rel) FLATTENED the model's reasoning vs antirez's verbose greedy
+/// output (validated: f16 per-token ≈ antirez ≫ fp8). Now DEFAULT ON; set
+/// DS4_KV_RAW_F16=0 to revert to the old fp8 raw snap. Read once.
+pub(crate) fn kv_raw_f16() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("DS4_KV_RAW_F16")
+            .map(|v| v != "0")
+            .unwrap_or(true)
+    })
 }
 
 /// Assert a COMPLETED command buffer did not error. A Metal cb that errors
@@ -57,42 +76,114 @@ fn zero_scratch_enabled() -> bool {
 /// zeros). Per the FFI/GPU-boundary requirement, turn that silent GPU UB into a
 /// clean panic at the wait site. Call ONLY after `wait_until_completed`.
 #[track_caller]
-pub(crate) fn assert_cb_ok(cb: &metal::CommandBufferRef, label: &str) {
+/// (error code, localized description) for a cb in status=Error, else None.
+/// The CODE distinguishes an ORIGINATING fault (kernel OOB, page-fault, timeout,
+/// OOM — various codes) from an INNOCENT VICTIM (code 5,
+/// kIOGPUCommandBufferCallbackErrorInnocentVictim: this cb was discarded when the
+/// GPU reset due to ANOTHER cb's error). When many cbs error, only the non-5 one
+/// is the real culprit.
+pub(crate) fn cb_error_info(cb: &metal::CommandBufferRef) -> Option<(i64, String)> {
     use metal::MTLCommandBufferStatus;
     if cb.status() != MTLCommandBufferStatus::Error {
-        return;
+        return None;
     }
-    let desc = unsafe {
+    unsafe {
         use metal::foreign_types::ForeignTypeRef;
         use objc::runtime::Object;
         use objc::{msg_send, sel, sel_impl};
         let cb_ptr: *mut Object = std::mem::transmute(cb.as_ptr());
         let err: *mut Object = msg_send![cb_ptr, error];
         if err.is_null() {
-            String::from("(no NSError attached)")
-        } else {
-            let nsstr: *mut Object = msg_send![err, localizedDescription];
-            if nsstr.is_null() {
-                String::from("(error with no description)")
-            } else {
-                let cstr: *const std::os::raw::c_char = msg_send![nsstr, UTF8String];
-                std::ffi::CStr::from_ptr(cstr).to_string_lossy().into_owned()
-            }
+            return Some((-1, String::from("(no NSError attached)")));
         }
-    };
-    panic!(
-        "Metal command buffer '{label}' completed with status=Error: {desc}\n\
-         A silently-errored cb leaves its output buffers zero — likely a kernel \
-         out-of-bounds or a cb that exceeded a resource limit (too many encoders/\
-         commands). For the chunk-prefill driver, shrink DS4_CHUNK_COMMIT_EVERY \
-         (async cb-size bound, single_buffer_encoder.rs)."
-    );
+        let code: i64 = msg_send![err, code];
+        let nsstr: *mut Object = msg_send![err, localizedDescription];
+        let desc = if nsstr.is_null() {
+            String::from("(error with no description)")
+        } else {
+            let cstr: *const std::os::raw::c_char = msg_send![nsstr, UTF8String];
+            std::ffi::CStr::from_ptr(cstr)
+                .to_string_lossy()
+                .into_owned()
+        };
+        Some((code, desc))
+    }
+}
+
+pub(crate) fn assert_cb_ok(cb: &metal::CommandBufferRef, label: &str) {
+    if let Some((code, desc)) = cb_error_info(cb) {
+        panic!(
+            "Metal command buffer '{label}' completed with status=Error (code={code}): {desc}\n\
+             code 5 = InnocentVictim (the ORIGINATING error is on ANOTHER cb — see the \
+             [cb-error] scan). A silently-errored cb leaves its output buffers zero — likely a \
+             kernel out-of-bounds or a cb that exceeded a resource limit. For the chunk-prefill \
+             driver, shrink DS4_CHUNK_COMMIT_EVERY / enable DS4_CHUNK_DRAIN_ALL."
+        );
+    }
 }
 thread_local! {
     // (file, line) -> (count, total pending_cbs drained)
     static DRAIN_TRACE: std::cell::RefCell<
         std::collections::HashMap<(&'static str, u32), (u64, u64)>,
     > = std::cell::RefCell::new(std::collections::HashMap::new());
+
+    // Per-layer INPUT residual capture for the batched forward (probe-only),
+    // mirroring single_buffer_encoder::RESID_CAP so a test can index-align the
+    // two paths' per-layer inputs and localize the first divergent layer at
+    // pos=0. Captures only the FIRST seq (row 0) of the batch.
+    static BATCH_RESID_CAP: std::cell::RefCell<Option<Vec<Vec<f32>>>> =
+        const { std::cell::RefCell::new(None) };
+    // attn_split_probe: full row-major chunk router PROBS for L3 (k_positions*n_experts),
+    // captured via debug_read (full drain) — the pooled probs_k blit-capture reads stale
+    // memory, so this is the only reliable readout of the chunk router's own output.
+    static CHUNK_L3_PROBS: std::cell::RefCell<Option<Vec<f32>>> =
+        const { std::cell::RefCell::new(None) };
+}
+/// Drain the L3 chunk router probs captured during the last chunk prefill (probe-only).
+pub fn chunk_l3_probs_take() -> Option<Vec<f32>> {
+    CHUNK_L3_PROBS.with(|c| c.borrow_mut().take())
+}
+/// Enable/disable the batched per-layer input-residual capture (probe-only).
+pub fn batch_resid_cap_set(on: bool) {
+    BATCH_RESID_CAP.with(|c| *c.borrow_mut() = if on { Some(Vec::new()) } else { None });
+}
+/// Take the captured batched per-layer input residuals (clears the capture).
+pub fn batch_resid_cap_take() -> Option<Vec<Vec<f32>>> {
+    BATCH_RESID_CAP.with(|c| c.borrow_mut().take())
+}
+#[inline]
+fn batch_resid_cap_armed() -> bool {
+    BATCH_RESID_CAP.with(|c| c.borrow().is_some())
+}
+
+thread_local! {
+    // Per-layer AFTER-ATTENTION residual capture (probe-only). Shared by the
+    // production (`hc_expand_attn_split`) and batched (`encode_ffn_chain_k`
+    // `after_attn_k`) paths — armed around each SEPARATELY so the two per-layer
+    // sequences don't interleave. Splits the attention half from the FFN half.
+    static ATTN_HALF_CAP: std::cell::RefCell<Option<Vec<Vec<f32>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+/// Enable/disable the per-layer after-attention capture (probe-only).
+pub fn attn_half_cap_set(on: bool) {
+    ATTN_HALF_CAP.with(|c| *c.borrow_mut() = if on { Some(Vec::new()) } else { None });
+}
+/// Take the captured per-layer after-attention residuals (clears the capture).
+pub fn attn_half_cap_take() -> Option<Vec<Vec<f32>>> {
+    ATTN_HALF_CAP.with(|c| c.borrow_mut().take())
+}
+/// Push one per-layer after-attention residual (row 0) if armed. Callable from
+/// the production encoder (`single_buffer_encoder`).
+pub fn attn_half_cap_push(row0: Vec<f32>) {
+    ATTN_HALF_CAP.with(|c| {
+        if let Some(v) = c.borrow_mut().as_mut() {
+            v.push(row0);
+        }
+    });
+}
+#[inline]
+pub fn attn_half_cap_armed() -> bool {
+    ATTN_HALF_CAP.with(|c| c.borrow().is_some())
 }
 #[inline]
 fn drain_trace_record(loc: &'static std::panic::Location<'static>, n_pending: usize) {
@@ -130,7 +221,7 @@ pub(crate) fn drain_trace_dump_and_reset(tag: &str) {
     });
 }
 
-/// Phase E M5.4.1 — output bundle of `BatchScope::encode_layer_attn_half`.
+/// output bundle of `BatchScope::encode_layer_attn_half`.
 /// All fields are DeferredBuf handles into the same scope; flush+read
 /// them via `flush_and_read_multi(&[...])` for the unused-yet-tested
 /// path, or chain downstream ops (kv_fp8_store_persistent +
@@ -140,10 +231,10 @@ pub(crate) fn drain_trace_dump_and_reset(tag: &str) {
 /// primitive. Returned by `encode_layer_attn_half_k`.
 pub struct LayerAttnHalfOutsK {
     pub normed_k: DeferredBuf,            // [K, n_embd]
-    pub split_k: DeferredBuf,              // [K, mix_hc]
-    pub qr_normed_k: DeferredBuf,          // [K, n_lora_q]
-    pub q_heads_k: DeferredBuf,            // [K, n_head * head_dim]
-    pub kv_normed_rotated_k: DeferredBuf,  // [K, kv_row]
+    pub split_k: DeferredBuf,             // [K, mix_hc]
+    pub qr_normed_k: DeferredBuf,         // [K, n_lora_q]
+    pub q_heads_k: DeferredBuf,           // [K, n_head * head_dim]
+    pub kv_normed_rotated_k: DeferredBuf, // [K, kv_row]
 }
 
 pub struct LayerAttnHalfOuts {
@@ -171,9 +262,19 @@ pub struct LayerAttnHalfOuts {
 /// `BatchScope`. Holds an Arc to the underlying buffer plus the element
 /// count needed for readback. Intermediate results in a fused chain are
 /// `DeferredBuf`s — they stay GPU-resident across ops.
+#[derive(Clone)]
 pub struct DeferredBuf {
     buf: metal::Buffer,
     n_elements: usize,
+}
+
+/// Which GLM inline-dequant i-quant kernel `BatchScope::encode_glm_matvec_iq`
+/// dispatches. IQ1_S / IQ2_XXS (gate/up experts) and IQ3_XXS (down experts).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GlmIqKind {
+    Iq1s,
+    Iq2xxs,
+    Iq3xxs,
 }
 
 thread_local! {
@@ -183,6 +284,21 @@ thread_local! {
     /// ONLY for INTRA-layer scratch (produced+consumed within one layer, never
     /// returned cross-layer) — pooling the hidden carrier (after_ffn_k/cur_hc) would
     /// corrupt the residual stream. The prefill thread owns this; reused across chunks.
+    /// Role-keyed decode activation pool (DEFAULT-ON; DS4_DECODE_ROLE=0 opts out). One warm,
+    /// resident-pinned buffer per (role, size). Each role is ONE logical activation
+    /// value (xin, q, k, v, attn, xin2, act, ...) that recurs every layer with the
+    /// same size and same liveness — so the buffer is reused ACROSS layers (the
+    /// locality win) but never aliases within a layer (each role is one live value;
+    /// layer L's role is dead before layer L+1's is written, sequential layers). This
+    /// is the liveness-safe form the naive size-pool lacked: distinct roles ->
+    /// distinct buffers -> no same-time aliasing, by construction.
+    static ROLE_POOL: std::cell::RefCell<std::collections::HashMap<(&'static str, usize), metal::Buffer>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// Queue of roles the next alloc_f32 calls should draw from ROLE_POOL, in order
+    /// (set by `role_tag`/`role_tag_multi`, popped front by each alloc). Empty = fresh.
+    static PENDING_ROLE: std::cell::RefCell<std::collections::VecDeque<&'static str>> =
+        std::cell::RefCell::new(std::collections::VecDeque::new());
+
     static CHUNK_SCRATCH_POOL: std::cell::RefCell<std::collections::HashMap<(&'static str, usize), metal::Buffer>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     /// Ping-pong parity for the cross-layer hidden carrier (after_ffn_k). Flipped each
@@ -209,8 +325,12 @@ thread_local! {
     /// the per-layer carrier toggle (CARRIER_TOGGLE — the residual stream's own 2-buffer
     /// ping-pong) needs >2 buffers under pipeline, which this pooled-scratch phase does not
     /// cover. So DS4_CHUNK_PIPELINE is NOT defaulted; this stays gated infrastructure for
-    /// future single-cb / ce=1 pipelining. See docs/PREFILL_BOUNDED_WORKING_SET.md.
+    /// future single-cb / ce=1 pipelining. See the design notes.
     static POOL_PHASE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// mm_id MoE dst pool-key rotation (POOL-ALIAS FIX in encode_mul_mm_id_qx_k):
+    /// toggled each GEMM so consecutive gate/up outputs land in DISTINCT pooled
+    /// buffers instead of overwriting each other before the SwiGLU consumes both.
+    static MMID_DST_ROT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// DS4_ATTN_Q4: per-weight-buffer cache of the q8_0→q4_0 requantized attention
     /// projection weights (keyed by the q8 buffer's contents ptr). First-touch requant,
     /// reused for the process — the q4 weight is half the bytes (18 vs 34 B/block).
@@ -249,9 +369,9 @@ pub fn arm_attn_pool_key(key: &'static str) {
 /// ce=8 −24% → NO net win. Pooling barely moved clean ce=8 ⇒ the packing cost is large-cb
 /// SCHEDULING at our ~92-dispatch/layer density, NOT footprint. ce>2 only becomes a win
 /// after a SEPARATE per-layer-dispatch-count reduction. Kept as a validated mechanism for
-/// that future. See docs/ATTN_GEMM_F16_SCOPE.md.
+/// that future. See the design notes.
 fn warn_pool_scratch_unstable() {
-    // 2026-06-13 (T1-T4, docs/PREFILL_BOUNDED_WORKING_SET.md): DS4_CHUNK_POOL_SCRATCH is now
+    // 2026-06-13 (T1-T4, the design notes): DS4_CHUNK_POOL_SCRATCH is now
     // DEFAULT-ON in the chunk-prefill path, paired with DS4_CHUNK_HASH_GPU. The pool is the
     // VEHICLE for pinning the merged-cb working set resident (pin_pooled_resident → MTLResidencySet,
     // queue-bound) so GPU-resident hash routing survives daemon memory pressure. Validated:
@@ -273,64 +393,64 @@ fn warn_pool_scratch_unstable() {
     });
 }
 
-/// Phase 3 MTP — input-mixer weight DeferredBufs (steps 2-7 of the draft).
+/// input-mixer weight DeferredBufs (steps 2-7 of the draft).
 /// Held by reference to the caller-uploaded buffers; lifetime tied to the
 /// containing scope.
 pub struct MtpDraftInputMix<'a> {
     pub enorm_gamma: &'a DeferredBuf,
-    pub e_proj_q8:   &'a DeferredBuf,
+    pub e_proj_q8: &'a DeferredBuf,
     pub hnorm_gamma: &'a DeferredBuf,
-    pub h_proj_q8:   &'a DeferredBuf,
+    pub h_proj_q8: &'a DeferredBuf,
 }
 
-/// Phase 3 MTP — drafter's decode-layer weight DeferredBufs + CPU shared-expert
+/// drafter's decode-layer weight DeferredBufs + CPU shared-expert
 /// slices. Bundles the 18 attn-half + ffn-half tensors the inner
 /// `encode_layer_k(K=1)` call requires. Mirrors `AttnLayerWeights` /
 /// `MoeWeights` shape conventions.
 pub struct MtpDraftLayerWeights<'a> {
     // Attn-half (uploaded as DeferredBufs).
-    pub hc_attn_fn:    &'a DeferredBuf,
+    pub hc_attn_fn: &'a DeferredBuf,
     pub hc_attn_scale: &'a DeferredBuf,
-    pub hc_attn_base:  &'a DeferredBuf,
-    pub attn_norm:     &'a DeferredBuf,
-    pub attn_q_a_q8:   &'a DeferredBuf,
-    pub gamma_q:       &'a DeferredBuf,  // = attn_q_a_norm
-    pub attn_q_b_q8:   &'a DeferredBuf,
-    pub attn_kv_q8:    &'a DeferredBuf,
-    pub gamma_kv:      &'a DeferredBuf,  // = attn_kv_a_norm
-    pub attn_sinks:    &'a DeferredBuf,  // [n_head] per-head softmax sink logits
-    pub w_o_a_q8:      &'a DeferredBuf,  // = attn_output_a
-    pub w_o_b_q8:      &'a DeferredBuf,  // = attn_output_b
+    pub hc_attn_base: &'a DeferredBuf,
+    pub attn_norm: &'a DeferredBuf,
+    pub attn_q_a_q8: &'a DeferredBuf,
+    pub gamma_q: &'a DeferredBuf, // = attn_q_a_norm
+    pub attn_q_b_q8: &'a DeferredBuf,
+    pub attn_kv_q8: &'a DeferredBuf,
+    pub gamma_kv: &'a DeferredBuf,   // = attn_kv_a_norm
+    pub attn_sinks: &'a DeferredBuf, // [n_head] per-head softmax sink logits
+    pub w_o_a_q8: &'a DeferredBuf,   // = attn_output_a
+    pub w_o_b_q8: &'a DeferredBuf,   // = attn_output_b
     // FFN-half DeferredBufs.
-    pub hc_ffn_fn:     &'a DeferredBuf,
-    pub hc_ffn_scale:  &'a DeferredBuf,
-    pub hc_ffn_base:   &'a DeferredBuf,
-    pub ffn_norm:      &'a DeferredBuf,
-    pub w_router:      &'a DeferredBuf,
-    pub router_bias:   &'a DeferredBuf,
+    pub hc_ffn_fn: &'a DeferredBuf,
+    pub hc_ffn_scale: &'a DeferredBuf,
+    pub hc_ffn_base: &'a DeferredBuf,
+    pub ffn_norm: &'a DeferredBuf,
+    pub w_router: &'a DeferredBuf,
+    pub router_bias: &'a DeferredBuf,
     // Shared-expert CPU slices (encode_layer_k still takes these as
     // &[f32]/&[u8]; future cleanup could promote them to DeferredBuf).
-    pub sh_w_gate:     &'a [f32],
-    pub sh_w_up:       &'a [f32],
-    pub sh_w_down:     &'a [f32],
-    pub sh_w_gate_q8:  &'a [u8],
-    pub sh_w_up_q8:    &'a [u8],
-    pub sh_w_down_q8:  &'a [u8],
+    pub sh_w_gate: &'a [f32],
+    pub sh_w_up: &'a [f32],
+    pub sh_w_down: &'a [f32],
+    pub sh_w_gate_q8: &'a [u8],
+    pub sh_w_up_q8: &'a [u8],
+    pub sh_w_down_q8: &'a [u8],
 }
 
-/// Phase 3 MTP — output-head DeferredBufs (the LM-head pipeline).
+/// output-head DeferredBufs (the LM-head pipeline).
 /// `base_lm_head_q8` is the BASE model's `output` tensor — the drafter
 /// shares the vocab projection with the verifier.
 pub struct MtpDraftOutputHead<'a> {
-    pub unit_gamma_hc:    &'a DeferredBuf,  // [hc_dim] ones
-    pub hc_head_fn:       &'a DeferredBuf,
-    pub hc_head_scale:    &'a DeferredBuf,
-    pub hc_head_base:     &'a DeferredBuf,
-    pub mtp_norm:         &'a DeferredBuf,
-    pub base_lm_head_q8:  &'a DeferredBuf,
+    pub unit_gamma_hc: &'a DeferredBuf, // [hc_dim] ones
+    pub hc_head_fn: &'a DeferredBuf,
+    pub hc_head_scale: &'a DeferredBuf,
+    pub hc_head_base: &'a DeferredBuf,
+    pub mtp_norm: &'a DeferredBuf,
+    pub base_lm_head_q8: &'a DeferredBuf,
 }
 
-/// Phase 3 MTP — shape + scalar params for `encode_mtp_draft`.
+/// shape + scalar params for `encode_mtp_draft`.
 #[derive(Copy, Clone, Debug)]
 pub struct MtpDraftShape {
     pub n_embd: usize,
@@ -361,32 +481,39 @@ pub struct MtpDraftShape {
 /// CPU slices for the shared-expert tensors.
 pub struct BaseLayerVerifyBundle<'a> {
     // Attn-half.
-    pub hc_attn_fn:    &'a DeferredBuf,
+    pub hc_attn_fn: &'a DeferredBuf,
     pub hc_attn_scale: &'a DeferredBuf,
-    pub hc_attn_base:  &'a DeferredBuf,
-    pub attn_norm:     &'a DeferredBuf,
-    pub attn_q_a_q8:   &'a DeferredBuf,
-    pub gamma_q:       &'a DeferredBuf,
-    pub attn_q_b_q8:   &'a DeferredBuf,
-    pub attn_kv_q8:    &'a DeferredBuf,
-    pub gamma_kv:      &'a DeferredBuf,
-    pub attn_sinks:    &'a DeferredBuf,  // [n_head] per-head softmax sink logits
-    pub w_o_a_q8:      &'a DeferredBuf,
-    pub w_o_b_q8:      &'a DeferredBuf,
+    pub hc_attn_base: &'a DeferredBuf,
+    pub attn_norm: &'a DeferredBuf,
+    pub attn_q_a_q8: &'a DeferredBuf,
+    pub gamma_q: &'a DeferredBuf,
+    pub attn_q_b_q8: &'a DeferredBuf,
+    pub attn_kv_q8: &'a DeferredBuf,
+    pub gamma_kv: &'a DeferredBuf,
+    pub attn_sinks: &'a DeferredBuf, // [n_head] per-head softmax sink logits
+    pub w_o_a_q8: &'a DeferredBuf,
+    pub w_o_b_q8: &'a DeferredBuf,
     // FFN-half DeferredBufs.
-    pub hc_ffn_fn:     &'a DeferredBuf,
-    pub hc_ffn_scale:  &'a DeferredBuf,
-    pub hc_ffn_base:   &'a DeferredBuf,
-    pub ffn_norm:      &'a DeferredBuf,
-    pub w_router:      &'a DeferredBuf,
-    pub router_bias:   &'a DeferredBuf,
+    pub hc_ffn_fn: &'a DeferredBuf,
+    pub hc_ffn_scale: &'a DeferredBuf,
+    pub hc_ffn_base: &'a DeferredBuf,
+    pub ffn_norm: &'a DeferredBuf,
+    pub w_router: &'a DeferredBuf,
+    pub router_bias: &'a DeferredBuf,
+    // HASH ROUTING (DS4 V4 Flash Phase-A layers L0/1/2): when the layer carries a
+    // `moe.routing_table` the FFN must select experts from the table (per the
+    // token id), NOT top-k. `None` for the standard top-k layers. The batched
+    // decode path forwards this into `encode_ffn_chain_k` (else it silently
+    // mis-routes hash layers as top-k — a correctness bug + the layer-2 race).
+    pub routing_table: Option<&'a [i32]>,
+    pub n_experts_used: usize,
     // Shared-expert CPU slices.
-    pub sh_w_gate:     &'a [f32],
-    pub sh_w_up:       &'a [f32],
-    pub sh_w_down:     &'a [f32],
-    pub sh_w_gate_q8:  &'a [u8],
-    pub sh_w_up_q8:    &'a [u8],
-    pub sh_w_down_q8:  &'a [u8],
+    pub sh_w_gate: &'a [f32],
+    pub sh_w_up: &'a [f32],
+    pub sh_w_down: &'a [f32],
+    pub sh_w_gate_q8: &'a [u8],
+    pub sh_w_up_q8: &'a [u8],
+    pub sh_w_down_q8: &'a [u8],
     // Compressor + indexer CPU slices (DS4_VERIFY_COMPRESSOR path). Empty
     // for dense/non-compressor layers (compress_ratio == 0). The main
     // compressor emits long-range rows into the per-layer comp ring; the
@@ -394,26 +521,43 @@ pub struct BaseLayerVerifyBundle<'a> {
     // selection is all-allowed while n_comp <= DS4_N_INDEXER_TOP_K). These
     // are uploaded by compressor_encode_in_scope (identity-cached), same as
     // the K=1 path — no pre-upload needed.
-    pub attn_compressor_kv:   &'a [f32],
+    pub attn_compressor_kv: &'a [f32],
     pub attn_compressor_gate: &'a [f32],
-    pub attn_compressor_ape:  &'a [f32],
+    pub attn_compressor_ape: &'a [f32],
     pub attn_compressor_norm: &'a [f32],
-    pub indexer_compressor_kv:   &'a [f32],
+    pub indexer_compressor_kv: &'a [f32],
     pub indexer_compressor_gate: &'a [f32],
-    pub indexer_compressor_ape:  &'a [f32],
+    pub indexer_compressor_ape: &'a [f32],
     pub indexer_compressor_norm: &'a [f32],
     // No-copy F16 mmap bytes for the kv/gate projections (lean weights). `Some`
     // when the f32 above is empty (skipped); the verifier's CompressorInputs
     // drive `matvec_f16` off these. See `AttnLayerWeights::attn_compressor_f16`.
-    pub attn_compressor_kv_f16:   Option<&'a [u8]>,
+    pub attn_compressor_kv_f16: Option<&'a [u8]>,
     pub attn_compressor_gate_f16: Option<&'a [u8]>,
-    pub indexer_compressor_kv_f16:   Option<&'a [u8]>,
+    pub indexer_compressor_kv_f16: Option<&'a [u8]>,
     pub indexer_compressor_gate_f16: Option<&'a [u8]>,
     // CPU attn sink logits [n_head] — the ring-aware K=1 flash takes sinks as
     // a CPU slice (the raw K-flash takes the uploaded DeferredBuf above).
     pub attn_sinks_cpu: &'a [f32],
     // Per-layer rope/scaling params (each layer may differ).
-    pub layer_params:  &'a ds4_engine::attn_dispatch::LayerParams,
+    pub layer_params: &'a ds4_engine::attn_dispatch::LayerParams,
+}
+
+/// Per-layer compressor weights for the continuous-batching comp-aware
+/// attention (Phase 1 of the batched comp port). Built by
+/// `BatchScope::batched_comp_inputs` from a `BaseLayerVerifyBundle`, passed
+/// per-(ratio==4) layer into `encode_layer_k_batched`, which runs the main
+/// attn compressor per seq (matvec→store→pool→emit into the seq comp ring)
+/// and a comp-aware flash over `[ raw | comp_ring[0..post_n_comp) ]`. The
+/// per-seq cross-step mirror lives in each `BatchSeqState.attn`
+/// (`AttnStepState`); this struct is the layer-uniform weight side.
+pub struct BatchedCompLayer<'a> {
+    /// Main attention compressor (`CompressorInputs`): kv/gate/ape/norm
+    /// projections + head_dim + ratio. Drives `compressor_encode_in_scope`.
+    pub comp: ds4_engine::attn_dispatch::CompressorInputs<'a>,
+    /// Per-head softmax sink logits `[n_head]` (the comp-aware flash takes the
+    /// CPU slice, unlike the raw K-flash's uploaded DeferredBuf).
+    pub attn_sinks_cpu: &'a [f32],
 }
 
 /// Per-layer compressor/indexer context for the DS4_VERIFY_COMPRESSOR K-path.
@@ -430,10 +574,15 @@ pub struct CompVerifyCtx<'a> {
     pub attn_sinks_cpu: &'a [f32],
     /// Main + indexer compressor weights (for per-draft emit; increment 2).
     pub attn_comp: ds4_engine::attn_dispatch::CompressorInputs<'a>,
-    pub idx_comp:  ds4_engine::attn_dispatch::CompressorInputs<'a>,
+    pub idx_comp: ds4_engine::attn_dispatch::CompressorInputs<'a>,
 }
 
 impl DeferredBuf {
+    /// GPU address of the backing buffer (buffer identity for hazard tracking).
+    pub fn gpu_address(&self) -> u64 {
+        self.buf.gpu_address()
+    }
+
     pub fn len(&self) -> usize {
         self.n_elements
     }
@@ -447,7 +596,7 @@ impl DeferredBuf {
         &self.buf
     }
 
-    /// Phase 2 MoE-K Step 5 — wrap an external `metal::Buffer` (e.g. an
+    /// K Step 5 — wrap an external `metal::Buffer` (e.g. an
     /// expert weight tensor from `MetalDispatcher::expert_weight_bufs`)
     /// as a DeferredBuf so the K-amortized MoE encoders can consume it
     /// without re-uploading. `n_elements` is the LOGICAL element count
@@ -479,7 +628,7 @@ impl DeferredBuf {
 pub struct BatchScope<'a> {
     state: &'a MetalState,
     cmd_buf: metal::CommandBuffer,
-    /// Phase F: cbs that have been committed but not yet waited on.
+    /// cbs that have been committed but not yet waited on.
     /// Mirrors antirez's `g_pending_cbs` (ds4_metal.m:38). Filled by
     /// `commit_keep_open`; drained by `flush_and_read[_multi]` and
     /// `wait_all`. Multiple cbs per scope can be in flight at once;
@@ -497,6 +646,137 @@ pub struct BatchScope<'a> {
     /// the projection weight bufs via `weight_q8_0`. Scope-local so other
     /// callers (CPU/test paths passing f32 bufs) are unaffected.
     q8_proj: std::cell::Cell<bool>,
+    /// Continuous-batching: which batch SLOT this scope's attention writes/reads
+    /// KV / compressor / indexer pools for. The per-layer GPU pools are keyed by
+    /// `seq_layer_key(seq_idx, layer)` (see `MetalState::seq_layer_key`), so a
+    /// non-zero `seq_idx` gives this scope its own independent KV ring +
+    /// compressor/indexer state per layer. Default 0 → identical to the
+    /// single-stream / spec-verify path (which only ever uses slot 0). The
+    /// weight-heavy FFN/MoE/router half is sequence-agnostic and ignores this.
+    seq_idx: std::cell::Cell<u32>,
+    /// Continuous-batching B≥4 correctness: when > 0, `alloc_f32` zero-initializes
+    /// every scratch buffer with ≥ this many elements. Metal `new_buffer` returns
+    /// UNINITIALIZED memory; at B≥4 the batched forward reads large scratch
+    /// (`[B, n_embd]`/`[B, n_hc*n_embd]` HC/attn/MoE rows) where, on the FIRST
+    /// touch of a fresh allocation, some bytes are consumed before any producer
+    /// writes them (a read-before-write whose garbage is the source of the B≥4
+    /// run-to-run nondeterminism — same class as the M1 `kv_buffer_or_alloc`
+    /// uninit-V bug, but for the dense scratch). `DS4_ZERO_SCRATCH=1` proved this
+    /// is the mechanism (B=4 → byte-identical) and `DS4_ZERO_SCRATCH_MINSZ=4096`
+    /// localized it to the ≥4096-element class. Default 0 → no zeroing, so the
+    /// single-stream / spec-verify / B≤2 paths (which never set this) stay
+    /// byte-for-byte unchanged. `BatchedDecoder` sets it (default 4096) for the
+    /// concurrent-decode path; `DS4_BATCH_ZERO_SCRATCH_MIN` overrides the
+    /// threshold (0 disables, for A/B).
+    zero_scratch_min: std::cell::Cell<usize>,
+    /// Bug #2 (cb-command-count overflow) guard: `crate::macos::dispatch_count()`
+    /// snapshot at the start of the CURRENT `cmd_buf`. `note_cb_committed` diffs it
+    /// to get the just-committed cb's dispatch count and checks it against the
+    /// budget, then resets it for the next cb.
+    cb_cmd_base: u64,
+
+    /// Decode-graph shadow tracker (`DS4_DECODE_GRAPH=1`); None unless opted in.
+    graph_track: std::cell::RefCell<Option<crate::decode_graph::LiveTracker>>,
+}
+
+thread_local! {
+    /// Non-draining capture store: (key, persistent StorageModeShared buffer, n_elements).
+    /// Filled by [`BatchScope::cap_blit`] during a live forward; drained by [`cap_take`]
+    /// AFTER the forward's final commit+wait. Buffers are owned here so they outlive the scope.
+    static CAP: std::cell::RefCell<Vec<(String, metal::Buffer, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Drain all non-draining captures as (key, values). Call ONLY after the forward
+/// whose cbs carry the blits has fully completed (committed + waited), so the
+/// StorageModeShared dst buffers hold the copied bytes.
+/// DS4_ROUTE_TRACE sink: one `idx\texpert…` line per MoE router call.
+fn route_trace_file() -> &'static Option<std::sync::Mutex<std::fs::File>> {
+    static F: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
+        std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        let path =
+            std::env::var("DS4_ROUTE_TRACE_PATH").unwrap_or_else(|_| "route_trace.tsv".to_string());
+        match std::fs::File::create(&path) {
+            Ok(f) => {
+                eprintln!("ds4: DS4_ROUTE_TRACE -> {path}");
+                Some(std::sync::Mutex::new(f))
+            }
+            Err(e) => {
+                eprintln!("ds4: DS4_ROUTE_TRACE could not open {path}: {e}");
+                None
+            }
+        }
+    })
+}
+
+/// Drain cap_blit selections with key index < `max_idx` into the trace, LEAVING newer ones
+/// pending. sel buffers hold i32; cap_take reads f32, so bit-cast back.
+///
+/// The lag is load-bearing. Draining the previous token's captures at layer 0 of the next
+/// token reads buffers whose blits have NOT completed — the decode chain pipelines, it does
+/// not wait per token. Measured: 27% of rows came back `[0,0,0,0,0,0]`, and the corruption
+/// was brutally biased by depth (layer 42: 97.5% invalid, layer 39: 90%, while 21 of 43
+/// layers were clean) because the deepest layers are encoded last and complete last.
+/// Silently dropping those rows would have deleted the deep layers from the sample.
+/// Draining only entries >= 2 tokens old gives their cbs ample time to complete.
+///
+/// A real top-6 selection is always 6 DISTINCT experts, so an all-identical row is
+/// detectable garbage — that property is what exposed the bug; keep the offline validity
+/// check regardless.
+pub fn route_trace_drain_upto(max_idx: u64) {
+    use std::io::Write;
+    let caps: Vec<(String, Vec<f32>)> = CAP.with(|c| {
+        let mut v = c.borrow_mut();
+        let mut old = Vec::new();
+        let mut keep = Vec::new();
+        for (k, buf, n) in v.drain(..) {
+            if k.parse::<u64>().is_ok_and(|i| i < max_idx) {
+                let vals = unsafe { read_buffer::<f32>(&buf, n) };
+                old.push((k, vals));
+            } else {
+                keep.push((k, buf, n));
+            }
+        }
+        *v = keep;
+        old
+    });
+    if caps.is_empty() {
+        return;
+    }
+    let Some(m) = route_trace_file().as_ref() else {
+        return;
+    };
+    let mut g = match m.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    for (key, vals) in caps {
+        let mut line = key;
+        for v in vals {
+            line.push('\t');
+            line.push_str(&(v.to_bits() as i32).to_string());
+        }
+        line.push('\n');
+        let _ = g.write_all(line.as_bytes());
+    }
+}
+
+pub fn cap_take() -> Vec<(String, Vec<f32>)> {
+    CAP.with(|c| {
+        c.borrow_mut()
+            .drain(..)
+            .map(|(k, buf, n)| {
+                let v = unsafe { read_buffer::<f32>(&buf, n) };
+                (k, v)
+            })
+            .collect()
+    })
+}
+
+/// Drop any pending captures without reading (reset between runs).
+pub fn cap_clear() {
+    CAP.with(|c| c.borrow_mut().clear());
 }
 
 impl<'a> BatchScope<'a> {
@@ -509,7 +789,153 @@ impl<'a> BatchScope<'a> {
             order_event: None,
             order_event_value: 0,
             q8_proj: std::cell::Cell::new(false),
+            seq_idx: std::cell::Cell::new(0),
+            zero_scratch_min: std::cell::Cell::new(0),
+            cb_cmd_base: crate::macos::dispatch_count(),
+            graph_track: std::cell::RefCell::new(
+                if std::env::var("DS4_DECODE_GRAPH").as_deref() == Ok("1") {
+                    Some(crate::decode_graph::LiveTracker::new())
+                } else {
+                    None
+                },
+            ),
         }
+    }
+
+    /// Decode-graph shadow tracker hook (`DS4_DECODE_GRAPH=1`). Records this op's
+    /// buffer dependencies and (shadow mode) tallies how many barriers the
+    /// buffer-granularity planner would emit vs the imperative one-per-op baseline.
+    /// No-op unless the scope opted in. `inputs`/`output` are the op's DeferredBufs.
+    /// Called BEFORE an op dispatches: decide whether this op needs a barrier before
+    /// it (its inputs read a buffer written since the last barrier, or its output
+    /// aliases the window), and — in active mode — emit exactly that barrier. This
+    /// is `plan()`'s `barrier_before[N]` computed online. The output id is optional
+    /// (None for a fresh alloc that cannot alias the window; Some for a reused
+    /// buffer like the residual `x`).
+    pub fn graph_before(&self, inputs: &[&DeferredBuf], output: Option<&DeferredBuf>) {
+        if let Some(t) = self.graph_track.borrow_mut().as_mut() {
+            let ins: Vec<usize> = inputs
+                .iter()
+                .map(|b| b.buf.gpu_address() as usize)
+                .collect();
+            let out = output.map(|b| b.buf.gpu_address() as usize);
+            let needs_barrier = t.decide_before(&ins, out);
+            if needs_barrier && crate::macos::graph_active() {
+                crate::macos::graph_emit_barrier();
+            }
+        }
+    }
+
+    /// Called AFTER an op dispatches: record its produced buffer into the current
+    /// write-window (so later ops that read it get a barrier).
+    pub fn graph_after(&self, output: &DeferredBuf) {
+        if let Some(t) = self.graph_track.borrow_mut().as_mut() {
+            t.record_write(output.buf.gpu_address() as usize);
+        }
+    }
+
+    /// Tag the NEXT `alloc_f32` (the op's primary output) to draw from the warm
+    /// role pool. Single-shot: only the immediately-following alloc is pooled; the
+    /// op's internal scratch (bias adds, reshapes) still allocs fresh. No-op unless
+    /// Default-on (DS4_DECODE_ROLE=0 opts out). Call immediately before the op that produces `role`.
+    /// Concurrent-decode op declaration. Call `cc(inputs, output)` around an op: it emits a
+    /// barrier before the op (verified plan on replay, serial on recording) and records the
+    /// op for planning. `raw` = extra raw metal::Buffer addrs (KV ring). No-op unless cc.
+    pub fn cc(&self, inputs: &[&DeferredBuf], raw: &[u64], output: &DeferredBuf) {
+        if !crate::macos::cc_on() {
+            return;
+        }
+        let mut ins: Vec<u64> = inputs.iter().map(|b| b.buf.gpu_address()).collect();
+        ins.extend_from_slice(raw);
+        crate::macos::cc_before(&ins);
+        crate::macos::cc_after(output.buf.gpu_address());
+    }
+    /// cc for an op whose output is a raw metal::Buffer (KV ring write).
+    pub fn cc_raw_out(&self, inputs: &[&DeferredBuf], raw_in: &[u64], out_addr: u64) {
+        if !crate::macos::cc_on() {
+            return;
+        }
+        let mut ins: Vec<u64> = inputs.iter().map(|b| b.buf.gpu_address()).collect();
+        ins.extend_from_slice(raw_in);
+        crate::macos::cc_before(&ins);
+        crate::macos::cc_after(out_addr);
+    }
+
+    pub fn role_tag(&self, role: &'static str) {
+        PENDING_ROLE.with(|r| r.borrow_mut().push_back(role));
+    }
+
+    /// Tag the next N alloc_f32 calls with N roles in order (for multi-output ops like
+    /// the concurrent QKV / gate-up encoder). Roles consumed front-to-back.
+    pub fn role_tag_multi(&self, roles: &[&'static str]) {
+        PENDING_ROLE.with(|r| {
+            let mut q = r.borrow_mut();
+            for &role in roles {
+                q.push_back(role);
+            }
+        });
+    }
+
+    /// Clear any pending role tags (defensive; e.g. if an op path didn't alloc).
+    pub fn role_clear(&self) {
+        PENDING_ROLE.with(|r| r.borrow_mut().clear());
+    }
+
+    /// Emit the planner-vs-imperative barrier tally for this scope (end of decode).
+    pub fn graph_report(&self) {
+        if let Some(t) = self.graph_track.borrow().as_ref() {
+            let (planned, baseline) = t.counts();
+            eprintln!(
+                "[decode-graph] planner barriers={planned} vs imperative baseline={baseline} (saved {})",
+                baseline.saturating_sub(planned)
+            );
+        }
+    }
+
+    /// Bug #2 guard — call right BEFORE committing the current `cmd_buf` (at every
+    /// cb split / terminal commit). Measures the dispatches encoded into it (delta
+    /// of the global dispatch counter since the last cb), records the max, and — if
+    /// it exceeds `DS4_CB_CMD_BUDGET` (default 16384) — surfaces it LOUDLY here,
+    /// where the fix is (split more: shrink DS4_CHUNK_COMMIT_EVERY / narrow the
+    /// event window), instead of letting an oversized cb hit the Metal command-count
+    /// limit and poison the queue. Warns by default; DS4_CB_CMD_BUDGET_HARD=1 bails.
+    /// DS4_CB_CMD_TRACE=1 logs every cb's count (to find an engine's real ceiling).
+    /// Then resets the base for the next cb. Cheap: two atomics + an env read.
+    /// Warns by default; DS4_CB_CMD_BUDGET_HARD=1 PANICS at the overflow point
+    /// (before the oversized cb commits → the poison never happens). Panic (not a
+    /// Result) so the `()` commit helpers can call it without threading errors.
+    fn note_cb_committed(&mut self, label: &str) {
+        let now = crate::macos::dispatch_count();
+        let n = now.saturating_sub(self.cb_cmd_base);
+        self.cb_cmd_base = now;
+        crate::macos::record_cb_cmd_count(n);
+        if ds4_engine::env_flags::flag_enabled("DS4_CB_CMD_TRACE", false) {
+            eprintln!("[cb-cmd] {label}: {n} dispatches");
+        }
+        let budget: u64 = std::env::var("DS4_CB_CMD_BUDGET")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(16384);
+        if n > budget {
+            let msg = format!(
+                "cb-command-count budget exceeded at {label}: {n} dispatches > {budget}. \
+                 A single command buffer this large risks the Metal command-count limit, \
+                 which faults with a HARD cb error that POISONS the queue (needs a reboot). \
+                 Split more: lower DS4_CHUNK_COMMIT_EVERY, narrow DS4_CHUNK_EVENT_WINDOW, or \
+                 raise DS4_CB_CMD_BUDGET if this engine is validated safe at this count."
+            );
+            if ds4_engine::env_flags::flag_enabled("DS4_CB_CMD_BUDGET_HARD", false) {
+                panic!("ds4: {msg}");
+            }
+            eprintln!("ds4 WARNING: {msg}");
+        }
+    }
+
+    /// Continuous-batching: zero-init every `alloc_f32` scratch ≥ `min` elements
+    /// in this scope (see `zero_scratch_min`). `min == 0` disables. Set by
+    /// `BatchedDecoder` for the B≥4 path; leaves single-stream scopes untouched.
+    pub fn set_zero_scratch_min(&self, min: usize) {
+        self.zero_scratch_min.set(min);
     }
 
     /// Enable the Q8_0 projection path for `encode_attn_qkv_chain` in this
@@ -518,7 +944,20 @@ impl<'a> BatchScope<'a> {
         self.q8_proj.set(on);
     }
 
-    /// Phase F (task #86) — commit the current cb without waiting,
+    /// Continuous-batching: bind this scope's attention pools to batch slot
+    /// `seq_idx`. Must be set BEFORE any attention/KV/compressor encode in the
+    /// scope (the `_or_alloc` calls read it at encode time). See `seq_idx`.
+    pub fn set_seq_idx(&self, seq_idx: u32) {
+        self.seq_idx.set(seq_idx);
+    }
+
+    /// The current batch slot this scope binds attention pools to (default 0).
+    #[inline]
+    pub fn seq_idx(&self) -> u32 {
+        self.seq_idx.get()
+    }
+
+    /// commit the current cb without waiting,
     /// open a fresh cb to continue encoding into. Mirrors antirez's
     /// `ds4_metal_flush_commands` (ds4_metal.m:3882). Used when ops
     /// can't share an encoder boundary (e.g., a kernel that needs
@@ -530,8 +969,10 @@ impl<'a> BatchScope<'a> {
     /// CPU reads need a wait — call `flush_and_read[_multi]` or
     /// `wait_all_and_drop` first.
     pub fn commit_keep_open(&mut self) {
-        crate::macos::end_shared_compute_enc_force();        let new_cb = self.state.command_queue.new_command_buffer().to_owned();
+        crate::macos::end_shared_compute_enc_force();
+        let new_cb = self.state.command_queue.new_command_buffer().to_owned();
         let old_cb = std::mem::replace(&mut self.cmd_buf, new_cb);
+        self.note_cb_committed("commit_keep_open");
         old_cb.commit();
         crate::macos::layer_prof_push(&old_cb);
         self.pending_cbs.push(old_cb);
@@ -577,8 +1018,10 @@ impl<'a> BatchScope<'a> {
     /// SWA-tile / ring-overwrite boundaries) and where a CPU drain
     /// (`commit_wait_stage`) corrupts CPU-mirror resync logic — this keeps the
     /// CPU encoding freely while serializing on the GPU.
-    pub fn event_split(&mut self, _label: &str) {
-        crate::macos::end_shared_compute_enc_force();        if self.order_event.is_none() {
+    pub fn event_split(&mut self, label: &str) {
+        crate::macos::end_shared_compute_enc_force(); // Budget-check the cb about to be committed (event setup adds no dispatches).
+        self.note_cb_committed(label);
+        if self.order_event.is_none() {
             self.order_event = Some(self.state.device.new_event());
         }
         self.order_event_value += 1;
@@ -590,6 +1033,23 @@ impl<'a> BatchScope<'a> {
         old_cb.encode_signal_event(ev, v);
         old_cb.commit();
         self.pending_cbs.push(old_cb);
+    }
+
+    /// `commit_keep_open` with a SLIDING in-flight window — commit without waiting, but if
+    /// more than `window` cbs are pending, CPU-wait + drop the OLDEST. Ordering needs no
+    /// event here (one queue orders its cbs); the window exists purely to bound RESOURCES:
+    /// unbounded pending cbs hit the same ~8-11 in-flight ceiling documented on
+    /// `event_split_windowed`, which faults to all-zeros rather than erroring. The oldest cb
+    /// is `window` chunks behind the CPU's encode position, so it is normally already done
+    /// and the wait returns instantly — the bubble stays closed.
+    pub fn commit_keep_open_windowed(&mut self, label: &str, window: usize) {
+        self.commit_keep_open();
+        while self.pending_cbs.len() > window {
+            let oldest = self.pending_cbs.remove(0);
+            oldest.wait_until_completed();
+            assert_cb_ok(&oldest, label);
+            crate::macos::layer_prof_push(&oldest);
+        }
     }
 
     /// `event_split` (GPU-ordered, no CPU wait) with a SLIDING in-flight window:
@@ -614,7 +1074,8 @@ impl<'a> BatchScope<'a> {
     /// is opened to keep encoding). Kills overlap; use only behind a gate to
     /// bisect a numerical divergence (DS4_COMP_DUMP). Not for the hot path.
     pub fn debug_read(&mut self, db: &DeferredBuf) -> Vec<f32> {
-        crate::macos::end_shared_compute_enc_force();        let new_cb = self.state.command_queue.new_command_buffer().to_owned();
+        crate::macos::end_shared_compute_enc_force();
+        let new_cb = self.state.command_queue.new_command_buffer().to_owned();
         let old_cb = std::mem::replace(&mut self.cmd_buf, new_cb);
         old_cb.commit();
         self.pending_cbs.push(old_cb);
@@ -622,6 +1083,32 @@ impl<'a> BatchScope<'a> {
             cb.wait_until_completed();
         }
         unsafe { read_buffer::<f32>(&db.buf, db.n_elements) }
+    }
+
+    /// NON-DRAINING capture. GPU-blit `src` into a fresh PERSISTENT
+    /// StorageModeShared buffer, queued on the LIVE `cmd_buf` (no commit, no
+    /// wait) — the copy runs in cb order AFTER `src`'s producing dispatch, so
+    /// unlike `debug_read` it does NOT perturb the deferred ratio==4 comp chain.
+    /// The dst buffer is owned by the `CAP` thread-local so it outlives the
+    /// scope; read every capture AFTER the whole forward's final commit+wait via
+    /// [`cap_take`]. Gated by the caller (DS4_CAP) so it is inert by default.
+    pub fn cap_blit(&mut self, key: &str, src: &DeferredBuf) {
+        let n = src.n_elements;
+        let bytes = (n * std::mem::size_of::<f32>()) as u64;
+        let dst = self
+            .state
+            .device
+            .new_buffer(bytes, metal::MTLResourceOptions::StorageModeShared);
+        // GPU-event-ordered cb split (NO CPU wait): the blit runs in a fresh cb
+        // that waits on an MTLEvent for EVERY prior command to COMPLETE — so a
+        // materialized `src` write is done before the copy, without the CPU drain
+        // that corrupts the deferred ratio==4 chain. (A lazy/never-encoded `src`
+        // like normed_b still can't be captured — its write isn't in any cb yet.)
+        self.event_split("cap_blit");
+        let blit = self.cmd_buf.new_blit_command_encoder();
+        blit.copy_from_buffer(&src.buf, 0, &dst, 0, bytes);
+        blit.end_encoding();
+        CAP.with(|c| c.borrow_mut().push((key.to_string(), dst, n)));
     }
 
     /// Per-stage GPU profiling (DS4_KERNEL_PROFILE harness): commit + WAIT the
@@ -632,8 +1119,60 @@ impl<'a> BatchScope<'a> {
     /// which the normal one-cb-per-layer path lumps together. Resident
     /// DeferredBufs survive (queue ordering + the wait), so the next stage
     /// chains against them unchanged.
+    /// Emit a buffer-scope memory barrier into the current cb WITHOUT a
+    /// commit/wait (vastly cheaper than `commit_wait_stage` — no GPU drain, no
+    /// CPU stall). Forces every dispatch encoded after this point to observe
+    /// all prior dispatches' buffer writes. Used by the batched attention path
+    /// to order the per-seq attention writes (rope/KV/flash/pack blits) before
+    /// the K-batched W_o and the FFN read them — Metal's automatic cross-
+    /// encoder hazard tracking misses these aliased/blit-produced deps under
+    /// the deeper pipelining of B>1 (the M1 batched path's documented hazard).
+    pub fn barrier_buffers(&self) {
+        // End any open shared compute encoder. When shared-enc mode is OFF
+        // (the default) every dispatch is already its own command encoder, and
+        // Metal serializes tracked-resource dependencies across encoder
+        // boundaries automatically — so this is the correct, sufficient
+        // ordering primitive (an extra empty barrier-only encoder is a no-op
+        // for cross-encoder deps and only adds overhead). When shared-enc mode
+        // is ON, ending the shared encoder inserts the boundary that the manual
+        // in-encoder barrier alone can miss for blit→compute / aliased deps.
+        crate::macos::end_shared_compute_enc_force();
+    }
+
+    /// DS4_BATCH_BIND_LOG=L (diagnostic, disk-free): log one buffer binding of a
+    /// dispatch in the batched attention path at layer L — `(layer, seq, label,
+    /// gpu_address, byte_off, byte_len)`. A post-pass greps these lines and finds
+    /// the (dispatch_A, dispatch_B) pair that write/read the SAME `gpu_address`
+    /// with OVERLAPPING `[off, off+len)` byte-ranges in the same cb without an
+    /// intervening fence — the B>=4 concurrency hazard Metal's auto hazard-
+    /// tracking misses. `gpu_address+off` is the absolute device byte; equal
+    /// absolute ranges across two dispatches = a true alias.
+    #[inline]
+    pub fn bind_log(
+        &self,
+        layer: u32,
+        seq: u32,
+        label: &str,
+        buf: &metal::Buffer,
+        byte_off: u64,
+        byte_len: u64,
+    ) {
+        if let Ok(l) = std::env::var("DS4_BATCH_BIND_LOG") {
+            if l.parse::<u32>().ok() == Some(layer) {
+                let ga = buf.gpu_address();
+                eprintln!(
+                    "[BIND] L{layer} seq{seq} {label:<14} ga=0x{ga:012x} off={byte_off:>9} len={byte_len:>9} \
+                     abs=[0x{:012x},0x{:012x})",
+                    ga + byte_off,
+                    ga + byte_off + byte_len,
+                );
+            }
+        }
+    }
+
     pub fn commit_wait_stage(&mut self, label: &str) {
-        crate::macos::end_shared_compute_enc_force();        let new_cb = self.state.command_queue.new_command_buffer().to_owned();
+        crate::macos::end_shared_compute_enc_force();
+        let new_cb = self.state.command_queue.new_command_buffer().to_owned();
         let old_cb = std::mem::replace(&mut self.cmd_buf, new_cb);
         self.state.commit_wait_traced(&old_cb, label);
         crate::macos::layer_prof_push(&old_cb);
@@ -645,7 +1184,8 @@ impl<'a> BatchScope<'a> {
     /// overhead, so per-region splits inside a hot loop are ACCURATE even when
     /// committed frequently (the per-position-commit_wait wall timers lied).
     pub fn commit_wait_gpu_us(&mut self) -> u128 {
-        crate::macos::end_shared_compute_enc_force();        use metal::foreign_types::ForeignTypeRef;
+        crate::macos::end_shared_compute_enc_force();
+        use metal::foreign_types::ForeignTypeRef;
         let new_cb = self.state.command_queue.new_command_buffer().to_owned();
         let old_cb = std::mem::replace(&mut self.cmd_buf, new_cb);
         old_cb.commit();
@@ -659,7 +1199,7 @@ impl<'a> BatchScope<'a> {
         (((e - s) * 1_000_000.0).max(0.0)) as u128
     }
 
-    /// M5 task #100 foundation — non-consuming checkpoint. Commits the
+    /// foundation — non-consuming checkpoint. Commits the
     /// current cb, waits for it and any prior `commit_keep_open` cbs to
     /// complete, reads `outputs` as `Vec<Vec<f32>>`, then opens a fresh
     /// cb on this scope. The scope is NOT consumed: any `DeferredBuf`
@@ -691,7 +1231,8 @@ impl<'a> BatchScope<'a> {
     /// let final_out = scope.flush_and_read(&c);
     /// ```
     pub fn commit_wait_read_multi(&mut self, outputs: &[&DeferredBuf]) -> Vec<Vec<f32>> {
-        crate::macos::end_shared_compute_enc_force();        self.commit_keep_open();
+        crate::macos::end_shared_compute_enc_force();
+        self.commit_keep_open();
         for cb in &self.pending_cbs {
             cb.wait_until_completed();
         }
@@ -711,18 +1252,20 @@ impl<'a> BatchScope<'a> {
     /// how the per-layer commit+wait (which idles the GPU between cbs) is
     /// removed — the queue stays full across all 43 layers.
     pub fn commit_detach(mut self) -> Vec<metal::CommandBuffer> {
-        crate::macos::end_shared_compute_enc_force();        self.cmd_buf.commit();
+        crate::macos::end_shared_compute_enc_force();
+        self.cmd_buf.commit();
         let mut cbs = std::mem::take(&mut self.pending_cbs);
         cbs.push(self.cmd_buf.clone());
         cbs
     }
 
-    /// Phase F (task #86) — wait on every committed-but-not-waited cb
+    /// wait on every committed-but-not-waited cb
     /// (`pending_cbs` + current `cmd_buf`). Use when ending a scope
     /// without reading outputs (e.g., side-effect-only work that
     /// writes to persistent buffers).
-    pub fn wait_all_and_drop(self) {
-        crate::macos::end_shared_compute_enc_force();        // Commit + wait the current cb.
+    pub fn wait_all_and_drop(mut self) {
+        crate::macos::end_shared_compute_enc_force(); // Commit + wait the current cb.
+        self.note_cb_committed("wait_all_and_drop:terminal");
         self.cmd_buf.commit();
         // Wait on all pending including the just-committed one.
         for cb in &self.pending_cbs {
@@ -736,7 +1279,9 @@ impl<'a> BatchScope<'a> {
         // are valid). busy/span≈100% ⇒ GPU compute-bound; busy≪span ⇒ per-layer
         // CPU-stall bubbles (the structural deficit vs antirez's one-cb chunk).
         crate::macos::layer_prof_push(&self.cmd_buf);
-        for cb in &self.pending_cbs { crate::macos::layer_prof_push(cb); }
+        for cb in &self.pending_cbs {
+            crate::macos::layer_prof_push(cb);
+        }
         crate::macos::layer_prof_report("prefill");
     }
 
@@ -748,18 +1293,53 @@ impl<'a> BatchScope<'a> {
     /// commit_wait_stage never CPU-waits; pending heavy cbs accumulating across
     /// layers silently fault/zero under load — the BOS corruption).
     pub fn drain_all_stage(&mut self, label: &str) {
-        crate::macos::end_shared_compute_enc_force();        let new_cb = self.state.command_queue.new_command_buffer().to_owned();
+        crate::macos::end_shared_compute_enc_force();
+        let new_cb = self.state.command_queue.new_command_buffer().to_owned();
         let old_cb = std::mem::replace(&mut self.cmd_buf, new_cb);
         old_cb.commit();
-        for cb in &self.pending_cbs {
+        // Scan ALL cbs for errors instead of panicking on the first — the first
+        // to error may be an InnocentVictim (code 5) of ANOTHER cb's fault. Collect
+        // (which, code, desc), then report the ORIGINATING (non-5) one. This is how
+        // the mac-app-chunk kernel-error hunt attributes the real culprit.
+        let mut errs: Vec<(String, i64, String)> = Vec::new();
+        for (i, cb) in self.pending_cbs.iter().enumerate() {
             cb.wait_until_completed();
-            assert_cb_ok(cb, label);
+            if let Some((code, desc)) = cb_error_info(cb) {
+                errs.push((format!("{label}#pending[{i}]"), code, desc));
+            }
             crate::macos::layer_prof_push(cb);
         }
         self.pending_cbs.clear();
         old_cb.wait_until_completed();
-        assert_cb_ok(&old_cb, label);
+        if let Some((code, desc)) = cb_error_info(&old_cb) {
+            errs.push((format!("{label}#current"), code, desc));
+        }
         crate::macos::layer_prof_push(&old_cb);
+        if !errs.is_empty() {
+            for (which, code, desc) in &errs {
+                eprintln!("[cb-error] {which}: code={code} {desc}");
+            }
+            // Discriminate on the DESCRIPTION, not NSError.code: an InnocentVictim
+            // can carry code=1 (Internal) while its localizedDescription names the
+            // IOGPU InnocentVictim (00000005). A true originating fault's description
+            // is something else (PageFault / OutOfMemory / IOAF / a validation msg).
+            if let Some((which, code, desc)) =
+                errs.iter().find(|(_, _, d)| !d.contains("InnocentVictim"))
+            {
+                panic!("ORIGINATING GPU error at '{which}' code={code}: {desc}");
+            }
+            panic!(
+                "all {} cb errors are InnocentVictim — the ORIGINATING fault is OUTSIDE \
+                 this drained set (a residency-commit / blit / feed / prior cb, around \
+                 the labeled layer). Victims: {}. Re-run under MTL_SHADER_VALIDATION=1 \
+                 to name the faulting kernel.",
+                errs.len(),
+                errs.iter()
+                    .map(|(w, _, _)| w.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
     }
 
     /// Upload a slice into a fresh shared-storage buffer.
@@ -782,9 +1362,72 @@ impl<'a> BatchScope<'a> {
         }
     }
 
+    /// Upload a u8 slice (e.g. an attention mask) to a fresh shared buffer.
+    /// `n_elements` counts bytes.
+    pub fn upload_u8(&self, data: &[u8]) -> DeferredBuf {
+        let buf = new_input_buffer(&self.state.device, data);
+        DeferredBuf {
+            buf,
+            n_elements: data.len(),
+        }
+    }
+
     /// Allocate a fresh zero-init shared-storage output buffer.
+    #[track_caller]
     pub fn alloc_f32(&self, n: usize) -> DeferredBuf {
+        let b = self.alloc_f32_inner(n);
+        crate::macos::cc_mark_write(b.buf.gpu_address());
+        b
+    }
+    fn alloc_f32_inner(&self, n: usize) -> DeferredBuf {
+        // DIAGNOSTIC (DS4_BATCH_PAGE_ISOLATE_ALL=1): round EVERY scratch alloc up
+        // to a whole 16 KiB page so no two scratch buffers share a device page.
+        // If this makes B>=4 deterministic, the race IS a cross-buffer page-level
+        // hazard (somewhere in the scratch set); if it still races, page-aliasing
+        // is ruled out entirely. Default OFF (zero cost).
+        if std::env::var("DS4_BATCH_PAGE_ISOLATE_ALL").ok().as_deref() == Some("1") {
+            const PAGE: u64 = 16384;
+            let bytes = (n * std::mem::size_of::<f32>()) as u64;
+            let alloc_bytes = bytes.div_ceil(PAGE) * PAGE;
+            let buf = self
+                .state
+                .device
+                .new_buffer(alloc_bytes, metal::MTLResourceOptions::StorageModeShared);
+            return DeferredBuf { buf, n_elements: n };
+        }
+        // Role pool (default-on): if the caller tagged this alloc with a role (via
+        // with_role), draw the warm, resident-pinned pool buffer for (role, n). The
+        // role hint is single-shot: consumed here so only the op's PRIMARY output is
+        // pooled, not its internal scratch. Safe by construction — one role = one
+        // live value, reused only across (sequential) layers.
+        // Role-keyed warm activation pool is DEFAULT-ON (measured +10.1% on Qwen3-4B
+        // decode, bit-identical). Opt out with DS4_DECODE_ROLE=0.
+        if std::env::var("DS4_DECODE_ROLE").as_deref() != Ok("0") {
+            if let Some(role) = PENDING_ROLE.with(|r| r.borrow_mut().pop_front()) {
+                let buf = ROLE_POOL.with(|p| {
+                    let mut m = p.borrow_mut();
+                    if let Some(b) = m.get(&(role, n)) {
+                        return b.clone();
+                    }
+                    let b = new_output_buffer::<f32>(&self.state.device, n);
+                    self.pin_pooled_resident(&b);
+                    m.insert((role, n), b.clone());
+                    b
+                });
+                return DeferredBuf { buf, n_elements: n };
+            }
+        }
         let buf = new_output_buffer::<f32>(&self.state.device, n);
+        // DS4_ALLOC_TRACE=N (diagnostic): log every alloc_f32 >= N elems with its
+        // call-site, to enumerate the large batched-path scratch buffers when
+        // hunting a read-before-write hazard. One-time-ish (per step) noise.
+        if let Ok(minlog) = std::env::var("DS4_ALLOC_TRACE") {
+            if let Ok(minlog) = minlog.parse::<usize>() {
+                if n >= minlog {
+                    eprintln!("[alloc_f32] n={n} @ {}", std::panic::Location::caller());
+                }
+            }
+        }
         // DS4_ZERO_SCRATCH=1 (diagnostic): zero every scratch alloc. If this makes
         // the chunk path deterministic, the nondeterminism is a kernel reading an
         // alloc_f32 scratch region it never wrote (read-before-write of garbage);
@@ -803,14 +1446,32 @@ impl<'a> BatchScope<'a> {
                 .unwrap_or(usize::MAX);
             if n >= minsz && n <= maxsz {
                 unsafe {
-                    std::ptr::write_bytes(buf.contents() as *mut u8, 0, n * std::mem::size_of::<f32>());
+                    std::ptr::write_bytes(
+                        buf.contents() as *mut u8,
+                        0,
+                        n * std::mem::size_of::<f32>(),
+                    );
                 }
             }
         }
-        DeferredBuf {
-            buf,
-            n_elements: n,
+        // Continuous-batching B≥4 correctness fix (NOT the global diagnostic above):
+        // zero large scratch on the batched-decode path so the first-touch read-
+        // before-write of uninitialized device memory can't feed garbage into the
+        // dense [B, ...] kernels. Reads the STATE-level atomic (set by
+        // BatchedDecoder around the forward, covering EVERY scope incl helper
+        // sub-scopes) OR the scope-local flag. Default-OFF (min==0) → every
+        // non-batched path is byte-for-byte unchanged.
+        let zmin = self.zero_scratch_min.get().max(
+            self.state
+                .batch_zero_scratch_min
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        if zmin > 0 && n >= zmin {
+            unsafe {
+                std::ptr::write_bytes(buf.contents() as *mut u8, 0, n * std::mem::size_of::<f32>());
+            }
         }
+        DeferredBuf { buf, n_elements: n }
     }
 
     /// Pooled scratch for the chunk path (DS4_CHUNK_POOL_SCRATCH=1): reuse ONE
@@ -828,6 +1489,33 @@ impl<'a> BatchScope<'a> {
             return self.alloc_f32(n);
         }
         warn_pool_scratch_unstable();
+        // ⚠ UNRESOLVED FOOTPRINT/ALIASING TENSION — do not "optimise" the key without reading
+        // this. `n` is in the key, and that is load-bearing BOTH ways:
+        //
+        //  * COST: every distinct element count mints a NEW buffer that pin_pooled_resident
+        //    wires into the model residency set — and pins are ADD-ONLY here (there is no
+        //    removeAllocation anywhere in the crate), so nothing is ever released. `n` scales
+        //    with chunk/prompt length, so a server taking 3000, then 2999, then 2998
+        //    permanently pins a fresh pooled set per length: O(distinct prompt lengths), NOT
+        //    the "O(1) pool buffers" the T2 comment below claims. That is a monotonic
+        //    residency climb across requests — it reads as a mystery "footprint collapse"
+        //    several requests in on a box with headroom, and it works against the 96 GB goal.
+        //    Two independent reviews converged on this.
+        //
+        //  * PROTECTION: `n` in the key is ALSO what stops two live buffers on ONE key at
+        //    different sizes from aliasing — the exact a0dede2c9 gate/up-shared-dst bug.
+        //    pool_alias_regression::pooled_scratch_same_key_distinct_n_do_not_alias asserts
+        //    it. Keying on (key, phase) + grow-on-demand bounds the footprint but BREAKS that:
+        //    request the larger size first and the smaller call reuses it → alias. (Tried;
+        //    reverted. The test passed only because it happens to call ascending, which forces
+        //    a realloc — a silent-corruption bug hiding behind call order.)
+        //
+        // A real fix needs one of: (a) unpin support (removeAllocation) so entries can be
+        // evicted, (b) proof that no key is ever taken twice live at different n — MMID_DST_ROT
+        // exists precisely because that hazard is real, so this needs proof, not assumption,
+        // or (c) allocate each key once at its worst-case extent and sub-range it (the
+        // DeferredBuf already carries n_elements, so callers read only the active prefix).
+        // (c) is the most promising and is what flash_scratch_or_alloc effectively does.
         let kn = n | pool_phase_bit(); // ping-pong parity (no-op when flag off)
         let buf = CHUNK_SCRATCH_POOL.with(|p| {
             let mut map = p.borrow_mut();
@@ -912,7 +1600,7 @@ impl<'a> BatchScope<'a> {
     /// already-uploaded buffer (matches `cached_weight_buffer`'s semantics).
     #[track_caller]
     pub fn weight_f32(&self, w: &[f32]) -> DeferredBuf {
-        if w.is_empty() && std::env::var("DS4_TRAP_ZERO_WEIGHT").is_ok() {
+        if w.is_empty() && ds4_engine::env_flags::flag_enabled("DS4_TRAP_ZERO_WEIGHT", false) {
             panic!(
                 "weight_f32: ZERO-length f32 weight bound at {} — lean-dropped f32 \
                  (use weight_hc / weight_f32_lean_opt with the f16/q8 fallback)",
@@ -987,17 +1675,23 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             w_q8.n_elements == d_in * d_out,
             "matvec_k_q8_0: w has {} elems, expected d_in*d_out = {}*{} = {}",
-            w_q8.n_elements, d_in, d_out, d_in * d_out
+            w_q8.n_elements,
+            d_in,
+            d_out,
+            d_in * d_out
         );
         anyhow::ensure!(
             x_k.n_elements == k_positions * d_in,
             "matvec_k_q8_0: x_K has {} elems, expected K*d_in = {}*{}",
-            x_k.n_elements, k_positions, d_in
+            x_k.n_elements,
+            k_positions,
+            d_in
         );
         anyhow::ensure!(d_in % 32 == 0, "matvec_k_q8_0: d_in must be %32 (Q8_0)");
         anyhow::ensure!(
             matches!(k_positions, 1 | 2 | 4 | 8),
-            "matvec_k_q8_0: K must be in {{1,2,4,8}} (got {})", k_positions
+            "matvec_k_q8_0: K must be in {{1,2,4,8}} (got {})",
+            k_positions
         );
 
         // DS4_CHUNK_Q8_FAITHFUL: per-row matvec_q8_0 (the per-token decode
@@ -1023,16 +1717,20 @@ impl<'a> BatchScope<'a> {
         let mut key = Vec::with_capacity(4);
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&kk.to_le_bytes());
-        let pipe = self
-            .state
-            .specialized_pipeline("ds4_kernel_mul_mv_K_q8_0_f32_sg", &key, |fcv| {
-                fcv.set_constant_value_at_index(
-                    &nsg as *const _ as *const _, MTLDataType::Short, 1500,
-                );
-                fcv.set_constant_value_at_index(
-                    &kk as *const _ as *const _, MTLDataType::Short, 1501,
-                );
-            })?;
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_kernel_mul_mv_K_q8_0_f32_sg", &key, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &nsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        1500,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &kk as *const _ as *const _,
+                        MTLDataType::Short,
+                        1501,
+                    );
+                })?;
 
         let out = self.alloc_f32(k_positions * d_out);
 
@@ -1050,16 +1748,83 @@ impl<'a> BatchScope<'a> {
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &d_in_u32);
         set_scalar_bytes(enc, 1, &d_out_u32);
-        enc.set_buffer(2, Some(&w_q8.buf), 0);
-        enc.set_buffer(3, Some(&x_k.buf), 0);
-        enc.set_buffer(4, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 2, &w_q8.buf, 0);
+        crate::macos::cc_sb(enc, 3, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 4, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, tg_bytes);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_row_tg, 1, 1),
             MTLSize::new(32, nsg as u64, 1),
         );
         crate::macos::end_shared_compute_enc(enc);
         Ok(out)
+    }
+
+    /// Like [`Self::matvec_k_q8_0`] (kernel branch) but reads `x_k` at
+    /// `x_elem_off` and writes into `out_buf` at `out_elem_off` (f32 elements) via
+    /// buffer BYTE OFFSETS — NO intermediate slice copy, NO fresh output alloc.
+    /// The `DS4_MATMUL_K_PERTOK` group loop used `slice_out_f32` (a copy) +
+    /// `matvec_k_q8_0` (a fresh `res`) + `copy_buf_into` (a blit) PER group → ~2
+    /// fresh buffers/group × ~200 groups × projections × 43 layers = ~86k
+    /// StorageModeShared allocs in the single cb → residency collapse under the
+    /// 81 GB model baseline (pressure-masked). This variant does zero per-group
+    /// allocs. K∈{1,2,4,8}; bit-identical to `matvec_k_q8_0` (same kernel/scalars).
+    #[allow(clippy::too_many_arguments)]
+    pub fn matvec_k_q8_0_offset_into(
+        &self,
+        w_q8: &DeferredBuf,
+        x_k: &DeferredBuf,
+        x_elem_off: usize,
+        d_in: usize,
+        d_out: usize,
+        k_positions: usize,
+        out_buf: &metal::Buffer,
+        out_elem_off: usize,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            matches!(k_positions, 1 | 2 | 4 | 8),
+            "matvec_k_q8_0_offset_into: K in {{1,2,4,8}}"
+        );
+        anyhow::ensure!(d_in % 32 == 0, "matvec_k_q8_0_offset_into: d_in %32");
+        let nsg: i16 = 4;
+        let kk: i16 = k_positions as i16;
+        let mut key = Vec::with_capacity(4);
+        key.extend_from_slice(&nsg.to_le_bytes());
+        key.extend_from_slice(&kk.to_le_bytes());
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_kernel_mul_mv_K_q8_0_f32_sg", &key, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &nsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        1500,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &kk as *const _ as *const _,
+                        MTLDataType::Short,
+                        1501,
+                    );
+                })?;
+        let tg_bytes: u64 = 32 * 32 * 4 + 32 * 8 * 4;
+        let n_row_tg = ((d_out as u64) + 31) / 32;
+        let d_in_u32 = d_in as u32;
+        let d_out_u32 = d_out as u32;
+        let sz = std::mem::size_of::<f32>() as u64;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipe);
+        set_scalar_bytes(enc, 0, &d_in_u32);
+        set_scalar_bytes(enc, 1, &d_out_u32);
+        enc.set_buffer(2, Some(&w_q8.buf), 0);
+        enc.set_buffer(3, Some(&x_k.buf), x_elem_off as u64 * sz);
+        enc.set_buffer(4, Some(out_buf), out_elem_off as u64 * sz);
+        enc.set_threadgroup_memory_length(0, tg_bytes);
+        enc.dispatch_thread_groups(
+            MTLSize::new(n_row_tg, 1, 1),
+            MTLSize::new(32, nsg as u64, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(())
     }
 
     /// GPU f32→f16 cast of a contiguous `[n]` activation buffer → a fresh half
@@ -1074,7 +1839,9 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(n > 0, "cast_f32_to_f16_contig: n must be > 0");
         anyhow::ensure!(
             src.n_elements >= n,
-            "cast_f32_to_f16_contig: src has {} f32 elems, need {}", src.n_elements, n
+            "cast_f32_to_f16_contig: src has {} f32 elems, need {}",
+            src.n_elements,
+            n
         );
         let dst = crate::macos::new_output_buffer::<u16>(&self.state.device, n);
         // Compile on-demand from the bridge library (cpy_f32_f16 is not in the
@@ -1086,32 +1853,63 @@ impl<'a> BatchScope<'a> {
         #[repr(C)]
         struct CpyArgs {
             nk0: i64,
-            ne00: i64, ne01: i64, ne02: i64, ne03: i64,
-            nb00: u64, nb01: u64, nb02: u64, nb03: u64,
-            ne0: i64, ne1: i64, ne2: i64, ne3: i64,
-            nb0: u64, nb1: u64, nb2: u64, nb3: u64,
+            ne00: i64,
+            ne01: i64,
+            ne02: i64,
+            ne03: i64,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
+            ne0: i64,
+            ne1: i64,
+            ne2: i64,
+            ne3: i64,
+            nb0: u64,
+            nb1: u64,
+            nb2: u64,
+            nb3: u64,
         }
         let n64 = n as u64;
         let args = CpyArgs {
             nk0: n as i64,
-            ne00: n as i64, ne01: 1, ne02: 1, ne03: 1,
-            nb00: 4, nb01: n64 * 4, nb02: n64 * 4, nb03: n64 * 4,
-            ne0: n as i64, ne1: 1, ne2: 1, ne3: 1,
-            nb0: 2, nb1: n64 * 2, nb2: n64 * 2, nb3: n64 * 2,
+            ne00: n as i64,
+            ne01: 1,
+            ne02: 1,
+            ne03: 1,
+            nb00: 4,
+            nb01: n64 * 4,
+            nb02: n64 * 4,
+            nb03: n64 * 4,
+            ne0: n as i64,
+            ne1: 1,
+            ne2: 1,
+            ne3: 1,
+            nb0: 2,
+            nb1: n64 * 2,
+            nb2: n64 * 2,
+            nb3: n64 * 2,
         };
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_bytes(0, std::mem::size_of::<CpyArgs>() as u64,
-            &args as *const CpyArgs as *const _);
-        enc.set_buffer(1, Some(&src.buf), 0);
-        enc.set_buffer(2, Some(&dst), 0);
+        enc.set_bytes(
+            0,
+            std::mem::size_of::<CpyArgs>() as u64,
+            &args as *const CpyArgs as *const _,
+        );
+        crate::macos::cc_sb(enc, 1, &src.buf, 0);
+        crate::macos::cc_sb(enc, 2, &dst, 0);
         let ntg = 256u64;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n64.div_ceil(ntg), 1, 1),
             MTLSize::new(ntg, 1, 1),
         );
         crate::macos::end_shared_compute_enc(enc);
-        Ok(DeferredBuf { buf: dst, n_elements: n })
+        Ok(DeferredBuf {
+            buf: dst,
+            n_elements: n,
+        })
     }
 
     /// DS4_CHUNK_BLKFLASH workspace: cast `kv_f32` ([n_rows, head_dim] f32, the
@@ -1122,37 +1920,82 @@ impl<'a> BatchScope<'a> {
     /// `kv_fp8_store + build_extended_kv` (fp8 round-trip + gather, the 139→255
     /// all-raw overhead) with one lossless pass. K and V share this buffer (MLA).
     pub fn kv_f16_workspace_direct(
-        &self, kv_f32: &DeferredBuf, n_rows: usize, head_dim: usize, n_total_padded: u32,
+        &self,
+        kv_f32: &DeferredBuf,
+        n_rows: usize,
+        head_dim: usize,
+        n_total_padded: u32,
     ) -> Result<metal::Buffer> {
         let n = n_rows * head_dim; // real KV elements to cast
-        anyhow::ensure!(kv_f32.n_elements >= n, "kv_f16_workspace_direct: kv has {} elems < {}",
-            kv_f32.n_elements, n);
+        anyhow::ensure!(
+            kv_f32.n_elements >= n,
+            "kv_f16_workspace_direct: kv has {} elems < {}",
+            kv_f32.n_elements,
+            n
+        );
         anyhow::ensure!(n_total_padded as usize >= n_rows, "n_total_padded < n_rows");
         let dst = crate::macos::new_output_buffer::<u16>(
-            &self.state.device, n_total_padded as usize * head_dim);
-        let pipe = self.state.specialized_pipeline("ds4_kernel_cpy_f32_f16", &[], |_| {})?;
+            &self.state.device,
+            n_total_padded as usize * head_dim,
+        );
+        let pipe = self
+            .state
+            .specialized_pipeline("ds4_kernel_cpy_f32_f16", &[], |_| {})?;
         #[repr(C)]
         struct CpyArgs {
-            nk0: i64, ne00: i64, ne01: i64, ne02: i64, ne03: i64,
-            nb00: u64, nb01: u64, nb02: u64, nb03: u64,
-            ne0: i64, ne1: i64, ne2: i64, ne3: i64,
-            nb0: u64, nb1: u64, nb2: u64, nb3: u64,
+            nk0: i64,
+            ne00: i64,
+            ne01: i64,
+            ne02: i64,
+            ne03: i64,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
+            ne0: i64,
+            ne1: i64,
+            ne2: i64,
+            ne3: i64,
+            nb0: u64,
+            nb1: u64,
+            nb2: u64,
+            nb3: u64,
         }
         let n64 = n as u64;
         let args = CpyArgs {
-            nk0: n as i64, ne00: n as i64, ne01: 1, ne02: 1, ne03: 1,
-            nb00: 4, nb01: n64 * 4, nb02: n64 * 4, nb03: n64 * 4,
-            ne0: n as i64, ne1: 1, ne2: 1, ne3: 1,
-            nb0: 2, nb1: n64 * 2, nb2: n64 * 2, nb3: n64 * 2,
+            nk0: n as i64,
+            ne00: n as i64,
+            ne01: 1,
+            ne02: 1,
+            ne03: 1,
+            nb00: 4,
+            nb01: n64 * 4,
+            nb02: n64 * 4,
+            nb03: n64 * 4,
+            ne0: n as i64,
+            ne1: 1,
+            ne2: 1,
+            ne3: 1,
+            nb0: 2,
+            nb1: n64 * 2,
+            nb2: n64 * 2,
+            nb3: n64 * 2,
         };
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_bytes(0, std::mem::size_of::<CpyArgs>() as u64, &args as *const CpyArgs as *const _);
-        enc.set_buffer(1, Some(&kv_f32.buf), 0);
-        enc.set_buffer(2, Some(&dst), 0);
+        enc.set_bytes(
+            0,
+            std::mem::size_of::<CpyArgs>() as u64,
+            &args as *const CpyArgs as *const _,
+        );
+        crate::macos::cc_sb(enc, 1, &kv_f32.buf, 0);
+        crate::macos::cc_sb(enc, 2, &dst, 0);
         let ntg = 256u64;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
-            MTLSize::new(n64.div_ceil(ntg), 1, 1), MTLSize::new(ntg, 1, 1));
+            MTLSize::new(n64.div_ceil(ntg), 1, 1),
+            MTLSize::new(ntg, 1, 1),
+        );
         crate::macos::end_shared_compute_enc(enc);
         Ok(dst)
     }
@@ -1169,7 +2012,7 @@ impl<'a> BatchScope<'a> {
     /// dispatch `ds4_kernel_mul_mm_q8_0_f16` — halves the activation read bandwidth
     /// (the MMA is already half8x8; only src1 memory type changes). Faithful precision
     /// change (f16 activation error ≪ q8 weight quant); validate by coherence, not
-    /// byte-identity. See docs/ATTN_GEMM_F16_SCOPE.md.
+    /// byte-identity. See the design notes.
     pub fn matmul_k_q8_0(
         &self,
         w_q8: &DeferredBuf,
@@ -1187,12 +2030,16 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             w_q8.n_elements == d_in * d_out,
             "matmul_k_q8_0: w has {} elems, expected d_in*d_out = {}*{}",
-            w_q8.n_elements, d_in, d_out
+            w_q8.n_elements,
+            d_in,
+            d_out
         );
         anyhow::ensure!(
             x_k.n_elements == k_positions * d_in,
             "matmul_k_q8_0: x_K has {} elems, expected K*d_in = {}*{}",
-            x_k.n_elements, k_positions, d_in
+            x_k.n_elements,
+            k_positions,
+            d_in
         );
         anyhow::ensure!(d_in % 32 == 0, "matmul_k_q8_0: d_in must be %32 (Q8_0)");
 
@@ -1214,29 +2061,43 @@ impl<'a> BatchScope<'a> {
         // ds4_gpu_mul_mm_args (ds4_metal.m:1700) — exact C layout.
         #[repr(C)]
         struct MmArgs {
-            ne00: i32, ne02: i32,
-            nb01: u64, nb02: u64, nb03: u64,
+            ne00: i32,
+            ne02: i32,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
             ne12: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32,
-            r2: i16, r3: i16,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            r2: i16,
+            r3: i16,
         }
         let f32_b = std::mem::size_of::<f32>() as u64;
         let row_bytes = (d_in as u64 / 32) * 34; // Q8_0: 34 B / 32-elem block
-        // DS4_ATTN_GEMM_F16 (gated): read src1 (activation) as f16 → half the strides
-        // + the f16 kernel + a pre-cast of x_k. The MMA is already half8x8; this only
-        // changes the src1 memory type. See docs/ATTN_GEMM_F16_SCOPE.md.
+                                                 // DS4_ATTN_GEMM_F16 (gated): read src1 (activation) as f16 → half the strides
+                                                 // + the f16 kernel + a pre-cast of x_k. The MMA is already half8x8; this only
+                                                 // changes the src1 memory type. See the design notes.
         let gemm_f16 = std::env::var("DS4_ATTN_GEMM_F16").ok().as_deref() == Some("1");
         let act_b: u64 = if gemm_f16 { 2 } else { f32_b };
         let args = MmArgs {
-            ne00: d_in as i32, ne02: 1,
-            nb01: row_bytes, nb02: row_bytes * d_out as u64, nb03: row_bytes * d_out as u64,
+            ne00: d_in as i32,
+            ne02: 1,
+            nb01: row_bytes,
+            nb02: row_bytes * d_out as u64,
+            nb03: row_bytes * d_out as u64,
             ne12: 1,
-            nb10: act_b, nb11: d_in as u64 * act_b,
+            nb10: act_b,
+            nb11: d_in as u64 * act_b,
             nb12: d_in as u64 * k_positions as u64 * act_b,
             nb13: d_in as u64 * k_positions as u64 * act_b,
-            ne0: d_out as i32, ne1: k_positions as i32,
-            r2: 1, r3: 1,
+            ne0: d_out as i32,
+            ne1: k_positions as i32,
+            r2: 1,
+            r3: 1,
         };
 
         let bc_inp = (d_in % 32) != 0; // false (asserted %32) — kept for parity
@@ -1245,12 +2106,25 @@ impl<'a> BatchScope<'a> {
         key.push(bc_inp as u8);
         key.push(bc_out as u8);
         let pipe = self.state.specialized_pipeline(
-            if gemm_f16 { "ds4_kernel_mul_mm_q8_0_f16" } else { "ds4_kernel_mul_mm_q8_0_f32" }, &key, |fcv| {
+            if gemm_f16 {
+                "ds4_kernel_mul_mm_q8_0_f16"
+            } else {
+                "ds4_kernel_mul_mm_q8_0_f32"
+            },
+            &key,
+            |fcv| {
                 fcv.set_constant_value_at_index(
-                    &bc_inp as *const bool as *const _, MTLDataType::Bool, 700);
+                    &bc_inp as *const bool as *const _,
+                    MTLDataType::Bool,
+                    700,
+                );
                 fcv.set_constant_value_at_index(
-                    &bc_out as *const bool as *const _, MTLDataType::Bool, 701);
-            })?;
+                    &bc_out as *const bool as *const _,
+                    MTLDataType::Bool,
+                    701,
+                );
+            },
+        )?;
 
         // OOB guard probe (chunk>raw_cap NaN bisect): mul_mm tiles are 32 rows in
         // ne1; pad the ALLOCATION (not ne1) so any partial-tile spill lands in
@@ -1266,7 +2140,10 @@ impl<'a> BatchScope<'a> {
         // writes the full [k_positions × d_out] extent, so reusing a pooled buffer is safe
         // (no stale-tail read). Consumes the one-shot key unconditionally.
         let out_padded = self.alloc_attn_out(pad_rows * d_out);
-        let out = DeferredBuf { buf: out_padded.buf, n_elements: k_positions * d_out };
+        let out = DeferredBuf {
+            buf: out_padded.buf,
+            n_elements: k_positions * d_out,
+        };
         // f16 activation pre-cast (BEFORE the GEMM encoder opens — the cast uses its
         // own encoder). Outlives `enc` so the buffer stays bound through dispatch.
         let x_f16 = if gemm_f16 {
@@ -1276,12 +2153,16 @@ impl<'a> BatchScope<'a> {
         };
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_bytes(0, std::mem::size_of::<MmArgs>() as u64,
-            &args as *const MmArgs as *const _);
-        enc.set_buffer(1, Some(&w_q8.buf), 0);
-        enc.set_buffer(2, Some(x_f16.as_ref().map_or(&x_k.buf, |b| &b.buf)), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
+        enc.set_bytes(
+            0,
+            std::mem::size_of::<MmArgs>() as u64,
+            &args as *const MmArgs as *const _,
+        );
+        crate::macos::cc_sb(enc, 1, &w_q8.buf, 0);
+        crate::macos::cc_sb(enc, 2, x_f16.as_ref().map_or(&x_k.buf, |b| &b.buf), 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, if bc_out { 8192 } else { 6144 });
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new((k_positions as u64 + 31) / 32, (d_out as u64 + 63) / 64, 1),
             MTLSize::new(128, 1, 1),
@@ -1311,12 +2192,20 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(d_in % 32 == 0, "matmul_k_q4_0: d_in must be %32 (Q4_0)");
         #[repr(C)]
         struct MmArgs {
-            ne00: i32, ne02: i32,
-            nb01: u64, nb02: u64, nb03: u64,
+            ne00: i32,
+            ne02: i32,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
             ne12: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32,
-            r2: i16, r3: i16,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            r2: i16,
+            r3: i16,
         }
         // The bridge kernel_mul_mm reads src1 as T1=FLOAT (f32 in memory), then casts to
         // S1=half during shmem staging. So x is plain f32 with 4-byte strides — NO f16
@@ -1324,24 +2213,43 @@ impl<'a> BatchScope<'a> {
         let f_b: u64 = 4;
         let row_bytes = (d_in as u64 / 32) * 18; // Q4_0: 18 B / 32-elem block
         let args = MmArgs {
-            ne00: d_in as i32, ne02: 1,
-            nb01: row_bytes, nb02: row_bytes * d_out as u64, nb03: row_bytes * d_out as u64,
+            ne00: d_in as i32,
+            ne02: 1,
+            nb01: row_bytes,
+            nb02: row_bytes * d_out as u64,
+            nb03: row_bytes * d_out as u64,
             ne12: 1,
-            nb10: f_b, nb11: d_in as u64 * f_b,
+            nb10: f_b,
+            nb11: d_in as u64 * f_b,
             nb12: d_in as u64 * k_positions as u64 * f_b,
             nb13: d_in as u64 * k_positions as u64 * f_b,
-            ne0: d_out as i32, ne1: k_positions as i32,
-            r2: 1, r3: 1,
+            ne0: d_out as i32,
+            ne1: k_positions as i32,
+            r2: 1,
+            r3: 1,
         };
         let bc_inp = false;
         let bc_out = (d_out % 64) != 0 || (k_positions % 32) != 0;
         let key = vec![bc_inp as u8, bc_out as u8];
-        let pipe = self.state.specialized_pipeline("ds4_kernel_mul_mm_q4_0_f32", &key, |fcv| {
-            fcv.set_constant_value_at_index(&bc_inp as *const bool as *const _, MTLDataType::Bool, 700);
-            fcv.set_constant_value_at_index(&bc_out as *const bool as *const _, MTLDataType::Bool, 701);
-        })?;
+        let pipe = self
+            .state
+            .specialized_pipeline("ds4_kernel_mul_mm_q4_0_f32", &key, |fcv| {
+                fcv.set_constant_value_at_index(
+                    &bc_inp as *const bool as *const _,
+                    MTLDataType::Bool,
+                    700,
+                );
+                fcv.set_constant_value_at_index(
+                    &bc_out as *const bool as *const _,
+                    MTLDataType::Bool,
+                    701,
+                );
+            })?;
         let out = self.alloc_attn_out(k_positions * d_out);
-        let out = DeferredBuf { buf: out.buf, n_elements: k_positions * d_out };
+        let out = DeferredBuf {
+            buf: out.buf,
+            n_elements: k_positions * d_out,
+        };
         // The bridge kernel uses host-set DYNAMIC threadgroup memory. On the shared/
         // batched encoder that set didn't take (other dispatches share the encoder's
         // threadgroup-length state) → zeros in the full pipeline though the kernel is
@@ -1350,15 +2258,20 @@ impl<'a> BatchScope<'a> {
         crate::macos::end_shared_compute_enc_force();
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_bytes(0, std::mem::size_of::<MmArgs>() as u64, &args as *const MmArgs as *const _);
-        enc.set_buffer(1, Some(&w_q4.buf), 0);
-        enc.set_buffer(2, Some(&x_k.buf), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
+        enc.set_bytes(
+            0,
+            std::mem::size_of::<MmArgs>() as u64,
+            &args as *const MmArgs as *const _,
+        );
+        crate::macos::cc_sb(enc, 1, &w_q4.buf, 0);
+        crate::macos::cc_sb(enc, 2, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
         // The BRIDGE kernel_mul_mm uses a host-set dynamic threadgroup buffer
         // (`threadgroup char * shmem [[threadgroup(0)]]`) = sa[2048]+sb[2048] halves =
         // 8192 B. (The q8 path uses the EMITTED kernel with STATIC shmem, so its host
         // size was a no-op — copying it gave 6144 and truncated the bridge's staging.)
         enc.set_threadgroup_memory_length(0, 8192);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new((k_positions as u64 + 31) / 32, (d_out as u64 + 63) / 64, 1),
             MTLSize::new(128, 1, 1),
@@ -1386,7 +2299,10 @@ impl<'a> BatchScope<'a> {
         let key = w_q8.buf.contents() as usize;
         let w_q4 = ATTN_Q4_WEIGHT_CACHE.with(|c| -> Result<DeferredBuf> {
             if let Some(b) = c.borrow().get(&key) {
-                return Ok(DeferredBuf { buf: b.clone(), n_elements: d_in * d_out });
+                return Ok(DeferredBuf {
+                    buf: b.clone(),
+                    n_elements: d_in * d_out,
+                });
             }
             // requant q8_0 → q4_0 (read the resident q8 bytes, 34 B/block).
             let n_blocks = (d_in * d_out) / 32;
@@ -1402,7 +2318,10 @@ impl<'a> BatchScope<'a> {
             self.state.pin_state_buffer_resident(&buf);
             self.state.commit_residency();
             c.borrow_mut().insert(key, buf.clone());
-            Ok(DeferredBuf { buf, n_elements: d_in * d_out })
+            Ok(DeferredBuf {
+                buf,
+                n_elements: d_in * d_out,
+            })
         })?;
         self.matmul_k_q4_0(&w_q4, x_k, d_in, d_out, k_positions)
     }
@@ -1431,36 +2350,57 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             w.n_elements == d_in * d_out,
             "matmul_k_f16: w has {} elems, expected d_in*d_out = {}*{}",
-            w.n_elements, d_in, d_out
+            w.n_elements,
+            d_in,
+            d_out
         );
         anyhow::ensure!(
             x_k.n_elements == k_positions * d_in,
             "matmul_k_f16: x_k has {} elems, expected K*d_in = {}*{}",
-            x_k.n_elements, k_positions, d_in
+            x_k.n_elements,
+            k_positions,
+            d_in
         );
-        anyhow::ensure!(d_in % 8 == 0, "matmul_k_f16: d_in must be %8 (f16 tile load)");
+        anyhow::ensure!(
+            d_in % 8 == 0,
+            "matmul_k_f16: d_in must be %8 (f16 tile load)"
+        );
 
         #[repr(C)]
         struct MmArgs {
-            ne00: i32, ne02: i32,
-            nb01: u64, nb02: u64, nb03: u64,
+            ne00: i32,
+            ne02: i32,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
             ne12: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32,
-            r2: i16, r3: i16,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            r2: i16,
+            r3: i16,
         }
         let f32_b = std::mem::size_of::<f32>() as u64;
         let f16_b = 2u64;
         let row_bytes = d_in as u64 * f16_b; // f16: 2 B / elem, dense rows
         let args = MmArgs {
-            ne00: d_in as i32, ne02: 1,
-            nb01: row_bytes, nb02: row_bytes * d_out as u64, nb03: row_bytes * d_out as u64,
+            ne00: d_in as i32,
+            ne02: 1,
+            nb01: row_bytes,
+            nb02: row_bytes * d_out as u64,
+            nb03: row_bytes * d_out as u64,
             ne12: 1,
-            nb10: f32_b, nb11: d_in as u64 * f32_b,
+            nb10: f32_b,
+            nb11: d_in as u64 * f32_b,
             nb12: d_in as u64 * k_positions as u64 * f32_b,
             nb13: d_in as u64 * k_positions as u64 * f32_b,
-            ne0: d_out as i32, ne1: k_positions as i32,
-            r2: 1, r3: 1,
+            ne0: d_out as i32,
+            ne1: k_positions as i32,
+            r2: 1,
+            r3: 1,
         };
 
         let bc_inp = (d_in % 32) != 0;
@@ -1468,23 +2408,34 @@ impl<'a> BatchScope<'a> {
         let mut key = Vec::with_capacity(2);
         key.push(bc_inp as u8);
         key.push(bc_out as u8);
-        let pipe = self.state.specialized_pipeline(
-            "ds4_kernel_mul_mm_f16_f32", &key, |fcv| {
+        let pipe = self
+            .state
+            .specialized_pipeline("ds4_kernel_mul_mm_f16_f32", &key, |fcv| {
                 fcv.set_constant_value_at_index(
-                    &bc_inp as *const bool as *const _, MTLDataType::Bool, 700);
+                    &bc_inp as *const bool as *const _,
+                    MTLDataType::Bool,
+                    700,
+                );
                 fcv.set_constant_value_at_index(
-                    &bc_out as *const bool as *const _, MTLDataType::Bool, 701);
+                    &bc_out as *const bool as *const _,
+                    MTLDataType::Bool,
+                    701,
+                );
             })?;
 
         let out = self.alloc_f32(k_positions * d_out);
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_bytes(0, std::mem::size_of::<MmArgs>() as u64,
-            &args as *const MmArgs as *const _);
-        enc.set_buffer(1, Some(&w.buf), 0);
-        enc.set_buffer(2, Some(&x_k.buf), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
+        enc.set_bytes(
+            0,
+            std::mem::size_of::<MmArgs>() as u64,
+            &args as *const MmArgs as *const _,
+        );
+        crate::macos::cc_sb(enc, 1, &w.buf, 0);
+        crate::macos::cc_sb(enc, 2, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, if bc_out { 8192 } else { 6144 });
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new((k_positions as u64 + 31) / 32, (d_out as u64 + 63) / 64, 1),
             MTLSize::new(128, 1, 1),
@@ -1510,60 +2461,94 @@ impl<'a> BatchScope<'a> {
         n_groups: usize,
         k_positions: usize,
     ) -> Result<DeferredBuf> {
-        anyhow::ensure!(group_dim % 32 == 0, "matmul_k_q8_0_grouped: group_dim %32 (Q8_0)");
+        anyhow::ensure!(
+            group_dim % 32 == 0,
+            "matmul_k_q8_0_grouped: group_dim %32 (Q8_0)"
+        );
         anyhow::ensure!(
             w_q8.n_elements == n_groups * n_lora_o * group_dim,
             "matmul_k_q8_0_grouped: w {} != n_groups*n_lora_o*group_dim {}",
-            w_q8.n_elements, n_groups * n_lora_o * group_dim
+            w_q8.n_elements,
+            n_groups * n_lora_o * group_dim
         );
         anyhow::ensure!(
             x_k.n_elements == k_positions * n_groups * group_dim,
             "matmul_k_q8_0_grouped: x {} != K*n_groups*group_dim {}",
-            x_k.n_elements, k_positions * n_groups * group_dim
+            x_k.n_elements,
+            k_positions * n_groups * group_dim
         );
         #[repr(C)]
         struct MmArgs {
-            ne00: i32, ne02: i32,
-            nb01: u64, nb02: u64, nb03: u64,
+            ne00: i32,
+            ne02: i32,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
             ne12: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32,
-            r2: i16, r3: i16,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            r2: i16,
+            r3: i16,
         }
         let f32_b = 4u64;
         let row_bytes = (group_dim as u64 / 32) * 34; // Q8_0 weight row
         let x_row = (n_groups * group_dim) as u64 * f32_b; // heads K-row stride
         let args = MmArgs {
-            ne00: group_dim as i32, ne02: n_groups as i32,
+            ne00: group_dim as i32,
+            ne02: n_groups as i32,
             nb01: row_bytes,
-            nb02: row_bytes * n_lora_o as u64,         // weight matrix (group) stride
+            nb02: row_bytes * n_lora_o as u64, // weight matrix (group) stride
             nb03: row_bytes * n_lora_o as u64,
             ne12: n_groups as i32,
             nb10: f32_b,
-            nb11: x_row,                                // x row (K) stride
-            nb12: group_dim as u64 * f32_b,             // x group (matrix) stride
+            nb11: x_row,                    // x row (K) stride
+            nb12: group_dim as u64 * f32_b, // x group (matrix) stride
             nb13: x_row * k_positions as u64,
-            ne0: n_lora_o as i32, ne1: k_positions as i32,
-            r2: 1, r3: 1,
+            ne0: n_lora_o as i32,
+            ne1: k_positions as i32,
+            r2: 1,
+            r3: 1,
         };
         let bc_inp = false; // group_dim %32 asserted
         let bc_out = (n_lora_o % 64) != 0 || (k_positions % 32) != 0;
         let key = [bc_inp as u8, bc_out as u8];
-        let pipe = self.state.specialized_pipeline(
-            "ds4_kernel_mul_mm_q8_0_f32", &key, |fcv| {
-                fcv.set_constant_value_at_index(&bc_inp as *const bool as *const _, MTLDataType::Bool, 700);
-                fcv.set_constant_value_at_index(&bc_out as *const bool as *const _, MTLDataType::Bool, 701);
+        let pipe = self
+            .state
+            .specialized_pipeline("ds4_kernel_mul_mm_q8_0_f32", &key, |fcv| {
+                fcv.set_constant_value_at_index(
+                    &bc_inp as *const bool as *const _,
+                    MTLDataType::Bool,
+                    700,
+                );
+                fcv.set_constant_value_at_index(
+                    &bc_out as *const bool as *const _,
+                    MTLDataType::Bool,
+                    701,
+                );
             })?;
         let out = self.alloc_f32(n_groups * k_positions * n_lora_o); // group-major
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_bytes(0, std::mem::size_of::<MmArgs>() as u64, &args as *const MmArgs as *const _);
-        enc.set_buffer(1, Some(&w_q8.buf), 0);
-        enc.set_buffer(2, Some(&x_k.buf), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
+        enc.set_bytes(
+            0,
+            std::mem::size_of::<MmArgs>() as u64,
+            &args as *const MmArgs as *const _,
+        );
+        crate::macos::cc_sb(enc, 1, &w_q8.buf, 0);
+        crate::macos::cc_sb(enc, 2, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, if bc_out { 8192 } else { 6144 });
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
-            MTLSize::new((k_positions as u64 + 31) / 32, (n_lora_o as u64 + 63) / 64, n_groups as u64),
+            MTLSize::new(
+                (k_positions as u64 + 31) / 32,
+                (n_lora_o as u64 + 63) / 64,
+                n_groups as u64,
+            ),
             MTLSize::new(128, 1, 1),
         );
         crate::macos::end_shared_compute_enc(enc);
@@ -1588,13 +2573,14 @@ impl<'a> BatchScope<'a> {
         let ng = n_groups as u32;
         let kp = k_positions as u32;
         let nlo = n_lora_o as u32;
-        enc.set_buffer(0, Some(&src.buf), 0);
-        enc.set_buffer(1, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 0, &src.buf, 0);
+        crate::macos::cc_sb(enc, 1, &out.buf, 0);
         set_scalar_bytes(enc, 2, &ng);
         set_scalar_bytes(enc, 3, &kp);
         set_scalar_bytes(enc, 4, &nlo);
         set_scalar_bytes(enc, 5, &total);
         let tg = 256u64;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new((total as u64 + tg - 1) / tg, 1, 1),
             MTLSize::new(tg, 1, 1),
@@ -1634,13 +2620,31 @@ impl<'a> BatchScope<'a> {
         // precision probe: if this flattens the residual_divergence_probe drift,
         // these attention/output matmuls are the hotspot; residual drift = MoE.
         if std::env::var("DS4_MATMUL_K_PERTOK").ok().as_deref() == Some("1") && k_positions > 4 {
+            // ZERO-ALLOC group loop: bind x_k/out at byte offsets (no slice_out_f32
+            // copy, no per-group `res`, no blit). The prior copy+alloc+blit per group
+            // created ~86k StorageModeShared buffers in the single 43-layer cb →
+            // residency collapse under the 81 GB baseline (pressure-masked NaN). Same
+            // {4,2,1} grouping → bit-identical per-token reduction order.
             let out = self.alloc_f32(k_positions * d_out);
             let mut r = 0usize;
             while r < k_positions {
-                let g = if k_positions - r >= 4 { 4 } else if k_positions - r >= 2 { 2 } else { 1 };
-                let x_g = self.slice_out_f32(x_k, r * d_in, g * d_in);
-                let res = self.matvec_k_q8_0(w_q8, &x_g, d_in, d_out, g)?;
-                self.copy_buf_into(&res, &out.buf, r * d_out);
+                let g = if k_positions - r >= 4 {
+                    4
+                } else if k_positions - r >= 2 {
+                    2
+                } else {
+                    1
+                };
+                self.matvec_k_q8_0_offset_into(
+                    w_q8,
+                    x_k,
+                    r * d_in,
+                    d_in,
+                    d_out,
+                    g,
+                    &out.buf,
+                    r * d_out,
+                )?;
                 r += g;
             }
             return Ok(out);
@@ -1685,10 +2689,11 @@ impl<'a> BatchScope<'a> {
             .specialized_pipeline("ds4_argmax_f32", &[], |_fcv| {})?;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&logits.buf), 0);
-        enc.set_buffer(1, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 0, &logits.buf, 0);
+        crate::macos::cc_sb(enc, 1, &out.buf, 0);
         let n_u = n as u32;
         set_scalar_bytes(enc, 2, &n_u);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(256, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(out)
@@ -1787,10 +2792,14 @@ impl<'a> BatchScope<'a> {
         // defaults to nsg=8/nxpsg=16. Lets us A/B the occupancy params that the
         // microbench showed leave us at ~26% of the bandwidth roofline.
         if let Ok(v) = std::env::var("DS4_Q8_NSG") {
-            if let Ok(n) = v.parse::<i16>() { nsg = n; }
+            if let Ok(n) = v.parse::<i16>() {
+                nsg = n;
+            }
         }
         if let Ok(v) = std::env::var("DS4_Q8_NXPSG") {
-            if let Ok(n) = v.parse::<i16>() { nxpsg = n; }
+            if let Ok(n) = v.parse::<i16>() {
+                nxpsg = n;
+            }
         }
         let mut key = Vec::with_capacity(4);
         key.extend_from_slice(&nsg.to_le_bytes());
@@ -1865,10 +2874,11 @@ impl<'a> BatchScope<'a> {
 
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&w_q8.buf), 0);
-        enc.set_buffer(2, Some(&x.buf), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 1, &w_q8.buf, 0);
+        crate::macos::cc_sb(enc, 2, &x.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, shmem_bytes);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_row_tg, 1, 1),
             MTLSize::new(32, nsg as u64, 1),
@@ -1890,7 +2900,11 @@ impl<'a> BatchScope<'a> {
         d_in: usize,
         d_out: usize,
     ) -> Result<DeferredBuf> {
-        anyhow::ensure!(x.n_elements == d_in, "matvec_q4_0: x has {} elems, expected d_in={d_in}", x.n_elements);
+        anyhow::ensure!(
+            x.n_elements == d_in,
+            "matvec_q4_0: x has {} elems, expected d_in={d_in}",
+            x.n_elements
+        );
         anyhow::ensure!(d_in % 32 == 0, "matvec_q4_0: d_in ({d_in}) % 32 != 0");
         anyhow::ensure!(d_out % 2 == 0, "matvec_q4_0: d_out ({d_out}) % 2 != 0");
         let row_stride = (d_in / 32) * 18;
@@ -1900,41 +2914,103 @@ impl<'a> BatchScope<'a> {
         // nsg=8 for d_in=7168 — the exact pathology the q8 path fixed — which made
         // tuned-q8 BEAT untuned-q4 end-to-end despite q4's half-bytes. Match the q8
         // heuristic so q4's byte advantage actually shows.
-        let mut nsg: i16 = if d_out >= 8192 { 1 } else if d_out >= 1024 { 2 } else { 4 };
-        let mut nxpsg: i16 = if d_in % 256 == 0 { 16 } else if d_in % 128 == 0 { 8 } else { 4 };
-        if let Ok(v) = std::env::var("DS4_Q4_NSG") { if let Ok(n) = v.parse::<i16>() { nsg = n; } }
-        if let Ok(v) = std::env::var("DS4_Q4_NXPSG") { if let Ok(n) = v.parse::<i16>() { nxpsg = n; } }
+        let mut nsg: i16 = if d_out >= 8192 {
+            1
+        } else if d_out >= 1024 {
+            2
+        } else {
+            4
+        };
+        let mut nxpsg: i16 = if d_in % 256 == 0 {
+            16
+        } else if d_in % 128 == 0 {
+            8
+        } else {
+            4
+        };
+        if let Ok(v) = std::env::var("DS4_Q4_NSG") {
+            if let Ok(n) = v.parse::<i16>() {
+                nsg = n;
+            }
+        }
+        if let Ok(v) = std::env::var("DS4_Q4_NXPSG") {
+            if let Ok(n) = v.parse::<i16>() {
+                nxpsg = n;
+            }
+        }
         let mut key = Vec::with_capacity(4);
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&nxpsg.to_le_bytes());
-        let pipe = self.state.specialized_pipeline("ds4_kernel_mul_mv_q4_0_f32", &key, |fcv| {
-            fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-            fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
-        })?;
+        let pipe = self
+            .state
+            .specialized_pipeline("ds4_kernel_mul_mv_q4_0_f32", &key, |fcv| {
+                fcv.set_constant_value_at_index(
+                    &nsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    600,
+                );
+                fcv.set_constant_value_at_index(
+                    &nxpsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    601,
+                );
+            })?;
         let out = self.alloc_f32(d_out);
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvArgs {
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64, nb03: u64,
-            ne10: i32, ne11: i32, ne12: i32, _pad1: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32, nr0: i32, r2: i16, r3: i16,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            _pad1: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            nr0: i32,
+            r2: i16,
+            r3: i16,
         }
         let args = MulMvArgs {
-            ne00: d_in as i32, ne01: d_out as i32, ne02: 1, _pad0: 0,
-            nb00: 2, nb01: row_stride as u64,
-            nb02: (row_stride * d_out) as u64, nb03: (row_stride * d_out) as u64,
-            ne10: d_in as i32, ne11: 1, ne12: 1, _pad1: 0,
-            nb10: 4, nb11: (d_in * 4) as u64, nb12: (d_in * 4) as u64, nb13: (d_in * 4) as u64,
-            ne0: d_out as i32, ne1: 1, nr0: 2, r2: 1, r3: 1,
+            ne00: d_in as i32,
+            ne01: d_out as i32,
+            ne02: 1,
+            _pad0: 0,
+            nb00: 2,
+            nb01: row_stride as u64,
+            nb02: (row_stride * d_out) as u64,
+            nb03: (row_stride * d_out) as u64,
+            ne10: d_in as i32,
+            ne11: 1,
+            ne12: 1,
+            _pad1: 0,
+            nb10: 4,
+            nb11: (d_in * 4) as u64,
+            nb12: (d_in * 4) as u64,
+            nb13: (d_in * 4) as u64,
+            ne0: d_out as i32,
+            ne1: 1,
+            nr0: 2,
+            r2: 1,
+            r3: 1,
         };
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&w_q4.buf), 0);
-        enc.set_buffer(2, Some(&x.buf), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 1, &w_q4.buf, 0);
+        crate::macos::cc_sb(enc, 2, &x.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, 32 * 2 * 4);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new((d_out as u64 + 1) / 2, 1, 1),
             MTLSize::new(32, nsg as u64, 1),
@@ -1959,7 +3035,10 @@ impl<'a> BatchScope<'a> {
         let key = w_q8.buf.contents() as usize;
         let w_q4 = ATTN_Q4_WEIGHT_CACHE.with(|c| -> Result<DeferredBuf> {
             if let Some(b) = c.borrow().get(&key) {
-                return Ok(DeferredBuf { buf: b.clone(), n_elements: d_in * d_out });
+                return Ok(DeferredBuf {
+                    buf: b.clone(),
+                    n_elements: d_in * d_out,
+                });
             }
             let n_blocks = (d_in * d_out) / 32;
             let q8_bytes = unsafe {
@@ -1970,7 +3049,10 @@ impl<'a> BatchScope<'a> {
             self.state.pin_state_buffer_resident(&buf);
             self.state.commit_residency();
             c.borrow_mut().insert(key, buf.clone());
-            Ok(DeferredBuf { buf, n_elements: d_in * d_out })
+            Ok(DeferredBuf {
+                buf,
+                n_elements: d_in * d_out,
+            })
         })?;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         let out = self.q4_matvec_into(enc, &w_q4, x, d_in, d_out)?;
@@ -2055,7 +3137,8 @@ impl<'a> BatchScope<'a> {
             self.rope_tail_q_heads_in_place(&q, n_head, head_dim, params, pos, false)?;
         }
         // weights = w_proj · cur (UNSCALED; the score kernel applies `scale`).
-        let weights = if let Some(bytes) = w_proj_f16.filter(|_| d_embd % 4 == 0 && n_head % 2 == 0) {
+        let weights = if let Some(bytes) = w_proj_f16.filter(|_| d_embd % 4 == 0 && n_head % 2 == 0)
+        {
             let w = self.weight_f16(bytes);
             self.matvec_f16(&w, cur, d_embd, n_head)?
         } else {
@@ -2087,18 +3170,16 @@ impl<'a> BatchScope<'a> {
         let index_row_stride_u = (head_dim * 4) as u32; // bytes
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&q.buf), 0);
-        enc.set_buffer(1, Some(&weights.buf), 0);
-        enc.set_buffer(2, Some(&index_ring.buf), 0);
-        enc.set_buffer(3, Some(&scores.buf), 0);
+        crate::macos::cc_sb(enc, 0, &q.buf, 0);
+        crate::macos::cc_sb(enc, 1, &weights.buf, 0);
+        crate::macos::cc_sb(enc, 2, &index_ring.buf, 0);
+        crate::macos::cc_sb(enc, 3, &scores.buf, 0);
         set_scalar_bytes(enc, 4, &n_comp_u);
         set_scalar_bytes(enc, 5, &q_head_stride_u);
         set_scalar_bytes(enc, 6, &index_row_stride_u);
         set_scalar_bytes(enc, 7, &scale);
-        enc.dispatch_thread_groups(
-            MTLSize::new(n_comp as u64, 1, 1),
-            MTLSize::new(128, 1, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(n_comp as u64, 1, 1), MTLSize::new(128, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(scores)
     }
@@ -2139,17 +3220,20 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             q_k.n_elements == n_tokens * n_head * head_dim,
             "encode_indexer_scores_tiled: q_k {} != n_tokens*n_head*head_dim {}",
-            q_k.n_elements, n_tokens * n_head * head_dim
+            q_k.n_elements,
+            n_tokens * n_head * head_dim
         );
         anyhow::ensure!(
             weights_k.n_elements == n_tokens * n_head,
             "encode_indexer_scores_tiled: weights_k {} != n_tokens*n_head {}",
-            weights_k.n_elements, n_tokens * n_head
+            weights_k.n_elements,
+            n_tokens * n_head
         );
         anyhow::ensure!(
             index_ring.n_elements == n_comp * head_dim,
             "encode_indexer_scores_tiled: index_ring {} != n_comp*head_dim {}",
-            index_ring.n_elements, n_comp * head_dim
+            index_ring.n_elements,
+            n_comp * head_dim
         );
 
         // Bind the EMITTED ABI (emitted/dsv4_indexer_scores_tiled_f32.metal):
@@ -2168,15 +3252,13 @@ impl<'a> BatchScope<'a> {
         } else {
             "ds4_dsv4_indexer_scores_tiled_f32"
         };
-        let pipe = self
-            .state
-            .specialized_pipeline(kname, &[], |_fcv| {})?;
+        let pipe = self.state.specialized_pipeline(kname, &[], |_fcv| {})?;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&q_k.buf), 0);
-        enc.set_buffer(1, Some(&weights_k.buf), 0);
-        enc.set_buffer(2, Some(&index_ring.buf), 0);
-        enc.set_buffer(3, Some(&scores.buf), 0);
+        crate::macos::cc_sb(enc, 0, &q_k.buf, 0);
+        crate::macos::cc_sb(enc, 1, &weights_k.buf, 0);
+        crate::macos::cc_sb(enc, 2, &index_ring.buf, 0);
+        crate::macos::cc_sb(enc, 3, &scores.buf, 0);
         let n_comp_u = n_comp as u32;
         let n_tokens_u = n_tokens as u32;
         let n_head_u = n_head as u32;
@@ -2198,6 +3280,7 @@ impl<'a> BatchScope<'a> {
         set_scalar_bytes(enc, 14, &scale);
         let gx = ((n_comp + 31) / 32) as u64;
         let gy = ((n_tokens + 7) / 8) as u64;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(MTLSize::new(gx, gy, 1), MTLSize::new(128, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(scores)
@@ -2231,11 +3314,15 @@ impl<'a> BatchScope<'a> {
             n_comp > 0,
             "encode_indexer_topk_batched: n_comp must be > 0 (got {n_comp})"
         );
-        anyhow::ensure!(top_k <= n_comp, "encode_indexer_topk_batched: top_k {top_k} > n_comp {n_comp}");
+        anyhow::ensure!(
+            top_k <= n_comp,
+            "encode_indexer_topk_batched: top_k {top_k} > n_comp {n_comp}"
+        );
         anyhow::ensure!(
             scores.n_elements == n_tokens * n_comp,
             "encode_indexer_topk_batched: scores {} != n_tokens*n_comp {}",
-            scores.n_elements, n_tokens * n_comp
+            scores.n_elements,
+            n_tokens * n_comp
         );
         let sel = self.alloc_i32(n_tokens * top_k);
         // threads/tg = next power of 2 >= n_comp (bitonic sort), capped 1024.
@@ -2248,8 +3335,8 @@ impl<'a> BatchScope<'a> {
             .specialized_pipeline("ds4_argsort_f32_i32_desc", &[], |_fcv| {})?;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&scores.buf), 0);
-        enc.set_buffer(1, Some(&sel.buf), 0);
+        crate::macos::cc_sb(enc, 0, &scores.buf, 0);
+        crate::macos::cc_sb(enc, 1, &sel.buf, 0);
         let ne00 = n_comp as u32;
         let ne01 = n_tokens as u32;
         let tk = top_k as u32;
@@ -2260,6 +3347,7 @@ impl<'a> BatchScope<'a> {
         set_scalar_bytes(enc, 4, &tk);
         set_scalar_bytes(enc, 5, &ne0);
         set_scalar_bytes(enc, 6, &nb01);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_tokens as u64, 1, 1),
             MTLSize::new(tcount, 1, 1),
@@ -2285,7 +3373,10 @@ impl<'a> BatchScope<'a> {
         n_tokens: usize,
         top_k: usize,
     ) -> Result<DeferredBuf> {
-        anyhow::ensure!(n_comp > 0, "encode_indexer_topk_batched_threshold: n_comp must be > 0");
+        anyhow::ensure!(
+            n_comp > 0,
+            "encode_indexer_topk_batched_threshold: n_comp must be > 0"
+        );
         anyhow::ensure!(
             top_k <= n_comp,
             "encode_indexer_topk_batched_threshold: top_k {top_k} > n_comp {n_comp}"
@@ -2293,23 +3384,24 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             scores.n_elements == n_tokens * n_comp,
             "encode_indexer_topk_batched_threshold: scores {} != n_tokens*n_comp {}",
-            scores.n_elements, n_tokens * n_comp
+            scores.n_elements,
+            n_tokens * n_comp
         );
         let sel = self.alloc_i32(n_tokens * top_k);
-        let pipe = self
-            .state
-            .specialized_pipeline("ds4_dsv4_indexer_topk_threshold_batched", &[], |_fcv| {})?;
+        let pipe = self.state.specialized_pipeline(
+            "ds4_dsv4_indexer_topk_threshold_batched",
+            &[],
+            |_fcv| {},
+        )?;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&scores.buf), 0);
-        enc.set_buffer(1, Some(&sel.buf), 0);
+        crate::macos::cc_sb(enc, 0, &scores.buf, 0);
+        crate::macos::cc_sb(enc, 1, &sel.buf, 0);
         set_scalar_bytes(enc, 2, &(n_comp as u32));
         set_scalar_bytes(enc, 3, &(top_k as u32));
         set_scalar_bytes(enc, 4, &(n_tokens as u32));
-        enc.dispatch_thread_groups(
-            MTLSize::new(n_tokens as u64, 1, 1),
-            MTLSize::new(256, 1, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(n_tokens as u64, 1, 1), MTLSize::new(256, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(sel)
     }
@@ -2353,7 +3445,8 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             q_heads_k.n_elements == n_tokens * n_head * head_dim,
             "encode_indexed_mixed_attention: q_heads_k {} != n_tokens*n_head*head_dim {}",
-            q_heads_k.n_elements, n_tokens * n_head * head_dim
+            q_heads_k.n_elements,
+            n_tokens * n_head * head_dim
         );
         // `>=` (not `==`): the raw core (n_comp==0/top_k==0) passes a dummy sel that
         // the kernel never reads (its comp loop runs 0 times). ratio must be >0 even
@@ -2361,21 +3454,110 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             topk_sel.n_elements >= n_tokens * top_k,
             "encode_indexed_mixed_attention: topk_sel {} < n_tokens*top_k {}",
-            topk_sel.n_elements, n_tokens * top_k
+            topk_sel.n_elements,
+            n_tokens * top_k
         );
-        anyhow::ensure!(ratio > 0, "encode_indexed_mixed_attention: ratio must be > 0");
+        anyhow::ensure!(
+            ratio > 0,
+            "encode_indexed_mixed_attention: ratio must be > 0"
+        );
         let out = self.alloc_f32(n_tokens * n_head * head_dim);
-        let pipe = self
-            .state
-            .specialized_pipeline("ds4_dsv4_indexed_mixed_attention_h8", &[], |_fcv| {})?;
+
+        // A/B lever: swap our FLAT-ABI emitted h8 for antirez's ACTUAL bridge kernel
+        // `ds4_dsv4_indexed_mixed_attention_heads8` (renamed from
+        // `kernel_dsv4_indexed_mixed_attention_heads8`). His kernel takes a single
+        // packed `constant ds4_metal_args_dsv4_indexed_attention& args [[buffer(0)]]`
+        // with data buffers shifted to slots 1..6, so we build the struct byte-for-byte
+        // from the REPO SNAPSHOT (dsv4_misc.metal:46 — 10×u32 + 7×u64 + f32, NO
+        // comp_kv_f16/pad0; the snapshot comp path is always f32). Threadgroup mem =
+        // one KV row of `threadgroup float4 kv_shared[128]` = head_dim*4 bytes (the
+        // snapshot kernel stores float4, not the half4 of antirez's newer host).
+        if std::env::var("DS4_BRIDGE_MIXATTN").ok().as_deref() == Some("1") {
+            #[repr(C)]
+            #[derive(Copy, Clone)]
+            struct IndexedAttnArgs {
+                n_tokens: u32,
+                n_head: u32,
+                n_raw: u32,
+                raw_cap: u32,
+                raw_start: u32,
+                n_comp: u32,
+                top_k: u32,
+                pos0: u32,
+                window: u32,
+                ratio: u32,
+                q_token_stride: u64,
+                q_head_stride: u64,
+                raw_row_stride: u64,
+                comp_row_stride: u64,
+                topk_token_stride: u64,
+                dst_token_stride: u64,
+                dst_head_stride: u64,
+                scale: f32,
+            }
+            // sizeof matches the Metal struct: 40 (10×u32) + 56 (7×u64) + 4 (f32),
+            // padded to 8-align = 104 bytes.
+            const _: () = assert!(std::mem::size_of::<IndexedAttnArgs>() == 104);
+            let hd_bytes = (head_dim * 4) as u64;
+            let args = IndexedAttnArgs {
+                n_tokens: n_tokens as u32,
+                n_head: n_head as u32,
+                n_raw: n_raw as u32,
+                raw_cap,
+                raw_start,
+                n_comp: n_comp as u32,
+                top_k: top_k as u32,
+                pos0,
+                window,
+                ratio,
+                q_token_stride: (n_head * head_dim * 4) as u64,
+                q_head_stride: hd_bytes,
+                raw_row_stride: hd_bytes,
+                comp_row_stride: hd_bytes,
+                topk_token_stride: (top_k * 4) as u64,
+                dst_token_stride: (n_head * head_dim * 4) as u64,
+                dst_head_stride: hd_bytes,
+                scale,
+            };
+            let pipe = self.state.specialized_pipeline(
+                "ds4_dsv4_indexed_mixed_attention_heads8",
+                &[],
+                |_fcv| {},
+            )?;
+            let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+            enc.set_compute_pipeline_state(&pipe);
+            set_scalar_bytes(enc, 0, &args);
+            crate::macos::cc_sb(enc, 1, &q_heads_k.buf, 0);
+            crate::macos::cc_sb(enc, 2, &raw_ring.buf, 0);
+            crate::macos::cc_sb(enc, 3, &comp_ring.buf, 0);
+            crate::macos::cc_sb(enc, 4, &topk_sel.buf, 0);
+            crate::macos::cc_sb(enc, 5, &sinks.buf, 0);
+            crate::macos::cc_sb(enc, 6, &out.buf, 0);
+            enc.set_threadgroup_memory_length(0, hd_bytes);
+            let gy = ((n_head + 7) / 8) as u64;
+            // antirez dispatch: grid (n_tokens, ceil(n_head/8)), threads (32,8,1)=256.
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(
+                MTLSize::new(n_tokens as u64, gy, 1),
+                MTLSize::new(32, 8, 1),
+            );
+            crate::macos::end_shared_compute_enc(enc);
+            return Ok(out);
+        }
+
+        let pipe = self.state.specialized_pipeline(
+            "ds4_dsv4_indexed_mixed_attention_h8",
+            &[],
+            |_fcv| {},
+        )?;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&q_heads_k.buf), 0);
-        enc.set_buffer(1, Some(&raw_ring.buf), 0);
-        enc.set_buffer(2, Some(&comp_ring.buf), 0);
-        enc.set_buffer(3, Some(&topk_sel.buf), 0);
-        enc.set_buffer(4, Some(&sinks.buf), 0);
-        enc.set_buffer(5, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 0, &q_heads_k.buf, 0);
+        crate::macos::cc_sb(enc, 1, &raw_ring.buf, 0);
+        crate::macos::cc_sb(enc, 2, &comp_ring.buf, 0);
+        crate::macos::cc_sb(enc, 3, &topk_sel.buf, 0);
+        crate::macos::cc_sb(enc, 4, &sinks.buf, 0);
+        crate::macos::cc_sb(enc, 5, &out.buf, 0);
         let hd_bytes = (head_dim * 4) as u32;
         let scalars: [(u64, u32); 18] = [
             (6, n_tokens as u32),
@@ -2406,6 +3588,7 @@ impl<'a> BatchScope<'a> {
             }
         }
         let gy = ((n_head + 7) / 8) as u64;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_tokens as u64, gy, 1),
             MTLSize::new(256, 1, 1),
@@ -2432,17 +3615,18 @@ impl<'a> BatchScope<'a> {
             "encode_indexer_topk: top_k ({top_k}) > n_comp ({n_comp})"
         );
         let selected = self.alloc_i32(top_k);
-        let pipe = self
-            .state
-            .specialized_pipeline("ds4_dsv4_indexer_topk_greedy", &[], |_fcv| {})?;
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_dsv4_indexer_topk_greedy", &[], |_fcv| {})?;
         let n_comp_u = n_comp as u32;
         let top_k_u = top_k as u32;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&scores.buf), 0);
-        enc.set_buffer(1, Some(&selected.buf), 0);
+        crate::macos::cc_sb(enc, 0, &scores.buf, 0);
+        crate::macos::cc_sb(enc, 1, &selected.buf, 0);
         set_scalar_bytes(enc, 2, &n_comp_u);
         set_scalar_bytes(enc, 3, &top_k_u);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(256, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(selected)
@@ -2466,17 +3650,18 @@ impl<'a> BatchScope<'a> {
             "encode_indexer_topk_threshold: top_k ({top_k}) > n_comp ({n_comp})"
         );
         let selected = self.alloc_i32(top_k);
-        let pipe = self
-            .state
-            .specialized_pipeline("ds4_dsv4_indexer_topk_threshold", &[], |_fcv| {})?;
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_dsv4_indexer_topk_threshold", &[], |_fcv| {})?;
         let n_comp_u = n_comp as u32;
         let top_k_u = top_k as u32;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&scores.buf), 0);
-        enc.set_buffer(1, Some(&selected.buf), 0);
+        crate::macos::cc_sb(enc, 0, &scores.buf, 0);
+        crate::macos::cc_sb(enc, 1, &selected.buf, 0);
         set_scalar_bytes(enc, 2, &n_comp_u);
         set_scalar_bytes(enc, 3, &top_k_u);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(256, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(selected)
@@ -2588,10 +3773,11 @@ impl<'a> BatchScope<'a> {
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&w.buf), 0);
-        enc.set_buffer(2, Some(&x.buf), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 1, &w.buf, 0);
+        crate::macos::cc_sb(enc, 2, &x.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, shmem_bytes);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_row_tg, 1, 1),
             MTLSize::new(32, nsg as u64, 1),
@@ -2601,12 +3787,3100 @@ impl<'a> BatchScope<'a> {
         Ok(out)
     }
 
+    /// In-scope GLM inline-dequant matvec (`out[row]=Σ_k W[row,k]·x[k]`, W in
+    /// IQ1_S / IQ2_XXS / IQ3_XXS read on-device). The deferred twin of
+    /// `MetalState::glm_matvec_iq{1_s,2_xxs,3_xxs}_impl`: same kernel + bindings,
+    /// but encodes into the scope's cmd_buf and returns a resident `DeferredBuf`
+    /// instead of committing + reading back — so a whole MoE layer's expert
+    /// matvecs batch into one command buffer. `w_bytes` = `d_out × (d_in/256) ×
+    /// {50,66,98}` borrowed no-copy from the model mmap.
+    pub fn encode_glm_matvec_iq(
+        &self,
+        w_bytes: &[u8],
+        x: &DeferredBuf,
+        d_out: usize,
+        kind: GlmIqKind,
+    ) -> Result<DeferredBuf> {
+        let d_in = x.n_elements;
+        anyhow::ensure!(
+            d_in % 256 == 0,
+            "encode_glm_matvec_iq: d_in {d_in} % 256 != 0"
+        );
+        anyhow::ensure!(d_out > 0 && d_in > 0, "encode_glm_matvec_iq: empty dims");
+        let n_blk = d_in / 256;
+        let st = self.state;
+        let (pipeline, grid_buf, ksigns, blk) = match kind {
+            GlmIqKind::Iq1s => (
+                st.ensure_glm_matvec_iq1_s_pipeline()?.to_owned(),
+                st.ensure_glm_iq1s_grid_buf(),
+                None,
+                50usize,
+            ),
+            GlmIqKind::Iq2xxs => (
+                st.ensure_glm_matvec_iq2_xxs_pipeline()?.to_owned(),
+                st.ensure_glm_iq2xxs_grid_buf(),
+                Some(st.ensure_glm_iq_ksigns_buf()),
+                66usize,
+            ),
+            GlmIqKind::Iq3xxs => (
+                st.ensure_glm_matvec_iq3_xxs_pipeline()?.to_owned(),
+                st.ensure_glm_iq3xxs_grid_buf(),
+                Some(st.ensure_glm_iq_ksigns_buf()),
+                98usize,
+            ),
+        };
+        let expect = d_out * n_blk * blk;
+        anyhow::ensure!(
+            w_bytes.len() == expect,
+            "encode_glm_matvec_iq: w_bytes {} != {expect}",
+            w_bytes.len()
+        );
+        let w_buf = st.cached_q8_0_raw_buffer(w_bytes);
+        let out = self.alloc_f32(d_out);
+
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < n_blk as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+
+        let di = d_in as u32;
+        let dou = d_out as u32;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &w_buf, 0);
+        crate::macos::cc_sb(enc, 1, &x.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        crate::macos::cc_sb(enc, 3, &grid_buf, 0);
+        match &ksigns {
+            // IQ1_S: grid@3, d_in@4, d_out@5 (no ksigns).
+            None => {
+                enc.set_bytes(4, 4, &di as *const _ as *const _);
+                enc.set_bytes(5, 4, &dou as *const _ as *const _);
+            }
+            // IQ2/IQ3_XXS: grid@3, ksigns@4, d_in@5, d_out@6.
+            Some(ks) => {
+                crate::macos::cc_sb(enc, 4, ks, 0);
+                enc.set_bytes(5, 4, &di as *const _ as *const _);
+                enc.set_bytes(6, 4, &dou as *const _ as *const _);
+            }
+        }
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(d_out as u64, 1, 1), MTLSize::new(tcnt, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Per-expert-slice matvec that writes INTO an existing resident buffer at an offset,
+    /// reading `x` at an offset. Identical kernel + identical `cached_q8_0_raw_buffer`
+    /// per-expert no-copy slice binding as `encode_glm_matvec_iq` — ONLY the buffer offsets
+    /// differ, so results are bit-identical to it.
+    ///
+    /// Why offsets: the per-expert ~1.9MB slice bind is the only feeding that survives a
+    /// NON-FITTING model (the `_id`/`_addr` whole-tensor views make the whole 0.5-3.7GB
+    /// region resident → 262ms/cb thrash, measured). But per-expert `alloc_f32` outputs are
+    /// 8 separate buffers, which forces 8 silu dispatches/layer (the reverted GPU-SiLU wash:
+    /// 608 tiny dispatches/token). Writing into ONE `[n_sel·d_out]` buffer keeps the good
+    /// feeding AND lets a single silu/scatter dispatch cover all experts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_glm_matvec_iq_offs(
+        &self,
+        w_bytes: &[u8],
+        x: &DeferredBuf,
+        x_off: usize,
+        d_in: usize,
+        out: &DeferredBuf,
+        out_off: usize,
+        d_out: usize,
+        kind: GlmIqKind,
+    ) -> Result<()> {
+        anyhow::ensure!(d_in % 256 == 0, "matvec_iq_offs: d_in {d_in} % 256 != 0");
+        anyhow::ensure!(d_out > 0 && d_in > 0, "matvec_iq_offs: empty dims");
+        anyhow::ensure!(
+            x_off + d_in <= x.n_elements,
+            "matvec_iq_offs: x range {x_off}+{d_in} > {}",
+            x.n_elements
+        );
+        anyhow::ensure!(
+            out_off + d_out <= out.n_elements,
+            "matvec_iq_offs: out range {out_off}+{d_out} > {}",
+            out.n_elements
+        );
+        let n_blk = d_in / 256;
+        let st = self.state;
+        let (pipeline, grid_buf, ksigns, blk) = match kind {
+            GlmIqKind::Iq1s => (
+                st.ensure_glm_matvec_iq1_s_pipeline()?.to_owned(),
+                st.ensure_glm_iq1s_grid_buf(),
+                None,
+                50usize,
+            ),
+            GlmIqKind::Iq2xxs => (
+                st.ensure_glm_matvec_iq2_xxs_pipeline()?.to_owned(),
+                st.ensure_glm_iq2xxs_grid_buf(),
+                Some(st.ensure_glm_iq_ksigns_buf()),
+                66usize,
+            ),
+            GlmIqKind::Iq3xxs => (
+                st.ensure_glm_matvec_iq3_xxs_pipeline()?.to_owned(),
+                st.ensure_glm_iq3xxs_grid_buf(),
+                Some(st.ensure_glm_iq_ksigns_buf()),
+                98usize,
+            ),
+        };
+        let expect = d_out * n_blk * blk;
+        anyhow::ensure!(
+            w_bytes.len() == expect,
+            "matvec_iq_offs: w_bytes {} != {expect}",
+            w_bytes.len()
+        );
+        let w_buf = st.cached_q8_0_raw_buffer(w_bytes);
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < n_blk as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let (di, dou) = (d_in as u32, d_out as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &w_buf, 0);
+        crate::macos::cc_sb(enc, 1, &x.buf, (x_off * 4) as u64);
+        crate::macos::cc_sb(enc, 2, &out.buf, (out_off * 4) as u64);
+        crate::macos::cc_sb(enc, 3, &grid_buf, 0);
+        match &ksigns {
+            // IQ1_S: grid@3, d_in@4, d_out@5 (no ksigns).
+            None => {
+                enc.set_bytes(4, 4, &di as *const _ as *const _);
+                enc.set_bytes(5, 4, &dou as *const _ as *const _);
+            }
+            // IQ2/IQ3_XXS: grid@3, ksigns@4, d_in@5, d_out@6.
+            Some(ks) => {
+                crate::macos::cc_sb(enc, 4, ks, 0);
+                enc.set_bytes(5, 4, &di as *const _ as *const _);
+                enc.set_bytes(6, 4, &dou as *const _ as *const _);
+            }
+        }
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(d_out as u64, 1, 1), MTLSize::new(tcnt, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(())
+    }
+
+    // ── Phase 5b: GPU-resident MoE encoded INTO the scope (one command buffer) ──
+
+    /// GPU MoE routing into the scope. `gates`/`bias` resident → `(inds i32, sel f32)`
+    /// resident, ascending-e (in-kernel sort). No host round-trip.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_glm_group_select(
+        &self,
+        gates: &DeferredBuf,
+        bias: &DeferredBuf,
+        top_k: usize,
+        n_group: usize,
+        topk_group: usize,
+        scaling: f32,
+        norm: bool,
+    ) -> Result<(DeferredBuf, DeferredBuf)> {
+        let n = gates.n_elements;
+        let pipeline = self.state.ensure_glm_group_select_pipeline()?.to_owned();
+        let inds = self.alloc_i32(top_k);
+        let sel = self.alloc_f32(top_k);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &gates.buf, 0);
+        crate::macos::cc_sb(enc, 1, &bias.buf, 0);
+        crate::macos::cc_sb(enc, 2, &inds.buf, 0);
+        crate::macos::cc_sb(enc, 3, &sel.buf, 0);
+        let (nn, tk, ng, tkg) = (n as u32, top_k as u32, n_group as u32, topk_group as u32);
+        let nm: u32 = if norm { 1 } else { 0 };
+        enc.set_bytes(4, 4, &nn as *const _ as *const _);
+        enc.set_bytes(5, 4, &tk as *const _ as *const _);
+        enc.set_bytes(6, 4, &ng as *const _ as *const _);
+        enc.set_bytes(7, 4, &tkg as *const _ as *const _);
+        enc.set_bytes(8, 4, &scaling as *const _ as *const _);
+        enc.set_bytes(9, 4, &nm as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(256, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok((inds, sel))
+    }
+
+    /// Expert-indexed matvec into the scope: `full_w` (no-copy full tensor) indexed by
+    /// resident `inds`, `x` resident. `x_stride`=0 shared (gate/up), =d_in per-slot (down).
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_glm_matvec_iq_id(
+        &self,
+        full_w: &[u8],
+        x: &DeferredBuf,
+        inds: &DeferredBuf,
+        n_sel: usize,
+        d_in: usize,
+        d_out: usize,
+        x_stride: usize,
+        kind: GlmIqKind,
+        base_off: usize,
+        no_copy: bool,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            d_in % 256 == 0 && d_out > 0 && n_sel > 0,
+            "matvec_iq_id: dims"
+        );
+        let n_blk = d_in / 256;
+        let st = self.state;
+        let (pipeline, grid_buf, ksigns) = match kind {
+            GlmIqKind::Iq1s => (
+                st.ensure_glm_matvec_iq1_s_id_pipeline()?.to_owned(),
+                st.ensure_glm_iq1s_grid_buf(),
+                None,
+            ),
+            GlmIqKind::Iq2xxs => (
+                st.ensure_glm_matvec_iq2_xxs_id_pipeline()?.to_owned(),
+                st.ensure_glm_iq2xxs_grid_buf(),
+                Some(st.ensure_glm_iq_ksigns_buf()),
+            ),
+            GlmIqKind::Iq3xxs => (
+                st.ensure_glm_matvec_iq3_xxs_id_pipeline()?.to_owned(),
+                st.ensure_glm_iq3xxs_grid_buf(),
+                Some(st.ensure_glm_iq_ksigns_buf()),
+            ),
+        };
+        // base_off==0: COMPACT weights (n_sel gathered experts, ~15MB) COPIED resident —
+        // touch only active. base_off>0 (EXPERIMENT): full_w is the WHOLE shard (no-copy,
+        // registered once); bind it at the tensor's byte offset so `inds` = real expert
+        // ids index into it — testing whether Metal LAZY-faults only touched expert pages
+        // (fast) vs forcing the whole per-tensor region resident (the 28x thrash).
+        // no_copy: wrap the mmap bytes no-copy (cached + residency-set via
+        // cached_q8_0_raw_buffer) at base_off. antirez keeps these buffers ≤4GB so
+        // Metal's residency set can manage them (a 49GB buffer thrashes). Else COPY
+        // the compact gathered experts (~15MB) resident.
+        let (w_buf, w_off) = if no_copy {
+            (st.cached_q8_0_raw_buffer(full_w), base_off as u64)
+        } else {
+            (crate::macos::new_input_buffer(&st.device, full_w), 0u64)
+        };
+        let out = self.alloc_f32(n_sel * d_out);
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < n_blk as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let (di, dou, ns, xst) = (d_in as u32, d_out as u32, n_sel as u32, x_stride as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &w_buf, w_off);
+        crate::macos::cc_sb(enc, 1, &x.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        crate::macos::cc_sb(enc, 3, &grid_buf, 0);
+        match &ksigns {
+            None => {
+                // iq1_s: grid@3, inds@4, d_in@5, d_out@6, n_sel@7, x_stride@8.
+                crate::macos::cc_sb(enc, 4, &inds.buf, 0);
+                enc.set_bytes(5, 4, &di as *const _ as *const _);
+                enc.set_bytes(6, 4, &dou as *const _ as *const _);
+                enc.set_bytes(7, 4, &ns as *const _ as *const _);
+                enc.set_bytes(8, 4, &xst as *const _ as *const _);
+            }
+            Some(ks) => {
+                // iq2/iq3: grid@3, ksigns@4, inds@5, d_in@6, d_out@7, n_sel@8, x_stride@9.
+                crate::macos::cc_sb(enc, 4, ks, 0);
+                crate::macos::cc_sb(enc, 5, &inds.buf, 0);
+                enc.set_bytes(6, 4, &di as *const _ as *const _);
+                enc.set_bytes(7, 4, &dou as *const _ as *const _);
+                enc.set_bytes(8, 4, &ns as *const _ as *const _);
+                enc.set_bytes(9, 4, &xst as *const _ as *const _);
+            }
+        }
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new((n_sel * d_out) as u64, 1, 1),
+            MTLSize::new(tcnt, 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Like `encode_glm_matvec_iq_id` but binds an ALREADY-RESIDENT slot buffer directly
+    /// (the GLM expert cache) instead of wrapping host bytes. `w_buf` is `slots x stride`
+    /// of block-packed expert weights; `inds` are SLOT ids. Bounded + resident ⇒ no thrash.
+    /// Same kernel + arg layout as `encode_glm_matvec_iq_id` (byte-faithful to it).
+    pub fn encode_glm_matvec_iq_id_buf(
+        &self,
+        w_buf: &metal::Buffer,
+        x: &DeferredBuf,
+        inds: &DeferredBuf,
+        n_sel: usize,
+        d_in: usize,
+        d_out: usize,
+        x_stride: usize,
+        kind: GlmIqKind,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            d_in % 256 == 0 && d_out > 0 && n_sel > 0,
+            "matvec_iq_id_buf: dims"
+        );
+        let n_blk = d_in / 256;
+        let st = self.state;
+        let (pipeline, grid_buf, ksigns) = match kind {
+            GlmIqKind::Iq1s => (
+                st.ensure_glm_matvec_iq1_s_id_pipeline()?.to_owned(),
+                st.ensure_glm_iq1s_grid_buf(),
+                None,
+            ),
+            GlmIqKind::Iq2xxs => (
+                st.ensure_glm_matvec_iq2_xxs_id_pipeline()?.to_owned(),
+                st.ensure_glm_iq2xxs_grid_buf(),
+                Some(st.ensure_glm_iq_ksigns_buf()),
+            ),
+            GlmIqKind::Iq3xxs => (
+                st.ensure_glm_matvec_iq3_xxs_id_pipeline()?.to_owned(),
+                st.ensure_glm_iq3xxs_grid_buf(),
+                Some(st.ensure_glm_iq_ksigns_buf()),
+            ),
+        };
+        let out = self.alloc_f32(n_sel * d_out);
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < n_blk as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let (di, dou, ns, xst) = (d_in as u32, d_out as u32, n_sel as u32, x_stride as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, w_buf, 0);
+        crate::macos::cc_sb(enc, 1, &x.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        crate::macos::cc_sb(enc, 3, &grid_buf, 0);
+        match &ksigns {
+            None => {
+                crate::macos::cc_sb(enc, 4, &inds.buf, 0);
+                enc.set_bytes(5, 4, &di as *const _ as *const _);
+                enc.set_bytes(6, 4, &dou as *const _ as *const _);
+                enc.set_bytes(7, 4, &ns as *const _ as *const _);
+                enc.set_bytes(8, 4, &xst as *const _ as *const _);
+            }
+            Some(ks) => {
+                crate::macos::cc_sb(enc, 4, ks, 0);
+                crate::macos::cc_sb(enc, 5, &inds.buf, 0);
+                enc.set_bytes(6, 4, &di as *const _ as *const _);
+                enc.set_bytes(7, 4, &dou as *const _ as *const _);
+                enc.set_bytes(8, 4, &ns as *const _ as *const _);
+                enc.set_bytes(9, 4, &xst as *const _ as *const _);
+            }
+        }
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new((n_sel * d_out) as u64, 1, 1),
+            MTLSize::new(tcnt, 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// `act = silu(gate)·up` into the scope (relaxed: Metal exp).
+    /// F3: fused Q/K/V. One kernel computes all three attention-projection matvecs
+    /// from the shared normalized input, sharing the x-load to raise GPU occupancy.
+    /// Returns (q [n_q], k [n_kv], v [n_kv]). All three weights Q4_K, same d_in. No bias
+    /// (caller gates on !has_bias). QK-norm/RoPE/kv_store apply downstream unchanged.
+    pub fn encode_glm_qkv_fused(
+        &self,
+        q_w: &[u8],
+        k_w: &[u8],
+        v_w: &[u8],
+        x: &DeferredBuf,
+        d_in: usize,
+        n_q: usize,
+        n_kv: usize,
+    ) -> Result<(DeferredBuf, DeferredBuf, DeferredBuf)> {
+        anyhow::ensure!(
+            d_in % 256 == 0 && n_q % 4 == 0 && n_kv % 4 == 0,
+            "qkv_fused: dims"
+        );
+        let pipeline = self.state.ensure_glm_qkv_q4k_pipeline()?.to_owned();
+        let qw = self.state.cached_q8_0_raw_buffer(q_w);
+        let kw = self.state.cached_q8_0_raw_buffer(k_w);
+        let vw = self.state.cached_q8_0_raw_buffer(v_w);
+        let qo = self.alloc_f32(n_q);
+        let ko = self.alloc_f32(n_kv);
+        let vo = self.alloc_f32(n_kv);
+        let stride = (d_in / 256) * 144;
+        let (ne00, nq, nkv, nb01) = (d_in as u32, n_q as u32, n_kv as u32, stride as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &qw, 0);
+        crate::macos::cc_sb(enc, 1, &kw, 0);
+        crate::macos::cc_sb(enc, 2, &vw, 0);
+        crate::macos::cc_sb(enc, 3, &x.buf, 0);
+        crate::macos::cc_sb(enc, 4, &qo.buf, 0);
+        crate::macos::cc_sb(enc, 5, &ko.buf, 0);
+        crate::macos::cc_sb(enc, 6, &vo.buf, 0);
+        enc.set_bytes(7, 4, &ne00 as *const _ as *const _);
+        enc.set_bytes(8, 4, &nq as *const _ as *const _);
+        enc.set_bytes(9, 4, &nkv as *const _ as *const _);
+        enc.set_bytes(10, 4, &nb01 as *const _ as *const _);
+        // Grid over concatenated rows n_q + 2*n_kv; NSG=2,NR0=2 -> 4 rows/tg, 64 threads.
+        let groups = ((n_q + 2 * n_kv) as u64 + 3) / 4;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(32, 2, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok((qo, ko, vo))
+    }
+
+    /// F2: rms+gate/up+SwiGLU fused. Folds the ffn_norm RMS into the F1 fused
+    /// kernel: the residual x and rms weight go straight in; the kernel
+    /// normalizes x in its prologue (staged in threadgroup) and never writes
+    /// the normalized activation to DRAM. gate_w/up_w Q4_K [INTER, d_in].
+    pub fn encode_glm_rms_gate_up_swiglu_fused(
+        &self,
+        gate_w: &[u8],
+        up_w: &[u8],
+        norm_w: &DeferredBuf,
+        x: &DeferredBuf,
+        d_in: usize,
+        d_out: usize,
+        eps: f32,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            d_in % 256 == 0 && d_out > 0 && d_in <= 4096,
+            "rms_gate_up_swiglu_fused: dims"
+        );
+        let pipeline = self
+            .state
+            .ensure_glm_rms_gate_up_swiglu_q4k_pipeline()?
+            .to_owned();
+        let gw = self.state.cached_q8_0_raw_buffer(gate_w);
+        let uw = self.state.cached_q8_0_raw_buffer(up_w);
+        let out = self.alloc_f32(d_out);
+        let stride = (d_in / 256) * 144;
+        let (ne00, ne0, nb01) = (d_in as u32, d_out as u32, stride as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &gw, 0);
+        crate::macos::cc_sb(enc, 1, &uw, 0);
+        crate::macos::cc_sb(enc, 2, &norm_w.buf, 0);
+        crate::macos::cc_sb(enc, 3, &x.buf, 0);
+        crate::macos::cc_sb(enc, 4, &out.buf, 0);
+        enc.set_bytes(5, 4, &ne00 as *const _ as *const _);
+        enc.set_bytes(6, 4, &ne0 as *const _ as *const _);
+        enc.set_bytes(7, 4, &nb01 as *const _ as *const _);
+        enc.set_bytes(8, 4, &eps as *const _ as *const _);
+        let groups = (d_out as u64 + 3) / 4;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(32, 2, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// F1: dense gate/up+SwiGLU fused. Replaces the concurrent gate∥up matvecs
+    /// + silu_mul with ONE dispatch that writes only mid = silu(gate)*up; gate/up
+    /// are consumed in register (never round-trip DRAM). Both weights are Q4_K,
+    /// same [INTER, D] shape, row stride = (D/256)*144.
+    pub fn encode_glm_gate_up_swiglu_fused(
+        &self,
+        gate_w: &[u8],
+        up_w: &[u8],
+        x: &DeferredBuf,
+        d_in: usize,
+        d_out: usize,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(d_in % 256 == 0 && d_out > 0, "gate_up_swiglu_fused: dims");
+        let pipeline = self
+            .state
+            .ensure_glm_gate_up_swiglu_q4k_pipeline()?
+            .to_owned();
+        let gw = self.state.cached_q8_0_raw_buffer(gate_w);
+        let uw = self.state.cached_q8_0_raw_buffer(up_w);
+        let out = self.alloc_f32(d_out);
+        let stride = (d_in / 256) * 144;
+        let (ne00, ne0, nb01) = (d_in as u32, d_out as u32, stride as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &gw, 0);
+        crate::macos::cc_sb(enc, 1, &uw, 0);
+        crate::macos::cc_sb(enc, 2, &x.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
+        enc.set_bytes(4, 4, &ne00 as *const _ as *const _);
+        enc.set_bytes(5, 4, &ne0 as *const _ as *const _);
+        enc.set_bytes(6, 4, &nb01 as *const _ as *const _);
+        // NSG=2, NR0=2 -> 4 rows per threadgroup; 32 lanes x NSG=2 = 64 threads.
+        let groups = (d_out as u64 + 3) / 4;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(32, 2, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    pub fn encode_glm_silu_mul(&self, gate: &DeferredBuf, up: &DeferredBuf) -> Result<DeferredBuf> {
+        let n = gate.n_elements;
+        anyhow::ensure!(up.n_elements == n && n > 0, "encode_glm_silu_mul: dims");
+        // DS4_GEN_SILU=1 swaps in the codegen-emitted SwiGLU. Same bindings and grid as the
+        // hand-written kernel, so only the pipeline changes.
+        let pipeline = if std::env::var("DS4_GEN_SILU").as_deref() == Ok("1") {
+            self.state.ensure_gen_silu_mul_pipeline()?.to_owned()
+        } else {
+            self.state.ensure_glm_silu_mul_pipeline()?.to_owned()
+        };
+        let out = self.alloc_f32(n);
+        let nn = n as u32;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &gate.buf, 0);
+        crate::macos::cc_sb(enc, 1, &up.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &nn as *const _ as *const _);
+        let groups = (n as u64 + 255) / 256;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(256, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// SCOPE-FUSED addr IQ1_S pair_swiglu: dispatches into THIS scope (no commit/read),
+    /// returns `mid` RESIDENT [n_active·d_ffn] for the fused down stage. Whole-tensor
+    /// no-copy buffers + expert offsets + lazy use_resource.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_glm_pair_swiglu_iq1_s_addr(
+        &self,
+        gate_buf: &metal::Buffer,
+        up_buf: &metal::Buffer,
+        gate_off: &[u64],
+        up_off: &[u64],
+        x: &DeferredBuf,
+        weights: &DeferredBuf,
+        n_active: usize,
+        d_in: usize,
+        d_ffn: usize,
+    ) -> Result<DeferredBuf> {
+        let pipeline = self
+            .state
+            .ensure_glm_pair_swiglu_iq1_s_addr_pipeline()?
+            .to_owned();
+        let grid = self.state.ensure_glm_iq1s_grid_buf();
+        let (gbase, ubase) = (gate_buf.gpu_address(), up_buf.gpu_address());
+        let gaddr: Vec<u64> = gate_off.iter().map(|&o| gbase + o).collect();
+        let uaddr: Vec<u64> = up_off.iter().map(|&o| ubase + o).collect();
+        let ga = crate::macos::new_input_buffer(&self.state.device, &gaddr);
+        let ua = crate::macos::new_input_buffer(&self.state.device, &uaddr);
+        let mid = self.alloc_f32(n_active * d_ffn);
+        let (nsg, n_r0): (u64, u64) = (2, 4);
+        let n_row_tg = (d_ffn as u64 + nsg * n_r0 - 1) / (nsg * n_r0);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &ga, 0);
+        crate::macos::cc_sb(enc, 1, &ua, 0);
+        crate::macos::cc_sb(enc, 2, &x.buf, 0);
+        crate::macos::cc_sb(enc, 3, &mid.buf, 0);
+        crate::macos::cc_sb(enc, 4, &weights.buf, 0);
+        crate::macos::cc_sb(enc, 5, &grid, 0);
+        let (di, df, na) = (d_in as u32, d_ffn as u32, n_active as u32);
+        enc.set_bytes(6, 4, &di as *const _ as *const _);
+        enc.set_bytes(7, 4, &df as *const _ as *const _);
+        enc.set_bytes(8, 4, &na as *const _ as *const _);
+        enc.use_resource(gate_buf, metal::MTLResourceUsage::Read);
+        enc.use_resource(up_buf, metal::MTLResourceUsage::Read);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(n_row_tg, 1, n_active as u64),
+            MTLSize::new(32, nsg, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(mid)
+    }
+
+    /// SCOPE-FUSED addr IQ3_XXS down+sum8: reads the RESIDENT `mid` from the fused
+    /// pair_swiglu (no host round-trip), returns `out` resident [hidden].
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_glm_down_sum_iq3_xxs_addr(
+        &self,
+        down_buf: &metal::Buffer,
+        down_off: &[u64],
+        mid: &DeferredBuf,
+        n_active: usize,
+        d_ffn: usize,
+        hidden: usize,
+    ) -> Result<DeferredBuf> {
+        let pipeline = self
+            .state
+            .ensure_glm_down_sum_iq3_xxs_addr_pipeline()?
+            .to_owned();
+        let grid = self.state.ensure_glm_iq3xxs_grid_buf();
+        let ksigns = self.state.ensure_glm_iq_ksigns_buf();
+        let dbase = down_buf.gpu_address();
+        let daddr: Vec<u64> = down_off.iter().map(|&o| dbase + o).collect();
+        let da = crate::macos::new_input_buffer(&self.state.device, &daddr);
+        let out = self.alloc_f32(hidden);
+        let (nsg, n_r0): (u64, u64) = (2, 4);
+        let n_row_tg = (hidden as u64 + nsg * n_r0 - 1) / (nsg * n_r0);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &da, 0);
+        crate::macos::cc_sb(enc, 1, &mid.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        crate::macos::cc_sb(enc, 3, &grid, 0);
+        crate::macos::cc_sb(enc, 4, &ksigns, 0);
+        let (df, hd, na) = (d_ffn as u32, hidden as u32, n_active as u32);
+        enc.set_bytes(5, 4, &df as *const _ as *const _);
+        enc.set_bytes(6, 4, &hd as *const _ as *const _);
+        enc.set_bytes(7, 4, &na as *const _ as *const _);
+        enc.use_resource(down_buf, metal::MTLResourceUsage::Read);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(n_row_tg, 1, 1), MTLSize::new(32, nsg, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// MoE scatter into the scope: `out[j] = Σ_s sel[s]·downs[s·hidden+j]`.
+    pub fn encode_glm_moe_scatter(
+        &self,
+        downs: &DeferredBuf,
+        sel: &DeferredBuf,
+        n_sel: usize,
+        hidden: usize,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            downs.n_elements == n_sel * hidden && hidden > 0,
+            "encode_scatter: dims"
+        );
+        let pipeline = self.state.ensure_glm_moe_scatter_pipeline()?.to_owned();
+        let out = self.alloc_f32(hidden);
+        let (ns, h) = (n_sel as u32, hidden as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &downs.buf, 0);
+        crate::macos::cc_sb(enc, 1, &sel.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &ns as *const _ as *const _);
+        enc.set_bytes(4, 4, &h as *const _ as *const _);
+        let groups = (hidden as u64 + 255) / 256;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(256, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// In-scope BATCHED i-quant matmul: `x` resident `[rows·d_in]` @ Wᵀ →
+    /// `[rows·d_out]`, encoded into the scope (no commit). Lets the routed-expert MoE
+    /// fold ALL experts' gate/up (and down) matmuls into ONE command buffer — the
+    /// commit-wait collapse. Bit-identical to `encode_glm_matvec_iq` per row.
+    pub fn encode_glm_matmul_iq(
+        &self,
+        w_bytes: &[u8],
+        x: &DeferredBuf,
+        rows: usize,
+        d_in: usize,
+        d_out: usize,
+        kind: GlmIqKind,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            d_in % 256 == 0,
+            "encode_glm_matmul_iq: d_in {d_in} % 256 != 0"
+        );
+        anyhow::ensure!(rows > 0 && d_out > 0, "encode_glm_matmul_iq: empty dims");
+        anyhow::ensure!(
+            x.n_elements == rows * d_in,
+            "encode_glm_matmul_iq: x {} != rows*d_in",
+            x.n_elements
+        );
+        let n_blk = d_in / 256;
+        let st = self.state;
+        let (pipeline, grid_buf, ksigns, blk, base) = match kind {
+            GlmIqKind::Iq1s => (
+                st.ensure_glm_matmul_iq1_s_pipeline()?.to_owned(),
+                st.ensure_glm_iq1s_grid_buf(),
+                None,
+                50usize,
+                4u64,
+            ),
+            GlmIqKind::Iq2xxs => (
+                st.ensure_glm_matmul_iq2_xxs_pipeline()?.to_owned(),
+                st.ensure_glm_iq2xxs_grid_buf(),
+                Some(st.ensure_glm_iq_ksigns_buf()),
+                66usize,
+                5u64,
+            ),
+            GlmIqKind::Iq3xxs => (
+                st.ensure_glm_matmul_iq3_xxs_pipeline()?.to_owned(),
+                st.ensure_glm_iq3xxs_grid_buf(),
+                Some(st.ensure_glm_iq_ksigns_buf()),
+                98usize,
+                5u64,
+            ),
+        };
+        anyhow::ensure!(
+            w_bytes.len() == d_out * n_blk * blk,
+            "encode_glm_matmul_iq: w_bytes len"
+        );
+        let w_buf = st.cached_q8_0_raw_buffer(w_bytes);
+        let out = self.alloc_f32(rows * d_out);
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < n_blk as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let (di, dou, rw) = (d_in as u32, d_out as u32, rows as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &w_buf, 0);
+        crate::macos::cc_sb(enc, 1, &x.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        crate::macos::cc_sb(enc, 3, &grid_buf, 0);
+        if let Some(ks) = &ksigns {
+            crate::macos::cc_sb(enc, 4, ks, 0);
+        }
+        enc.set_bytes(base, 4, &di as *const _ as *const _);
+        enc.set_bytes(base + 1, 4, &dou as *const _ as *const _);
+        enc.set_bytes(base + 2, 4, &rw as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new((rows * d_out) as u64, 1, 1),
+            MTLSize::new(tcnt, 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// True iff `encode_glm_matvec_qk` has an inline kernel for `tt`.
+    pub fn glm_qk_supported(tt: ds4_engine::gguf::GgmlType) -> bool {
+        use ds4_engine::gguf::GgmlType::*;
+        matches!(tt, Q8_0 | Q5_K | Q4_K | Q6_K)
+    }
+
+    /// In-scope dense k-quant inline-dequant matvec (Q8_0/Q5_K/Q4_K/Q6_K read
+    /// on-device). Deferred twin of `MetalState::glm_matvec_q*_impl` — same kernel +
+    /// bindings, returns a resident `DeferredBuf` (no f32 materialized/uploaded).
+    pub fn encode_glm_matvec_qk(
+        &self,
+        w_bytes: &[u8],
+        x: &DeferredBuf,
+        d_out: usize,
+        tt: ds4_engine::gguf::GgmlType,
+    ) -> Result<DeferredBuf> {
+        self.encode_glm_matvec_qk_view(w_bytes, x, 0, x.n_elements, d_out, tt)
+    }
+
+    /// `encode_glm_matvec_qk` over a SUB-VIEW of `x`: reads `d_in` elements starting
+    /// at element `x_off` (binds `x.buf` at that byte offset). Lets a resident
+    /// buffer's slice (e.g. the MLA output's last query row) feed a matvec without a
+    /// readback + reupload — the offset-view P3 fold.
+    pub fn encode_glm_matvec_qk_view(
+        &self,
+        w_bytes: &[u8],
+        x: &DeferredBuf,
+        x_off: usize,
+        d_in: usize,
+        d_out: usize,
+        tt: ds4_engine::gguf::GgmlType,
+    ) -> Result<DeferredBuf> {
+        use ds4_engine::gguf::GgmlType;
+        anyhow::ensure!(
+            x_off + d_in <= x.n_elements,
+            "encode_glm_matvec_qk_view: x_off {x_off} + d_in {d_in} > x.n {}",
+            x.n_elements
+        );
+        let (wpb, bpb, pipeline) = match tt {
+            GgmlType::Q8_0 => (
+                32usize,
+                34usize,
+                self.state.ensure_glm_matvec_q8_0_pipeline()?.to_owned(),
+            ),
+            GgmlType::Q5_K => (
+                256usize,
+                176usize,
+                self.state.ensure_glm_matvec_q5_k_pipeline()?.to_owned(),
+            ),
+            GgmlType::Q4_K => (
+                256usize,
+                144usize,
+                self.state.ensure_glm_matvec_q4_k_pipeline()?.to_owned(),
+            ),
+            GgmlType::Q6_K => (
+                256usize,
+                210usize,
+                self.state.ensure_glm_matvec_q6_k_pipeline()?.to_owned(),
+            ),
+            // F16 is not block-quantised: one weight per "block", two bytes each, and no
+            // dequant step. Expressing it in the same (weights_per_block, bytes_per_block)
+            // shape lets it reuse the identical stride arithmetic and dispatch below.
+            GgmlType::F16 => (
+                1usize,
+                2usize,
+                self.state.ensure_glm_matvec_f16_pipeline()?.to_owned(),
+            ),
+            other => anyhow::bail!("encode_glm_matvec_qk: unsupported type {other:?}"),
+        };
+        anyhow::ensure!(
+            d_in % wpb == 0,
+            "encode_glm_matvec_qk: d_in {d_in} % {wpb} != 0"
+        );
+        anyhow::ensure!(d_out > 0 && d_in > 0, "encode_glm_matvec_qk: empty dims");
+        let n_blk = d_in / wpb;
+        anyhow::ensure!(
+            w_bytes.len() == d_out * n_blk * bpb,
+            "encode_glm_matvec_qk: w_bytes {} != {}",
+            w_bytes.len(),
+            d_out * n_blk * bpb
+        );
+        let w_buf = self.state.cached_q8_0_raw_buffer(w_bytes);
+        let out = self.alloc_f32(d_out);
+        // Q4_K default kernel (DS4_Q4K_WIDE) strides one thread per 32-weight SUB-block
+        // (8 sub-blocks per 256-weight block), so size the threadgroup to the sub-block
+        // count — otherwise a small n_blk caps tcnt at ~8 threads and starves the SIMD.
+        // The WIDE kernel is correct for any tcnt, so falling back to n_blk is safe.
+        let work_items = if matches!(tt, GgmlType::Q4_K)
+            && std::env::var("DS4_Q4K_WIDE").as_deref() != Ok("0")
+        {
+            (n_blk * 8) as u64
+        } else {
+            n_blk as u64
+        };
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < work_items {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let di = d_in as u32;
+        let dou = d_out as u32;
+        // Qwen-parity Phase 1: register-blocked simd_sum Q4_K matvec (llama.cpp mul_mv_q
+        // shape) — same bindings, different pipeline + grid. SIZE-GATED: on-box best-of-3
+        // showed it grows with the reduction dim (1.5B/hidden=1536 −2%, 4B/2560 +2.7%,
+        // 7B/3584 +5.3%), so auto-engage only when d_in ≥ 2048 (large matvecs win; small
+        // ones regress). `DS4_MATVEC_SIMD=1` forces on for A/B, `=0` forces off.
+        // The `_r` kernel processed only 16 of the 32 weights per Q4_K sub-block (its
+        // ushort-pair inner loop ran `j < 8` instead of `j < 16`), so it returned ~half
+        // the dot — rel ~0.5 vs CPU at EVERY shape. That corrupted Qwen3-4B fast decode
+        // (hidden=2560 ≥ 2048 hit this branch on every projection). Fixed 2026-07-24 in
+        // `ensure_glm_matvec_q4_k_r_pipeline` (now rel ~2e-6, matches WIDE), verified by
+        // `examples/qk_matvec_correctness`. Re-enabled at the original `d_in >= 2048` gate.
+        let simd_q4k = matches!(tt, GgmlType::Q4_K)
+            && match std::env::var("DS4_MATVEC_SIMD").as_deref() {
+                Ok("1") => true,
+                Ok("0") => false,
+                _ => d_in >= 2048,
+            };
+        // DS4_QWEN_MATVEC_GEN=1 routes the plain Q4_K matvec through the CODEGEN-EMITTED
+        // dense vectorized kernel (mlir_to_msl KernelType::MulMvQ4KF32) instead of the
+        // hand-written matvec_q4_k_r — makes the FFN parity win come from codegen. It uses
+        // the standard llama-shell (ne00/ne01/nb01 at buf 4/5/11), so it gets its own
+        // dispatch branch below. Certify with DS4_QWEN_FAST=verify.
+        // The GENERATED f16 matvec (mlir_to_msl, composed from load x load -> cast -> mul
+        // -> reduce_sum -> store). This is the HOT PATH: the FFN gate/up and down
+        // projections reach the model's 61.3% of the decode token through here, unlike
+        // `matvec_f16`, which qwen_session.rs never calls.
+        //
+        // Its ABI already matches the generic branch below -- p0=w, p1=x(+x_off), p2=out,
+        // d_in@3, d_out@4, one threadgroup per output row -- so this is a pipeline swap on
+        // the same encode rather than a separate dispatch.
+        // DEFAULT ON: +8.68% end-to-end on M4 and +0.11% on M1 Ultra, i.e. a win on one
+        // part and neutral on the other, with reachability confirmed on both by poisoning
+        // the kernel and watching decode fail. `DS4_QWEN_MATVEC_GEN=0` reverts to the
+        // hand-written kernel.
+        //
+        // The gain is a decomposition difference, not better arithmetic: one row per
+        // threadgroup gives twice the threadgroups, which fills the smaller M4 while the
+        // M1 Ultra is saturated either way. Expect it to matter most on the smaller parts.
+        let gen_f16 = matches!(tt, GgmlType::F16)
+            && std::env::var("DS4_QWEN_MATVEC_GEN").as_deref() != Ok("0");
+
+        // Q4_K stays OPT-IN. The same env var gates it, but the generated Q4_K matvec has
+        // not been A/B'd -- flipping it here would ship an unmeasured change alongside a
+        // measured one.
+        let gen_q4k = matches!(tt, GgmlType::Q4_K)
+            && std::env::var("DS4_QWEN_MATVEC_GEN").as_deref() == Ok("1");
+        if gen_q4k {
+            let pipeline = self.state.ensure_glm_matvec_q4_k_gen_pipeline()?.to_owned();
+            let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+            enc.set_compute_pipeline_state(&pipeline);
+            crate::macos::cc_sb(enc, 0, &w_buf, 0);
+            crate::macos::cc_sb(enc, 1, &x.buf, (x_off * 4) as u64);
+            crate::macos::cc_sb(enc, 2, &out.buf, 0);
+            crate::macos::cc_sb(enc, 3, &out.buf, 0); // p3 (unused)
+            let nb01: u32 = (d_in as u32 / 256) * 144; // q4_K row stride bytes
+            let zero: u32 = 0;
+            enc.set_bytes(4, 4, &di as *const _ as *const _); // ne00 = d_in
+            enc.set_bytes(5, 4, &dou as *const _ as *const _); // ne01 = d_out
+            for b in 6..=10u64 {
+                enc.set_bytes(b, 4, &zero as *const _ as *const _);
+            }
+            enc.set_bytes(11, 4, &nb01 as *const _ as *const _); // nb01 = row stride
+            for b in 12..=14u64 {
+                enc.set_bytes(b, 4, &zero as *const _ as *const _);
+            }
+            // NSG=2 × NR0=2 = 4 output rows / threadgroup; 64 threads = 2 simdgroups × 32.
+            let groups = (d_out as u64 + 3) / 4;
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(64, 1, 1));
+            crate::macos::end_shared_compute_enc(enc);
+            return Ok(out);
+        }
+        let pipeline = if simd_q4k {
+            self.state.ensure_glm_matvec_q4_k_r_pipeline()?.to_owned()
+        } else if gen_f16 {
+            self.state
+                .ensure_glm_matvec_f16_generated_pipeline()?
+                .to_owned()
+        } else {
+            pipeline
+        };
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &w_buf, 0);
+        crate::macos::cc_sb(enc, 1, &x.buf, (x_off * 4) as u64);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &di as *const _ as *const _);
+        enc.set_bytes(4, 4, &dou as *const _ as *const _);
+        if simd_q4k {
+            // NSG=2 × N_R0=4 = 8 output rows / threadgroup; 64 threads = 2 simdgroups × 32.
+            // No fusion here (flags=0); bias(buffer 5) is bound to a valid buffer but unread.
+            let flags: u32 = 0;
+            crate::macos::cc_sb(enc, 5, &out.buf, 0);
+            enc.set_bytes(6, 4, &flags as *const _ as *const _);
+            let groups = (d_out as u64 + 7) / 8;
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(64, 1, 1));
+        } else {
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(MTLSize::new(d_out as u64, 1, 1), MTLSize::new(tcnt, 1, 1));
+        }
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Qwen-parity Phase 2: register-blocked Q4_K matvec with a FUSED epilogue — optional
+    /// `bias[row]` add and/or accumulate into `accum` (the residual), eliminating a separate
+    /// `encode_qwen_bias_add` / `encode_glm_vec_add` dispatch (~140 dispatches/token across
+    /// the model). Only fuses when the register-blocked kernel applies (Q4_K, d_in ≥ 2048)
+    /// AND `DS4_QWEN_FUSE=1`; otherwise falls back to the unfused matvec + separate op, so it
+    /// is a drop-in for any quant/size. Bit-identical to the unfused sequence (same f32 add,
+    /// single-writer per row); certify with `DS4_QWEN_FAST=verify`. Safe in the default
+    /// per-dispatch-encoder decode: each dispatch is its own encoder (full barrier), so the
+    /// in-place accumulate has no RAW hazard.
+    pub fn encode_glm_matvec_qk_fused(
+        &self,
+        w_bytes: &[u8],
+        x: &DeferredBuf,
+        d_out: usize,
+        tt: ds4_engine::gguf::GgmlType,
+        bias: Option<&DeferredBuf>,
+        accum: Option<&DeferredBuf>,
+    ) -> Result<DeferredBuf> {
+        use ds4_engine::gguf::GgmlType;
+        let d_in = x.n_elements;
+        // Default-on (auto) wherever the register-blocked kernel is active — same size-gate
+        // as the matvec (Q4_K, d_in >= 2048). The `_r` kernel's 16-of-32-weights bug (see
+        // encode_glm_matvec_qk_view) was fixed 2026-07-24, so this is bit-safe again.
+        // `DS4_QWEN_FUSE=0` disables for A/B.
+        let fuse = std::env::var("DS4_QWEN_FUSE").as_deref() != Ok("0")
+            && matches!(tt, GgmlType::Q4_K)
+            && d_in >= 2048
+            && d_in % 256 == 0;
+        if !fuse {
+            // Unfused fallback = the current per-op behavior.
+            let mut out = self.encode_glm_matvec_qk(w_bytes, x, d_out, tt)?;
+            if let Some(b) = bias {
+                out = self.encode_qwen_bias_add(&out, b, 1)?;
+            }
+            if let Some(dst) = accum {
+                return self.encode_glm_vec_add(dst, &out);
+            }
+            return Ok(out);
+        }
+        let n_blk = d_in / 256;
+        anyhow::ensure!(d_out > 0, "matvec_qk_fused: empty d_out");
+        anyhow::ensure!(
+            w_bytes.len() == d_out * n_blk * 144,
+            "matvec_qk_fused: w_bytes {} != {}",
+            w_bytes.len(),
+            d_out * n_blk * 144
+        );
+        if let Some(b) = bias {
+            anyhow::ensure!(
+                b.n_elements >= d_out,
+                "matvec_qk_fused: bias {} < d_out {d_out}",
+                b.n_elements
+            );
+        }
+        if let Some(dst) = accum {
+            anyhow::ensure!(
+                dst.n_elements >= d_out,
+                "matvec_qk_fused: accum {} < d_out {d_out}",
+                dst.n_elements
+            );
+        }
+        let w_buf = self.state.cached_q8_0_raw_buffer(w_bytes);
+        let pipeline = self.state.ensure_glm_matvec_q4_k_r_pipeline()?.to_owned();
+        // Accumulate writes in place into the residual; otherwise a fresh output buffer.
+        let out = match accum {
+            Some(dst) => {
+                crate::macos::cc_mark_accum(dst.buf.gpu_address());
+                dst.clone()
+            }
+            None => self.alloc_f32(d_out),
+        };
+        let mut flags: u32 = 0;
+        if bias.is_some() {
+            flags |= 1;
+        }
+        if accum.is_some() {
+            flags |= 2;
+        }
+        let di = d_in as u32;
+        let dou = d_out as u32;
+        let bias_buf = bias.map(|b| &b.buf).unwrap_or(&out.buf); // dummy when no bias (flag clear)
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &w_buf, 0);
+        crate::macos::cc_sb(enc, 1, &x.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &di as *const _ as *const _);
+        enc.set_bytes(4, 4, &dou as *const _ as *const _);
+        crate::macos::cc_sb(enc, 5, bias_buf, 0);
+        enc.set_bytes(6, 4, &flags as *const _ as *const _);
+        let groups = (d_out as u64 + 7) / 8;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(64, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Qwen-parity: dispatch several INDEPENDENT Q4_K matvecs into ONE **concurrent**
+    /// compute encoder (llama.cpp's model) so the GPU overlaps them instead of serializing
+    /// each behind a full encoder-boundary drain. For the decode groups that share an input
+    /// and write distinct outputs — Q/K/V (read `xin`) and gate/up (read `xin2`) — which are
+    /// hazard-free among themselves, so no inter-dispatch barrier is needed; the encoder
+    /// boundary orders them against later ops (rope/attn/silu). Each job = `(w_bytes, x,
+    /// d_out, tt, bias)`; bias folds into the register-blocked epilogue. Only goes concurrent
+    /// when DS4_QWEN_CONCURRENT=1 AND every job is register-blocked-eligible (Q4_K, d_in≥2048);
+    /// otherwise falls back to serial fused matvecs. Certify via DS4_QWEN_FAST=verify.
+    pub fn encode_glm_matvec_qk_concurrent(
+        &self,
+        jobs: &[(
+            &[u8],
+            &DeferredBuf,
+            usize,
+            ds4_engine::gguf::GgmlType,
+            Option<&DeferredBuf>,
+        )],
+    ) -> Result<Vec<DeferredBuf>> {
+        use ds4_engine::gguf::GgmlType;
+        // Default-on (auto) where every job is register-blocked-eligible; DS4_QWEN_CONCURRENT=0
+        // disables for A/B. Independent-by-construction (shared read-only input, distinct
+        // outputs), so concurrency is hazard-free. Uses the `_r` kernel, whose
+        // 16-of-32-weights bug (see encode_glm_matvec_qk_view) was fixed 2026-07-24 — bit-safe.
+        let go = std::env::var("DS4_QWEN_CONCURRENT").as_deref() != Ok("0")
+            && !jobs.is_empty()
+            && jobs.iter().all(|&(_, x, _, tt, _)| {
+                matches!(tt, GgmlType::Q4_K) && x.n_elements >= 2048 && x.n_elements % 256 == 0
+            });
+        if !go {
+            return jobs
+                .iter()
+                .map(|&(w, x, d_out, tt, bias)| {
+                    self.encode_glm_matvec_qk_fused(w, x, d_out, tt, bias, None)
+                })
+                .collect();
+        }
+        let pipeline = self.state.ensure_glm_matvec_q4_k_r_pipeline()?.to_owned();
+        // shared_enc_on() single-encoder path: when the decode step holds one shared
+        // serial encoder (DS4_DECODE_SHARED_ENC), dispatch these jobs INTO it rather than
+        // opening a dedicated concurrent encoder — which would trip Metal's "already
+        // encoding" assertion. The jobs are hazard-free among themselves (shared read-only
+        // input, distinct outputs), so serializing them here only forfeits the intra-group
+        // overlap; the point is to collapse the whole token to one encoder. When shared is
+        // off, keep the concurrent encoder for the overlap.
+        let shared = crate::macos::shared_enc_on();
+        let concurrent_enc = if shared {
+            None
+        } else {
+            Some(
+                self.cmd_buf
+                    .compute_command_encoder_with_dispatch_type(metal::MTLDispatchType::Concurrent),
+            )
+        };
+        let mut outs = Vec::with_capacity(jobs.len());
+        for &(w_bytes, x, d_out, _tt, bias) in jobs {
+            let d_in = x.n_elements;
+            let n_blk = d_in / 256;
+            anyhow::ensure!(
+                w_bytes.len() == d_out * n_blk * 144,
+                "matvec_concurrent: w_bytes {} != {}",
+                w_bytes.len(),
+                d_out * n_blk * 144
+            );
+            if let Some(b) = bias {
+                anyhow::ensure!(
+                    b.n_elements >= d_out,
+                    "matvec_concurrent: bias {} < d_out {d_out}",
+                    b.n_elements
+                );
+            }
+            let w_buf = self.state.cached_q8_0_raw_buffer(w_bytes);
+            let out = self.alloc_f32(d_out);
+            let flags: u32 = if bias.is_some() { 1 } else { 0 };
+            let (di, dou) = (d_in as u32, d_out as u32);
+            let bias_buf = bias.map(|b| &b.buf).unwrap_or(&out.buf);
+            let enc: &metal::ComputeCommandEncoderRef = match &concurrent_enc {
+                Some(e) => e,
+                None => crate::macos::shared_compute_enc(&self.cmd_buf),
+            };
+            enc.set_compute_pipeline_state(&pipeline);
+            crate::macos::cc_sb(enc, 0, &w_buf, 0);
+            crate::macos::cc_sb(enc, 1, &x.buf, 0);
+            crate::macos::cc_sb(enc, 2, &out.buf, 0);
+            enc.set_bytes(3, 4, &di as *const _ as *const _);
+            enc.set_bytes(4, 4, &dou as *const _ as *const _);
+            crate::macos::cc_sb(enc, 5, bias_buf, 0);
+            enc.set_bytes(6, 4, &flags as *const _ as *const _);
+            let groups = (d_out as u64 + 7) / 8;
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(64, 1, 1));
+            if concurrent_enc.is_none() {
+                crate::macos::end_shared_compute_enc(enc);
+            }
+            outs.push(out);
+        }
+        if let Some(e) = concurrent_enc {
+            e.end_encoding();
+        }
+        Ok(outs)
+    }
+
+    /// In-scope BATCHED inline-dequant matmul: `x` resident `[rows·d_in]` @ Wᵀ →
+    /// `[rows·d_out]` in one dispatch. Scope-level twin of the standalone
+    /// `glm_matmul_*` (and bit-identical to looping `encode_glm_matvec_qk` per row) —
+    /// the bridge primitive for the batched prefill front, so the P-row projections
+    /// fold into the same scope that writes the KV rings on-GPU.
+    pub fn encode_glm_matmul_qk(
+        &self,
+        w_bytes: &[u8],
+        x: &DeferredBuf,
+        rows: usize,
+        d_in: usize,
+        d_out: usize,
+        tt: ds4_engine::gguf::GgmlType,
+    ) -> Result<DeferredBuf> {
+        use ds4_engine::gguf::GgmlType;
+        let (wpb, bpb, pipeline) = match tt {
+            GgmlType::Q8_0 => (
+                32usize,
+                34usize,
+                self.state.ensure_glm_matmul_q8_0_pipeline()?.to_owned(),
+            ),
+            GgmlType::Q5_K => (
+                256usize,
+                176usize,
+                self.state.ensure_glm_matmul_q5_k_pipeline()?.to_owned(),
+            ),
+            GgmlType::Q4_K => (
+                256usize,
+                144usize,
+                self.state.ensure_glm_matmul_q4_k_pipeline()?.to_owned(),
+            ),
+            GgmlType::Q6_K => (
+                256usize,
+                210usize,
+                self.state.ensure_glm_matmul_q6_k_pipeline()?.to_owned(),
+            ),
+            GgmlType::F16 => (
+                1usize,
+                2usize,
+                self.state.ensure_glm_matmul_f16_pipeline()?.to_owned(),
+            ),
+            other => anyhow::bail!("encode_glm_matmul_qk: unsupported type {other:?}"),
+        };
+        anyhow::ensure!(
+            rows > 0 && d_in > 0 && d_out > 0,
+            "encode_glm_matmul_qk: empty dims"
+        );
+        anyhow::ensure!(
+            d_in % wpb == 0,
+            "encode_glm_matmul_qk: d_in {d_in} % {wpb} != 0"
+        );
+        anyhow::ensure!(
+            x.n_elements == rows * d_in,
+            "encode_glm_matmul_qk: x {} != rows*d_in",
+            x.n_elements
+        );
+        let n_blk = d_in / wpb;
+        anyhow::ensure!(
+            w_bytes.len() == d_out * n_blk * bpb,
+            "encode_glm_matmul_qk: w_bytes {} != {}",
+            w_bytes.len(),
+            d_out * n_blk * bpb
+        );
+        // PRE-DEQUANTIZED Q6_K path. Q6_K matmuls ran at ~1.07 TFLOPS vs Q4_K's 7.6 because
+        // the decode sits in the GEMM inner loop and repeats per output tile; paying it once
+        // per tensor at load time turns them into a plain f16 GEMM. Values are bit-identical
+        // to what the Q6_K tiled kernel already staged. DS4_QWEN_Q6_F16=0 opts out (the cache
+        // costs ~2 GB for a 4B Q4_K_M model).
+        if matches!(tt, GgmlType::Q6_K)
+            && d_out % 64 == 0
+            && rows % 32 == 0
+            && d_in % 32 == 0
+            && d_in % 256 == 0
+            && std::env::var("DS4_QWEN_Q6_F16").as_deref() != Ok("0")
+            && std::env::var("DS4_QWEN_Q6_MMA").as_deref() != Ok("0")
+        {
+            let wf16 = self.state.cached_q6_k_as_f16(w_bytes, d_out, d_in);
+            let out = self.alloc_f32(rows * d_out);
+            // DS4_QWEN_Q6_MM64=1 selects the 64-row f16 twin. OPT-IN AND STAYING THAT WAY: a
+            // row sweep over both real Q6_K shapes found it LOSES at 9 of 14 row counts
+            // (0.771-0.973x) and wins only at scattered ones (r384 1.129x, r1024 1.082-1.131x),
+            // non-monotonically and shape-dependently. The 1.11-1.13x first measured came from
+            // sampling rows=1024, which happens to be a favourable point. No threshold
+            // separates wins from losses (r384 wins at 240 threadgroups, r512 loses at 320),
+            // so there is no honest guard to write. Kept for the elimination table.
+            // Its value was as a MECHANISM TEST: having no dequant yet still winning at r1024
+            // is what disproved the dequant-amortization story for mm64.
+            let use64 = rows % 64 == 0 && std::env::var("DS4_QWEN_Q6_MM64").as_deref() == Ok("1");
+            let pipeline = if use64 {
+                self.state.ensure_glm_matmul_f16_mm64_pipeline()?.to_owned()
+            } else {
+                self.state.ensure_glm_matmul_f16_mm_pipeline()?.to_owned()
+            };
+            let (di, dou, rw) = (d_in as u32, d_out as u32, rows as u32);
+            let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+            enc.set_compute_pipeline_state(&pipeline);
+            crate::macos::cc_sb(enc, 0, &wf16, 0);
+            crate::macos::cc_sb(enc, 1, &x.buf, 0);
+            crate::macos::cc_sb(enc, 2, &out.buf, 0);
+            enc.set_bytes(3, 4, &di as *const _ as *const _);
+            enc.set_bytes(4, 4, &dou as *const _ as *const _);
+            enc.set_bytes(5, 4, &rw as *const _ as *const _);
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(
+                MTLSize::new(
+                    (rows / if use64 { 64 } else { 32 }) as u64,
+                    (d_out / 64) as u64,
+                    1,
+                ),
+                MTLSize::new(128, 1, 1),
+            );
+            crate::macos::end_shared_compute_enc(enc);
+            return Ok(out);
+        }
+        // F16 fast prefill: an F16 GGUF already holds f16 weights, so the tiled
+        // `glm_matmul_f16_mm` kernel that Q6_K reaches after dequant is reachable here with
+        // only a cached upload. It tiles 32 rows x 64 cols per threadgroup; the naive
+        // per-(row,col) fallback below measured ~13 tok/s prefill against llama.cpp's 436.
+        // Guarded on the tile geometry the kernel indexes with -- ragged shapes fall through.
+        if matches!(tt, GgmlType::F16) && rows % 32 == 0 && d_out % 64 == 0 && d_in % 4 == 0 {
+            let wf16 = self.state.cached_q8_0_raw_buffer(w_bytes);
+            let out = self.alloc_f32(rows * d_out);
+            let pipeline = self.state.ensure_glm_matmul_f16_mm_pipeline()?.to_owned();
+            let (di, dou, rw) = (d_in as u32, d_out as u32, rows as u32);
+            let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+            enc.set_compute_pipeline_state(&pipeline);
+            crate::macos::cc_sb(enc, 0, &wf16, 0);
+            crate::macos::cc_sb(enc, 1, &x.buf, 0);
+            crate::macos::cc_sb(enc, 2, &out.buf, 0);
+            enc.set_bytes(3, 4, &di as *const _ as *const _);
+            enc.set_bytes(4, 4, &dou as *const _ as *const _);
+            enc.set_bytes(5, 4, &rw as *const _ as *const _);
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(
+                MTLSize::new((rows / 32) as u64, (d_out / 64) as u64, 1),
+                MTLSize::new(128, 1, 1),
+            );
+            crate::macos::end_shared_compute_enc(enc);
+            return Ok(out);
+        }
+        let w_buf = self.state.cached_q8_0_raw_buffer(w_bytes);
+        let out = self.alloc_f32(rows * d_out);
+        // Lever B: Q4_K simdgroup_float8x8 tiled GEMM (mul_mm equivalent) when the tile dims
+        // divide evenly. Same bindings; a 2D grid of 8×8 output tiles, one 32-thread
+        // simdgroup each. Opt-in via DS4_QWEN_MMA=1; falls back to the batched matvec otherwise.
+        // Q4_K simdgroup-matrix tiled GEMM (`mul_mm` equivalent), DEFAULT-ON for multi-row
+        // (prefill) matmuls: the 32×32 half-precision A/B tile (mma32h, the measured winner)
+        // where the tile divides, else the 8×8 kernel, else the batched matvec. `DS4_QWEN_MMA=0`
+        // disables it (pure matvec). Explicit tags force a variant for benchmarking:
+        // =8 → 8×8, =16 → 16×16 f32, =16h → 16×16 half A/B, =32h → 32×32 half A/B,
+        // =64 → 64×64 f32 (SLOWER: register spilling). Unset behaves as =1 (default).
+        let mma_env = std::env::var("DS4_QWEN_MMA").ok();
+        let tag = mma_env.as_deref();
+        let mma_ok = matches!(tt, GgmlType::Q4_K) && tag != Some("0") && d_in % 256 == 0;
+        // Q6_K gets its own tiled kernel. A Q4_K_M model keeps ffn_down and attn_v in Q6_K,
+        // and those two tensors were ~90% of prefill time purely because they fell to the
+        // batched matvec: 143 ms vs 7.2 ms tiled at the ffn_down prefill shape (20×).
+        // Independent opt-out. `DS4_QWEN_MMA=0` kills ALL tiling (Q4_K too), which is the
+        // wrong control for judging the Q6_K kernel — it folds in the divergence the shipped
+        // Q4_K tiled path already has. `DS4_QWEN_Q6_MMA=0` isolates Q6_K.
+        let q6_mode = std::env::var("DS4_QWEN_Q6_MMA").unwrap_or_default();
+        let q6_off = q6_mode == "0";
+
+        let q6_mma_ok =
+            matches!(tt, GgmlType::Q6_K) && tag != Some("0") && !q6_off && d_in % 256 == 0;
+        let div16 = rows % 16 == 0 && d_out % 16 == 0;
+        let div32 = rows % 32 == 0 && d_out % 32 == 0;
+        let div8 = rows % 8 == 0 && d_out % 8 == 0;
+        // eight simdgroups share ONE dequantized W tile. The 32-thread kernel decoded
+        // the same tile once per 32-row tile (8× redundant at a 256-row prefill chunk), and
+        // Q4_K dequant is scalar and dominant over the MACs it feeds — that redundancy was
+        // the prefill bottleneck, not the matrix math. Same per-output accumulation order,
+        // so it is bit-identical to T32h.
+        let div256 = rows % 256 == 0 && d_out % 32 == 0;
+        // ggml-metal mul_mm shape: 64(d_out)×32(rows) tile, 4 simdgroups, K-block 32.
+        let div_mm = d_out % 64 == 0 && rows % 32 == 0 && d_in % 32 == 0;
+        // Which tiled kernel: explicit tag forces it (when its tile divides), else the default
+        // (unset or =1) picks the widest coherent+fastest variant that divides — mma32h, then mma8.
+        #[derive(PartialEq)]
+        enum Mma {
+            /// 64-row `mm` + ggml dequant/unroll port.
+            MM64D,
+            /// 64-row `mm`: one dequantized weight tile spread over 64 activation rows.
+            MM64,
+            None,
+            T8,
+            T16,
+            T16h,
+            T32h,
+            T32hM256,
+            T64,
+            Q6T32h,
+            Q6T32hM256,
+            MM,
+            Q6MM,
+        }
+        // Q6_K default stays the WIDE-ROW M256 tile. The mm (64×32) shape that won decisively
+        // for Q4_K is NEUTRAL here and loses on the dominant tensor: measured 1008 vs 1070
+        // GFLOP/s on ffn_down (mm wins attn_v 684 vs 458, but that is ~10× fewer FLOPs), and
+        // end-to-end was unchanged. Q6_K dequant is expensive enough that amortizing it over
+        // 8× more output beats the better compute shape. `DS4_QWEN_Q6_MMA=mm` selects it.
+        let q6_force_mm = q6_mode == "mm";
+        let which = if q6_mma_ok && q6_force_mm && div_mm {
+            Mma::Q6MM
+        } else if q6_mma_ok && rows % 256 == 0 && d_out % 32 == 0 {
+            Mma::Q6T32hM256
+        } else if q6_mma_ok && rows % 32 == 0 && d_out % 32 == 0 {
+            Mma::Q6T32h
+        } else if !mma_ok {
+            Mma::None
+        } else {
+            match tag {
+                Some("64") if rows % 64 == 0 && d_out % 64 == 0 => Mma::T64,
+                Some("mm64d") if div_mm && rows % 64 == 0 => Mma::MM64D,
+                Some("mm64") if div_mm && rows % 64 == 0 => Mma::MM64,
+                Some("mm") if div_mm => Mma::MM,
+                Some("32h256") if div256 => Mma::T32hM256,
+                Some("32h") if div32 => Mma::T32h,
+                Some("16h") if div16 => Mma::T16h,
+                Some("16") if div16 => Mma::T16,
+                Some("8") if div8 => Mma::T8,
+                // Default (unset or =1): prefer the 32×32 half-A/B tile (measured fastest +
+                // coherent), fall back to the 8×8 kernel, then the batched matvec.
+                // DEFAULT: the ggml-shaped mul_mm port — 1.8-2.1× the old 32h default and
+                // BIT-IDENTICAL to it (same per-output accumulation order), so it carries no
+                // fidelity risk. Falls through to 32h when the 64×32 tile does not divide.
+                // DEFAULT where 64 divides: same dequantized weight tile spread over 64
+                // activation rows instead of 32 (128 FLOP/dequant vs 64). Measured
+                // 1.095-1.131x at rows=1024 and BIT-IDENTICAL to `mm` (unchanged accumulation
+                // order), at zero memory cost — unlike pre-dequantizing weights to f16, which
+                // bought a similar 1.09-1.20x for ~3.5x weight RSS and was rejected.
+                // Only 1.010x at rows=256, so the win is a large-chunk effect.
+                // DS4_QWEN_MM64=0 falls back to the 32-row kernel.
+                // ⚠ rows>=256 GUARD, added after a row sweep found the win is NOT monotonic:
+                // at rows=128 mm64 LOSES on both shapes measured (0.971x on 2560x9728, 0.861x
+                // on 9728x2560), and at rows=512 it loses 0.961x on 9728x2560 while winning
+                // 1.229x at 384 and 1.131x at 1024. The r128 loss is consistent across shapes
+                // so it is guarded; the isolated r512 dip is shape-specific and left alone
+                // (net e2e is positive: pp512/2048/6144 all improved). A ragged tail chunk can
+                // land anywhere in this range, which is why the guard is not optional.
+                None | Some("1")
+                    if div_mm
+                        && rows % 64 == 0
+                        && rows >= 256
+                        && std::env::var("DS4_QWEN_MM64").as_deref() != Ok("0") =>
+                {
+                    // MM64D: mm64 plus the ggml dequant port (mask+scale trick, full unroll,
+                    // dequant hoisted above the barrier). Bit-identical, 1.07-1.08x over mm64.
+                    Mma::MM64D
+                }
+                None | Some("1") if div_mm => Mma::MM,
+                // NOT default: M256 measured NEUTRAL for Q4_K (dequant is not the limiter
+                // there). It is the winning shape for Q6_K, whose dequant IS the limiter.
+                None | Some("1") if div32 => Mma::T32h,
+                None | Some("1") if div8 => Mma::T8,
+                // Forced tag whose tile doesn't divide: fall back to 8×8 if possible.
+                _ if div8 => Mma::T8,
+                _ => Mma::None,
+            }
+        };
+        // Encode the f32->f16 activation cast BEFORE taking this GEMM's encoder: it does its
+        // own dispatch, and nesting it inside would split the shared encoder mid-op.
+        // One pass over x (read 4B/elem, write 2B) against a d_out/64-fold re-read saving.
+        let x_f16 = if matches!(which, Mma::MM)
+            && std::env::var("DS4_QWEN_MM_F16X").as_deref() == Ok("1")
+        {
+            Some(self.cast_f32_to_f16_contig(x, rows * d_in)?)
+        } else {
+            None
+        };
+        let pipeline = match which {
+            Mma::T64 => self
+                .state
+                .ensure_glm_matmul_q4_k_mma64_pipeline()?
+                .to_owned(),
+            Mma::Q6T32h => self
+                .state
+                .ensure_glm_matmul_q6_k_mma32h_pipeline()?
+                .to_owned(),
+            Mma::Q6T32hM256 => self
+                .state
+                .ensure_glm_matmul_q6_k_mma32h_m256_pipeline()?
+                .to_owned(),
+            // DS4_QWEN_MM_FC=1 selects the function-constant-specialized twin (compile-time
+            // d_in/d_out => unrollable loop, immediate strides). Same template, so it cannot
+            // drift from the runtime-dim kernel; must be bit-identical.
+            Mma::MM if std::env::var("DS4_QWEN_MM_FC").as_deref() == Ok("1") => self
+                .state
+                .ensure_glm_matmul_q4_k_mm_fc_pipeline(d_in as u32, d_out as u32)?,
+            // DS4_QWEN_MM_F16X=1: read activations as f16. The mul_mm grid re-reads `x`
+            // d_out/64 times, so halving its width is the largest remaining bandwidth term.
+            Mma::MM64D if std::env::var("DS4_QWEN_TGPAD").as_deref() == Ok("1") => self
+                .state
+                .ensure_glm_matmul_q4_k_mm64d_tgpad_pipeline()?
+                .to_owned(),
+            Mma::MM64D => self
+                .state
+                .ensure_glm_matmul_q4_k_mm64d_pipeline()?
+                .to_owned(),
+            Mma::MM64 => self
+                .state
+                .ensure_glm_matmul_q4_k_mm64_pipeline()?
+                .to_owned(),
+            Mma::MM if x_f16.is_some() => self
+                .state
+                .ensure_glm_matmul_q4_k_mm_xf16_pipeline()?
+                .to_owned(),
+            Mma::MM => self.state.ensure_glm_matmul_q4_k_mm_pipeline()?.to_owned(),
+            Mma::Q6MM => self.state.ensure_glm_matmul_q6_k_mm_pipeline()?.to_owned(),
+            Mma::T32hM256 => self
+                .state
+                .ensure_glm_matmul_q4_k_mma32h_m256_pipeline()?
+                .to_owned(),
+            Mma::T32h => self
+                .state
+                .ensure_glm_matmul_q4_k_mma32h_pipeline()?
+                .to_owned(),
+            Mma::T16h => self
+                .state
+                .ensure_glm_matmul_q4_k_mma16h_pipeline()?
+                .to_owned(),
+            Mma::T16 => self
+                .state
+                .ensure_glm_matmul_q4_k_mma16_pipeline()?
+                .to_owned(),
+            Mma::T8 => self.state.ensure_glm_matmul_q4_k_mma_pipeline()?.to_owned(),
+            Mma::None => pipeline,
+        };
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < n_blk as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let (di, dou, rw) = (d_in as u32, d_out as u32, rows as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &w_buf, 0);
+        crate::macos::cc_sb(enc, 1, &x_f16.as_ref().unwrap_or(x).buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &di as *const _ as *const _);
+        enc.set_bytes(4, 4, &dou as *const _ as *const _);
+        enc.set_bytes(5, 4, &rw as *const _ as *const _);
+        match which {
+            Mma::T64 => enc.dispatch_thread_groups(
+                MTLSize::new((d_out / 64) as u64, (rows / 64) as u64, 1),
+                MTLSize::new(128, 1, 1),
+            ),
+            Mma::Q6T32hM256 => enc.dispatch_thread_groups(
+                MTLSize::new((d_out / 32) as u64, (rows / 256) as u64, 1),
+                MTLSize::new(256, 1, 1),
+            ),
+            Mma::MM | Mma::Q6MM => enc.dispatch_thread_groups(
+                MTLSize::new((rows / 32) as u64, (d_out / 64) as u64, 1),
+                MTLSize::new(128, 1, 1), // 4 simdgroups
+            ),
+            // Half the threadgroups of `mm`: each covers 64 rows instead of 32.
+            Mma::MM64 | Mma::MM64D => enc.dispatch_thread_groups(
+                MTLSize::new((rows / 64) as u64, (d_out / 64) as u64, 1),
+                MTLSize::new(128, 1, 1),
+            ),
+            Mma::T32hM256 => enc.dispatch_thread_groups(
+                MTLSize::new((d_out / 32) as u64, (rows / 256) as u64, 1),
+                MTLSize::new(256, 1, 1), // 8 simdgroups, one shared W tile
+            ),
+            Mma::T32h | Mma::Q6T32h => enc.dispatch_thread_groups(
+                MTLSize::new((d_out / 32) as u64, (rows / 32) as u64, 1),
+                MTLSize::new(32, 1, 1),
+            ),
+            Mma::T16h | Mma::T16 => enc.dispatch_thread_groups(
+                MTLSize::new((d_out / 16) as u64, (rows / 16) as u64, 1),
+                MTLSize::new(32, 1, 1),
+            ),
+            Mma::T8 => enc.dispatch_thread_groups(
+                MTLSize::new((d_out / 8) as u64, (rows / 8) as u64, 1),
+                MTLSize::new(32, 1, 1),
+            ),
+            Mma::None => enc.dispatch_thread_groups(
+                MTLSize::new((rows * d_out) as u64, 1, 1),
+                MTLSize::new(tcnt, 1, 1),
+            ),
+        }
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Resident GLM f32 weight from the name-keyed cache (`MetalState::cached_f32_buf`):
+    /// dequant + upload once, reuse every token. Wraps the cached `metal::Buffer` as a
+    /// `DeferredBuf` (n_elements = byte_len/4) so the batched attention chain can bind
+    /// it without re-uploading. For the Q5_K/Q6_K/Q8_0 attention projections.
+    pub fn glm_weight_f32_cached(
+        &self,
+        name: &str,
+        dequant: impl FnOnce() -> Result<Vec<f32>>,
+    ) -> Result<DeferredBuf> {
+        let buf = self.state.cached_f32_buf(name, dequant)?;
+        let n = buf.length() as usize / 4;
+        Ok(DeferredBuf::from_external_buffer(buf, n))
+    }
+
+    /// In-scope GLM f32 matvec (`out[row]=Σ_k W[row,k]·x[k]`). Deferred twin of
+    /// `MetalState::glm_matvec_f32_cached_impl`: same `ds4_kernel_glm_matvec_f32`
+    /// kernel + bindings, encodes into the scope's cmd_buf and returns a resident
+    /// `DeferredBuf` instead of committing + reading back. `w` holds `d_out·d_in` f32.
+    pub fn encode_glm_matvec_f32(
+        &self,
+        w: &DeferredBuf,
+        x: &DeferredBuf,
+        d_out: usize,
+    ) -> Result<DeferredBuf> {
+        let d_in = x.n_elements;
+        anyhow::ensure!(
+            w.n_elements == d_out * d_in,
+            "encode_glm_matvec_f32: w {} != d_out*d_in {}*{}",
+            w.n_elements,
+            d_out,
+            d_in
+        );
+        anyhow::ensure!(d_out > 0 && d_in > 0, "encode_glm_matvec_f32: empty dims");
+        let pipeline = self.state.ensure_glm_matvec_f32_pipeline()?.to_owned();
+        let out = self.alloc_f32(d_out);
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < d_in as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let di = d_in as u32;
+        let dou = d_out as u32;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &w.buf, 0);
+        crate::macos::cc_sb(enc, 1, &x.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &di as *const _ as *const _);
+        enc.set_bytes(4, 4, &dou as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(d_out as u64, 1, 1), MTLSize::new(tcnt, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// In-scope GLM f32 RMSNorm over one row. Deferred twin of
+    /// `MetalState::glm_rms_norm_impl` (same `ds4_kernel_glm_rms_norm` kernel).
+    pub fn encode_glm_rms_norm(
+        &self,
+        x: &DeferredBuf,
+        gamma: &DeferredBuf,
+        eps: f32,
+    ) -> Result<DeferredBuf> {
+        let dim = x.n_elements;
+        anyhow::ensure!(
+            gamma.n_elements == dim,
+            "encode_glm_rms_norm: x {dim} != gamma {}",
+            gamma.n_elements
+        );
+        anyhow::ensure!(dim > 0, "encode_glm_rms_norm: empty");
+        let pipeline = self.state.ensure_glm_rms_norm_pipeline()?.to_owned();
+        let out = self.alloc_f32(dim);
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < dim as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let dd = dim as u32;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &x.buf, 0);
+        crate::macos::cc_sb(enc, 1, &gamma.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &dd as *const _ as *const _);
+        enc.set_bytes(4, 4, &eps as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(tcnt, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// In-scope elementwise residual add `out = a + b` (Phase A — keeps the
+    /// residual carrier `h` GPU-resident). Bit-identical to host `h[i] += x[i]`.
+    pub fn encode_glm_vec_add(&self, a: &DeferredBuf, b: &DeferredBuf) -> Result<DeferredBuf> {
+        let n = a.n_elements;
+        anyhow::ensure!(
+            b.n_elements == n,
+            "encode_glm_vec_add: a {n} != b {}",
+            b.n_elements
+        );
+        anyhow::ensure!(n > 0, "encode_glm_vec_add: empty");
+        // DS4_GEN_VEC_ADD=1 swaps in the mlir_to_msl-GENERATED add (Grout add_vec_f16 via
+        // cutile_bridge). Same ABI, so only the pipeline differs. Off by default: verified
+        // standalone (256 lanes, bit-exact) but not yet measured end to end, and this work
+        // has established those are different claims.
+        let pipeline = if std::env::var("DS4_GEN_VEC_ADD").as_deref() == Ok("1") {
+            self.state
+                .ensure_glm_vec_add_generated_pipeline()?
+                .to_owned()
+        } else {
+            self.state.ensure_glm_vec_add_pipeline()?.to_owned()
+        };
+        let out = self.alloc_f32(n);
+        let nn = n as u32;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &a.buf, 0);
+        crate::macos::cc_sb(enc, 1, &b.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &nn as *const _ as *const _);
+        let groups = ((n as u64) + 255) / 256;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(256, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    // ───────── Qwen2 single-cb decode ops (Phase 2 gguf-port) ─────────
+
+    /// Encode-scope NEOX RoPE over `n_heads * dh` resident floats at `pos`.
+    pub fn encode_qwen_rope_neox(
+        &self,
+        x: &DeferredBuf,
+        n_tok: usize,
+        n_heads: usize,
+        dh: usize,
+        base_pos: usize,
+        theta: f32,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            x.n_elements >= n_tok * n_heads * dh && dh % 2 == 0,
+            "qwen_rope_neox: dims"
+        );
+        let pipeline = self.state.ensure_qwen_rope_neox_pipeline()?.to_owned();
+        let out = self.alloc_f32(x.n_elements);
+        let total = (n_tok * n_heads * (dh / 2)) as u32;
+        let (dhu, posu, nhu, ntu) = (dh as u32, base_pos as u32, n_heads as u32, n_tok as u32);
+
+        // DS4_GEN_ROPE=1 runs the mlir_to_msl-GENERATED split-half RoPE instead (Grout's
+        // rope_f16 shape via cutile_bridge: the two halves are partition cells (0,0) and
+        // (0,1), which Grout stores under `unsafe` and this lowers without it).
+        //
+        // The generated kernel reads cos/sin TABLES because expressing theta^(-2i/dh)
+        // needs a lane-index primitive the bridge and emitter do not have. Build them here,
+        // once per (dh, base_pos, theta) -- dh/2 floats against a kernel that reads them
+        // n_heads times.
+        if std::env::var("DS4_GEN_ROPE").as_deref() == Ok("1") {
+            // theta and dh are baked into the pipeline as function constants, so the
+            // kernel derives freq[i] = theta^(-2i/dh) per lane. No CPU powf/cos/sin loop
+            // and no table upload -- the previous version paid ~13,800 transcendentals per
+            // token on CPU plus two buffer uploads per rope call.
+            let pipeline = self
+                .state
+                .ensure_qwen_rope_generated_pipeline(theta, dh)?
+                .to_owned();
+            let out = self.alloc_f32(x.n_elements);
+            let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+            enc.set_compute_pipeline_state(&pipeline);
+            crate::macos::cc_sb(enc, 0, &x.buf, 0);
+            crate::macos::cc_sb(enc, 1, &out.buf, 0);
+            enc.set_bytes(2, 4, &nhu as *const _ as *const _);
+            enc.set_bytes(3, 4, &ntu as *const _ as *const _);
+            enc.set_bytes(4, 4, &posu as *const _ as *const _);
+            crate::macos::cc_dispatch_barrier();
+            let groups = ((total as u64) + 255) / 256;
+            enc.dispatch_thread_groups(MTLSize::new(groups.max(1), 1, 1), MTLSize::new(256, 1, 1));
+            crate::macos::end_shared_compute_enc(enc);
+            let _ = dhu; // dh now arrives as a function constant
+            return Ok(out);
+        }
+
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &x.buf, 0);
+        crate::macos::cc_sb(enc, 1, &out.buf, 0);
+        enc.set_bytes(2, 4, &dhu as *const _ as *const _);
+        enc.set_bytes(3, 4, &posu as *const _ as *const _);
+        enc.set_bytes(4, 4, &theta as *const _ as *const _);
+        enc.set_bytes(5, 4, &nhu as *const _ as *const _);
+        enc.set_bytes(6, 4, &ntu as *const _ as *const _);
+        let groups = ((total as u64) + 255) / 256;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(groups.max(1), 1, 1), MTLSize::new(256, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Encode-scope `out[r*d+i] = x[r*d+i] + bias[i]` over `rows` rows (Qwen bias).
+    pub fn encode_qwen_bias_add(
+        &self,
+        x: &DeferredBuf,
+        bias: &DeferredBuf,
+        rows: usize,
+    ) -> Result<DeferredBuf> {
+        let d = bias.n_elements;
+        let n = d * rows;
+        anyhow::ensure!(
+            rows > 0 && x.n_elements >= n,
+            "qwen_bias_add: x {} < d*rows {n}",
+            x.n_elements
+        );
+        let pipeline = self.state.ensure_qwen_bias_add_pipeline()?.to_owned();
+        let out = self.alloc_f32(n);
+        let (du, ru) = (d as u32, rows as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &x.buf, 0);
+        crate::macos::cc_sb(enc, 1, &bias.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &du as *const _ as *const _);
+        enc.set_bytes(4, 4, &ru as *const _ as *const _);
+        let groups = ((n as u64) + 255) / 256;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(groups.max(1), 1, 1), MTLSize::new(256, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Encode-scope store of `n_tok` tokens' `k`/`v` (`kv_row` floats each, token-
+    /// major) into the layer's resident KV rings at slots `base_slot..base_slot+n_tok`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_qwen_kv_store(
+        &self,
+        k: &DeferredBuf,
+        v: &DeferredBuf,
+        k_ring: &metal::Buffer,
+        v_ring: &metal::Buffer,
+        kv_row: usize,
+        base_slot: usize,
+        n_tok: usize,
+    ) -> Result<()> {
+        let n = kv_row * n_tok;
+        anyhow::ensure!(
+            n_tok > 0 && k.n_elements >= n && v.n_elements >= n,
+            "qwen_kv_store: dims"
+        );
+        let pipeline = self.state.ensure_qwen_kv_store_pipeline()?.to_owned();
+        let (kru, slotu, ntu) = (kv_row as u32, base_slot as u32, n_tok as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &k.buf, 0);
+        crate::macos::cc_sb(enc, 1, &v.buf, 0);
+        crate::macos::cc_sb(enc, 2, k_ring, 0);
+        crate::macos::cc_sb(enc, 3, v_ring, 0);
+        enc.set_bytes(4, 4, &kru as *const _ as *const _);
+        enc.set_bytes(5, 4, &slotu as *const _ as *const _);
+        enc.set_bytes(6, 4, &ntu as *const _ as *const _);
+        let groups = ((n as u64) + 255) / 256;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(groups.max(1), 1, 1), MTLSize::new(256, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(())
+    }
+
+    /// Encode-scope batched RMSNorm over `rows` rows of `dim` (reuses the
+    /// `ds4_kernel_glm_rms_norm_rows` pipeline, one threadgroup/row).
+    pub fn encode_glm_rms_norm_rows(
+        &self,
+        x: &DeferredBuf,
+        gamma: &DeferredBuf,
+        rows: usize,
+        dim: usize,
+        eps: f32,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            gamma.n_elements == dim && x.n_elements >= rows * dim && rows > 0,
+            "rms_norm_rows: dims"
+        );
+        let pipeline = self.state.ensure_glm_rms_norm_rows_pipeline()?.to_owned();
+        let out = self.alloc_f32(rows * dim);
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < dim as u64 {
+            tcnt <<= 1;
+        }
+        let (dd, rw) = (dim as u32, rows as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &x.buf, 0);
+        crate::macos::cc_sb(enc, 1, &gamma.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &dd as *const _ as *const _);
+        enc.set_bytes(4, 4, &eps as *const _ as *const _);
+        enc.set_bytes(5, 4, &rw as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(rows as u64, 1, 1), MTLSize::new(tcnt, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Encode-scope GQA single-query attention reading the resident KV ring
+    /// (`k_ring`/`v_ring`, `[cap * kv_row]`, positions `0..seq`). Reuses the
+    /// Phase 1 `ds4_kernel_qwen_attn_decode` pipeline. Returns `attn_out` `[nh*dh]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_qwen_attn_resident(
+        &self,
+        q: &DeferredBuf,
+        k_ring: &metal::Buffer,
+        v_ring: &metal::Buffer,
+        nh: usize,
+        dh: usize,
+        kv_row: usize,
+        group: usize,
+        seq: usize,
+        scale: f32,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            q.n_elements >= nh * dh && seq > 0,
+            "qwen_attn_resident: dims"
+        );
+        // flash-attention-vec (32 lanes/head, simd_sum, no barriers) when the head
+        // dim is a multiple of 32. Opt-in via DS4_QWEN_FLASH_ATTN=1; certify with verify.
+        // SPLIT-K (flash-decoding). The serial kernels below dispatch only `nh` threadgroups
+        // for the whole attention, each walking every key, which read the KV ring at ~3.6 GB/s
+        // (~1% of peak) and made decode fall from 22.7 tok/s at ctx=128 to 1.4 at ctx=8192.
+        // Splitting the key range across `nsplit` threadgroups per head makes that read
+        // parallel. Only worth it once there are enough keys to divide: below the threshold the
+        // combine pass and the extra dispatch cost more than the parallelism buys.
+        // Context-length gate for split-K flash-decoding. Measured crossover (Qwen3-4B,
+        // M1 Ultra, 2026-07-23 sweep): split-K vs barrier-tree attention is a wash at
+        // ctx<=256 (81: 15.2/14.8; 241: 12.0/12.1), wins +41% at 481 (14.1/10.0), and
+        // +4.2x at ~1500 (23.3/5.6) — the barrier-tree's O(seq) per-position barriers
+        // dominate as context grows. Default threshold 384 = the measured knee: below it
+        // the combine-pass + extra dispatch cost more than the parallelism buys; above it
+        // split-K is a monotonic and growing win. Override with DS4_QWEN_SPLITK_MIN.
+        let splitk_min: usize = std::env::var("DS4_QWEN_SPLITK_MIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(384);
+        if std::env::var("DS4_QWEN_SPLITK").as_deref() != Ok("0") && seq >= splitk_min {
+            return self
+                .encode_qwen_attn_splitk(q, k_ring, v_ring, nh, dh, kv_row, group, seq, scale);
+        }
+        let flash = dh % 32 == 0 && std::env::var("DS4_QWEN_FLASH_ATTN").as_deref() == Ok("1");
+        let pipeline = if flash {
+            self.state.ensure_qwen_attn_flash_pipeline()?.to_owned()
+        } else {
+            self.state.ensure_qwen_attn_decode_pipeline()?.to_owned()
+        };
+        let out = self.alloc_f32(nh * dh);
+        let (dhu, kru, grpu, sequ) = (dh as u32, kv_row as u32, group as u32, seq as u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &q.buf, 0);
+        crate::macos::cc_sb(enc, 1, k_ring, 0);
+        crate::macos::cc_sb(enc, 2, v_ring, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
+        enc.set_bytes(4, 4, &dhu as *const _ as *const _);
+        enc.set_bytes(5, 4, &kru as *const _ as *const _);
+        enc.set_bytes(6, 4, &grpu as *const _ as *const _);
+        enc.set_bytes(7, 4, &sequ as *const _ as *const _);
+        enc.set_bytes(8, 4, &scale as *const _ as *const _);
+        // Flash: one 32-lane simdgroup per head; tree kernel: dh threads per head.
+        let threads = if flash { 32 } else { dh as u64 };
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(nh as u64, 1, 1), MTLSize::new(threads, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Split-K decode attention: partial pass over `nsplit` key slices per head, then a
+    /// combine pass. See `ensure_qwen_attn_decode_splitk_pipeline` for why.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_qwen_attn_splitk(
+        &self,
+        q: &DeferredBuf,
+        k_ring: &metal::Buffer,
+        v_ring: &metal::Buffer,
+        nh: usize,
+        dh: usize,
+        kv_row: usize,
+        group: usize,
+        seq: usize,
+        scale: f32,
+    ) -> Result<DeferredBuf> {
+        // Enough splits to fill the GPU without making the slices so short that the combine
+        // dominates. nh=32 heads x 16 splits = 512 threadgroups, against 32 before.
+        let nsplit: usize = std::env::var("DS4_QWEN_SPLITK_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(16)
+            .clamp(2, 64)
+            .min(seq.div_ceil(32).max(2)); // never fewer than ~32 keys per split
+        let pacc = self.alloc_f32(nh * nsplit * dh);
+        let pm = self.alloc_f32(nh * nsplit);
+        let pl = self.alloc_f32(nh * nsplit);
+        let out = self.alloc_f32(nh * dh);
+        let (dhu, kru, grpu, sequ, nsu) = (
+            dh as u32,
+            kv_row as u32,
+            group as u32,
+            seq as u32,
+            nsplit as u32,
+        );
+
+        let p1 = self
+            .state
+            .ensure_qwen_attn_decode_splitk_pipeline()?
+            .to_owned();
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&p1);
+        crate::macos::cc_sb(enc, 0, &q.buf, 0);
+        crate::macos::cc_sb(enc, 1, k_ring, 0);
+        crate::macos::cc_sb(enc, 2, v_ring, 0);
+        crate::macos::cc_sb(enc, 3, &pacc.buf, 0);
+        crate::macos::cc_sb(enc, 4, &pm.buf, 0);
+        crate::macos::cc_sb(enc, 5, &pl.buf, 0);
+        enc.set_bytes(6, 4, &dhu as *const _ as *const _);
+        enc.set_bytes(7, 4, &kru as *const _ as *const _);
+        enc.set_bytes(8, 4, &grpu as *const _ as *const _);
+        enc.set_bytes(9, 4, &sequ as *const _ as *const _);
+        enc.set_bytes(10, 4, &scale as *const _ as *const _);
+        enc.set_bytes(11, 4, &nsu as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(nh as u64, nsplit as u64, 1),
+            MTLSize::new(dh as u64, 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+
+        let p2 = self
+            .state
+            .ensure_qwen_attn_decode_combine_pipeline()?
+            .to_owned();
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&p2);
+        crate::macos::cc_sb(enc, 0, &pacc.buf, 0);
+        crate::macos::cc_sb(enc, 1, &pm.buf, 0);
+        crate::macos::cc_sb(enc, 2, &pl.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
+        enc.set_bytes(4, 4, &dhu as *const _ as *const _);
+        enc.set_bytes(5, 4, &nsu as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(nh as u64, 1, 1), MTLSize::new(dh as u64, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Spec-decode verify: K-query causal attention over the resident KV ring in ONE
+    /// dispatch. `q`/output are `[K*nh*dh]` (query-major); query `j` (at position
+    /// `pos+j`) attends keys `0..=pos+j`. The ring must already hold K/V for all
+    /// positions `0..pos+K`. K=1 equals [`encode_qwen_attn_resident`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_qwen_attn_verify(
+        &self,
+        q: &DeferredBuf,
+        k_ring: &metal::Buffer,
+        v_ring: &metal::Buffer,
+        k: usize,
+        nh: usize,
+        dh: usize,
+        kv_row: usize,
+        group: usize,
+        pos: usize,
+        scale: f32,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            q.n_elements >= k * nh * dh && k > 0,
+            "qwen_attn_verify: dims"
+        );
+        // Flash (simd_sum, barrier-free) by default where the head dim allows; the tree
+        // kernel paid ~8 barriers per key and was 63% of non-matmul prefill time.
+        // DS4_QWEN_PREFILL_FLASH=0 falls back to it.
+        // tiled (default) > vec > tree. The per-query kernels are bandwidth-bound on
+        // redundant K/V reads; only Q-blocking fixes that. DS4_QWEN_PREFILL_FLASH:
+        // 0 = tree (original), vec = per-query simd_sum, unset/1 = Q-blocked tiled.
+        let mode = std::env::var("DS4_QWEN_PREFILL_FLASH").unwrap_or_default();
+        let ok32 = dh % 32 == 0;
+        // DEFAULT: mma — QK^T and PV as 8x8 simdgroup-matrix fragments. 3.3-3.9x over the
+        // Q-blocked tiled kernel, and the margin GROWS with context (14.3->4.3 ms at pos=1024,
+        // 48.5->12.4 at pos=4096), which is what long prompts actually pay.
+        // DS4_QWEN_PREFILL_FLASH: 0 = tree, vec = per-query simd_sum, tiled = Q-blocked,
+        // unset/mma = simdgroup-matrix.
+        // ⛔ mmar is OPT-IN and currently BROKEN in real prefill. Register-resident softmax:
+        // 1.55x @1024, 1.77x @2048, 1.91x @4096 vs mma (interleaved A/B, min and median agree),
+        // and numerically IDENTICAL to mma across six shapes in isolation INCLUDING the
+        // production k=1024 -- yet it fails the end-to-end fidelity gate badly (RAR 0.27-0.41,
+        // ppl 20-60) at both chunk 256 and 1024. Root cause NOT identified; the kernel-level
+        // tests do not reproduce it. Do not make this the default until they do.
+        // DEFAULT: mmaw — QB=64. Queries per threadgroup is what amortizes K staging, and
+        // total staging traffic scales as 1/QB. 1.14/1.21/1.25x over QB=32 at pos
+        // 1024/2048/4096, and the margin GROWS with context.
+        let mmaw = dh % 8 == 0
+            && dh <= 128
+            && mode != "0"
+            && mode != "vec"
+            && mode != "tiled"
+            && mode != "mma"
+            && mode != "mma16"
+            && mode != "mmav"
+            && mode != "mmaq"
+            && mode != "mmar";
+        let mmaq = dh % 8 == 0 && dh <= 128 && mode == "mmaq";
+        let mmav = dh % 8 == 0 && dh <= 128 && mode == "mmav";
+        let mma16 = dh % 8 == 0 && dh <= 128 && mode == "mma16";
+        let mmar = dh % 8 == 0 && dh <= 128 && mode == "mmar";
+        let mma = dh % 8 == 0 && dh <= 128 && mode == "mma";
+        let tiled = ok32 && dh <= 256 && mode != "0" && mode != "vec" && !mma;
+        let flash = ok32 && mode == "vec";
+        let pipeline = if mmaw {
+            // DS4_QWEN_ATTN_KF16=1: the caller has supplied an f16 K ring. Bit-identical
+            // (K was always staged to half); halves K bytes and drops the convert.
+            // ⚠ TIMING PROBE, WRONG VALUES — gated behind its own env so it can never be
+            // reached by accident. See ensure_qwen_attn_verify_mmaw_vprobe_pipeline.
+            // DEFAULT ON: skips the diag(corr)*O rescale when corr==1, i.e. when the key
+            // block did not raise the running max -- the common case after the first blocks.
+            // Bit-identical (diag(1)*O is an exact identity) and 1.28-1.31x on the kernel.
+            // DS4_QWEN_ATTN_RSKIP=0 restores the unconditional rescale.
+            // ⚠ PROBES MUST BE CHECKED FIRST. When RSKIP became default-on (`!= "0"`) it made
+            // its branch unconditional and silently shadowed the probe path, so every ablation
+            // arm ran the SAME kernel and the whole phase budget read 0%. A default flip that
+            // swallows a measurement path is the same trap as naming a test arm "the default".
+            if let Ok(name) = std::env::var("DS4_QWEN_ATTN_PROBE") {
+                // ⚠ TIMING PROBE, WRONG VALUES.
+                self.state.ensure_qwen_attn_probe_pipeline(&name)?
+            } else if std::env::var("DS4_QWEN_ATTN_RSKIP").as_deref() != Ok("0") {
+                self.state
+                    .ensure_qwen_attn_verify_mmaw_rskip_pipeline()?
+                    .to_owned()
+            } else if std::env::var("DS4_QWEN_ATTN_VPROBE").as_deref() == Ok("1") {
+                self.state
+                    .ensure_qwen_attn_verify_mmaw_vprobe_pipeline()?
+                    .to_owned()
+            } else if std::env::var("DS4_QWEN_ATTN_KF16").as_deref() == Ok("1") {
+                self.state
+                    .ensure_qwen_attn_verify_mmaw_kf16_pipeline()?
+                    .to_owned()
+            } else {
+                self.state
+                    .ensure_qwen_attn_verify_mmaw_pipeline()?
+                    .to_owned()
+            }
+        } else if mmaq {
+            self.state
+                .ensure_qwen_attn_verify_mmaq_pipeline()?
+                .to_owned()
+        } else if mmav {
+            self.state
+                .ensure_qwen_attn_verify_mmav_pipeline()?
+                .to_owned()
+        } else if mma16 {
+            self.state
+                .ensure_qwen_attn_verify_mma16_pipeline()?
+                .to_owned()
+        } else if mmar {
+            self.state
+                .ensure_qwen_attn_verify_mmar_pipeline()?
+                .to_owned()
+        } else if mma {
+            self.state
+                .ensure_qwen_attn_verify_mma_pipeline()?
+                .to_owned()
+        } else if tiled {
+            self.state
+                .ensure_qwen_attn_verify_tiled_pipeline()?
+                .to_owned()
+        } else if flash {
+            self.state
+                .ensure_qwen_attn_verify_flash_pipeline()?
+                .to_owned()
+        } else {
+            self.state.ensure_qwen_attn_verify_pipeline()?.to_owned()
+        };
+        let out = self.alloc_f32(k * nh * dh);
+        let (dhu, kru, grpu, posu, nhu) = (
+            dh as u32,
+            kv_row as u32,
+            group as u32,
+            pos as u32,
+            nh as u32,
+        );
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &q.buf, 0);
+        crate::macos::cc_sb(enc, 1, k_ring, 0);
+        crate::macos::cc_sb(enc, 2, v_ring, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
+        enc.set_bytes(4, 4, &dhu as *const _ as *const _);
+        enc.set_bytes(5, 4, &kru as *const _ as *const _);
+        enc.set_bytes(6, 4, &grpu as *const _ as *const _);
+        enc.set_bytes(7, 4, &posu as *const _ as *const _);
+        enc.set_bytes(8, 4, &nhu as *const _ as *const _);
+        enc.set_bytes(9, 4, &scale as *const _ as *const _);
+        if tiled || mma || mmar || mma16 || mmav || mmaq || mmaw {
+            let kqu = k as u32;
+            enc.set_bytes(10, 4, &kqu as *const _ as *const _);
+        }
+        // tiled: one threadgroup per (8-query block, head), 8 simdgroups.
+        // vec:   ONE simdgroup per (query, head).
+        // tree:  dh threads, since its reduction spans the whole head dim.
+        if mmaw {
+            // one threadgroup per (64-query block, head); 8 simdgroups = 256 threads
+            let nblk = k.div_ceil(64);
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(
+                MTLSize::new((nh * nblk) as u64, 1, 1),
+                MTLSize::new(256, 1, 1),
+            );
+        } else if mmaq {
+            // one threadgroup per (16-query block, head); 2 simdgroups = 64 threads
+            let nblk = k.div_ceil(16);
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(
+                MTLSize::new((nh * nblk) as u64, 1, 1),
+                MTLSize::new(64, 1, 1),
+            );
+        } else if mma || mmar || mma16 || mmav {
+            // one threadgroup per (32-query block, head); 4 simdgroups
+            let nblk = k.div_ceil(32);
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(
+                MTLSize::new((nh * nblk) as u64, 1, 1),
+                MTLSize::new(128, 1, 1),
+            );
+        } else if tiled {
+            let nblk = k.div_ceil(8);
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(
+                MTLSize::new((nh * nblk) as u64, 1, 1),
+                MTLSize::new(256, 1, 1),
+            );
+        } else {
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(
+                MTLSize::new((nh * k) as u64, 1, 1),
+                MTLSize::new(if flash { 32 } else { dh as u64 }, 1, 1),
+            );
+        }
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// In-scope LayerNorm over one row (Phase C — the indexer k_norm). Deferred twin
+    /// of `glm5_ref::layer_norm` (rows==1): `out = (x-mean)/sqrt(var+eps)·w + b`.
+    pub fn encode_glm_layer_norm(
+        &self,
+        x: &DeferredBuf,
+        w: &DeferredBuf,
+        b: &DeferredBuf,
+        eps: f32,
+    ) -> Result<DeferredBuf> {
+        let dim = x.n_elements;
+        anyhow::ensure!(
+            w.n_elements == dim && b.n_elements == dim,
+            "layer_norm: w/b dims"
+        );
+        anyhow::ensure!(dim > 0, "layer_norm: empty");
+        let pipeline = self.state.ensure_glm_layer_norm_pipeline()?.to_owned();
+        let out = self.alloc_f32(dim);
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < dim as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let dd = dim as u32;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &x.buf, 0);
+        crate::macos::cc_sb(enc, 1, &w.buf, 0);
+        crate::macos::cc_sb(enc, 2, &b.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
+        enc.set_bytes(4, 4, &dd as *const _ as *const _);
+        enc.set_bytes(5, 4, &eps as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(tcnt, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// In-scope q-split: `q[nh·qhd]` → square `(q_nope_sq[n_kv·nh·qk_nope],
+    /// q_pe_sq[n_kv·nh·qk_rope])` with the new query scattered+RoPE'd into the last
+    /// row (rest zero). Phase D — keeps q resident so the q_pe-rope + q_sq build fold
+    /// into the mla scope. Both outputs resident.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_glm_q_split(
+        &self,
+        q: &DeferredBuf,
+        nh: usize,
+        qhd: usize,
+        qk_nope: usize,
+        qk_rope: usize,
+        n_kv: usize,
+        pos: usize,
+        theta: f32,
+    ) -> Result<(DeferredBuf, DeferredBuf)> {
+        anyhow::ensure!(
+            q.n_elements == nh * qhd,
+            "q_split: q {} != nh*qhd",
+            q.n_elements
+        );
+        anyhow::ensure!(
+            qk_rope % 2 == 0 && qk_nope + qk_rope <= qhd,
+            "q_split: dims"
+        );
+        let pipeline = self.state.ensure_glm_q_split_pipeline()?.to_owned();
+        let q_nope_sq = self.alloc_f32(n_kv * nh * qk_nope);
+        let q_pe_sq = self.alloc_f32(n_kv * nh * qk_rope);
+        let vals: [u32; 6] = [
+            nh as u32,
+            qhd as u32,
+            qk_nope as u32,
+            qk_rope as u32,
+            n_kv as u32,
+            pos as u32,
+        ];
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &q.buf, 0);
+        crate::macos::cc_sb(enc, 1, &q_nope_sq.buf, 0);
+        crate::macos::cc_sb(enc, 2, &q_pe_sq.buf, 0);
+        for (i, v) in vals.iter().enumerate() {
+            enc.set_bytes((3 + i) as u64, 4, v as *const _ as *const _);
+        }
+        enc.set_bytes(9, 4, &theta as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(nh as u64, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok((q_nope_sq, q_pe_sq))
+    }
+
+    /// In-scope interleaved RoPE over a SUB-VIEW of `x` (reads `positions.len()`
+    /// rows of `vec_dim` starting at element `x_off`). Deferred twin of
+    /// `MetalState::glm_rope_interleaved_impl`; returns `[n_rows·vec_dim]` resident.
+    /// Lets the k_pe-rope read its slice of `ckv` resident (Phase B kv-chain fold).
+    pub fn encode_glm_rope_interleaved(
+        &self,
+        x: &DeferredBuf,
+        x_off: usize,
+        positions: &[i32],
+        vec_dim: usize,
+        rope_dim: usize,
+        theta: f32,
+    ) -> Result<DeferredBuf> {
+        let n_rows = positions.len();
+        anyhow::ensure!(rope_dim % 2 == 0, "encode_glm_rope: rope_dim must be even");
+        anyhow::ensure!(rope_dim <= vec_dim && vec_dim > 0, "encode_glm_rope: dims");
+        anyhow::ensure!(
+            x_off + n_rows * vec_dim <= x.n_elements,
+            "encode_glm_rope: x_off {x_off} + {n_rows}*{vec_dim} > x.n {}",
+            x.n_elements
+        );
+        let pipeline = self
+            .state
+            .ensure_glm_rope_interleaved_pipeline()?
+            .to_owned();
+        let pos_db = self.upload_i32(positions);
+        let out = self.alloc_f32(n_rows * vec_dim);
+        let vd = vec_dim as u32;
+        let rd = rope_dim as u32;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &x.buf, (x_off * 4) as u64);
+        crate::macos::cc_sb(enc, 1, &pos_db.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &vd as *const _ as *const _);
+        enc.set_bytes(4, 4, &rd as *const _ as *const _);
+        enc.set_bytes(5, 4, &theta as *const _ as *const _);
+        let half = (rope_dim / 2).max(1) as u64;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(half, n_rows as u64, 1),
+            MTLSize::new(half.min(256), 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// `encode_glm_rms_norm` writing the result INTO `dst` at element offset
+    /// `dst_off` (binds dst at that byte offset) instead of allocating a fresh
+    /// buffer — Phase B: the new KV row is normed directly into the resident ring.
+    pub fn encode_glm_rms_norm_into(
+        &self,
+        x: &DeferredBuf,
+        gamma: &DeferredBuf,
+        eps: f32,
+        dst: &DeferredBuf,
+        dst_off: usize,
+    ) -> Result<()> {
+        let dim = x.n_elements;
+        anyhow::ensure!(
+            gamma.n_elements == dim,
+            "rms_into: gamma {} != {dim}",
+            gamma.n_elements
+        );
+        anyhow::ensure!(dst_off + dim <= dst.n_elements, "rms_into: dst overflow");
+        let pipeline = self.state.ensure_glm_rms_norm_pipeline()?.to_owned();
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < dim as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let dd = dim as u32;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &x.buf, 0);
+        crate::macos::cc_sb(enc, 1, &gamma.buf, 0);
+        crate::macos::cc_sb(enc, 2, &dst.buf, (dst_off * 4) as u64);
+        enc.set_bytes(3, 4, &dd as *const _ as *const _);
+        enc.set_bytes(4, 4, &eps as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(tcnt, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(())
+    }
+
+    /// `encode_glm_rope_interleaved` writing INTO `dst` at element offset `dst_off`.
+    /// the new k_pe row is roped directly into the resident ring.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_glm_rope_into(
+        &self,
+        x: &DeferredBuf,
+        x_off: usize,
+        positions: &[i32],
+        vec_dim: usize,
+        rope_dim: usize,
+        theta: f32,
+        dst: &DeferredBuf,
+        dst_off: usize,
+    ) -> Result<()> {
+        let n_rows = positions.len();
+        anyhow::ensure!(
+            rope_dim % 2 == 0 && rope_dim <= vec_dim && vec_dim > 0,
+            "rope_into: dims"
+        );
+        anyhow::ensure!(
+            x_off + n_rows * vec_dim <= x.n_elements,
+            "rope_into: x overflow"
+        );
+        anyhow::ensure!(
+            dst_off + n_rows * vec_dim <= dst.n_elements,
+            "rope_into: dst overflow"
+        );
+        let pipeline = self
+            .state
+            .ensure_glm_rope_interleaved_pipeline()?
+            .to_owned();
+        let pos_db = self.upload_i32(positions);
+        let vd = vec_dim as u32;
+        let rd = rope_dim as u32;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &x.buf, (x_off * 4) as u64);
+        crate::macos::cc_sb(enc, 1, &pos_db.buf, 0);
+        crate::macos::cc_sb(enc, 2, &dst.buf, (dst_off * 4) as u64);
+        enc.set_bytes(3, 4, &vd as *const _ as *const _);
+        enc.set_bytes(4, 4, &rd as *const _ as *const _);
+        enc.set_bytes(5, 4, &theta as *const _ as *const _);
+        let half = (rope_dim / 2).max(1) as u64;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(half, n_rows as u64, 1),
+            MTLSize::new(half.min(256), 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(())
+    }
+
+    /// In-scope GLM absorbed-K/V matvec. Deferred twin of
+    /// `MetalState::glm_absorb_cached_impl` (same `ds4_kernel_glm_absorb` kernel,
+    /// k_b/v_b from the name-keyed f32 cache): `out[(hh·n_kv+t)·out_dim+o] =
+    /// Σ_l W[o·s_dd+l·s_l+hh·s_hh]·latent[t,l]` over all heads×positions. Output
+    /// `[nh·n_kv·out_dim]` stays resident so `encode_glm_mla_attn` reads it without
+    /// the per-token k_abs/v_abs readback + reupload.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_glm_absorb_cached(
+        &self,
+        name: &str,
+        dequant: impl FnOnce() -> Result<Vec<f32>>,
+        latent: &DeferredBuf,
+        kv_lora: usize,
+        out_dim: usize,
+        n_kv: usize,
+        nh: usize,
+        s_dd: usize,
+        s_l: usize,
+        s_hh: usize,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            latent.n_elements == n_kv * kv_lora,
+            "encode_glm_absorb: latent {} != {n_kv}*{kv_lora}",
+            latent.n_elements
+        );
+        anyhow::ensure!(
+            kv_lora > 0 && out_dim > 0 && n_kv > 0 && nh > 0,
+            "encode_glm_absorb: empty dims"
+        );
+        let total = nh * n_kv * out_dim;
+        let pipeline = self.state.ensure_glm_absorb_pipeline()?.to_owned();
+        let w_buf = self.state.cached_f32_buf(name, dequant)?;
+        let out = self.alloc_f32(total);
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < kv_lora as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &w_buf, 0);
+        crate::macos::cc_sb(enc, 1, &latent.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        let vals: [u32; 7] = [
+            kv_lora as u32,
+            out_dim as u32,
+            n_kv as u32,
+            nh as u32,
+            s_dd as u32,
+            s_l as u32,
+            s_hh as u32,
+        ];
+        for (i, v) in vals.iter().enumerate() {
+            enc.set_bytes((3 + i) as u64, 4, v as *const _ as *const _);
+        }
+        let (lb, os, ob) = (0u32, n_kv as u32, 0u32);
+        enc.set_bytes(10, 4, &lb as *const _ as *const _);
+        enc.set_bytes(11, 4, &os as *const _ as *const _);
+        enc.set_bytes(12, 4, &ob as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(total as u64, 1, 1), MTLSize::new(tcnt, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// In-scope Q8_0 absorb: `w_bytes` = k_b/v_b in Q8_0, read + dequanted
+    /// on-device (no f32 cache; no-copy from the mmap). Same index math + output
+    /// `[nh·n_kv·out_dim]` as `encode_glm_absorb_cached`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_glm_absorb_q8_0(
+        &self,
+        w_bytes: &[u8],
+        latent: &DeferredBuf,
+        kv_lora: usize,
+        out_dim: usize,
+        n_kv: usize,
+        nh: usize,
+        s_dd: usize,
+        s_l: usize,
+        s_hh: usize,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            latent.n_elements == n_kv * kv_lora,
+            "encode_glm_absorb_q8_0: latent {} != {n_kv}*{kv_lora}",
+            latent.n_elements
+        );
+        anyhow::ensure!(
+            kv_lora > 0 && out_dim > 0 && n_kv > 0 && nh > 0,
+            "encode_glm_absorb_q8_0: empty dims"
+        );
+        let total = nh * n_kv * out_dim;
+        let pipeline = self.state.ensure_glm_absorb_q8_0_pipeline()?.to_owned();
+        let w_buf = self.state.cached_q8_0_raw_buffer(w_bytes);
+        let out = self.alloc_f32(total);
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < kv_lora as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &w_buf, 0);
+        crate::macos::cc_sb(enc, 1, &latent.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        let vals: [u32; 7] = [
+            kv_lora as u32,
+            out_dim as u32,
+            n_kv as u32,
+            nh as u32,
+            s_dd as u32,
+            s_l as u32,
+            s_hh as u32,
+        ];
+        for (i, v) in vals.iter().enumerate() {
+            enc.set_bytes((3 + i) as u64, 4, v as *const _ as *const _);
+        }
+        // Contiguous output (lat_base=0, out_stride=n_kv, out_base=0).
+        let (lb, os, ob) = (0u32, n_kv as u32, 0u32);
+        enc.set_bytes(10, 4, &lb as *const _ as *const _);
+        enc.set_bytes(11, 4, &os as *const _ as *const _);
+        enc.set_bytes(12, 4, &ob as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(total as u64, 1, 1), MTLSize::new(tcnt, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Absorb a POSITION RANGE into a cap-strided ring (the decode k_abs/v_abs cache):
+    /// for t in 0..count, out[(hh·out_stride + out_base + t)·out_dim + o] from
+    /// latent[(lat_base+t)·kv_lora]. Same kernel/values as `encode_glm_absorb_q8_0` —
+    /// just writes into `out_ring` at the position offset. Lets decode absorb only the
+    /// NEW positions each step (O(1)) instead of the whole cache (O(n_kv)).
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_glm_absorb_q8_0_into(
+        &self,
+        w_bytes: &[u8],
+        latent: &DeferredBuf,
+        out_ring: &DeferredBuf,
+        kv_lora: usize,
+        out_dim: usize,
+        count: usize,
+        nh: usize,
+        s_dd: usize,
+        s_l: usize,
+        s_hh: usize,
+        lat_base: usize,
+        out_stride: usize,
+        out_base: usize,
+    ) -> Result<()> {
+        anyhow::ensure!(count > 0 && out_dim > 0 && nh > 0, "absorb_into: empty");
+        // DESTINATION BOUND. The kernel writes out[((hh*out_stride + out_base + t)*out_dim + o]
+        // for hh<nh, t<count, o<out_dim, so the highest index touched is
+        // ((nh-1)*out_stride + out_base + count-1)*out_dim + out_dim-1. Without this check a
+        // caller whose ring is smaller than it claims writes out of bounds on the GPU — which
+        // is exactly what DS4_MLA_LATENT=1 did through attention_prefill_batched (the ring is a
+        // 1-element placeholder under that flag, and `from_external_buffer` re-declared it at
+        // full size, so every downstream ensure! passed). The two sibling *_into encoders
+        // (encode_glm_rms_norm_into / encode_glm_rope_into) already bound their dst; this one
+        // was the odd one out. Bounds the whole family rather than one call site.
+        let need = ((nh - 1) * out_stride + out_base + count) * out_dim;
+        anyhow::ensure!(
+            out_ring.n_elements >= need,
+            "absorb_into: out_ring holds {} f32 but the kernel writes up to {} \
+             (nh={nh} out_stride={out_stride} out_base={out_base} count={count} out_dim={out_dim})",
+            out_ring.n_elements,
+            need
+        );
+        let pipeline = self.state.ensure_glm_absorb_q8_0_pipeline()?.to_owned();
+        let w_buf = self.state.cached_q8_0_raw_buffer(w_bytes);
+        let total = nh * count * out_dim;
+        let mut tcnt: u64 = 1;
+        while tcnt < 256 && tcnt < kv_lora as u64 {
+            tcnt <<= 1;
+        }
+        let tcnt = tcnt.min(256).max(1);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &w_buf, 0);
+        crate::macos::cc_sb(enc, 1, &latent.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out_ring.buf, 0);
+        let vals: [u32; 10] = [
+            kv_lora as u32,
+            out_dim as u32,
+            count as u32,
+            nh as u32,
+            s_dd as u32,
+            s_l as u32,
+            s_hh as u32,
+            lat_base as u32,
+            out_stride as u32,
+            out_base as u32,
+        ];
+        for (i, v) in vals.iter().enumerate() {
+            enc.set_bytes((3 + i) as u64, 4, v as *const _ as *const _);
+        }
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(total as u64, 1, 1), MTLSize::new(tcnt, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(())
+    }
+
+    /// In-scope GLM MLA attention softmax. Deferred twin of
+    /// `MetalState::glm_mla_attn_impl` (same `ds4_kernel_glm_mla_attn` kernel). All
+    /// inputs are resident `DeferredBuf`s — `k_abs`/`v_abs` come straight from
+    /// `encode_glm_absorb_cached` in the same scope (no round-trip). Output
+    /// `[seq·nh·vhd]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_glm_mla_attn(
+        &self,
+        q_nope: &DeferredBuf,
+        q_pe: &DeferredBuf,
+        k_abs: &DeferredBuf,
+        v_abs: &DeferredBuf,
+        k_pe: &DeferredBuf,
+        mask: &DeferredBuf,
+        seq: usize,
+        nh: usize,
+        qk_nope: usize,
+        qk_rope: usize,
+        vhd: usize,
+        scale: f32,
+        k_stride: usize,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            seq > 0 && nh > 0 && vhd > 0,
+            "encode_glm_mla_attn: empty dims"
+        );
+        anyhow::ensure!(k_stride >= seq, "encode_glm_mla_attn: k_stride < seq");
+        anyhow::ensure!(
+            q_nope.n_elements == seq * nh * qk_nope,
+            "encode_glm_mla_attn: q_nope"
+        );
+        anyhow::ensure!(
+            q_pe.n_elements == seq * nh * qk_rope,
+            "encode_glm_mla_attn: q_pe"
+        );
+        anyhow::ensure!(
+            k_abs.n_elements == nh * k_stride * qk_nope,
+            "encode_glm_mla_attn: k_abs"
+        );
+        anyhow::ensure!(
+            v_abs.n_elements == nh * k_stride * vhd,
+            "encode_glm_mla_attn: v_abs"
+        );
+        anyhow::ensure!(
+            k_pe.n_elements == seq * qk_rope,
+            "encode_glm_mla_attn: k_pe"
+        );
+        anyhow::ensure!(mask.n_elements == seq * seq, "encode_glm_mla_attn: mask");
+        let pipeline = self.state.ensure_glm_mla_attn_pipeline()?.to_owned();
+        let out = self.alloc_f32(seq * nh * vhd);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &q_nope.buf, 0);
+        crate::macos::cc_sb(enc, 1, &q_pe.buf, 0);
+        crate::macos::cc_sb(enc, 2, &k_abs.buf, 0);
+        crate::macos::cc_sb(enc, 3, &v_abs.buf, 0);
+        crate::macos::cc_sb(enc, 4, &k_pe.buf, 0);
+        crate::macos::cc_sb(enc, 5, &mask.buf, 0);
+        crate::macos::cc_sb(enc, 6, &out.buf, 0);
+        let (seq_u, nh_u, qkn_u, qkr_u, vhd_u) = (
+            seq as u32,
+            nh as u32,
+            qk_nope as u32,
+            qk_rope as u32,
+            vhd as u32,
+        );
+        enc.set_bytes(7, 4, &seq_u as *const _ as *const _);
+        enc.set_bytes(8, 4, &nh_u as *const _ as *const _);
+        enc.set_bytes(9, 4, &qkn_u as *const _ as *const _);
+        enc.set_bytes(10, 4, &qkr_u as *const _ as *const _);
+        enc.set_bytes(11, 4, &vhd_u as *const _ as *const _);
+        enc.set_bytes(12, 4, &scale as *const _ as *const _);
+        let ks_u = k_stride as u32;
+        enc.set_bytes(13, 4, &ks_u as *const _ as *const _);
+        let tgx = (nh as u64).min(32).max(1);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new((nh as u64).div_ceil(tgx), seq as u64, 1),
+            MTLSize::new(tgx, 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Gather lever — single-query-row MLA (no mask). `q_nope`/`q_pe` hold ONLY the
+    /// new query (`[nh·qk_nope]`/`[nh·qk_rope]`); attends over all `seq` columns of
+    /// `k_abs`/`v_abs`/`k_pe`. Output `[nh·vhd]`. Bit-identical to the square
+    /// `encode_glm_mla_attn`'s last row when every column is allowed.
+    #[allow(clippy::too_many_arguments)]
+    /// Split-K row MLA decode: (nh, nsplit) partial pass + combine.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_glm_mla_row_splitk(
+        &self,
+        q_nope: &DeferredBuf,
+        q_pe: &DeferredBuf,
+        k_abs: &DeferredBuf,
+        v_abs: &DeferredBuf,
+        k_pe: &DeferredBuf,
+        seq: usize,
+        nh: usize,
+        qk_nope: usize,
+        qk_rope: usize,
+        vhd: usize,
+        scale: f32,
+        k_stride: usize,
+    ) -> Result<DeferredBuf> {
+        let nsplit: usize = std::env::var("DS4_GLM_SPLITK_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(16)
+            .clamp(2, 64)
+            .min(seq.div_ceil(32).max(2));
+        let pacc = self.alloc_f32(nh * nsplit * vhd);
+        let pm = self.alloc_f32(nh * nsplit);
+        let ps = self.alloc_f32(nh * nsplit);
+        let out = self.alloc_f32(nh * vhd);
+        let (seq_u, qkn_u, qkr_u, vhd_u, ks_u, ns_u) = (
+            seq as u32,
+            qk_nope as u32,
+            qk_rope as u32,
+            vhd as u32,
+            k_stride as u32,
+            nsplit as u32,
+        );
+        let p1 = self.state.ensure_glm_mla_row_splitk_pipeline()?.to_owned();
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&p1);
+        crate::macos::cc_sb(enc, 0, &q_nope.buf, 0);
+        crate::macos::cc_sb(enc, 1, &q_pe.buf, 0);
+        crate::macos::cc_sb(enc, 2, &k_abs.buf, 0);
+        crate::macos::cc_sb(enc, 3, &v_abs.buf, 0);
+        crate::macos::cc_sb(enc, 4, &k_pe.buf, 0);
+        crate::macos::cc_sb(enc, 5, &pacc.buf, 0);
+        crate::macos::cc_sb(enc, 6, &pm.buf, 0);
+        crate::macos::cc_sb(enc, 7, &ps.buf, 0);
+        enc.set_bytes(8, 4, &seq_u as *const _ as *const _);
+        enc.set_bytes(9, 4, &qkn_u as *const _ as *const _);
+        enc.set_bytes(10, 4, &qkr_u as *const _ as *const _);
+        enc.set_bytes(11, 4, &vhd_u as *const _ as *const _);
+        enc.set_bytes(12, 4, &scale as *const _ as *const _);
+        enc.set_bytes(13, 4, &ks_u as *const _ as *const _);
+        enc.set_bytes(14, 4, &ns_u as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(nh as u64, nsplit as u64, 1),
+            MTLSize::new(32, 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+
+        let p2 = self.state.ensure_glm_mla_row_combine_pipeline()?.to_owned();
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&p2);
+        crate::macos::cc_sb(enc, 0, &pacc.buf, 0);
+        crate::macos::cc_sb(enc, 1, &pm.buf, 0);
+        crate::macos::cc_sb(enc, 2, &ps.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
+        enc.set_bytes(4, 4, &vhd_u as *const _ as *const _);
+        enc.set_bytes(5, 4, &ns_u as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(nh as u64, 1, 1), MTLSize::new(32, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    pub fn encode_glm_mla_attn_row(
+        &self,
+        q_nope: &DeferredBuf,
+        q_pe: &DeferredBuf,
+        k_abs: &DeferredBuf,
+        v_abs: &DeferredBuf,
+        k_pe: &DeferredBuf,
+        seq: usize,
+        nh: usize,
+        qk_nope: usize,
+        qk_rope: usize,
+        vhd: usize,
+        scale: f32,
+        k_stride: usize,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(seq > 0 && nh > 0 && vhd > 0, "mla_row: empty dims");
+        anyhow::ensure!(k_stride >= seq, "mla_row: k_stride {k_stride} < seq {seq}");
+        anyhow::ensure!(q_nope.n_elements == nh * qk_nope, "mla_row: q_nope");
+        anyhow::ensure!(q_pe.n_elements == nh * qk_rope, "mla_row: q_pe");
+        anyhow::ensure!(
+            k_abs.n_elements == nh * k_stride * qk_nope,
+            "mla_row: k_abs"
+        );
+        anyhow::ensure!(v_abs.n_elements == nh * k_stride * vhd, "mla_row: v_abs");
+        anyhow::ensure!(k_pe.n_elements == seq * qk_rope, "mla_row: k_pe");
+        // DEFAULT ON alongside the latent path — the GLM RAR gate covers both (RAR 1.0000).
+        // `DS4_GLM_SPLITK=0` restores the serial kernels.
+        if std::env::var("DS4_GLM_SPLITK").as_deref() != Ok("0")
+            && seq
+                >= std::env::var("DS4_GLM_SPLITK_MIN")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(512)
+            && vhd % 32 == 0
+            && vhd / 32 <= 8
+        {
+            return self.encode_glm_mla_row_splitk(
+                q_nope, q_pe, k_abs, v_abs, k_pe, seq, nh, qk_nope, qk_rope, vhd, scale, k_stride,
+            );
+        }
+        let pipeline = self.state.ensure_glm_mla_attn_row_pipeline()?.to_owned();
+        let out = self.alloc_f32(nh * vhd);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &q_nope.buf, 0);
+        crate::macos::cc_sb(enc, 1, &q_pe.buf, 0);
+        crate::macos::cc_sb(enc, 2, &k_abs.buf, 0);
+        crate::macos::cc_sb(enc, 3, &v_abs.buf, 0);
+        crate::macos::cc_sb(enc, 4, &k_pe.buf, 0);
+        crate::macos::cc_sb(enc, 5, &out.buf, 0);
+        let (seq_u, nh_u, qkn_u, qkr_u, vhd_u) = (
+            seq as u32,
+            nh as u32,
+            qk_nope as u32,
+            qk_rope as u32,
+            vhd as u32,
+        );
+        enc.set_bytes(6, 4, &seq_u as *const _ as *const _);
+        enc.set_bytes(7, 4, &nh_u as *const _ as *const _);
+        enc.set_bytes(8, 4, &qkn_u as *const _ as *const _);
+        enc.set_bytes(9, 4, &qkr_u as *const _ as *const _);
+        enc.set_bytes(10, 4, &vhd_u as *const _ as *const _);
+        enc.set_bytes(11, 4, &scale as *const _ as *const _);
+        let ks_u = k_stride as u32;
+        enc.set_bytes(12, 4, &ks_u as *const _ as *const _);
+        // One threadgroup PER HEAD (not one group of nh threads): heads are
+        // independent, so this is bit-identical, but it spreads the nh serial-t
+        // attentions across many GPU cores and gives the scheduler nh resident
+        // threadgroups to hide the strided k_abs/v_abs reads behind — a single
+        // group pins everything to one core and serialises those memory stalls.
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(nh as u64, 1, 1), MTLSize::new(1, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Latent-MLA step 1 (DS4_MLA_LATENT): `qk_low[nh·kv_lora] = qn·k_b` (absorb W_UK
+    /// into Q, once/token). `kb_bytes` = raw Q8_0 k_b GGUF bytes (same tensor the absorb
+    /// path reads). Replaces the per-head k_abs ring materialization.
+    pub fn encode_glm_qk_lowrank(
+        &self,
+        kb_bytes: &[u8],
+        q_nope: &DeferredBuf,
+        nh: usize,
+        kv_lora: usize,
+        qk_nope: usize,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            nh > 0 && kv_lora > 0 && qk_nope > 0,
+            "qk_lowrank: empty dims"
+        );
+        anyhow::ensure!(qk_nope % 32 == 0, "qk_lowrank: qk_nope {qk_nope} not %32");
+        anyhow::ensure!(q_nope.n_elements == nh * qk_nope, "qk_lowrank: q_nope");
+        let pipeline = self.state.ensure_glm_qk_lowrank_pipeline()?.to_owned();
+        let w_buf = self.state.cached_q8_0_raw_buffer(kb_bytes);
+        let out = self.alloc_f32(nh * kv_lora);
+        let total = (nh * kv_lora) as u64;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &q_nope.buf, 0);
+        crate::macos::cc_sb(enc, 1, &w_buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        let (nh_u, kvl_u, qkn_u) = (nh as u32, kv_lora as u32, qk_nope as u32);
+        enc.set_bytes(3, 4, &nh_u as *const _ as *const _);
+        enc.set_bytes(4, 4, &kvl_u as *const _ as *const _);
+        enc.set_bytes(5, 4, &qkn_u as *const _ as *const _);
+        let tg = total.min(256).max(1);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(total.div_ceil(tg), 1, 1),
+            MTLSize::new(tg, 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Latent-MLA step 2 (DS4_MLA_LATENT): latent-space attention + W_UV, `out[nh·vhd]`.
+    /// Reads the HEAD-SHARED latent (`[seq·kv_lora]` contiguous) and k_pe (`[seq·qk_rope]`,
+    /// pre-roped) instead of per-head k_abs/v_abs. `vb_bytes` = raw Q8_0 v_b GGUF bytes.
+    /// Numerically a reassociation of `encode_glm_mla_attn_row`.
+    #[allow(clippy::too_many_arguments)]
+    /// Split-K latent MLA decode: (nh, nsplit) partial pass + combine. See
+    /// `ensure_glm_mla_latent_splitk_pipeline`.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_glm_mla_latent_splitk(
+        &self,
+        qk_low: &DeferredBuf,
+        q_pe: &DeferredBuf,
+        latent: &DeferredBuf,
+        k_pe: &DeferredBuf,
+        vb_bytes: &[u8],
+        seq: usize,
+        nh: usize,
+        kv_lora: usize,
+        qk_rope: usize,
+        vhd: usize,
+        scale: f32,
+    ) -> Result<DeferredBuf> {
+        let nsplit: usize = std::env::var("DS4_GLM_SPLITK_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(16)
+            .clamp(2, 64)
+            .min(seq.div_ceil(32).max(2));
+        let plora = self.alloc_f32(nh * nsplit * kv_lora);
+        let pm = self.alloc_f32(nh * nsplit);
+        let ps = self.alloc_f32(nh * nsplit);
+        let out = self.alloc_f32(nh * vhd);
+        let (seq_u, kvl_u, qkr_u, vhd_u, ns_u) = (
+            seq as u32,
+            kv_lora as u32,
+            qk_rope as u32,
+            vhd as u32,
+            nsplit as u32,
+        );
+
+        let p1 = self
+            .state
+            .ensure_glm_mla_latent_splitk_pipeline()?
+            .to_owned();
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&p1);
+        crate::macos::cc_sb(enc, 0, &qk_low.buf, 0);
+        crate::macos::cc_sb(enc, 1, &q_pe.buf, 0);
+        crate::macos::cc_sb(enc, 2, &latent.buf, 0);
+        crate::macos::cc_sb(enc, 3, &k_pe.buf, 0);
+        crate::macos::cc_sb(enc, 4, &plora.buf, 0);
+        crate::macos::cc_sb(enc, 5, &pm.buf, 0);
+        crate::macos::cc_sb(enc, 6, &ps.buf, 0);
+        enc.set_bytes(7, 4, &seq_u as *const _ as *const _);
+        enc.set_bytes(8, 4, &kvl_u as *const _ as *const _);
+        enc.set_bytes(9, 4, &qkr_u as *const _ as *const _);
+        enc.set_bytes(10, 4, &scale as *const _ as *const _);
+        enc.set_bytes(11, 4, &ns_u as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(nh as u64, nsplit as u64, 1),
+            MTLSize::new(32, 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+
+        let w_buf = self.state.cached_q8_0_raw_buffer(vb_bytes);
+        let p2 = self
+            .state
+            .ensure_glm_mla_latent_combine_pipeline()?
+            .to_owned();
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&p2);
+        crate::macos::cc_sb(enc, 0, &plora.buf, 0);
+        crate::macos::cc_sb(enc, 1, &pm.buf, 0);
+        crate::macos::cc_sb(enc, 2, &ps.buf, 0);
+        crate::macos::cc_sb(enc, 3, &w_buf, 0);
+        crate::macos::cc_sb(enc, 4, &out.buf, 0);
+        enc.set_bytes(5, 4, &kvl_u as *const _ as *const _);
+        enc.set_bytes(6, 4, &vhd_u as *const _ as *const _);
+        enc.set_bytes(7, 4, &ns_u as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(nh as u64, 1, 1), MTLSize::new(32, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    pub fn encode_glm_mla_attn_latent(
+        &self,
+        qk_low: &DeferredBuf,
+        q_pe: &DeferredBuf,
+        latent: &DeferredBuf,
+        k_pe: &DeferredBuf,
+        vb_bytes: &[u8],
+        seq: usize,
+        nh: usize,
+        kv_lora: usize,
+        qk_rope: usize,
+        vhd: usize,
+        scale: f32,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(seq > 0 && nh > 0 && vhd > 0, "mla_latent: empty dims");
+        anyhow::ensure!(
+            kv_lora <= 512,
+            "mla_latent: kv_lora {kv_lora} > 512 (tg cap)"
+        );
+        anyhow::ensure!(kv_lora % 32 == 0, "mla_latent: kv_lora {kv_lora} not %32");
+        anyhow::ensure!(qk_low.n_elements == nh * kv_lora, "mla_latent: qk_low");
+        anyhow::ensure!(q_pe.n_elements == nh * qk_rope, "mla_latent: q_pe");
+        anyhow::ensure!(latent.n_elements == seq * kv_lora, "mla_latent: latent");
+        anyhow::ensure!(k_pe.n_elements == seq * qk_rope, "mla_latent: k_pe");
+        // SPLIT-K. The serial kernel below runs ONE THREAD per head (nh threads for the whole
+        // attention, each also wasting 31/32 of its SIMD unit) and walks every KV position.
+        // Split-K gives (nh, nsplit) threadgroups of a full simdgroup. Same fix as the Qwen
+        // decode path, where it was worth 2.77-9.26x.
+        let splitk_min: usize = std::env::var("DS4_GLM_SPLITK_MIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(512);
+        // DEFAULT ON. Gated like every other default in this campaign: the graded RAR fidelity
+        // gate on the REAL GLM-5.2 (211 GB, SSD-streamed) returned RAR 1.0000, FDI never, and
+        // ppl_cand == ppl_self to four decimals -- split-K reproduces the serial kernel's answer
+        // token for token, so the 2-7e-6 kernel error does not move generation. Real-model
+        // decode was 5.88x (0.15 -> 0.86 tok/s). `DS4_GLM_SPLITK=0` restores the serial kernel.
+        if std::env::var("DS4_GLM_SPLITK").as_deref() != Ok("0")
+            && seq >= splitk_min
+            && kv_lora % 32 == 0
+            && kv_lora / 32 <= 16
+        {
+            return self.encode_glm_mla_latent_splitk(
+                qk_low, q_pe, latent, k_pe, vb_bytes, seq, nh, kv_lora, qk_rope, vhd, scale,
+            );
+        }
+        let pipeline = self.state.ensure_glm_mla_attn_latent_pipeline()?.to_owned();
+        let out = self.alloc_f32(nh * vhd);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &qk_low.buf, 0);
+        crate::macos::cc_sb(enc, 1, &q_pe.buf, 0);
+        crate::macos::cc_sb(enc, 2, &latent.buf, 0);
+        crate::macos::cc_sb(enc, 3, &k_pe.buf, 0);
+        let w_buf = self.state.cached_q8_0_raw_buffer(vb_bytes);
+        crate::macos::cc_sb(enc, 4, &w_buf, 0);
+        crate::macos::cc_sb(enc, 5, &out.buf, 0);
+        let (seq_u, nh_u, kvl_u, qkr_u, vhd_u) = (
+            seq as u32,
+            nh as u32,
+            kv_lora as u32,
+            qk_rope as u32,
+            vhd as u32,
+        );
+        enc.set_bytes(6, 4, &seq_u as *const _ as *const _);
+        enc.set_bytes(7, 4, &nh_u as *const _ as *const _);
+        enc.set_bytes(8, 4, &kvl_u as *const _ as *const _);
+        enc.set_bytes(9, 4, &qkr_u as *const _ as *const _);
+        enc.set_bytes(10, 4, &vhd_u as *const _ as *const _);
+        enc.set_bytes(11, 4, &scale as *const _ as *const _);
+        let ls_u = kv_lora as u32; // contiguous latent rows
+        enc.set_bytes(12, 4, &ls_u as *const _ as *const _);
+        // One threadgroup per head (same rationale as encode_glm_mla_attn_row).
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(nh as u64, 1, 1), MTLSize::new(1, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
+    /// Gather lever — compact `k_sel` rows of `src` (`[·×dim]`) selected by `idx`
+    /// (`[k_sel] i32`, ascending) into `dst[k_sel·dim]`. `dst[k·dim+d] =
+    /// src[idx[k]·dim+d]`.
+    pub fn encode_glm_row_gather(
+        &self,
+        src: &DeferredBuf,
+        idx: &DeferredBuf,
+        k_sel: usize,
+        dim: usize,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(k_sel > 0 && dim > 0, "row_gather: empty dims");
+        let pipeline = self.state.ensure_glm_row_gather_pipeline()?.to_owned();
+        let dst = self.alloc_f32(k_sel * dim);
+        let total = (k_sel * dim) as u64;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &src.buf, 0);
+        crate::macos::cc_sb(enc, 1, &idx.buf, 0);
+        crate::macos::cc_sb(enc, 2, &dst.buf, 0);
+        let (ks, dm) = (k_sel as u32, dim as u32);
+        enc.set_bytes(3, 4, &ks as *const _ as *const _);
+        enc.set_bytes(4, 4, &dm as *const _ as *const _);
+        let tg = total.min(256).max(1);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(total.div_ceil(tg), 1, 1),
+            MTLSize::new(tg, 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(dst)
+    }
+
     /// No-copy F16 weight buffer over raw GGUF f16 bytes (2 B/elem), borrowed
     /// straight from the mmap. Format-agnostic no-copy (same path as
     /// `weight_q8_0_raw`); `n_elements` = bytes/2.
     pub fn weight_f16(&self, bytes: &[u8]) -> DeferredBuf {
         let buf = self.state.cached_q8_0_raw_buffer(bytes);
-        DeferredBuf { buf, n_elements: bytes.len() / 2 }
+        DeferredBuf {
+            buf,
+            n_elements: bytes.len() / 2,
+        }
     }
 
     /// Build an hc-projection weight buffer + its f16 flag: no-copy F16 from the
@@ -2619,10 +6893,77 @@ impl<'a> BatchScope<'a> {
         }
     }
 
+    /// Resolve the (nsg, nxpsg) occupancy geometry for a specialization site.
+    ///
+    /// `nsg` is simdgroups per threadgroup, `nxpsg` rows per simdgroup. Both become Metal
+    /// FUNCTION CONSTANTS (indices 600/601), so each distinct pair compiles a different
+    /// kernel -- this is real geometry, not a runtime branch.
+    ///
+    /// The defaults are shape-derived formulas inherited from the CUDA lineage, and there
+    /// is no reason they are optimal for Apple silicon: the engine's own note on the Q8
+    /// path records the microbench leaving it at ~26% of the bandwidth roofline. Exposing
+    /// them per-site is what lets a search harness reach the geometry at all.
+    ///
+    /// `scope` names the call site (e.g. "F16_MATVEC"), giving both a specific knob
+    /// `DS4_<scope>_NSG` / `_NXPSG` and the global fallback `DS4_NSG` / `DS4_NXPSG` for
+    /// sweeping every site at once. Specific wins over global.
+    ///
+    /// Values are NOT clamped to the default's range: the whole point is to explore
+    /// outside the inherited heuristic. Metal rejects an unusable threadgroup size at
+    /// pipeline build, which surfaces as an error rather than as silent corruption.
+    fn resolve_geometry(scope: &str, default_nsg: i16, default_nxpsg: i16) -> (i16, i16) {
+        fn read(specific: &str, global: &str, dflt: i16) -> i16 {
+            std::env::var(specific)
+                .ok()
+                .or_else(|| std::env::var(global).ok())
+                .and_then(|v| v.trim().parse::<i16>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(dflt)
+        }
+        (
+            read(&format!("DS4_{scope}_NSG"), "DS4_NSG", default_nsg),
+            read(&format!("DS4_{scope}_NXPSG"), "DS4_NXPSG", default_nxpsg),
+        )
+    }
+
     /// `out[d_out] = dequant_f16(w[d_out x d_in]) · x[d_in]` via
     /// `ds4_kernel_mul_mv_f16_f32_4` (f16 weight, f32 activation). Twin of
     /// `matvec_f32` for f16-no-copy weights; bit-identical to `matvec_f32` on the
     /// dequantized weight (F16→f32 is exact). `w` holds d_in*d_out f16 elems.
+    /// A/B twin of matvec_f16 running the mlir_to_msl-GENERATED kernel.
+    ///
+    /// Same inputs, same output buffer, same call site -- only the kernel and its dispatch
+    /// differ. The generated kernel has a simpler ABI (3 buffers + num_elements, one row
+    /// per threadgroup, flat threads) than the hand-written one (MulMvArgs struct at
+    /// buffer 0, nr0=2 rows per threadgroup, 2-D 32 x nsg threads), so each is dispatched
+    /// the way it was designed for. Forcing the generated kernel through the hand-written
+    /// dispatch would measure the mismatch rather than the kernel.
+    fn matvec_f16_generated(
+        &self,
+        w: &DeferredBuf,
+        x: &DeferredBuf,
+        d_in: usize,
+        d_out: usize,
+    ) -> Result<DeferredBuf> {
+        let pipe = self
+            .state
+            .ensure_glm_matvec_f16_generated_pipeline()?
+            .to_owned();
+        let out = self.alloc_f32(d_out);
+        let n = d_in as u32;
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipe);
+        crate::macos::cc_sb(enc, 0, &w.buf, 0);
+        crate::macos::cc_sb(enc, 1, &x.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        enc.set_bytes(3, 4, &n as *const _ as *const _);
+        crate::macos::cc_dispatch_barrier();
+        // One threadgroup per output row; 256 threads cooperate over d_in.
+        enc.dispatch_thread_groups(MTLSize::new(d_out as u64, 1, 1), MTLSize::new(256, 1, 1));
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
+    }
+
     pub fn matvec_f16(
         &self,
         w: &DeferredBuf,
@@ -2633,50 +6974,122 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             w.n_elements == d_in * d_out,
             "matvec_f16: w has {} elems, expected d_in*d_out = {}*{} = {}",
-            w.n_elements, d_in, d_out, d_in * d_out
+            w.n_elements,
+            d_in,
+            d_out,
+            d_in * d_out
         );
-        anyhow::ensure!(x.n_elements == d_in, "matvec_f16: x has {} elems != d_in {}", x.n_elements, d_in);
+        anyhow::ensure!(
+            x.n_elements == d_in,
+            "matvec_f16: x has {} elems != d_in {}",
+            x.n_elements,
+            d_in
+        );
         anyhow::ensure!(d_in % 4 == 0, "matvec_f16: d_in ({}) % 4 != 0", d_in);
         anyhow::ensure!(d_out % 2 == 0, "matvec_f16: d_out ({}) % 2 != 0", d_out);
 
-        let nsg: i16 = (((d_in as u64 + 127) / 128).clamp(1, 8)) as i16;
-        let nxpsg: i16 = if d_in % 256 == 0 { 16 } else if d_in % 128 == 0 { 8 } else { 4 };
+        // DS4_GEN_MATVEC=1 runs the mlir_to_msl-GENERATED kernel instead. Same inputs and
+        // output, different kernel and dispatch -- the A/B for phase 3 of the FFN matvec
+        // emitter work. Off by default: the generated kernel is validated for correctness
+        // but has a simpler decomposition (1 row per threadgroup vs the hand-written
+        // nr0=2), so it is not expected to lead on throughput.
+        if std::env::var("DS4_GEN_MATVEC").as_deref() == Ok("1") {
+            return self.matvec_f16_generated(w, x, d_in, d_out);
+        }
+
+        let (nsg, nxpsg) = Self::resolve_geometry(
+            "F16_MATVEC",
+            (((d_in as u64 + 127) / 128).clamp(1, 8)) as i16,
+            if d_in % 256 == 0 {
+                16
+            } else if d_in % 128 == 0 {
+                8
+            } else {
+                4
+            },
+        );
         let mut key = Vec::with_capacity(4);
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&nxpsg.to_le_bytes());
-        let pipe = self.state.specialized_pipeline("ds4_kernel_mul_mv_f16_f32_4", &key, |fcv| {
-            fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-            fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
-        })?;
+        let pipe = self
+            .state
+            .specialized_pipeline("ds4_kernel_mul_mv_f16_f32_4", &key, |fcv| {
+                fcv.set_constant_value_at_index(
+                    &nsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    600,
+                );
+                fcv.set_constant_value_at_index(
+                    &nxpsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    601,
+                );
+            })?;
 
         let out = self.alloc_f32(d_out);
 
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvArgs {
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64, nb03: u64,
-            ne10: i32, ne11: i32, ne12: i32, _pad1: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32, nr0: i32, r2: i16, r3: i16,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            _pad1: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            nr0: i32,
+            r2: i16,
+            r3: i16,
         }
         // Weight strides are f16 (2 B/elem); activation stays f32 (4 B).
         let args = MulMvArgs {
-            ne00: d_in as i32, ne01: d_out as i32, ne02: 1, _pad0: 0,
-            nb00: 2, nb01: (d_in * 2) as u64, nb02: (d_in * d_out * 2) as u64, nb03: (d_in * d_out * 2) as u64,
-            ne10: d_in as i32, ne11: 1, ne12: 1, _pad1: 0,
-            nb10: 4, nb11: (d_in * 4) as u64, nb12: (d_in * 4) as u64, nb13: (d_in * 4) as u64,
-            ne0: d_out as i32, ne1: 1, nr0: 2, r2: 1, r3: 1,
+            ne00: d_in as i32,
+            ne01: d_out as i32,
+            ne02: 1,
+            _pad0: 0,
+            nb00: 2,
+            nb01: (d_in * 2) as u64,
+            nb02: (d_in * d_out * 2) as u64,
+            nb03: (d_in * d_out * 2) as u64,
+            ne10: d_in as i32,
+            ne11: 1,
+            ne12: 1,
+            _pad1: 0,
+            nb10: 4,
+            nb11: (d_in * 4) as u64,
+            nb12: (d_in * 4) as u64,
+            nb13: (d_in * 4) as u64,
+            ne0: d_out as i32,
+            ne1: 1,
+            nr0: 2,
+            r2: 1,
+            r3: 1,
         };
         let n_row_tg = ((d_out as u64) + 1) / 2;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&w.buf), 0);
-        enc.set_buffer(2, Some(&x.buf), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 1, &w.buf, 0);
+        crate::macos::cc_sb(enc, 2, &x.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, 32 * 2 * 4);
-        enc.dispatch_thread_groups(MTLSize::new(n_row_tg, 1, 1), MTLSize::new(32, nsg as u64, 1));
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(n_row_tg, 1, 1),
+            MTLSize::new(32, nsg as u64, 1),
+        );
         crate::macos::end_shared_compute_enc(enc);
         Ok(out)
     }
@@ -2689,14 +7102,95 @@ impl<'a> BatchScope<'a> {
     /// Used to batch the chunk-prefill compressor/indexer projections across the
     /// chunk (the per-position matvecs were ~17% of prefill).
     pub fn matmul_f16_k(
-        &self, w: &DeferredBuf, x_k: &DeferredBuf, d_in: usize, d_out: usize, k: usize,
+        &self,
+        w: &DeferredBuf,
+        x_k: &DeferredBuf,
+        d_in: usize,
+        d_out: usize,
+        k: usize,
     ) -> Result<DeferredBuf> {
+        // DS4_GEN_GEMM=1 routes this through the codegen-emitted TRANSPOSED-B matmul. B
+        // comes from a permuted partition, so the kernel reads the engine's [d_out][d_in]
+        // weight layout directly -- the untransposed twin gets 812/1024 lanes wrong on this
+        // layout, which is what made the first wiring attempt emit garbage.
+        if std::env::var("DS4_GEN_GEMM").as_deref() == Ok("1") {
+            return self.gen_gemm_t(w, x_k, d_in, d_out, k);
+        }
         self.mul_mv_k_impl("ds4_kernel_mul_mv_f16_f32_4", 2, w, x_k, d_in, d_out, k)
+    }
+
+    /// Codegen-emitted transposed-B matmul: `out[K, d_out] = X[K, d_in] · Wᵀ`, with W stored
+    /// `[d_out][d_in]` exactly as the engine holds it.
+    ///
+    /// `simdgroup_load` requires both matrices to share an element type, so the f32
+    /// activations are converted to f16 first — the same reason the hand-written path
+    /// converts. That conversion opens its OWN encoder, so it must happen BEFORE
+    /// `shared_compute_enc`, or Metal aborts with "A command encoder is already encoding to
+    /// this command buffer".
+    fn gen_gemm_t(
+        &self,
+        w: &DeferredBuf,
+        x_k: &DeferredBuf,
+        d_in: usize,
+        d_out: usize,
+        k: usize,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(
+            d_in > 0 && d_out > 0 && k > 0,
+            "gen_gemm_t: dims must be >0"
+        );
+        anyhow::ensure!(
+            w.n_elements == d_in * d_out,
+            "gen_gemm_t: w {} != d_in*d_out {}",
+            w.n_elements,
+            d_in * d_out
+        );
+        anyhow::ensure!(
+            x_k.n_elements == k * d_in,
+            "gen_gemm_t: x_k {} != k*d_in {}",
+            x_k.n_elements,
+            k * d_in
+        );
+        // The kernel steps K in units of 8 (simdgroup_half8x8) and its tail is not masked,
+        // so a d_in that is not a multiple of 8 would read past the fragment.
+        anyhow::ensure!(d_in % 8 == 0, "gen_gemm_t: d_in ({d_in}) % 8 != 0");
+
+        let x_h = self.cast_f32_to_f16_contig(x_k, k * d_in)?; // before any encoder
+        let pipeline = self.state.ensure_gen_gemm_t_pipeline()?.to_owned();
+        let out = self.alloc_f32(k * d_out);
+        // M=K rows of activations, N=d_out outputs, K=d_in reduction. lda is the activation
+        // row stride; ldb is B's STORED row stride, which under permutation is d_in.
+        let (m_u, k_u, n_u) = (k as u32, d_in as u32, d_out as u32);
+        let (lda, ldb) = (d_in as u32, d_in as u32);
+        let (tile_r, tile_c, cell_i, cell_j) = (k as u32, d_out as u32, 0u32, 0u32);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &x_h.buf, 0); // A = activations (f16)
+        crate::macos::cc_sb(enc, 1, &w.buf, 0); // B = weights, [d_out][d_in]
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
+        for (i, v) in [m_u, k_u, n_u, lda, ldb, tile_r, tile_c, cell_i, cell_j]
+            .iter()
+            .enumerate()
+        {
+            enc.set_bytes(3 + i as u64, 4, v as *const _ as *const _);
+        }
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(((d_out as u64) + 7) / 8, ((k as u64) + 7) / 8, 1),
+            MTLSize::new(32, 1, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(out)
     }
 
     /// K-batched `matvec_f32` (f32 weights). See [`Self::matmul_f16_k`].
     pub fn matmul_f32_k(
-        &self, w: &DeferredBuf, x_k: &DeferredBuf, d_in: usize, d_out: usize, k: usize,
+        &self,
+        w: &DeferredBuf,
+        x_k: &DeferredBuf,
+        d_in: usize,
+        d_out: usize,
+        k: usize,
     ) -> Result<DeferredBuf> {
         self.mul_mv_k_impl("ds4_kernel_mul_mv_f32_f32_4", 4, w, x_k, d_in, d_out, k)
     }
@@ -2704,23 +7198,58 @@ impl<'a> BatchScope<'a> {
     /// Shared body for the K-batched mul_mv wrappers. `wbytes` = bytes/weight-elem
     /// (2 for f16, 4 for f32).
     fn mul_mv_k_impl(
-        &self, kernel: &str, wbytes: u64,
-        w: &DeferredBuf, x_k: &DeferredBuf, d_in: usize, d_out: usize, k: usize,
+        &self,
+        kernel: &str,
+        wbytes: u64,
+        w: &DeferredBuf,
+        x_k: &DeferredBuf,
+        d_in: usize,
+        d_out: usize,
+        k: usize,
     ) -> Result<DeferredBuf> {
-        anyhow::ensure!(d_in > 0 && d_out > 0 && k > 0, "mul_mv_k: dims must be >0 (d_in={d_in} d_out={d_out} k={k})");
-        anyhow::ensure!(w.n_elements == d_in * d_out, "mul_mv_k: w has {} elems != d_in*d_out={}", w.n_elements, d_in * d_out);
-        anyhow::ensure!(x_k.n_elements == k * d_in, "mul_mv_k: x_k has {} elems != k*d_in={}", x_k.n_elements, k * d_in);
+        anyhow::ensure!(
+            d_in > 0 && d_out > 0 && k > 0,
+            "mul_mv_k: dims must be >0 (d_in={d_in} d_out={d_out} k={k})"
+        );
+        anyhow::ensure!(
+            w.n_elements == d_in * d_out,
+            "mul_mv_k: w has {} elems != d_in*d_out={}",
+            w.n_elements,
+            d_in * d_out
+        );
+        anyhow::ensure!(
+            x_k.n_elements == k * d_in,
+            "mul_mv_k: x_k has {} elems != k*d_in={}",
+            x_k.n_elements,
+            k * d_in
+        );
         anyhow::ensure!(d_in % 4 == 0, "mul_mv_k: d_in ({d_in}) % 4 != 0");
         anyhow::ensure!(d_out % 2 == 0, "mul_mv_k: d_out ({d_out}) % 2 != 0");
 
-        let nsg: i16 = (((d_in as u64 + 127) / 128).clamp(1, 8)) as i16;
-        let nxpsg: i16 = if d_in % 256 == 0 { 16 } else if d_in % 128 == 0 { 8 } else { 4 };
+        // Batched twin of matvec_f16 (matmul_f16_k delegates here), so it carries the
+        // f16 PREFILL geometry while F16_MATVEC carries decode. Separate scopes: the two
+        // run at different row counts and have no reason to share an optimum.
+        let (nsg, nxpsg) = Self::resolve_geometry(
+            "F16_MATMUL",
+            (((d_in as u64 + 127) / 128).clamp(1, 8)) as i16,
+            if d_in % 256 == 0 {
+                16
+            } else if d_in % 128 == 0 {
+                8
+            } else {
+                4
+            },
+        );
         let mut key = Vec::with_capacity(4);
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&nxpsg.to_le_bytes());
         let pipe = self.state.specialized_pipeline(kernel, &key, |fcv| {
             fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-            fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
+            fcv.set_constant_value_at_index(
+                &nxpsg as *const _ as *const _,
+                MTLDataType::Short,
+                601,
+            );
         })?;
 
         let out = self.alloc_f32(k * d_out);
@@ -2728,30 +7257,66 @@ impl<'a> BatchScope<'a> {
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvArgs {
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64, nb03: u64,
-            ne10: i32, ne11: i32, ne12: i32, _pad1: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32, nr0: i32, r2: i16, r3: i16,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            _pad1: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            nr0: i32,
+            r2: i16,
+            r3: i16,
         }
         let args = MulMvArgs {
-            ne00: d_in as i32, ne01: d_out as i32, ne02: 1, _pad0: 0,
-            nb00: wbytes, nb01: (d_in as u64) * wbytes, nb02: (d_in * d_out) as u64 * wbytes, nb03: (d_in * d_out) as u64 * wbytes,
+            ne00: d_in as i32,
+            ne01: d_out as i32,
+            ne02: 1,
+            _pad0: 0,
+            nb00: wbytes,
+            nb01: (d_in as u64) * wbytes,
+            nb02: (d_in * d_out) as u64 * wbytes,
+            nb03: (d_in * d_out) as u64 * wbytes,
             // activation X_k is [K, d_in] f32: column r1 (=tgpig.y) at r1*nb11.
-            ne10: d_in as i32, ne11: k as i32, ne12: 1, _pad1: 0,
-            nb10: 4, nb11: (d_in * 4) as u64, nb12: (k * d_in * 4) as u64, nb13: (k * d_in * 4) as u64,
-            ne0: d_out as i32, ne1: k as i32, nr0: 2, r2: 1, r3: 1,
+            ne10: d_in as i32,
+            ne11: k as i32,
+            ne12: 1,
+            _pad1: 0,
+            nb10: 4,
+            nb11: (d_in * 4) as u64,
+            nb12: (k * d_in * 4) as u64,
+            nb13: (k * d_in * 4) as u64,
+            ne0: d_out as i32,
+            ne1: k as i32,
+            nr0: 2,
+            r2: 1,
+            r3: 1,
         };
         let n_row_tg = ((d_out as u64) + 1) / 2;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&w.buf), 0);
-        enc.set_buffer(2, Some(&x_k.buf), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 1, &w.buf, 0);
+        crate::macos::cc_sb(enc, 2, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, 32 * 2 * 4);
         // grid: (d_out/2 row-tiles, K activation columns, 1).
-        enc.dispatch_thread_groups(MTLSize::new(n_row_tg, k as u64, 1), MTLSize::new(32, nsg as u64, 1));
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(n_row_tg, k as u64, 1),
+            MTLSize::new(32, nsg as u64, 1),
+        );
         crate::macos::end_shared_compute_enc(enc);
         Ok(out)
     }
@@ -2776,11 +7341,15 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             x_k.n_elements == k_positions * n,
             "rms_norm_mul_k: x_k has {} elems, expected K*n = {}*{}",
-            x_k.n_elements, k_positions, n
+            x_k.n_elements,
+            k_positions,
+            n
         );
         anyhow::ensure!(
             gamma.n_elements == n,
-            "rms_norm_mul_k: gamma has {} elems, expected n = {}", gamma.n_elements, n
+            "rms_norm_mul_k: gamma has {} elems, expected n = {}",
+            gamma.n_elements,
+            n
         );
         anyhow::ensure!(n % 4 == 0, "rms_norm_mul_k: n ({}) % 4 != 0", n);
 
@@ -2821,22 +7390,24 @@ impl<'a> BatchScope<'a> {
 
         let ne00_t = (n / 4) as u64;
         let mut nth: u64 = 32;
-        while nth < ne00_t && nth < 1024 { nth *= 2; }
-        if nth > ne00_t { nth = ne00_t; }
+        while nth < ne00_t && nth < 1024 {
+            nth *= 2;
+        }
+        if nth > ne00_t {
+            nth = ne00_t;
+        }
         let nth = nth.max(1);
 
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         enc.set_bytes(0, args.len() as u64, args.as_ptr() as *const _);
-        enc.set_buffer(1, Some(&x_k.buf), 0);
-        enc.set_buffer(2, Some(&gamma.buf), 0);
-        enc.set_buffer(3, Some(&x_k.buf), 0);
-        enc.set_buffer(4, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 1, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 2, &gamma.buf, 0);
+        crate::macos::cc_sb(enc, 3, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 4, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, 32 * 4);
-        enc.dispatch_thread_groups(
-            MTLSize::new(rows as u64, 1, 1),
-            MTLSize::new(nth, 1, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(rows as u64, 1, 1), MTLSize::new(nth, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(out)
     }
@@ -2902,15 +7473,13 @@ impl<'a> BatchScope<'a> {
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         enc.set_bytes(0, args.len() as u64, args.as_ptr() as *const _);
-        enc.set_buffer(1, Some(&x.buf), 0);
-        enc.set_buffer(2, Some(&gamma.buf), 0);
-        enc.set_buffer(3, Some(&x.buf), 0);
-        enc.set_buffer(4, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 1, &x.buf, 0);
+        crate::macos::cc_sb(enc, 2, &gamma.buf, 0);
+        crate::macos::cc_sb(enc, 3, &x.buf, 0);
+        crate::macos::cc_sb(enc, 4, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, 32 * 4);
-        enc.dispatch_thread_groups(
-            MTLSize::new(rows as u64, 1, 1),
-            MTLSize::new(nth, 1, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(rows as u64, 1, 1), MTLSize::new(nth, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
 
         Ok(out)
@@ -2936,7 +7505,10 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             x_k.n_elements == k_positions * n_head * head_dim,
             "head_rms_norm_k: x_k has {} elems, expected K*n_head*head_dim = {}*{}*{}",
-            x_k.n_elements, k_positions, n_head, head_dim
+            x_k.n_elements,
+            k_positions,
+            n_head,
+            head_dim
         );
         let pipe = self
             .state
@@ -2949,15 +7521,28 @@ impl<'a> BatchScope<'a> {
         let out = self.alloc_attn_out(x_k.n_elements);
         let hd_u32 = head_dim as u32;
         let mut tcount: u64 = 32;
-        while tcount < head_dim as u64 && tcount < 1024 { tcount *= 2; }
-        if tcount > head_dim as u64 { tcount = head_dim as u64; }
+        while tcount < head_dim as u64 && tcount < 1024 {
+            tcount *= 2;
+        }
+        if tcount > head_dim as u64 {
+            tcount = head_dim as u64;
+        }
         let tcount = tcount.max(1);
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&x_k.buf), 0);
-        enc.set_buffer(1, Some(&out.buf), 0);
-        enc.set_bytes(2, std::mem::size_of::<u32>() as u64, &hd_u32 as *const _ as *const _);
-        enc.set_bytes(3, std::mem::size_of::<f32>() as u64, &eps as *const _ as *const _);
+        crate::macos::cc_sb(enc, 0, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 1, &out.buf, 0);
+        enc.set_bytes(
+            2,
+            std::mem::size_of::<u32>() as u64,
+            &hd_u32 as *const _ as *const _,
+        );
+        enc.set_bytes(
+            3,
+            std::mem::size_of::<f32>() as u64,
+            &eps as *const _ as *const _,
+        );
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new((k_positions * n_head) as u64, 1, 1),
             MTLSize::new(tcount, 1, 1),
@@ -3007,8 +7592,8 @@ impl<'a> BatchScope<'a> {
 
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&x.buf), 0);
-        enc.set_buffer(1, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 0, &x.buf, 0);
+        crate::macos::cc_sb(enc, 1, &out.buf, 0);
         enc.set_bytes(
             2,
             std::mem::size_of::<u32>() as u64,
@@ -3019,6 +7604,7 @@ impl<'a> BatchScope<'a> {
             std::mem::size_of::<f32>() as u64,
             &eps as *const _ as *const _,
         );
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_head as u64, 1, 1),
             MTLSize::new(tcount, 1, 1),
@@ -3109,14 +7695,15 @@ impl<'a> BatchScope<'a> {
 
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&buf.buf), byte_offset);
-        enc.set_buffer(1, Some(&pos_buf), 0);
-        enc.set_buffer(2, Some(&freqs_buf), 0);
-        enc.set_buffer(3, Some(&buf.buf), byte_offset); // in-place: same buffer + offset
+        crate::macos::cc_sb(enc, 0, &buf.buf, byte_offset);
+        crate::macos::cc_sb(enc, 1, &pos_buf, 0);
+        crate::macos::cc_sb(enc, 2, &freqs_buf, 0);
+        crate::macos::cc_sb(enc, 3, &buf.buf, byte_offset); // in-place: same buffer + offset
         for (i, s) in scalars.iter().enumerate() {
             set_scalar_bytes(enc, 4 + i as u64, s);
         }
         let half = (n_rot / 2) as u64;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_heads as u64, 1, 1),
             MTLSize::new(half.max(1).min(1024), 1, 1),
@@ -3126,7 +7713,7 @@ impl<'a> BatchScope<'a> {
         Ok(())
     }
 
-    /// Phase F task #86 — apply rope_tail to all n_head q_heads of a
+    /// apply rope_tail to all n_head q_heads of a
     /// `[n_head, head_dim]` row-major buffer in place, in this scope.
     ///
     /// The existing `rope_tail_in_place` treats the buffer as
@@ -3176,6 +7763,20 @@ impl<'a> BatchScope<'a> {
             head_dim
         );
 
+        // Probe (attn_split_probe): capture q_heads PRE-rope into +4M[layer] BEFORE the
+        // rope dispatch is encoded below — the blit runs first in the cmd_buf, so it
+        // reads the pre-rope query. Splits QKV projection (pre-rope +4M differs) from
+        // the rope itself (pre-rope +4M matches while post-rope +5M differs). Per-token
+        // path only; layer from the ATTN_CAP_LAYER thread-local.
+        if !backward && crate::single_buffer_encoder::attn_cap_fire() {
+            let l = crate::single_buffer_encoder::attn_cap_layer_get();
+            let dbg = self.state.kv_buffer_or_alloc(
+                l + 4_000_000,
+                n_head * head_dim * std::mem::size_of::<f32>(),
+            );
+            self.copy_buf_into(q_heads, &dbg, 0);
+        }
+
         let pipe = self
             .state
             .pipelines
@@ -3218,24 +7819,41 @@ impl<'a> BatchScope<'a> {
 
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&q_heads.buf), byte_offset);
-        enc.set_buffer(1, Some(&pos_buf), 0);
-        enc.set_buffer(2, Some(&freqs_buf), 0);
-        enc.set_buffer(3, Some(&q_heads.buf), byte_offset);
+        crate::macos::cc_sb(enc, 0, &q_heads.buf, byte_offset);
+        crate::macos::cc_sb(enc, 1, &pos_buf, 0);
+        crate::macos::cc_sb(enc, 2, &freqs_buf, 0);
+        crate::macos::cc_sb(enc, 3, &q_heads.buf, byte_offset);
         for (i, s) in scalars.iter().enumerate() {
             set_scalar_bytes(enc, 4 + i as u64, s);
         }
         let half = (n_rot / 2) as u64;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_head as u64, 1, 1),
             MTLSize::new(half.max(1).min(1024), 1, 1),
         );
         crate::macos::end_shared_compute_enc(enc);
 
+        // Probe (attn_split_probe): capture the FORWARD-roped q_heads (the flash
+        // INPUT) into debug buffer +5M[layer] — a chain-independent GPU blit on the
+        // per-token path only (Phase B uses the _k rope variant, never this one).
+        // Layer index comes from the ATTN_CAP_LAYER thread-local set at the
+        // encode_first_half loop top. Lets the probe test whether chunk Phase-A's
+        // roped query matches the per-token reference (if it does, the L0 attn
+        // divergence is downstream in the flash/KV gather, not QKV/rope).
+        if !backward && crate::single_buffer_encoder::attn_cap_fire() {
+            let l = crate::single_buffer_encoder::attn_cap_layer_get();
+            let dbg = self.state.kv_buffer_or_alloc(
+                l + 5_000_000,
+                n_head * head_dim * std::mem::size_of::<f32>(),
+            );
+            self.copy_buf_into(q_heads, &dbg, 0);
+        }
+
         Ok(())
     }
 
-    /// Phase F task #86 — `flash_attn_decode_metal_persistent`
+    /// `flash_attn_decode_metal_persistent`
     /// encoded into this scope (no commit, no wait). Reads KV from
     /// the layer's persistent buffer (`kv_buffer_or_alloc(layer_idx,
     /// ...)`), runs the vec + reduce passes, and returns the heads
@@ -3297,7 +7915,9 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             q.n_elements == n_head * head_dim,
             "flash_attn_decode_persistent_qbuf: q.len ({}) != n_head*head_dim ({}*{})",
-            q.n_elements, n_head, head_dim,
+            q.n_elements,
+            n_head,
+            head_dim,
         );
         let out_buf = self.state.flash_attn_decode_metal_persistent_encode_qbuf(
             &self.cmd_buf,
@@ -3339,18 +7959,20 @@ impl<'a> BatchScope<'a> {
             "flash_attn_decode_persistent_compressor_qbuf: q.len ({}) != n_head*head_dim",
             q.n_elements,
         );
-        let out_buf = self.state.flash_attn_decode_metal_persistent_compressor_encode_qbuf(
-            &self.cmd_buf,
-            layer_idx,
-            params,
-            &q.buf,
-            n_raw,
-            raw_cap,
-            kv_comp,
-            comp_selected,
-            n_selected,
-            attn_sinks,
-        )?;
+        let out_buf = self
+            .state
+            .flash_attn_decode_metal_persistent_compressor_encode_qbuf(
+                &self.cmd_buf,
+                layer_idx,
+                params,
+                &q.buf,
+                n_raw,
+                raw_cap,
+                kv_comp,
+                comp_selected,
+                n_selected,
+                attn_sinks,
+            )?;
         Ok(DeferredBuf {
             buf: out_buf,
             n_elements: n_head * head_dim,
@@ -3407,12 +8029,24 @@ impl<'a> BatchScope<'a> {
     /// per-position O(n²) re-gather). `kv_raw` is the layer's persistent KV buffer
     /// (the DeferredBuf returned by kv_fp8_store_persistent_k).
     pub fn build_chunk_kv_workspace(
-        &self, kv_raw: &DeferredBuf, comp_ring: &metal::Buffer,
-        n_raw: u32, n_comp: u32, head_dim: u32, n_total_padded: u32,
+        &self,
+        kv_raw: &DeferredBuf,
+        comp_ring: &metal::Buffer,
+        n_raw: u32,
+        n_comp: u32,
+        head_dim: u32,
+        n_total_padded: u32,
     ) -> Result<metal::Buffer> {
         let sel: Vec<u32> = (0..n_comp).collect();
         self.state.build_extended_kv_encode_gpubuf(
-            &self.cmd_buf, &kv_raw.buf, comp_ring, &sel, n_raw, n_comp, head_dim, n_total_padded,
+            &self.cmd_buf,
+            &kv_raw.buf,
+            comp_ring,
+            &sel,
+            n_raw,
+            n_comp,
+            head_dim,
+            n_total_padded,
         )
     }
 
@@ -3433,10 +8067,16 @@ impl<'a> BatchScope<'a> {
         // multiplied by the (zero) post-softmax weight — so garbage/NaN in pad rows
         // would poison the output (0*NaN=NaN). Zeroing guarantees finite pad V.
         unsafe {
-            std::ptr::write_bytes(buf.contents() as *mut u8, 0,
-                n_elems * std::mem::size_of::<f32>());
+            std::ptr::write_bytes(
+                buf.contents() as *mut u8,
+                0,
+                n_elems * std::mem::size_of::<f32>(),
+            );
         }
-        DeferredBuf { buf, n_elements: n_elems }
+        DeferredBuf {
+            buf,
+            n_elements: n_elems,
+        }
     }
 
     /// DS4_CHUNK_SWA_KFLASH: blit `n` consecutive positions `[first_pos .. first_pos+n)`
@@ -3456,21 +8096,29 @@ impl<'a> BatchScope<'a> {
         n: u32,
         head_dim: u32,
     ) {
-        if n == 0 { return; }
+        if n == 0 {
+            return;
+        }
         let row_bytes = (head_dim as usize * std::mem::size_of::<f32>()) as u64;
         let first_slot = first_pos % raw_cap;
         let seg1 = (raw_cap - first_slot).min(n); // rows before the ring wrap
         crate::macos::end_shared_compute_enc_force();
         let blit = self.cmd_buf.new_blit_command_encoder();
         blit.copy_from_buffer(
-            ring, (first_slot as u64) * row_bytes,
-            &out.buf, (out_row_off as u64) * row_bytes, (seg1 as u64) * row_bytes,
+            ring,
+            (first_slot as u64) * row_bytes,
+            &out.buf,
+            (out_row_off as u64) * row_bytes,
+            (seg1 as u64) * row_bytes,
         );
         if seg1 < n {
             let seg2 = n - seg1; // rows after the wrap (start at ring slot 0)
             blit.copy_from_buffer(
-                ring, 0,
-                &out.buf, ((out_row_off + seg1) as u64) * row_bytes, (seg2 as u64) * row_bytes,
+                ring,
+                0,
+                &out.buf,
+                ((out_row_off + seg1) as u64) * row_bytes,
+                (seg2 as u64) * row_bytes,
             );
         }
         blit.end_encoding();
@@ -3479,30 +8127,62 @@ impl<'a> BatchScope<'a> {
     /// Lever A: K-query batched flash over the shared workspace + a per-query causal
     /// mask. q_k = [K, n_head, head_dim] (= half.q_heads_k). Returns [K, n_head*head_dim].
     pub fn flash_attn_decode_k(
-        &self, params: &ds4_engine::attn_dispatch::LayerParams, q_k: &DeferredBuf,
-        workspace: &metal::Buffer, n_total: u32, mask: &[u16], sinks: &[f32], k: usize,
+        &self,
+        params: &ds4_engine::attn_dispatch::LayerParams,
+        q_k: &DeferredBuf,
+        workspace: &metal::Buffer,
+        n_total: u32,
+        mask: &[u16],
+        sinks: &[f32],
+        k: usize,
     ) -> Result<DeferredBuf> {
         let n_head = params.n_head as usize;
         let head_dim = params.head_dim as usize;
         let out = self.state.flash_attn_decode_k_metal(
-            &self.cmd_buf, params, &q_k.buf, workspace, n_total, mask, sinks, k,
+            &self.cmd_buf,
+            params,
+            &q_k.buf,
+            workspace,
+            n_total,
+            mask,
+            sinks,
+            k,
         )?;
-        Ok(DeferredBuf { buf: out, n_elements: k * n_head * head_dim })
+        Ok(DeferredBuf {
+            buf: out,
+            n_elements: k * n_head * head_dim,
+        })
     }
 
     /// Antirez-style block-skipping prefill flash (DS4_CHUNK_BLKFLASH) — see
     /// [`MetalState::flash_attn_ext_blk_metal`]. `n_total` must be 64-aligned;
     /// `mask` is SWA-windowed (built by the caller). UNVALIDATED.
     pub fn flash_attn_ext_blk(
-        &self, params: &ds4_engine::attn_dispatch::LayerParams, q_k: &DeferredBuf,
-        workspace: &metal::Buffer, n_total: u32, mask: &[u16], sinks: &[f32], k: usize,
+        &self,
+        params: &ds4_engine::attn_dispatch::LayerParams,
+        q_k: &DeferredBuf,
+        workspace: &metal::Buffer,
+        n_total: u32,
+        mask: &[u16],
+        sinks: &[f32],
+        k: usize,
     ) -> Result<DeferredBuf> {
         let n_head = params.n_head as usize;
         let head_dim = params.head_dim as usize;
         let out = self.state.flash_attn_ext_blk_metal(
-            &self.cmd_buf, params, &q_k.buf, workspace, n_total, mask, sinks, k,
+            &self.cmd_buf,
+            params,
+            &q_k.buf,
+            workspace,
+            n_total,
+            mask,
+            sinks,
+            k,
         )?;
-        Ok(DeferredBuf { buf: out, n_elements: k * n_head * head_dim })
+        Ok(DeferredBuf {
+            buf: out,
+            n_elements: k * n_head * head_dim,
+        })
     }
 
     /// Fully-resident-selection variant of
@@ -3565,10 +8245,88 @@ impl<'a> BatchScope<'a> {
     pub fn copy_buf_into(&self, src: &DeferredBuf, dst: &metal::Buffer, dst_elem_off: usize) {
         let bytes = (src.n_elements * std::mem::size_of::<f32>()) as u64;
         let dst_off = (dst_elem_off * std::mem::size_of::<f32>()) as u64;
+        // BLIT-OOB GUARD (release-active — a plain `debug_assert` is stripped in
+        // --release, which is exactly where this OOB reproduces). An overrunning
+        // `copyFromBuffer` writes past the destination and SILENTLY faults/wedges the
+        // Metal GPU (the fault surfaces later as a layer-2 InnocentVictim on an
+        // unrelated cb, masking the origin). Panic BEFORE encoding the blit so an
+        // undersized dest is a loud, attributable failure at the call site rather than
+        // a silent GPU wedge. The root cause of the mac-app chunk case (a no-grow
+        // pooled dest in `kv_buffer_or_alloc`) is fixed there; this guard is the
+        // defense-in-depth backstop. See memory ds4-macapp-chunk-footprint-collapse.
+        assert!(
+            dst_off + bytes <= dst.length(),
+            "copy_buf_into blit OOB: dst_off={dst_off} + bytes={bytes} = {} > dst.len={} \
+             (src.n_elements={}) — undersized destination, refusing to wedge the GPU",
+            dst_off + bytes,
+            dst.length(),
+            src.n_elements,
+        );
+        // SYMMETRIC SOURCE GUARD. `bytes` above comes from src.n_elements — a DECLARED
+        // count, not a measured one. `from_external_buffer` stores whatever n_elements the
+        // caller claims without validating it against the real allocation, so an
+        // over-declared view makes this blit read past the end of `src` just as surely as
+        // an undersized dst makes it write past the end of `dst`. The ccbf7fe1d fix bounded
+        // only the write side; a bad read wedges the GPU the same way and is attributed to
+        // an innocent cb the same way. A declared size is not a size — check it.
+        assert!(
+            bytes <= src.buf.length(),
+            "copy_buf_into blit OOB (SOURCE): reading bytes={bytes} from src.len={} \
+             (src.n_elements={} declares more than the buffer holds) — refusing to wedge the GPU",
+            src.buf.length(),
+            src.n_elements,
+        );
         crate::macos::end_shared_compute_enc_force();
         let blit = self.cmd_buf.new_blit_command_encoder();
         blit.copy_from_buffer(&src.buf, 0, dst, dst_off, bytes);
         blit.end_encoding();
+    }
+
+    /// GPU-side zero-fill of an entire `DeferredBuf` via a blit `fill_buffer`
+    /// in THIS scope's cb. Replaces a CPU `write_bytes(contents(),0,..)` for
+    /// freshly-allocated `StorageModeShared` buffers in the batched (B≥4) path.
+    ///
+    /// THE HAZARD this fixes: a CPU pointer write to a fresh buffer is NOT
+    /// hazard-tracked against a queued-but-uncompleted GPU dispatch. The Metal
+    /// heap can recycle a fresh buffer's backing from a buffer still referenced
+    /// by a queued dispatch in the single 43-layer cb (nothing has completed —
+    /// all 43 layers are in one un-committed cb). At B=4's ~2× footprint the
+    /// allocator recycles, and the CPU zero-init stomps live GPU data → garbage/
+    /// NaN, first visible at L2. A GPU `fill_buffer` on the same queue IS
+    /// hazard-tracked + ordered against the dispatches that read the buffer, so
+    /// it cannot stomp queued reads.
+    ///
+    /// `DS4_BATCH_GPU_ZERO_FILL=0` reverts to the CPU `write_bytes` path (A/B knob).
+    pub fn gpu_zero_fill(&self, buf: &DeferredBuf) {
+        let bytes = (buf.n_elements * std::mem::size_of::<f32>()) as u64;
+        crate::macos::end_shared_compute_enc_force();
+        let blit = self.cmd_buf.new_blit_command_encoder();
+        blit.fill_buffer(&buf.buf, metal::NSRange::new(0, bytes), 0u8);
+        blit.end_encoding();
+    }
+
+    /// Zero `buf`: GPU blit `fill_buffer` (default, hazard-tracked) unless
+    /// `DS4_BATCH_GPU_ZERO_FILL=0`, in which case the legacy CPU `write_bytes`.
+    pub fn zero_fill_safe(&self, buf: &DeferredBuf) {
+        if std::env::var("DS4_BATCH_GPU_ZERO_FILL").ok().as_deref() == Some("0") {
+            unsafe {
+                std::ptr::write_bytes(
+                    buf.buf.contents() as *mut u8,
+                    0,
+                    buf.n_elements * std::mem::size_of::<f32>(),
+                );
+            }
+        } else {
+            self.gpu_zero_fill(buf);
+        }
+    }
+
+    /// Blit all of `src` into `dst` (a DeferredBuf) at f32 element offset
+    /// `dst_elem_off`. Public deferred→deferred variant of `copy_buf_into`
+    /// (callers outside this module can't reach the private `buf` field).
+    pub fn copy_deferred_into(&self, src: &DeferredBuf, dst: &DeferredBuf, dst_elem_off: usize) {
+        debug_assert!(dst_elem_off + src.n_elements <= dst.n_elements);
+        self.copy_buf_into(src, &dst.buf, dst_elem_off);
     }
 
     /// Copy a contiguous `n_elems`-f32 slice of `src` starting at element
@@ -3576,7 +8334,15 @@ impl<'a> BatchScope<'a> {
     /// in this scope's cb. Used by the K-position verifier's compressor path to
     /// extract draft k's single-position query `q_heads_k[k*q_dim..]` so it can
     /// feed the K=1 ring-aware flash (which asserts a single-position q).
-    pub fn slice_out_f32(&self, src: &DeferredBuf, src_elem_off: usize, n_elems: usize) -> DeferredBuf {
+    pub fn slice_out_f32(
+        &self,
+        src: &DeferredBuf,
+        src_elem_off: usize,
+        n_elems: usize,
+    ) -> DeferredBuf {
+        if std::env::var("DS4_BATCH_PAGE_ISOLATE_ALL").ok().as_deref() == Some("1") {
+            return self.slice_out_f32_page_isolated(src, src_elem_off, n_elems);
+        }
         debug_assert!(src_elem_off + n_elems <= src.n_elements);
         let bytes = (n_elems * std::mem::size_of::<f32>()) as u64;
         let out = self
@@ -3588,10 +8354,70 @@ impl<'a> BatchScope<'a> {
         let blit = self.cmd_buf.new_blit_command_encoder();
         blit.copy_from_buffer(&src.buf, src_off, &out, 0, bytes);
         blit.end_encoding();
-        DeferredBuf { buf: out, n_elements: n_elems }
+        DeferredBuf {
+            buf: out,
+            n_elements: n_elems,
+        }
     }
 
-    /// M5 task #100 — scope-aware compressor flash_attn. Same compute as
+    /// Like [`Self::slice_out_f32`] but the destination buffer is rounded up to a
+    /// whole 16 KiB device page so no two such buffers (nor a buffer and an
+    /// unrelated small allocation) can ever share a physical page.
+    ///
+    /// ★ THE B>=4 BATCHED-DECODE RACE FIX. The batched per-seq attention loop
+    /// slices each sequence's `kv_row` (512 f32 = 2 KiB) out of the shared
+    /// `kv_normed_b` into a fresh private buffer, then rope-tails + KV-stores it.
+    /// Metal's automatic hazard tracking is PER-RESOURCE (per `MTLBuffer`), so it
+    /// orders the rope->store chain WITHIN each private buffer but NOT across the
+    /// B distinct private buffers. With B>=4 those tiny 2 KiB slices pack into ONE
+    /// 16 KiB device page (gpu_address stride ~3584 B; the buffer-binding-overlap
+    /// log proved all 4 land on the same page #), and the 4 concurrent
+    /// rope-tail (compute) + slice (blit) + store-read chains write/read DIFFERENT
+    /// sub-ranges of that ONE page with NO inter-buffer fence. The GPU memory
+    /// subsystem operates at cacheline/page granularity, so the dense packing
+    /// produces a cross-buffer page-level RAW/WAR — invisible to the per-resource
+    /// tracker, surviving both zeroing (live write, not uninit) and host
+    /// serialization (fresh per-iter buffers recycle the same page). It is
+    /// TAIL-dirty (the rope-tail writes the slice tail, adjacent to the next
+    /// slice's head in the page) and B>=4-only (B<=2 leaves ample page slack +
+    /// fewer concurrent chains) — matching every multi-launch ground-truth signal.
+    /// Page-isolating each slice makes resource == page, so Metal's per-resource
+    /// tracking becomes sufficient. DS4_BATCH_SLICE_SHARE_PAGE=1 reverts to the
+    /// packed `slice_out_f32` (the A/B knob proving this is what removes the race).
+    pub fn slice_out_f32_page_isolated(
+        &self,
+        src: &DeferredBuf,
+        src_elem_off: usize,
+        n_elems: usize,
+    ) -> DeferredBuf {
+        if std::env::var("DS4_BATCH_SLICE_SHARE_PAGE").ok().as_deref() == Some("1") {
+            return self.slice_out_f32(src, src_elem_off, n_elems);
+        }
+        debug_assert!(src_elem_off + n_elems <= src.n_elements);
+        const PAGE: u64 = 16384;
+        let bytes = (n_elems * std::mem::size_of::<f32>()) as u64;
+        // Round the backing allocation up to a whole page. Metal page-aligns and
+        // page-grains allocations whose size is a page multiple, so a >=1-page
+        // buffer never shares a page with another resource.
+        let alloc_bytes = bytes.div_ceil(PAGE) * PAGE;
+        let out = self
+            .state
+            .device
+            .new_buffer(alloc_bytes, metal::MTLResourceOptions::StorageModeShared);
+        let src_off = (src_elem_off * std::mem::size_of::<f32>()) as u64;
+        crate::macos::end_shared_compute_enc_force();
+        let blit = self.cmd_buf.new_blit_command_encoder();
+        blit.copy_from_buffer(&src.buf, src_off, &out, 0, bytes);
+        blit.end_encoding();
+        // n_elements stays the logical slice length (rope/store/flash read only
+        // these first n_elems); the page-rounded tail is unused padding.
+        DeferredBuf {
+            buf: out,
+            n_elements: n_elems,
+        }
+    }
+
+    /// scope-aware compressor flash_attn. Same compute as
     /// the inherent `flash_attn_decode_metal_persistent` compressor
     /// branch (gather raw KV + indexer-selected comp rows into one f16
     /// workspace; mask-pad to 32-row alignment; dispatch
@@ -3617,25 +8443,27 @@ impl<'a> BatchScope<'a> {
     ) -> Result<DeferredBuf> {
         let n_head = params.n_head as usize;
         let head_dim = params.head_dim as usize;
-        let out_buf = self.state.flash_attn_decode_metal_persistent_compressor_encode(
-            &self.cmd_buf,
-            layer_idx,
-            params,
-            q,
-            n_raw,
-            raw_cap,
-            kv_comp,
-            comp_selected,
-            n_selected,
-            attn_sinks,
-        )?;
+        let out_buf = self
+            .state
+            .flash_attn_decode_metal_persistent_compressor_encode(
+                &self.cmd_buf,
+                layer_idx,
+                params,
+                q,
+                n_raw,
+                raw_cap,
+                kv_comp,
+                comp_selected,
+                n_selected,
+                attn_sinks,
+            )?;
         Ok(DeferredBuf {
             buf: out_buf,
             n_elements: n_head * head_dim,
         })
     }
 
-    /// M5 Phase D — encode antirez's `kernel_dsv4_compressor_store_one`
+    /// encode antirez's `kernel_dsv4_compressor_store_one`
     /// into this scope's cb. Writes one precomputed `kv`/`score` row
     /// into the per-layer compressor state buffers, fusing the APE add.
     /// See [`MetalState::compressor_store_one_encode`] for the buffer
@@ -3689,12 +8517,20 @@ impl<'a> BatchScope<'a> {
         ape_is_f16: bool,
     ) -> Result<()> {
         self.state.compressor_store_one_db_encode(
-            &self.cmd_buf, kv.buffer(), score.buffer(), ape_bytes, state_kv, state_score,
-            width, ratio, pos, ape_is_f16,
+            &self.cmd_buf,
+            kv.buffer(),
+            score.buffer(),
+            ape_bytes,
+            state_kv,
+            state_score,
+            width,
+            ratio,
+            pos,
+            ape_is_f16,
         )
     }
 
-    /// M5 Phase D — antirez's `kernel_dsv4_softmax_pool`. Fused
+    /// antirez's `kernel_dsv4_softmax_pool`. Fused
     /// softmax-weighted pool of `kv` rows weighted by `score` rows.
     /// Both inputs are row-major `[n_rows × width]` GPU buffers
     /// (typically the persistent per-layer compressor state pools from
@@ -3719,7 +8555,7 @@ impl<'a> BatchScope<'a> {
         })
     }
 
-    /// M5 Phase D — bespoke `ds4_kernel_dsv4_compressor_pool_ratio4`.
+    /// bespoke `ds4_kernel_dsv4_compressor_pool_ratio4`.
     /// Mirrors `compressor_pool_decode_state` (`attn_dispatch.rs:1985`)
     /// ratio==4 branch directly: per output column `j` in
     /// `[0..head_dim]`, max-stabilized softmax over `2*ratio` scores
@@ -3763,12 +8599,8 @@ impl<'a> BatchScope<'a> {
         state_score: &metal::Buffer,
         head_dim: u32,
     ) -> Result<()> {
-        self.state.compressor_rotate_ratio4_encode(
-            &self.cmd_buf,
-            state_kv,
-            state_score,
-            head_dim,
-        )
+        self.state
+            .compressor_rotate_ratio4_encode(&self.cmd_buf, state_kv, state_score, head_dim)
     }
 
     /// STAGE 1 fused chunk-graph compressor prefill (noidx, ratio != 4).
@@ -3801,11 +8633,26 @@ impl<'a> BatchScope<'a> {
         params: &ds4_engine::attn_dispatch::LayerParams,
         rms_eps: f32,
     ) -> Result<()> {
-        anyhow::ensure!(ratio != 0 && ratio != 4, "compressor_prefill_noidx: ratio must be != 0,4");
-        anyhow::ensure!(n_rot % 2 == 0 && n_rot <= head_dim, "compressor_prefill_noidx: bad n_rot");
-        anyhow::ensure!(head_dim as usize <= 1024, "compressor_prefill_noidx: head_dim must be <= 1024");
-        anyhow::ensure!(ape.len() == (head_dim * ratio) as usize, "compressor_prefill_noidx: ape len");
-        anyhow::ensure!(norm.len() == head_dim as usize, "compressor_prefill_noidx: norm len");
+        anyhow::ensure!(
+            ratio != 0 && ratio != 4,
+            "compressor_prefill_noidx: ratio must be != 0,4"
+        );
+        anyhow::ensure!(
+            n_rot % 2 == 0 && n_rot <= head_dim,
+            "compressor_prefill_noidx: bad n_rot"
+        );
+        anyhow::ensure!(
+            head_dim as usize <= 1024,
+            "compressor_prefill_noidx: head_dim must be <= 1024"
+        );
+        anyhow::ensure!(
+            ape.len() == (head_dim * ratio) as usize,
+            "compressor_prefill_noidx: ape len"
+        );
+        anyhow::ensure!(
+            norm.len() == head_dim as usize,
+            "compressor_prefill_noidx: norm len"
+        );
         if n_comp == 0 {
             return Ok(());
         }
@@ -3813,7 +8660,9 @@ impl<'a> BatchScope<'a> {
             .state
             .pipelines
             .get("ds4_kernel_dsv4_compressor_prefill_noidx_f32")
-            .ok_or_else(|| anyhow::anyhow!("dsv4_compressor_prefill_noidx_f32 pipeline not loaded"))?
+            .ok_or_else(|| {
+                anyhow::anyhow!("dsv4_compressor_prefill_noidx_f32 pipeline not loaded")
+            })?
             .clone();
         let ape_db = self.upload_f32(ape);
         let norm_db = self.upload_f32(norm);
@@ -3858,18 +8707,16 @@ impl<'a> BatchScope<'a> {
 
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(kv.buffer()), 0);
-        enc.set_buffer(1, Some(sc.buffer()), 0);
-        enc.set_buffer(2, Some(ape_db.buffer()), 0);
-        enc.set_buffer(3, Some(norm_db.buffer()), 0);
-        enc.set_buffer(4, Some(comp_ring), 0);
+        crate::macos::cc_sb(enc, 0, kv.buffer(), 0);
+        crate::macos::cc_sb(enc, 1, sc.buffer(), 0);
+        crate::macos::cc_sb(enc, 2, ape_db.buffer(), 0);
+        crate::macos::cc_sb(enc, 3, norm_db.buffer(), 0);
+        crate::macos::cc_sb(enc, 4, comp_ring, 0);
         set_scalar_bytes(enc, 5, &args);
         // One threadgroup per emit row; head_dim threads (<=1024).
         let tg = (head_dim as u64).min(1024);
-        enc.dispatch_thread_groups(
-            MTLSize::new(n_comp as u64, 1, 1),
-            MTLSize::new(tg, 1, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(n_comp as u64, 1, 1), MTLSize::new(tg, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(())
     }
@@ -3897,17 +8744,37 @@ impl<'a> BatchScope<'a> {
         params: &ds4_engine::attn_dispatch::LayerParams,
         rms_eps: f32,
     ) -> Result<()> {
-        anyhow::ensure!(n_rot % 2 == 0 && n_rot <= head_dim, "compressor_prefill_idx: bad n_rot");
-        anyhow::ensure!(ape.len() == (2 * head_dim * 4) as usize, "compressor_prefill_idx: ape len");
-        anyhow::ensure!(norm.len() == head_dim as usize, "compressor_prefill_idx: norm len");
+        anyhow::ensure!(
+            n_rot % 2 == 0 && n_rot <= head_dim,
+            "compressor_prefill_idx: bad n_rot"
+        );
+        anyhow::ensure!(
+            ape.len() == (2 * head_dim * 4) as usize,
+            "compressor_prefill_idx: ape len"
+        );
+        anyhow::ensure!(
+            norm.len() == head_dim as usize,
+            "compressor_prefill_idx: norm len"
+        );
         if n_comp == 0 {
             return Ok(());
         }
         let ape_db = self.upload_f32(ape);
         let norm_db = self.upload_f32(norm);
         self.state.compressor_prefill_idx_encode(
-            &self.cmd_buf, kv.buffer(), sc.buffer(), ape_db.buffer(), norm_db.buffer(),
-            comp_ring, head_dim, n_rot, chunk_start, comp_row0, n_comp, params, rms_eps,
+            &self.cmd_buf,
+            kv.buffer(),
+            sc.buffer(),
+            ape_db.buffer(),
+            norm_db.buffer(),
+            comp_ring,
+            head_dim,
+            n_rot,
+            chunk_start,
+            comp_row0,
+            n_comp,
+            params,
+            rms_eps,
         )
     }
 
@@ -3939,13 +8806,21 @@ impl<'a> BatchScope<'a> {
         if rem == 0 {
             return Ok(());
         }
-        anyhow::ensure!(rem <= ratio, "compressor_pool_fill_noidx: rem must be <= ratio");
-        anyhow::ensure!(ape.len() == (head_dim * ratio) as usize, "compressor_pool_fill_noidx: ape len");
+        anyhow::ensure!(
+            rem <= ratio,
+            "compressor_pool_fill_noidx: rem must be <= ratio"
+        );
+        anyhow::ensure!(
+            ape.len() == (head_dim * ratio) as usize,
+            "compressor_pool_fill_noidx: ape len"
+        );
         let pipe = self
             .state
             .pipelines
             .get("ds4_kernel_dsv4_compressor_pool_fill_noidx_f32")
-            .ok_or_else(|| anyhow::anyhow!("dsv4_compressor_pool_fill_noidx_f32 pipeline not loaded"))?
+            .ok_or_else(|| {
+                anyhow::anyhow!("dsv4_compressor_pool_fill_noidx_f32 pipeline not loaded")
+            })?
             .clone();
         let ape_db = self.upload_f32(ape);
         #[repr(C)]
@@ -3957,17 +8832,24 @@ impl<'a> BatchScope<'a> {
             first: u32,
             rem: u32,
         }
-        let args = Args { width: head_dim, ratio, pos0: chunk_start, first, rem };
+        let args = Args {
+            width: head_dim,
+            ratio,
+            pos0: chunk_start,
+            first,
+            rem,
+        };
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(kv.buffer()), 0);
-        enc.set_buffer(1, Some(sc.buffer()), 0);
-        enc.set_buffer(2, Some(ape_db.buffer()), 0);
-        enc.set_buffer(3, Some(state_kv), 0);
-        enc.set_buffer(4, Some(state_score), 0);
+        crate::macos::cc_sb(enc, 0, kv.buffer(), 0);
+        crate::macos::cc_sb(enc, 1, sc.buffer(), 0);
+        crate::macos::cc_sb(enc, 2, ape_db.buffer(), 0);
+        crate::macos::cc_sb(enc, 3, state_kv, 0);
+        crate::macos::cc_sb(enc, 4, state_score, 0);
         set_scalar_bytes(enc, 5, &args);
         // grid = (width, rem); threadgroup tiled (32 × 1).
         let tg_x = 32u64.min(head_dim as u64);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new((head_dim as u64).div_ceil(tg_x), rem as u64, 1),
             MTLSize::new(tg_x, 1, 1),
@@ -3976,7 +8858,7 @@ impl<'a> BatchScope<'a> {
         Ok(())
     }
 
-    /// Phase E M1 (M4 #330p): GPU equivalent of
+    /// GPU equivalent of
     /// `hc_expand_add_only` (attn_dispatch.rs:2940). For each
     /// `(dst_hc, e)` writes:
     ///
@@ -4109,16 +8991,14 @@ impl<'a> BatchScope<'a> {
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&shared_out.buf), 0);
-        enc.set_buffer(2, Some(&after_attn_hc.buf), 0);
-        enc.set_buffer(3, Some(&hc_split_post.buf), 0);
-        enc.set_buffer(4, Some(&hc_split_comb.buf), 0);
-        enc.set_buffer(5, Some(&routed_out.buf), 0);
-        enc.set_buffer(6, Some(&out.buf), 0);
-        enc.dispatch_thread_groups(
-            MTLSize::new(n_tg, 1, 1),
-            MTLSize::new(threads_per_tg, 1, 1),
-        );
+        crate::macos::cc_sb(enc, 1, &shared_out.buf, 0);
+        crate::macos::cc_sb(enc, 2, &after_attn_hc.buf, 0);
+        crate::macos::cc_sb(enc, 3, &hc_split_post.buf, 0);
+        crate::macos::cc_sb(enc, 4, &hc_split_comb.buf, 0);
+        crate::macos::cc_sb(enc, 5, &routed_out.buf, 0);
+        crate::macos::cc_sb(enc, 6, &out.buf, 0);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(n_tg, 1, 1), MTLSize::new(threads_per_tg, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
 
         Ok(out)
@@ -4145,12 +9025,15 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             block.n_elements == d_embd,
             "hc_expand_core: block has {} elems, expected d_embd={}",
-            block.n_elements, d_embd
+            block.n_elements,
+            d_embd
         );
         anyhow::ensure!(
             res.n_elements == n_hc * d_embd,
             "hc_expand_core: res shape mismatch ({} vs {}*{})",
-            res.n_elements, n_hc, d_embd
+            res.n_elements,
+            n_hc,
+            d_embd
         );
         let pipe = self
             .state
@@ -4216,16 +9099,14 @@ impl<'a> BatchScope<'a> {
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&block.buf), 0);
-        enc.set_buffer(2, Some(&res.buf), 0);
-        enc.set_buffer(3, Some(&post_buf.buf), post_off);
-        enc.set_buffer(4, Some(&comb_buf.buf), comb_off);
-        enc.set_buffer(5, Some(&add.unwrap_or(block).buf), 0);
-        enc.set_buffer(6, Some(&out.buf), 0);
-        enc.dispatch_thread_groups(
-            MTLSize::new(n_tg, 1, 1),
-            MTLSize::new(threads_per_tg, 1, 1),
-        );
+        crate::macos::cc_sb(enc, 1, &block.buf, 0);
+        crate::macos::cc_sb(enc, 2, &res.buf, 0);
+        crate::macos::cc_sb(enc, 3, &post_buf.buf, post_off);
+        crate::macos::cc_sb(enc, 4, &comb_buf.buf, comb_off);
+        crate::macos::cc_sb(enc, 5, &add.unwrap_or(block).buf, 0);
+        crate::macos::cc_sb(enc, 6, &out.buf, 0);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(n_tg, 1, 1), MTLSize::new(threads_per_tg, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(out)
     }
@@ -4253,12 +9134,19 @@ impl<'a> BatchScope<'a> {
         let post_off = (n_hc as u64) * f32_b;
         let comb_off = (2 * n_hc as u64) * f32_b;
         self.hc_expand_core(
-            shared_out, after_attn_hc, split, post_off, split, comb_off,
-            Some(routed_out), n_hc, d_embd,
+            shared_out,
+            after_attn_hc,
+            split,
+            post_off,
+            split,
+            comb_off,
+            Some(routed_out),
+            n_hc,
+            d_embd,
         )
     }
 
-    /// Phase 2 — K-position variant of `hc_expand_add_split`. FFN-half HC
+    /// K-position variant of `hc_expand_add_split`. FFN-half HC
     /// expand: produces `after_ffn_k [K, n_hc, d_embd]` from per-K shared
     /// expert output, routed MoE output, attention-half HC residual, and
     /// the FFN-half split.
@@ -4284,22 +9172,31 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             shared_out_k.n_elements == k_positions * d_embd,
             "hc_expand_add_split_k: shared_out_k has {} elems, expected K*d_embd = {}*{}",
-            shared_out_k.n_elements, k_positions, d_embd
+            shared_out_k.n_elements,
+            k_positions,
+            d_embd
         );
         anyhow::ensure!(
             routed_out_k.n_elements == k_positions * d_embd,
             "hc_expand_add_split_k: routed_out_k has {} elems, expected K*d_embd = {}*{}",
-            routed_out_k.n_elements, k_positions, d_embd
+            routed_out_k.n_elements,
+            k_positions,
+            d_embd
         );
         anyhow::ensure!(
             after_attn_k.n_elements == k_positions * n_hc * d_embd,
             "hc_expand_add_split_k: after_attn_k has {} elems, expected K*n_hc*d_embd = {}*{}*{}",
-            after_attn_k.n_elements, k_positions, n_hc, d_embd
+            after_attn_k.n_elements,
+            k_positions,
+            n_hc,
+            d_embd
         );
         anyhow::ensure!(
             split_k.n_elements == k_positions * mix_hc,
             "hc_expand_add_split_k: split_k has {} elems, expected K*mix_hc = {}*{}",
-            split_k.n_elements, k_positions, mix_hc
+            split_k.n_elements,
+            k_positions,
+            mix_hc
         );
 
         let pipe = self
@@ -4315,7 +9212,11 @@ impl<'a> BatchScope<'a> {
         // the other) but this is the core residual stream; byte-identity MUST be confirmed
         // on a clean-boot GPU before trusting (tonight's box is perturbed). See docs.
         let after_ffn_k = if std::env::var("DS4_CHUNK_POOL_SCRATCH").ok().as_deref() == Some("1") {
-            let slot = CARRIER_TOGGLE.with(|t| { let v = t.get(); t.set(!v); v });
+            let slot = CARRIER_TOGGLE.with(|t| {
+                let v = t.get();
+                t.set(!v);
+                v
+            });
             self.pooled_scratch_f32(
                 if slot { "hc_carrier_a" } else { "hc_carrier_b" },
                 k_positions * n_hc * d_embd,
@@ -4355,14 +9256,20 @@ impl<'a> BatchScope<'a> {
             n_embd: d_embd as i64,
             n_hc: n_hc as i64,
             n_tokens: 1,
-            nb_block0: f32_b, nb_block1: de * f32_b,
-            nb_add0:   f32_b, nb_add1:   de * f32_b,
-            nb_res0:   f32_b, nb_res1:   de * f32_b,
+            nb_block0: f32_b,
+            nb_block1: de * f32_b,
+            nb_add0: f32_b,
+            nb_add1: de * f32_b,
+            nb_res0: f32_b,
+            nb_res1: de * f32_b,
             nb_res2: nh * de * f32_b,
-            nb_post0: f32_b, nb_post1: nh * f32_b,
-            nb_comb0: f32_b, nb_comb1: nh * f32_b,
+            nb_post0: f32_b,
+            nb_post1: nh * f32_b,
+            nb_comb0: f32_b,
+            nb_comb1: nh * f32_b,
             nb_comb2: nh * nh * f32_b,
-            nb0: f32_b, nb1: de * f32_b,
+            nb0: f32_b,
+            nb1: de * f32_b,
             nb2: nh * de * f32_b,
             has_add: 1,
             _pad: 0,
@@ -4394,12 +9301,13 @@ impl<'a> BatchScope<'a> {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
             set_scalar_bytes(enc, 0, &fargs);
-            enc.set_buffer(1, Some(&shared_out_k.buf), 0);
-            enc.set_buffer(2, Some(&after_attn_k.buf), 0);
-            enc.set_buffer(3, Some(&split_k.buf), post_inner_off);
-            enc.set_buffer(4, Some(&split_k.buf), comb_inner_off);
-            enc.set_buffer(5, Some(&routed_out_k.buf), 0);
-            enc.set_buffer(6, Some(&after_ffn_k.buf), 0);
+            crate::macos::cc_sb(enc, 1, &shared_out_k.buf, 0);
+            crate::macos::cc_sb(enc, 2, &after_attn_k.buf, 0);
+            crate::macos::cc_sb(enc, 3, &split_k.buf, post_inner_off);
+            crate::macos::cc_sb(enc, 4, &split_k.buf, comb_inner_off);
+            crate::macos::cc_sb(enc, 5, &routed_out_k.buf, 0);
+            crate::macos::cc_sb(enc, 6, &after_ffn_k.buf, 0);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(n_tg_k, 1, 1),
                 MTLSize::new(threads_per_tg, 1, 1),
@@ -4413,12 +9321,23 @@ impl<'a> BatchScope<'a> {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
             set_scalar_bytes(enc, 0, &args);
-            enc.set_buffer(1, Some(&shared_out_k.buf), k64 * block_per_k_bytes);
-            enc.set_buffer(2, Some(&after_attn_k.buf), k64 * hc_per_k_bytes);
-            enc.set_buffer(3, Some(&split_k.buf), k64 * split_per_k_bytes + post_inner_off);
-            enc.set_buffer(4, Some(&split_k.buf), k64 * split_per_k_bytes + comb_inner_off);
-            enc.set_buffer(5, Some(&routed_out_k.buf), k64 * block_per_k_bytes);
-            enc.set_buffer(6, Some(&after_ffn_k.buf), k64 * hc_per_k_bytes);
+            crate::macos::cc_sb(enc, 1, &shared_out_k.buf, k64 * block_per_k_bytes);
+            crate::macos::cc_sb(enc, 2, &after_attn_k.buf, k64 * hc_per_k_bytes);
+            crate::macos::cc_sb(
+                enc,
+                3,
+                &split_k.buf,
+                k64 * split_per_k_bytes + post_inner_off,
+            );
+            crate::macos::cc_sb(
+                enc,
+                4,
+                &split_k.buf,
+                k64 * split_per_k_bytes + comb_inner_off,
+            );
+            crate::macos::cc_sb(enc, 5, &routed_out_k.buf, k64 * block_per_k_bytes);
+            crate::macos::cc_sb(enc, 6, &after_ffn_k.buf, k64 * hc_per_k_bytes);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(n_tg, 1, 1),
                 MTLSize::new(threads_per_tg, 1, 1),
@@ -4428,7 +9347,7 @@ impl<'a> BatchScope<'a> {
         Ok(after_ffn_k)
     }
 
-    /// Phase E M5.4.5-prep: attention-half HC expand. Same kernel as
+    /// attention-half HC expand. Same kernel as
     /// `hc_expand_add` but with `has_add=0` — no `shared+routed`
     /// summing. Used after `attn_output_matmuls` to fold `attn_out`
     /// back into the HC residual:
@@ -4463,7 +9382,9 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             cur_hc.n_elements == n_hc * d_embd,
             "hc_expand_attn: cur_hc shape mismatch ({} vs n_hc*d_embd={}*{})",
-            cur_hc.n_elements, n_hc, d_embd
+            cur_hc.n_elements,
+            n_hc,
+            d_embd
         );
         anyhow::ensure!(
             hc_split_post_attn.n_elements == n_hc,
@@ -4539,17 +9460,15 @@ impl<'a> BatchScope<'a> {
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&attn_out.buf), 0);
-        enc.set_buffer(2, Some(&cur_hc.buf), 0);
-        enc.set_buffer(3, Some(&hc_split_post_attn.buf), 0);
-        enc.set_buffer(4, Some(&hc_split_comb_attn.buf), 0);
+        crate::macos::cc_sb(enc, 1, &attn_out.buf, 0);
+        crate::macos::cc_sb(enc, 2, &cur_hc.buf, 0);
+        crate::macos::cc_sb(enc, 3, &hc_split_post_attn.buf, 0);
+        crate::macos::cc_sb(enc, 4, &hc_split_comb_attn.buf, 0);
         // block_add unused (has_add=0); bind a valid buffer as a no-op.
-        enc.set_buffer(5, Some(&attn_out.buf), 0);
-        enc.set_buffer(6, Some(&out.buf), 0);
-        enc.dispatch_thread_groups(
-            MTLSize::new(n_tg, 1, 1),
-            MTLSize::new(threads_per_tg, 1, 1),
-        );
+        crate::macos::cc_sb(enc, 5, &attn_out.buf, 0);
+        crate::macos::cc_sb(enc, 6, &out.buf, 0);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(n_tg, 1, 1), MTLSize::new(threads_per_tg, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
 
         Ok(out)
@@ -4578,12 +9497,11 @@ impl<'a> BatchScope<'a> {
         let post_off = (n_hc as u64) * f32_b;
         let comb_off = (2 * n_hc as u64) * f32_b;
         self.hc_expand_core(
-            attn_out, cur_hc, split, post_off, split, comb_off,
-            None, n_hc, d_embd,
+            attn_out, cur_hc, split, post_off, split, comb_off, None, n_hc, d_embd,
         )
     }
 
-    /// Phase 2 — K-position variant of `hc_expand_attn_split`. Each K-row
+    /// K-position variant of `hc_expand_attn_split`. Each K-row
     /// gets its own `attn_out_k`/`cur_hc_k`/`split_k` slice; output is
     /// `after_attn_k [K, n_hc, d_embd]`. K iterations of the existing
     /// `ds4_dsv4_hc_expand` kernel with byte offsets stepping through the
@@ -4612,17 +9530,24 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             attn_out_k.n_elements == k_positions * d_embd,
             "hc_expand_attn_split_k: attn_out_k has {} elems, expected K*d_embd = {}*{}",
-            attn_out_k.n_elements, k_positions, d_embd
+            attn_out_k.n_elements,
+            k_positions,
+            d_embd
         );
         anyhow::ensure!(
             cur_hc_k.n_elements == k_positions * n_hc * d_embd,
             "hc_expand_attn_split_k: cur_hc_k has {} elems, expected K*n_hc*d_embd = {}*{}*{}",
-            cur_hc_k.n_elements, k_positions, n_hc, d_embd
+            cur_hc_k.n_elements,
+            k_positions,
+            n_hc,
+            d_embd
         );
         anyhow::ensure!(
             split_k.n_elements == k_positions * mix_hc,
             "hc_expand_attn_split_k: split_k has {} elems, expected K*mix_hc = {}*{}",
-            split_k.n_elements, k_positions, mix_hc
+            split_k.n_elements,
+            k_positions,
+            mix_hc
         );
 
         let pipe = self
@@ -4669,13 +9594,18 @@ impl<'a> BatchScope<'a> {
             n_tokens: 1,
             nb_block0: f32_b,
             nb_block1: de * f32_b,
-            nb_add0: f32_b, nb_add1: de * f32_b,
-            nb_res0: f32_b, nb_res1: de * f32_b,
+            nb_add0: f32_b,
+            nb_add1: de * f32_b,
+            nb_res0: f32_b,
+            nb_res1: de * f32_b,
             nb_res2: nh * de * f32_b,
-            nb_post0: f32_b, nb_post1: nh * f32_b,
-            nb_comb0: f32_b, nb_comb1: nh * f32_b,
+            nb_post0: f32_b,
+            nb_post1: nh * f32_b,
+            nb_comb0: f32_b,
+            nb_comb1: nh * f32_b,
             nb_comb2: nh * nh * f32_b,
-            nb0: f32_b, nb1: de * f32_b,
+            nb0: f32_b,
+            nb1: de * f32_b,
             nb2: nh * de * f32_b,
             has_add: 0,
             _pad: 0,
@@ -4705,12 +9635,13 @@ impl<'a> BatchScope<'a> {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
             set_scalar_bytes(enc, 0, &fargs);
-            enc.set_buffer(1, Some(&attn_out_k.buf), 0);
-            enc.set_buffer(2, Some(&cur_hc_k.buf), 0);
-            enc.set_buffer(3, Some(&split_k.buf), post_inner_off);
-            enc.set_buffer(4, Some(&split_k.buf), comb_inner_off);
-            enc.set_buffer(5, Some(&attn_out_k.buf), 0);  // dummy (has_add=0)
-            enc.set_buffer(6, Some(&after_attn_k.buf), 0);
+            crate::macos::cc_sb(enc, 1, &attn_out_k.buf, 0);
+            crate::macos::cc_sb(enc, 2, &cur_hc_k.buf, 0);
+            crate::macos::cc_sb(enc, 3, &split_k.buf, post_inner_off);
+            crate::macos::cc_sb(enc, 4, &split_k.buf, comb_inner_off);
+            crate::macos::cc_sb(enc, 5, &attn_out_k.buf, 0); // dummy (has_add=0)
+            crate::macos::cc_sb(enc, 6, &after_attn_k.buf, 0);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(n_tg_k, 1, 1),
                 MTLSize::new(threads_per_tg, 1, 1),
@@ -4724,12 +9655,23 @@ impl<'a> BatchScope<'a> {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
             set_scalar_bytes(enc, 0, &args);
-            enc.set_buffer(1, Some(&attn_out_k.buf), k64 * attn_per_k_bytes);
-            enc.set_buffer(2, Some(&cur_hc_k.buf), k64 * hc_per_k_bytes);
-            enc.set_buffer(3, Some(&split_k.buf), k64 * split_per_k_bytes + post_inner_off);
-            enc.set_buffer(4, Some(&split_k.buf), k64 * split_per_k_bytes + comb_inner_off);
-            enc.set_buffer(5, Some(&attn_out_k.buf), k64 * attn_per_k_bytes);  // dummy (has_add=0)
-            enc.set_buffer(6, Some(&after_attn_k.buf), k64 * hc_per_k_bytes);
+            crate::macos::cc_sb(enc, 1, &attn_out_k.buf, k64 * attn_per_k_bytes);
+            crate::macos::cc_sb(enc, 2, &cur_hc_k.buf, k64 * hc_per_k_bytes);
+            crate::macos::cc_sb(
+                enc,
+                3,
+                &split_k.buf,
+                k64 * split_per_k_bytes + post_inner_off,
+            );
+            crate::macos::cc_sb(
+                enc,
+                4,
+                &split_k.buf,
+                k64 * split_per_k_bytes + comb_inner_off,
+            );
+            crate::macos::cc_sb(enc, 5, &attn_out_k.buf, k64 * attn_per_k_bytes); // dummy (has_add=0)
+            crate::macos::cc_sb(enc, 6, &after_attn_k.buf, k64 * hc_per_k_bytes);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(n_tg, 1, 1),
                 MTLSize::new(threads_per_tg, 1, 1),
@@ -4739,7 +9681,7 @@ impl<'a> BatchScope<'a> {
         Ok(after_attn_k)
     }
 
-    /// Phase E M2 (M4 #330p): the split+sinkhorn+weighted_sum+
+    /// the split+sinkhorn+weighted_sum+
     /// rms_norm-with-γ tail of `hc_collapse_norm`, in one antirez
     /// kernel (`kernel_dsv4_hc_split_weighted_sum_norm4`, hardcoded for
     /// n_hc=4 n_embd=4096 — DS4 V4 Flash production shape).
@@ -4863,15 +9805,16 @@ impl<'a> BatchScope<'a> {
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&mixes.buf), 0);
-        enc.set_buffer(2, Some(&scale.buf), 0);
-        enc.set_buffer(3, Some(&base.buf), 0);
-        enc.set_buffer(4, Some(&x.buf), 0);
-        enc.set_buffer(5, Some(&split_buf.buf), 0);
-        enc.set_buffer(6, Some(&cur_buf.buf), 0);
-        enc.set_buffer(7, Some(&gamma.buf), 0);
-        enc.set_buffer(8, Some(&normed_buf.buf), 0);
+        crate::macos::cc_sb(enc, 1, &mixes.buf, 0);
+        crate::macos::cc_sb(enc, 2, &scale.buf, 0);
+        crate::macos::cc_sb(enc, 3, &base.buf, 0);
+        crate::macos::cc_sb(enc, 4, &x.buf, 0);
+        crate::macos::cc_sb(enc, 5, &split_buf.buf, 0);
+        crate::macos::cc_sb(enc, 6, &cur_buf.buf, 0);
+        crate::macos::cc_sb(enc, 7, &gamma.buf, 0);
+        crate::macos::cc_sb(enc, 8, &normed_buf.buf, 0);
         enc.set_threadgroup_memory_length(0, shmem_bytes);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(1, 1, 1),          // 1 row (single decode token)
             MTLSize::new(tg_threads, 1, 1), // n_embd/4 float4 lanes, ≤1024
@@ -4881,7 +9824,7 @@ impl<'a> BatchScope<'a> {
         Ok((split_buf, cur_buf, normed_buf))
     }
 
-    /// Phase E M5 prep (M4 #330p): full GPU `hc_collapse_norm` as a
+    /// Phase E M5 prep: full GPU `hc_collapse_norm` as a
     /// 3-stage chain encoded into the BatchScope:
     ///
     ///   1. flat = rms_norm_mul(prev_hc, unit_γ, rms_eps)   — rms_norm_plain
@@ -4918,9 +9861,18 @@ impl<'a> BatchScope<'a> {
         // f32 kernel on the dequantized weight.
         hc_fn_is_f16: bool,
     ) -> Result<DeferredBuf> {
-        anyhow::ensure!(hc_dim % 4 == 0, "fused_hc_collapse: hc_dim ({hc_dim}) % 4 != 0");
-        anyhow::ensure!(prev_hc.n_elements == hc_dim, "fused_hc_collapse: prev_hc shape");
-        anyhow::ensure!(hc_fn.n_elements == hc_dim * mix_hc, "fused_hc_collapse: hc_fn shape");
+        anyhow::ensure!(
+            hc_dim % 4 == 0,
+            "fused_hc_collapse: hc_dim ({hc_dim}) % 4 != 0"
+        );
+        anyhow::ensure!(
+            prev_hc.n_elements == hc_dim,
+            "fused_hc_collapse: prev_hc shape"
+        );
+        anyhow::ensure!(
+            hc_fn.n_elements == hc_dim * mix_hc,
+            "fused_hc_collapse: hc_fn shape"
+        );
         let kernel = if hc_fn_is_f16 {
             "ds4_dsv4_hc_collapse_rms_mv_f16"
         } else {
@@ -4931,15 +9883,13 @@ impl<'a> BatchScope<'a> {
         let hc_dim_u = hc_dim as u32;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&hc_fn.buf), 0);
-        enc.set_buffer(1, Some(&prev_hc.buf), 0);
-        enc.set_buffer(2, Some(&mix.buf), 0);
+        crate::macos::cc_sb(enc, 0, &hc_fn.buf, 0);
+        crate::macos::cc_sb(enc, 1, &prev_hc.buf, 0);
+        crate::macos::cc_sb(enc, 2, &mix.buf, 0);
         set_scalar_bytes(enc, 3, &hc_dim_u);
         set_scalar_bytes(enc, 4, &eps);
-        enc.dispatch_thread_groups(
-            MTLSize::new(mix_hc as u64, 1, 1),
-            MTLSize::new(256, 1, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(mix_hc as u64, 1, 1), MTLSize::new(256, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(mix)
     }
@@ -5050,7 +10000,9 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             prev_hc_k.n_elements == k_positions * hc_dim,
             "hc_collapse_norm_k: prev_hc_k has {} elems, expected K*hc_dim = {}*{}",
-            prev_hc_k.n_elements, k_positions, hc_dim
+            prev_hc_k.n_elements,
+            k_positions,
+            hc_dim
         );
 
         // Pre-allocate concatenated outputs. normed_k (K×n_embd, the big one) is pooled
@@ -5083,13 +10035,25 @@ impl<'a> BatchScope<'a> {
         // sync default (production) is coherent uncapped. DS4_HC_COLLAPSE_K_FUSE_MAX
         // overrides either way.
         let fuse_k_max: usize = std::env::var("DS4_HC_COLLAPSE_K_FUSE_MAX")
-            .ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(usize::MAX);
+        // SMALL-K FIX (batched B=1 coherence): the fused path is NOT bit-identical
+        // to the per-K loop for the f32-weight (base_run_bundle / spec-verify /
+        // batched-decode) case — measured: fused ON gives L0 after-attention cos
+        // 0.932 vs 1.000000 for the per-K loop (== production). It is only exercised
+        // + coherence-validated at LARGE K (prefill, K>=128, lean f16 weights). So
+        // restrict the fused path to K>=32; decode/spec (K<=8) take the exact per-K
+        // loop below. Prefill (K>=128) is unchanged.
         if std::env::var("DS4_HC_COLLAPSE_K_FUSE").as_deref() != Ok("0")
-            && n_hc == 4 && n_embd == 4096
+            && n_hc == 4
+            && n_embd == 4096
+            && k_positions >= 32
             && k_positions <= fuse_k_max
         {
             // Stage 1: flat_k = rms_norm(prev_hc_k row, unit_gamma) per K row.
-            let flat_k = self.rms_norm_mul_k(prev_hc_k, unit_gamma_hc_dim, hc_dim, k_positions, rms_eps)?;
+            let flat_k =
+                self.rms_norm_mul_k(prev_hc_k, unit_gamma_hc_dim, hc_dim, k_positions, rms_eps)?;
             // Stage 2: mix_k[k] = hc_fn @ flat_k[k]. Batched matvec (ne11=K).
             // Lean weights keep hc_fn as F16 only (f32 dropped) — use the
             // f16-weight twin (same ne11-batched kernel family).
@@ -5106,9 +10070,20 @@ impl<'a> BatchScope<'a> {
             };
             // Stage 3: norm4 over K rows in one dispatch.
             self.hc_split_weighted_sum_norm4_into_k(
-                &mix_k, hc_scale, hc_base, prev_hc_k, hc_norm_gamma,
-                n_hc, n_embd, sinkhorn_iters, hc_eps, rms_eps, k_positions,
-                &split_k, &cur_k, &normed_k,
+                &mix_k,
+                hc_scale,
+                hc_base,
+                prev_hc_k,
+                hc_norm_gamma,
+                n_hc,
+                n_embd,
+                sinkhorn_iters,
+                hc_eps,
+                rms_eps,
+                k_positions,
+                &split_k,
+                &cur_k,
+                &normed_k,
             )?;
             return Ok((split_k, cur_k, normed_k));
         }
@@ -5120,15 +10095,26 @@ impl<'a> BatchScope<'a> {
             crate::macos::end_shared_compute_enc_force();
             let enc = self.cmd_buf.new_blit_command_encoder();
             enc.copy_from_buffer(
-                &prev_hc_k.buf, (k * hc_dim) as u64 * f32_b,
-                &row.buf, 0, (hc_dim as u64) * f32_b,
+                &prev_hc_k.buf,
+                (k * hc_dim) as u64 * f32_b,
+                &row.buf,
+                0,
+                (hc_dim as u64) * f32_b,
             );
             enc.end_encoding();
 
             // 2. Run K=1 hc_collapse_norm on this row.
             let (split, cur, normed) = self.hc_collapse_norm(
-                &row, hc_fn, hc_scale, hc_base, hc_norm_gamma,
-                n_hc, n_embd, sinkhorn_iters, hc_eps, rms_eps,
+                &row,
+                hc_fn,
+                hc_scale,
+                hc_base,
+                hc_norm_gamma,
+                n_hc,
+                n_embd,
+                sinkhorn_iters,
+                hc_eps,
+                rms_eps,
                 unit_gamma_hc_dim,
                 hc_fn_is_f16,
             )?;
@@ -5137,16 +10123,25 @@ impl<'a> BatchScope<'a> {
             crate::macos::end_shared_compute_enc_force();
             let enc = self.cmd_buf.new_blit_command_encoder();
             enc.copy_from_buffer(
-                &split.buf, 0,
-                &split_k.buf, (k * mix_hc) as u64 * f32_b, (mix_hc as u64) * f32_b,
+                &split.buf,
+                0,
+                &split_k.buf,
+                (k * mix_hc) as u64 * f32_b,
+                (mix_hc as u64) * f32_b,
             );
             enc.copy_from_buffer(
-                &cur.buf, 0,
-                &cur_k.buf, (k * n_embd) as u64 * f32_b, (n_embd as u64) * f32_b,
+                &cur.buf,
+                0,
+                &cur_k.buf,
+                (k * n_embd) as u64 * f32_b,
+                (n_embd as u64) * f32_b,
             );
             enc.copy_from_buffer(
-                &normed.buf, 0,
-                &normed_k.buf, (k * n_embd) as u64 * f32_b, (n_embd as u64) * f32_b,
+                &normed.buf,
+                0,
+                &normed_k.buf,
+                (k * n_embd) as u64 * f32_b,
+                (n_embd as u64) * f32_b,
             );
             enc.end_encoding();
         }
@@ -5167,47 +10162,99 @@ impl<'a> BatchScope<'a> {
         k_positions: usize,
     ) -> Result<DeferredBuf> {
         anyhow::ensure!(w.n_elements == d_in * d_out, "matvec_f32_k: w shape");
-        anyhow::ensure!(x_k.n_elements == k_positions * d_in, "matvec_f32_k: x_k shape");
+        anyhow::ensure!(
+            x_k.n_elements == k_positions * d_in,
+            "matvec_f32_k: x_k shape"
+        );
         anyhow::ensure!(d_in % 4 == 0 && d_out % 2 == 0, "matvec_f32_k: dim align");
 
         let nsg: i16 = (((d_in as u64 + 127) / 128).clamp(1, 8)) as i16;
-        let nxpsg: i16 = if d_in % 256 == 0 { 16 } else if d_in % 128 == 0 { 8 } else { 4 };
+        let nxpsg: i16 = if d_in % 256 == 0 {
+            16
+        } else if d_in % 128 == 0 {
+            8
+        } else {
+            4
+        };
         let mut key = Vec::with_capacity(4);
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&nxpsg.to_le_bytes());
-        let pipe = self.state.specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key, |fcv| {
-            fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-            fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
-        })?;
+        let pipe = self
+            .state
+            .specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key, |fcv| {
+                fcv.set_constant_value_at_index(
+                    &nsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    600,
+                );
+                fcv.set_constant_value_at_index(
+                    &nxpsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    601,
+                );
+            })?;
 
         let out = self.alloc_f32(k_positions * d_out);
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvArgs {
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64, nb03: u64,
-            ne10: i32, ne11: i32, ne12: i32, _pad1: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32, nr0: i32, r2: i16, r3: i16,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            _pad1: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            nr0: i32,
+            r2: i16,
+            r3: i16,
         }
         let din_b = (d_in * 4) as u64;
         let args = MulMvArgs {
-            ne00: d_in as i32, ne01: d_out as i32, ne02: 1, _pad0: 0,
-            nb00: 4, nb01: din_b, nb02: (d_in * d_out * 4) as u64, nb03: (d_in * d_out * 4) as u64,
-            ne10: d_in as i32, ne11: k_positions as i32, ne12: 1, _pad1: 0,
-            nb10: 4, nb11: din_b, nb12: din_b * k_positions as u64, nb13: din_b * k_positions as u64,
-            ne0: d_out as i32, ne1: k_positions as i32, nr0: 2, r2: 1, r3: 1,
+            ne00: d_in as i32,
+            ne01: d_out as i32,
+            ne02: 1,
+            _pad0: 0,
+            nb00: 4,
+            nb01: din_b,
+            nb02: (d_in * d_out * 4) as u64,
+            nb03: (d_in * d_out * 4) as u64,
+            ne10: d_in as i32,
+            ne11: k_positions as i32,
+            ne12: 1,
+            _pad1: 0,
+            nb10: 4,
+            nb11: din_b,
+            nb12: din_b * k_positions as u64,
+            nb13: din_b * k_positions as u64,
+            ne0: d_out as i32,
+            ne1: k_positions as i32,
+            nr0: 2,
+            r2: 1,
+            r3: 1,
         };
         let shmem_bytes: u64 = 32 * 2 * 4;
         let n_row_tg = ((d_out as u64) + 1) / 2;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&w.buf), 0);
-        enc.set_buffer(2, Some(&x_k.buf), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 1, &w.buf, 0);
+        crate::macos::cc_sb(enc, 2, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
         enc.set_threadgroup_memory_length(0, shmem_bytes);
         // grid.y = K (activation batch); kernel indexes x/out rows by tgpig.y.
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_row_tg, k_positions as u64, 1),
             MTLSize::new(32, nsg as u64, 1),
@@ -5224,10 +10271,10 @@ impl<'a> BatchScope<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn hc_split_weighted_sum_norm4_into_k(
         &self,
-        mixes_k: &DeferredBuf,   // [K, mix_hc]
+        mixes_k: &DeferredBuf, // [K, mix_hc]
         scale: &DeferredBuf,
         base: &DeferredBuf,
-        x_k: &DeferredBuf,       // [K, n_hc*n_embd]
+        x_k: &DeferredBuf, // [K, n_hc*n_embd]
         gamma: &DeferredBuf,
         n_hc: usize,
         n_embd: usize,
@@ -5235,46 +10282,70 @@ impl<'a> BatchScope<'a> {
         hc_eps: f32,
         rms_eps: f32,
         k_positions: usize,
-        split_k: &DeferredBuf,   // [K, mix_hc]  (output)
-        cur_k: &DeferredBuf,     // [K, n_embd]  (output)
-        normed_k: &DeferredBuf,  // [K, n_embd]  (output)
+        split_k: &DeferredBuf,  // [K, mix_hc]  (output)
+        cur_k: &DeferredBuf,    // [K, n_embd]  (output)
+        normed_k: &DeferredBuf, // [K, n_embd]  (output)
     ) -> Result<()> {
-        anyhow::ensure!(n_hc == 4 && n_embd == 4096, "norm4_k: n_hc=4/n_embd=4096 only");
+        anyhow::ensure!(
+            n_hc == 4 && n_embd == 4096,
+            "norm4_k: n_hc=4/n_embd=4096 only"
+        );
         let mix_hc = 2 * n_hc + n_hc * n_hc;
-        let pipe = self.state.pipelines.get("ds4_dsv4_hc_split_weighted_sum_norm4")
+        let pipe = self
+            .state
+            .pipelines
+            .get("ds4_dsv4_hc_split_weighted_sum_norm4")
             .ok_or_else(|| anyhow::anyhow!("ds4_dsv4_hc_split_weighted_sum_norm4 not loaded"))?
             .clone();
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct Args {
-            n_embd: i64, n_hc: i32, sinkhorn_iters: i32, n_rows: i64, mix_hc: i64,
-            nb_mix1: u64, nb_split1: u64, nb_x0: u64, nb_x1: u64, nb_x2: u64,
-            nb0: u64, nb1: u64, nb_norm1: u64, eps: f32, norm_eps: f32,
+            n_embd: i64,
+            n_hc: i32,
+            sinkhorn_iters: i32,
+            n_rows: i64,
+            mix_hc: i64,
+            nb_mix1: u64,
+            nb_split1: u64,
+            nb_x0: u64,
+            nb_x1: u64,
+            nb_x2: u64,
+            nb0: u64,
+            nb1: u64,
+            nb_norm1: u64,
+            eps: f32,
+            norm_eps: f32,
         }
         let f32_b = std::mem::size_of::<f32>() as u64;
         let args = Args {
-            n_embd: n_embd as i64, n_hc: n_hc as i32, sinkhorn_iters,
-            n_rows: k_positions as i64, mix_hc: mix_hc as i64,
-            nb_mix1: (mix_hc as u64) * f32_b,    // stride between K rows of mixes
-            nb_split1: (mix_hc as u64) * f32_b,  // stride between K rows of split
-            nb_x0: f32_b, nb_x1: (n_embd as u64) * f32_b,
-            nb_x2: (n_hc as u64) * (n_embd as u64) * f32_b,  // stride between K rows of x
-            nb0: f32_b, nb1: (n_embd as u64) * f32_b,
-            nb_norm1: (n_embd as u64) * f32_b,   // stride between K rows of cur/normed
-            eps: hc_eps, norm_eps: rms_eps,
+            n_embd: n_embd as i64,
+            n_hc: n_hc as i32,
+            sinkhorn_iters,
+            n_rows: k_positions as i64,
+            mix_hc: mix_hc as i64,
+            nb_mix1: (mix_hc as u64) * f32_b, // stride between K rows of mixes
+            nb_split1: (mix_hc as u64) * f32_b, // stride between K rows of split
+            nb_x0: f32_b,
+            nb_x1: (n_embd as u64) * f32_b,
+            nb_x2: (n_hc as u64) * (n_embd as u64) * f32_b, // stride between K rows of x
+            nb0: f32_b,
+            nb1: (n_embd as u64) * f32_b,
+            nb_norm1: (n_embd as u64) * f32_b, // stride between K rows of cur/normed
+            eps: hc_eps,
+            norm_eps: rms_eps,
         };
         let shmem_bytes: u64 = 1024 * 16 + 4 * 4 + 32 * 4;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&mixes_k.buf), 0);
-        enc.set_buffer(2, Some(&scale.buf), 0);
-        enc.set_buffer(3, Some(&base.buf), 0);
-        enc.set_buffer(4, Some(&x_k.buf), 0);
-        enc.set_buffer(5, Some(&split_k.buf), 0);
-        enc.set_buffer(6, Some(&cur_k.buf), 0);
-        enc.set_buffer(7, Some(&gamma.buf), 0);
-        enc.set_buffer(8, Some(&normed_k.buf), 0);
+        crate::macos::cc_sb(enc, 1, &mixes_k.buf, 0);
+        crate::macos::cc_sb(enc, 2, &scale.buf, 0);
+        crate::macos::cc_sb(enc, 3, &base.buf, 0);
+        crate::macos::cc_sb(enc, 4, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 5, &split_k.buf, 0);
+        crate::macos::cc_sb(enc, 6, &cur_k.buf, 0);
+        crate::macos::cc_sb(enc, 7, &gamma.buf, 0);
+        crate::macos::cc_sb(enc, 8, &normed_k.buf, 0);
         enc.set_threadgroup_memory_length(0, shmem_bytes);
         // CLAMP threads/tg to the pipeline limit. The raw upstream pipeline's
         // heavy register use pushed maxTotalThreadsPerThreadgroup below 1024
@@ -5286,15 +10357,16 @@ impl<'a> BatchScope<'a> {
         // loops are stride-based, so the clamp stays correct as defense if the
         // limit ever drops again.
         let tg = pipe.max_total_threads_per_threadgroup().min(1024);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
-            MTLSize::new(k_positions as u64, 1, 1),  // grid.x = K rows
+            MTLSize::new(k_positions as u64, 1, 1), // grid.x = K rows
             MTLSize::new(tg, 1, 1),
         );
         crate::macos::end_shared_compute_enc(enc);
         Ok(())
     }
 
-    /// Phase E M5.3: composable version of `attn_qkv_chain_batched`.
+    /// composable version of `attn_qkv_chain_batched`.
     /// Encodes the 5 ops (matvec_q_a → rms_norm → matvec_q_b →
     /// head_rms_norm → matvec_kv) into THIS scope instead of opening
     /// a new one. Caller uploads inputs as DeferredBufs and decides
@@ -5355,7 +10427,10 @@ impl<'a> BatchScope<'a> {
             kv_row,
             d_embd
         );
-        anyhow::ensure!(head_dim >= 1, "encode_attn_qkv_chain: head_dim must be >= 1");
+        anyhow::ensure!(
+            head_dim >= 1,
+            "encode_attn_qkv_chain: head_dim must be >= 1"
+        );
 
         // Q8_0 projection path (set_q8_proj): the q/kv weights are stored as
         // block_q8_0 (1 byte/weight) instead of f32 (4 bytes), cutting the
@@ -5371,8 +10446,14 @@ impl<'a> BatchScope<'a> {
             // (the co-dominant ~35% stage). Default off until measured.
             if std::env::var("DS4_QKV_CONCURRENT").ok().as_deref() == Some("1") {
                 let (qr_c, kv_c) = self.matvec_q8_0_pair_concurrent(
-                    attn_q_a_buf, normed_buf, d_embd, n_lora_q,
-                    attn_kv_buf, normed_buf, d_embd, kv_row,
+                    attn_q_a_buf,
+                    normed_buf,
+                    d_embd,
+                    n_lora_q,
+                    attn_kv_buf,
+                    normed_buf,
+                    d_embd,
+                    kv_row,
                 )?;
                 qr = qr_c;
                 kv_raw_row = kv_c;
@@ -5432,7 +10513,9 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             normed_k_buf.n_elements == k_positions * d_embd,
             "encode_attn_qkv_chain_k: normed_k has {} elems, expected K*d_embd = {}*{}",
-            normed_k_buf.n_elements, k_positions, d_embd
+            normed_k_buf.n_elements,
+            k_positions,
+            d_embd
         );
         anyhow::ensure!(
             attn_q_a_buf.n_elements == n_lora_q * d_embd,
@@ -5448,25 +10531,49 @@ impl<'a> BatchScope<'a> {
             "attn_kv shape mismatch"
         );
 
+        // BIT-IDENTITY FIX (batched B=1 decode coherence): at K=1 route through the
+        // production non-K qkv chain (matvec_q8_0_pair_concurrent + rms_norm_mul +
+        // head_rms_norm) VERBATIM, so q/qr/kv are BYTE-identical to the single-token
+        // decode. The K-variant path below (matmul_k_attn_proj + rms_norm_mul_k +
+        // head_rms_norm_k) differs by ~1 ULP (q L0 maxdiff 9.5e-6), which L2's ratio==4
+        // sinkhorn collapse amplifies into divergence. DS4_QKV_K_FORCE=1 keeps the K path.
+        if k_positions == 1 && std::env::var("DS4_QKV_K_FORCE").ok().as_deref() != Some("1") {
+            return self.encode_attn_qkv_chain(
+                normed_k_buf,
+                attn_q_a_buf,
+                gamma_q_buf,
+                attn_q_b_buf,
+                attn_kv_buf,
+                n_lora_q,
+                n_head,
+                head_dim,
+                eps,
+                kv_row,
+            );
+        }
+
         // DS4_CHUNK_POOL_ATTN: pool the three K×dim projection outputs across layers (O(1)
         // transient footprint — bounds the per-cb residency that else collapses packed/
         // event-window prefill under memory pressure). All three are INTRA-layer (qr →
         // rms_norm; q_heads_raw → head_rms; kv_raw_row → kv_normed downstream this layer),
         // distinct keys, GEMM writes full extent → pooled reuse is safe. No-op unless the flag.
         arm_attn_pool_key("attn_qr");
-        let qr = self.matmul_k_attn_proj(attn_q_a_buf, normed_k_buf, d_embd, n_lora_q, k_positions)?;
+        let qr =
+            self.matmul_k_attn_proj(attn_q_a_buf, normed_k_buf, d_embd, n_lora_q, k_positions)?;
         arm_attn_pool_key("attn_qrnorm");
         let qr_normed = self.rms_norm_mul_k(&qr, gamma_q_buf, n_lora_q, k_positions, eps)?;
         arm_attn_pool_key("attn_qheads_raw");
-        let q_heads_raw = self.matmul_k_attn_proj(attn_q_b_buf, &qr_normed, n_lora_q, q_dim, k_positions)?;
+        let q_heads_raw =
+            self.matmul_k_attn_proj(attn_q_b_buf, &qr_normed, n_lora_q, q_dim, k_positions)?;
         arm_attn_pool_key("attn_qheads");
         let q_heads = self.head_rms_norm_k(&q_heads_raw, n_head, head_dim, k_positions, eps)?;
         arm_attn_pool_key("attn_kvraw");
-        let kv_raw_row = self.matmul_k_attn_proj(attn_kv_buf, normed_k_buf, d_embd, kv_row, k_positions)?;
+        let kv_raw_row =
+            self.matmul_k_attn_proj(attn_kv_buf, normed_k_buf, d_embd, kv_row, k_positions)?;
         Ok((qr_normed, q_heads, kv_raw_row))
     }
 
-    /// Phase E M5.4.1: encode the attention-half of one decode layer
+    /// encode the attention-half of one decode layer
     /// into this scope as a single composable chain:
     ///
     /// ```text
@@ -5478,7 +10585,7 @@ impl<'a> BatchScope<'a> {
     /// ```
     ///
     /// All four sub-chains are existing BatchScope ops (M5.1, M5.3,
-    /// Phase C-A `rms_norm_mul`, Phase C-B Slice 4 `rope_tail_in_place`).
+    /// A `rms_norm_mul`, Phase C-B Slice 4 `rope_tail_in_place`).
     /// Composing them here means the entire attn-half runs in ONE cb;
     /// the GPU-produced `normed`, `kv_raw_row`, and rotated `kv_normed`
     /// never round-trip through CPU.
@@ -5532,37 +10639,71 @@ impl<'a> BatchScope<'a> {
         // it kills overlap — profiling-only. Off → normal fused cb path. Mutable
         // self-borrow needed for commit_wait_stage; cast via interior mut isn't
         // available, so use a small helper.
-        let fine = std::env::var("DS4_KERNEL_PROFILE_FINE").is_ok();
+        let fine = ds4_engine::env_flags::flag_enabled("DS4_KERNEL_PROFILE_FINE", false);
         // Stage 1: hc_collapse_norm chain (M5.1).
         let (split_buf, _cur_buf, normed_buf) = self.hc_collapse_norm(
-            prev_hc, hc_fn, hc_scale, hc_base, hc_norm_gamma,
-            n_hc, n_embd, sinkhorn_iters, hc_eps, rms_eps, unit_gamma_hc_dim,
+            prev_hc,
+            hc_fn,
+            hc_scale,
+            hc_base,
+            hc_norm_gamma,
+            n_hc,
+            n_embd,
+            sinkhorn_iters,
+            hc_eps,
+            rms_eps,
+            unit_gamma_hc_dim,
             hc_fn_is_f16,
         )?;
-        if fine { self.commit_wait_stage("attn_hc_collapse"); }
+        if fine {
+            self.commit_wait_stage("attn_hc_collapse");
+        }
         // Stage 2: 5-op QKV chain (M5.3, composable form).
         let (qr_normed, q_heads, kv_raw_row) = self.encode_attn_qkv_chain(
-            &normed_buf, attn_q_a, gamma_q, attn_q_b, attn_kv,
-            n_lora_q, n_head, head_dim, rms_eps, kv_row,
+            &normed_buf,
+            attn_q_a,
+            gamma_q,
+            attn_q_b,
+            attn_kv,
+            n_lora_q,
+            n_head,
+            head_dim,
+            rms_eps,
+            kv_row,
         )?;
-        if fine { self.commit_wait_stage("attn_qkv_chain"); }
+        if ds4_engine::env_flags::flag_enabled("DS4_CAP", false)
+            && (params_for_rope.layer_idx as usize) <= 4
+        {
+            let li = params_for_rope.layer_idx;
+            self.cap_blit(&format!("P_qr_L{li}"), &qr_normed);
+        }
+        if fine {
+            self.commit_wait_stage("attn_qkv_chain");
+        }
         // Stage 3: kv_rms_norm_row equivalent.
         let kv_normed = self.rms_norm_mul(&kv_raw_row, qkv_gamma_kv, rms_eps)?;
-        if fine { self.commit_wait_stage("attn_kv_rms"); }
+        if fine {
+            self.commit_wait_stage("attn_kv_rms");
+        }
         // Stage 4: rope_tail in place over the last n_rot floats of
         // kv_normed (single head, n_lora_kv-wide row).
         let n_rot = params_for_rope.n_rot as usize;
-        let tail_byte_offset =
-            ((kv_row - n_rot) * std::mem::size_of::<f32>()) as u64;
-        self.rope_tail_in_place(
-            &kv_normed,
-            tail_byte_offset,
-            1,
-            params_for_rope,
-            pos,
-            false,
-        )?;
-        if fine { self.commit_wait_stage("attn_rope_tail"); }
+        let tail_byte_offset = ((kv_row - n_rot) * std::mem::size_of::<f32>()) as u64;
+        self.rope_tail_in_place(&kv_normed, tail_byte_offset, 1, params_for_rope, pos, false)?;
+        if fine {
+            self.commit_wait_stage("attn_rope_tail");
+        }
+        // Probe (attn_split_probe): capture the per-token ROPED KV (kv_normed) into
+        // +11M[layer] — the per-token mirror of the chunk's +1M kv_normed_rotated_k.
+        // Diffing them tests whether the SWA/KV-window assembly is the flash divergence.
+        if crate::single_buffer_encoder::attn_cap_fire() {
+            let l = crate::single_buffer_encoder::attn_cap_layer_get();
+            let dbg = self.state.kv_buffer_or_alloc(
+                l + 11_000_000,
+                kv_normed.n_elements * std::mem::size_of::<f32>(),
+            );
+            self.copy_buf_into(&kv_normed, &dbg, 0);
+        }
         Ok(LayerAttnHalfOuts {
             normed: normed_buf,
             split: split_buf,
@@ -5620,32 +10761,58 @@ impl<'a> BatchScope<'a> {
         k_positions: usize,
         hc_fn_is_f16: bool,
     ) -> Result<LayerAttnHalfOutsK> {
-        let fine = std::env::var("DS4_KERNEL_PROFILE_FINE").is_ok();
+        let fine = ds4_engine::env_flags::flag_enabled("DS4_KERNEL_PROFILE_FINE", false);
 
         // Stage 1: K-position hc_collapse_norm. Pool its normed_k (K×n_embd) — the big
         // attn-collapse intermediate; distinct key from the ffn-collapse so the two
         // calls/layer never alias.
         arm_attn_pool_key("hc_attn_normed");
         let (split_k, _cur_k, normed_k) = self.hc_collapse_norm_k(
-            prev_hc_k, hc_fn, hc_scale, hc_base, hc_norm_gamma,
-            n_hc, n_embd, sinkhorn_iters, hc_eps, rms_eps,
-            unit_gamma_hc_dim, k_positions, hc_fn_is_f16,
+            prev_hc_k,
+            hc_fn,
+            hc_scale,
+            hc_base,
+            hc_norm_gamma,
+            n_hc,
+            n_embd,
+            sinkhorn_iters,
+            hc_eps,
+            rms_eps,
+            unit_gamma_hc_dim,
+            k_positions,
+            hc_fn_is_f16,
         )?;
-        if fine { self.commit_wait_stage("attn_hc_collapse_k"); }
+        if fine {
+            self.commit_wait_stage("attn_hc_collapse_k");
+        }
 
         // Stage 2: K-position qkv chain.
         let (qr_normed_k, q_heads_k, kv_raw_row_k) = self.encode_attn_qkv_chain_k(
-            &normed_k, attn_q_a_q8, gamma_q, attn_q_b_q8, attn_kv_q8,
-            n_lora_q, n_head, head_dim, rms_eps, kv_row, n_embd, k_positions,
+            &normed_k,
+            attn_q_a_q8,
+            gamma_q,
+            attn_q_b_q8,
+            attn_kv_q8,
+            n_lora_q,
+            n_head,
+            head_dim,
+            rms_eps,
+            kv_row,
+            n_embd,
+            k_positions,
         )?;
-        if fine { self.commit_wait_stage("attn_qkv_chain_k"); }
+        if fine {
+            self.commit_wait_stage("attn_qkv_chain_k");
+        }
 
         // Stage 3: K-position kv_rms_norm. Pooled (intra-layer: rope-in-place + attention
         // consume it this layer; single call-site, distinct key).
         arm_attn_pool_key("attn_kvnorm");
         let kv_normed_k =
             self.rms_norm_mul_k(&kv_raw_row_k, qkv_gamma_kv, kv_row, k_positions, rms_eps)?;
-        if fine { self.commit_wait_stage("attn_kv_rms_k"); }
+        if fine {
+            self.commit_wait_stage("attn_kv_rms_k");
+        }
 
         // Stage 4: per-K rope_tail. Each K-pos has pos = base_pos + k. The
         // tail at row k lives at byte offset (k*kv_row + kv_row - n_rot)*4.
@@ -5656,13 +10823,19 @@ impl<'a> BatchScope<'a> {
             // a single "head" of n_rot floats per row; k_row_stride = kv_row.
             // Bit-identical to the per-K loop below.
             self.rope_tail_k_fused(
-                &kv_normed_k, ((kv_row - n_rot) as u64) * f32_b,
-                1, n_rot, kv_row as u64, params_for_rope, base_pos, k_positions, false,
+                &kv_normed_k,
+                ((kv_row - n_rot) as u64) * f32_b,
+                1,
+                n_rot,
+                kv_row as u64,
+                params_for_rope,
+                base_pos,
+                k_positions,
+                false,
             )?;
         } else {
             for k in 0..k_positions {
-                let tail_byte_offset =
-                    ((k * kv_row + (kv_row - n_rot)) as u64) * f32_b;
+                let tail_byte_offset = ((k * kv_row + (kv_row - n_rot)) as u64) * f32_b;
                 self.rope_tail_in_place(
                     &kv_normed_k,
                     tail_byte_offset,
@@ -5679,7 +10852,7 @@ impl<'a> BatchScope<'a> {
         // at higher cb occupancy (few-cb) Metal's cross-encoder auto-tracking misses it
         // → KV rope-tail NaN (NaN scan: layer 5 kind=KV idx=n_nope). This drain
         // CONFIRMS the dep (it splits the cb; the real few-cb fix is a fence, not a drain).
-        if fine || std::env::var("DS4_CHUNK_ROPE_KV_ORDER").is_ok() {
+        if fine || ds4_engine::env_flags::flag_enabled("DS4_CHUNK_ROPE_KV_ORDER", false) {
             self.commit_wait_stage("attn_rope_tail_k");
         }
 
@@ -5692,7 +10865,7 @@ impl<'a> BatchScope<'a> {
         })
     }
 
-    /// Phase 2 — K-position variant of `rope_tail_q_heads_in_place`. Applies
+    /// K-position variant of `rope_tail_q_heads_in_place`. Applies
     /// `rope_tail` to every row of a `[K, n_head, head_dim]` q_heads buffer in
     /// place. Position-aware: row k uses `pos = base_pos + k` (matches the
     /// per-K-position kv rope in `encode_layer_attn_half_k`). Loops K * 1
@@ -5720,10 +10893,14 @@ impl<'a> BatchScope<'a> {
         backward: bool,
     ) -> Result<()> {
         let n_rot = params.n_rot as usize;
-        if n_rot == 0 || k_positions == 0 { return Ok(()); }
+        if n_rot == 0 || k_positions == 0 {
+            return Ok(());
+        }
         anyhow::ensure!(
             n_rot >= 2 && n_rot % 2 == 0 && head_dim >= n_rot,
-            "rope_tail_k_fused: n_rot {} / head_dim {} invalid", n_rot, head_dim
+            "rope_tail_k_fused: n_rot {} / head_dim {} invalid",
+            n_rot,
+            head_dim
         );
         let pipe = self
             .state
@@ -5749,25 +10926,29 @@ impl<'a> BatchScope<'a> {
             params.rope_orig_ctx,
             base_pos,
             n_heads as u32,
-            k_row_stride_floats as u32,   // src_stride0 → k_row_stride (floats)
+            k_row_stride_floats as u32, // src_stride0 → k_row_stride (floats)
             (head_dim as u32) * stride_bytes,
             (head_dim as u32) * stride_bytes * (n_heads as u32),
             backward as u32,
             stride_bytes,
             (head_dim as u32) * stride_bytes,
             (head_dim as u32) * stride_bytes * (n_heads as u32),
-            0, 0, 0, 0,
+            0,
+            0,
+            0,
+            0,
         ];
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&buf.buf), byte_offset);
-        enc.set_buffer(1, Some(&pos_buf), 0);
-        enc.set_buffer(2, Some(&freqs_buf), 0);
-        enc.set_buffer(3, Some(&buf.buf), byte_offset);
+        crate::macos::cc_sb(enc, 0, &buf.buf, byte_offset);
+        crate::macos::cc_sb(enc, 1, &pos_buf, 0);
+        crate::macos::cc_sb(enc, 2, &freqs_buf, 0);
+        crate::macos::cc_sb(enc, 3, &buf.buf, byte_offset);
         for (i, s) in scalars.iter().enumerate() {
             set_scalar_bytes(enc, 4 + i as u64, s);
         }
         let half = (n_rot / 2) as u64;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_heads as u64, k_positions as u64, 1),
             MTLSize::new(half.max(1).min(1024), 1, 1),
@@ -5787,7 +10968,9 @@ impl<'a> BatchScope<'a> {
         backward: bool,
     ) -> Result<()> {
         let n_rot = params.n_rot as usize;
-        if n_rot == 0 { return Ok(()); }
+        if n_rot == 0 {
+            return Ok(());
+        }
         anyhow::ensure!(
             q_heads_k.n_elements == k_positions * n_head * head_dim,
             "rope_tail_q_heads_in_place_k: q_heads_k.len ({}) != K * n_head * head_dim ({} * {} * {})",
@@ -5795,7 +10978,9 @@ impl<'a> BatchScope<'a> {
         );
         anyhow::ensure!(
             n_rot >= 2 && n_rot % 2 == 0 && head_dim >= n_rot,
-            "rope_tail_q_heads_in_place_k: n_rot {} / head_dim {} invalid", n_rot, head_dim
+            "rope_tail_q_heads_in_place_k: n_rot {} / head_dim {} invalid",
+            n_rot,
+            head_dim
         );
         let pipe = self
             .state
@@ -5814,8 +10999,15 @@ impl<'a> BatchScope<'a> {
         // binds at row-0's first-head tail (head_dim-n_rot).
         if std::env::var("DS4_ROPE_K_FUSE").as_deref() != Ok("0") {
             self.rope_tail_k_fused(
-                q_heads_k, ((head_dim - n_rot) as u64) * f32_b,
-                n_head, head_dim, per_k_floats, params, base_pos, k_positions, backward,
+                q_heads_k,
+                ((head_dim - n_rot) as u64) * f32_b,
+                n_head,
+                head_dim,
+                per_k_floats,
+                params,
+                base_pos,
+                k_positions,
+                backward,
             )?;
             return Ok(());
         }
@@ -5847,18 +11039,22 @@ impl<'a> BatchScope<'a> {
                 stride_bytes,
                 (head_dim as u32) * stride_bytes,
                 (head_dim as u32) * stride_bytes * (n_head as u32),
-                0, 0, 0, 0,
+                0,
+                0,
+                0,
+                0,
             ];
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
-            enc.set_buffer(0, Some(&q_heads_k.buf), byte_offset);
-            enc.set_buffer(1, Some(&pos_buf), 0);
-            enc.set_buffer(2, Some(&freqs_buf), 0);
-            enc.set_buffer(3, Some(&q_heads_k.buf), byte_offset);
+            crate::macos::cc_sb(enc, 0, &q_heads_k.buf, byte_offset);
+            crate::macos::cc_sb(enc, 1, &pos_buf, 0);
+            crate::macos::cc_sb(enc, 2, &freqs_buf, 0);
+            crate::macos::cc_sb(enc, 3, &q_heads_k.buf, byte_offset);
             for (i, s) in scalars.iter().enumerate() {
                 set_scalar_bytes(enc, 4 + i as u64, s);
             }
             let half = (n_rot / 2) as u64;
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(n_head as u64, 1, 1),
                 MTLSize::new(half.max(1).min(1024), 1, 1),
@@ -5868,7 +11064,7 @@ impl<'a> BatchScope<'a> {
         Ok(())
     }
 
-    /// Phase 2 — END-TO-END K-position attention half. Composes every Phase-1
+    /// END-TO-END K-position attention half. Composes every Phase-1
     /// and Phase-2 K-position primitive in the order the production K=1 path
     /// uses in `SingleBufferEncoder::encode_first_half_inner`:
     ///
@@ -5931,7 +11127,7 @@ impl<'a> BatchScope<'a> {
         base_slot: u32,
         base_pos: u32,
         attn_base_pos: u32,
-        attn_sinks: &DeferredBuf,   // [n_head] per-head softmax sink logits
+        attn_sinks: &DeferredBuf, // [n_head] per-head softmax sink logits
         k_positions: usize,
         // DS4_VERIFY_COMPRESSOR: when Some, run the per-draft ring-aware flash
         // over [raw KV | comp ring] instead of the raw flash_attn_k_mla, so the
@@ -5946,11 +11142,29 @@ impl<'a> BatchScope<'a> {
 
         // 1. Phase 1 attn-half (collapse_norm + qkv chain + kv rms + kv rope_tail).
         let half = self.encode_layer_attn_half_k(
-            prev_hc_k, hc_fn, hc_scale, hc_base, hc_norm_gamma, unit_gamma_hc,
-            attn_q_a_q8, gamma_q, attn_q_b_q8, attn_kv_q8, qkv_gamma_kv,
-            n_hc, n_embd, n_lora_q, n_head, head_dim, kv_row,
-            sinkhorn_iters, hc_eps, rms_eps,
-            layer_params, base_pos, k_positions,
+            prev_hc_k,
+            hc_fn,
+            hc_scale,
+            hc_base,
+            hc_norm_gamma,
+            unit_gamma_hc,
+            attn_q_a_q8,
+            gamma_q,
+            attn_q_b_q8,
+            attn_kv_q8,
+            qkv_gamma_kv,
+            n_hc,
+            n_embd,
+            n_lora_q,
+            n_head,
+            head_dim,
+            kv_row,
+            sinkhorn_iters,
+            hc_eps,
+            rms_eps,
+            layer_params,
+            base_pos,
+            k_positions,
             // Verifier K-path always receives f32 hc (base_run_bundle dequants
             // the lean f16 — opt-in spec-decode only).
             false,
@@ -5959,28 +11173,50 @@ impl<'a> BatchScope<'a> {
         // DS4_DUMP_NORMED_LAYER=L: dump the verifier's row-1 attn-half normed at
         // layer L (commit+wait so half.normed_k is GPU-valid), to compare vs
         // decode_step's normed (emit-row bisection step). Diagnostic only.
-        if std::env::var("DS4_DUMP_NORMED_LAYER").ok().and_then(|s| s.parse::<u32>().ok())
-            == Some(layer_idx) && k_positions >= 2
+        if std::env::var("DS4_DUMP_NORMED_LAYER")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            == Some(layer_idx)
+            && k_positions >= 2
         {
             self.commit_wait_stage("dump_normed_k");
             let ptr = half.normed_k.buf.contents() as *const f32;
             let row1 = unsafe { std::slice::from_raw_parts(ptr.add(n_embd), n_embd) };
-            let rms = (row1.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>()
-                / n_embd as f64).sqrt();
-            eprintln!("[ver-normed] layer {} row1: rms={:.4e} head={:?}",
-                layer_idx, rms, &row1[..6]);
+            let rms =
+                (row1.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>() / n_embd as f64).sqrt();
+            eprintln!(
+                "[ver-normed] layer {} row1: rms={:.4e} head={:?}",
+                layer_idx,
+                rms,
+                &row1[..6]
+            );
         }
 
         // 2. KV cache write — slots [base_slot..base_slot+K).
         let kv_cache = self.kv_fp8_store_persistent_k(
-            layer_idx, &half.kv_normed_rotated_k, layer_params,
-            raw_cap, base_slot, k_positions,
+            layer_idx,
+            &half.kv_normed_rotated_k,
+            layer_params,
+            raw_cap,
+            base_slot,
+            k_positions,
         )?;
+
+        // DIAG: drain after the KV store, before the flash reads it. If this fixes
+        // the B=4 NaN/race, the hazard is a store→flash ordering miss.
+        if std::env::var("DS4_BATCH_SYNC_KVSTORE").ok().as_deref() == Some("1") {
+            self.commit_wait_stage("kvstore");
+        }
 
         // 3. RoPE-forward on Q (matches K=1 path: forward before flash).
         self.rope_tail_q_heads_in_place_k(
-            &half.q_heads_k, n_head, head_dim, layer_params,
-            base_pos, k_positions, false,
+            &half.q_heads_k,
+            n_head,
+            head_dim,
+            layer_params,
+            base_pos,
+            k_positions,
+            false,
         )?;
 
         // 4. Flash attention. Two paths:
@@ -6005,7 +11241,8 @@ impl<'a> BatchScope<'a> {
             //
             //   The compressor-state pool must be SEEDED from the prefill window
             //   (caller: populate_compressor_state) — store_one slides over it.
-            let comp_ring = self.state.comp_ring_or_alloc(
+            let comp_ring = self.state.comp_ring_or_alloc_seq(
+                self.seq_idx.get(),
                 layer_idx,
                 raw_cap as usize * head_dim * std::mem::size_of::<f32>(),
             );
@@ -6020,8 +11257,16 @@ impl<'a> BatchScope<'a> {
                 let in_dim = n_embd;
                 let state_kv_len = (2 * ratio as usize) * width_u; // rows(2*ratio) × width
                 let state_bytes = state_kv_len * std::mem::size_of::<f32>();
-                let pk = self.state.compressor_state_kv_or_alloc(layer_idx, state_bytes);
-                let ps = self.state.compressor_state_score_or_alloc(layer_idx, state_bytes);
+                let pk = self.state.compressor_state_kv_or_alloc_seq(
+                    self.seq_idx.get(),
+                    layer_idx,
+                    state_bytes,
+                );
+                let ps = self.state.compressor_state_score_or_alloc_seq(
+                    self.seq_idx.get(),
+                    layer_idx,
+                    state_bytes,
+                );
                 // store_one kernel reads APE [ratio, width]; cc.w_ape is
                 // [width, ratio] — transpose (loop-invariant, built once).
                 let mut ape = vec![0.0f32; ratio as usize * width_u];
@@ -6030,9 +11275,8 @@ impl<'a> BatchScope<'a> {
                         ape[r * width_u + j] = cc.w_ape[j * ratio as usize + r];
                     }
                 }
-                let ape_bytes = unsafe {
-                    std::slice::from_raw_parts(ape.as_ptr() as *const u8, ape.len() * 4)
-                };
+                let ape_bytes =
+                    unsafe { std::slice::from_raw_parts(ape.as_ptr() as *const u8, ape.len() * 4) };
                 let w_kv_db = self.weight_f32(cc.w_kv);
                 let w_gate_db = self.weight_f32(cc.w_gate);
                 let w_norm_db = self.weight_f32(cc.w_norm);
@@ -6045,8 +11289,15 @@ impl<'a> BatchScope<'a> {
                     let kv_db = self.matvec_f32(&w_kv_db, &normed_row, in_dim, width_u)?;
                     let sc_db = self.matvec_f32(&w_gate_db, &normed_row, in_dim, width_u)?;
                     self.compressor_store_one_db(
-                        &kv_db, &sc_db, ape_bytes, &pk, &ps,
-                        width_u as u32, ratio, pos, false,
+                        &kv_db,
+                        &sc_db,
+                        ape_bytes,
+                        &pk,
+                        &ps,
+                        width_u as u32,
+                        ratio,
+                        pos,
+                        false,
                     )?;
                     if (pos + 1) % ratio == 0 {
                         // emit: pool 2-window → rms → rope_tail → append to ring.
@@ -6055,7 +11306,14 @@ impl<'a> BatchScope<'a> {
                         if n_rot > 0 {
                             let comp_pos = pos + 1 - ratio;
                             let off = ((hd - n_rot) * std::mem::size_of::<f32>()) as u64;
-                            self.rope_tail_in_place(&emit_db, off, 1, layer_params, comp_pos, false)?;
+                            self.rope_tail_in_place(
+                                &emit_db,
+                                off,
+                                1,
+                                layer_params,
+                                comp_pos,
+                                false,
+                            )?;
                         }
                         let ring_row = ctx.n_comp + emit_idx;
                         self.copy_buf_into(&emit_db, &comp_ring, ring_row as usize * hd);
@@ -6069,24 +11327,44 @@ impl<'a> BatchScope<'a> {
             }
             let n_comp_total = comp_avail.len() as u32;
             self.flash_attn_k_mla_comp(
-                &half.q_heads_k, &kv_cache, &comp_ring, n_comp_total, &comp_avail,
-                n_head, head_dim, head_dim, raw_cap as usize, k_positions,
-                flash_scale, attn_base_pos, attn_sinks,
+                &half.q_heads_k,
+                &kv_cache,
+                &comp_ring,
+                n_comp_total,
+                &comp_avail,
+                n_head,
+                head_dim,
+                head_dim,
+                raw_cap as usize,
+                k_positions,
+                flash_scale,
+                attn_base_pos,
+                attn_sinks,
             )?
         } else {
             // 4b. Raw K-query MLA flash against the persistent cache with
             //     per-K-row causal mask (attn_base_pos defines row 0's window;
             //     row k attends [0, attn_base_pos + k + 1)).
             self.flash_attn_k_mla(
-                &half.q_heads_k, &kv_cache, n_head, head_dim, head_dim,
-                raw_cap as usize, k_positions, flash_scale, attn_base_pos, attn_sinks,
+                &half.q_heads_k,
+                &kv_cache,
+                n_head,
+                head_dim,
+                head_dim,
+                raw_cap as usize,
+                k_positions,
+                flash_scale,
+                attn_base_pos,
+                attn_sinks,
             )?
         };
 
         // DS4_DUMP_FLASH_LAYER=L: dump the verifier's row-0 flash output at layer
         // L (commit+wait), to compare vs decode_step's flash heads (flash
         // bisection). flash_out_k is [K, n_head*head_dim]; row 0 = drafts[0].
-        if std::env::var("DS4_DUMP_FLASH_LAYER").ok().and_then(|s| s.parse::<u32>().ok())
+        if std::env::var("DS4_DUMP_FLASH_LAYER")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
             == Some(layer_idx)
         {
             self.commit_wait_stage("dump_flash_k");
@@ -6094,10 +11372,14 @@ impl<'a> BatchScope<'a> {
             let ptr = flash_out_k.buf.contents() as *const f32;
             // row 1 (matches the after_attn/normed row-1 comparisons).
             let row1 = unsafe { std::slice::from_raw_parts(ptr.add(q_dim), q_dim) };
-            let rms = (row1.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>()
-                / q_dim as f64).sqrt();
-            eprintln!("[ver-flash] layer {} row1: rms={:.4e} head={:?}",
-                layer_idx, rms, &row1[..6]);
+            let rms =
+                (row1.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>() / q_dim as f64).sqrt();
+            eprintln!(
+                "[ver-flash] layer {} row1: rms={:.4e} head={:?}",
+                layer_idx,
+                rms,
+                &row1[..6]
+            );
         }
 
         // 5. RoPE-reverse on the FLASH OUTPUT (in-place) — matches the K=1 path
@@ -6110,16 +11392,27 @@ impl<'a> BatchScope<'a> {
         //    attn_out diverged from decode_step, corrupting the residual from
         //    layer 0 onward. The forward rope on Q at step 3 stays.)
         self.rope_tail_q_heads_in_place_k(
-            &flash_out_k, n_head, head_dim, layer_params,
-            base_pos, k_positions, true,
+            &flash_out_k,
+            n_head,
+            head_dim,
+            layer_params,
+            base_pos,
+            k_positions,
+            true,
         )?;
 
         // 6. Output projection: stage1 (Q8_0 per-group matvec) + stage2
         //    (K-amortized simdgroup-matrix matvec). `d_embd == n_embd` for
         //    DS4 (the hc-collapse-norm hyperparams already encode n_hc / n_embd).
         let (_attn_low_k, attn_out_k) = self.encode_attn_output_matmuls_q8_k(
-            &flash_out_k, w_o_a_q8, w_o_b_q8,
-            n_groups, n_lora_o, group_dim, out_low_dim, n_embd,
+            &flash_out_k,
+            w_o_a_q8,
+            w_o_b_q8,
+            n_groups,
+            n_lora_o,
+            group_dim,
+            out_low_dim,
+            n_embd,
             k_positions,
         )?;
 
@@ -6130,7 +11423,7 @@ impl<'a> BatchScope<'a> {
         Ok((half, attn_out_k))
     }
 
-    /// Phase 2 — END-TO-END K-position FFN half. Composes every Phase-1 +
+    /// END-TO-END K-position FFN half. Composes every Phase-1 +
     /// Phase-2 K-position FFN primitive in the order the production K=1
     /// path uses in `SingleBufferEncoder::encode_first_half_inner`:
     ///
@@ -6189,6 +11482,11 @@ impl<'a> BatchScope<'a> {
         rms_eps: f32,
         layer_idx: u32,
         k_positions: usize,
+        // F32 router weight [n_experts x d_embd] (w_router_as_f32) for the hash-layer
+        // probs recompute. The GPU router (probs_k) is ZERO at large K for hash layers,
+        // so the hash branch recomputes probs on CPU from normed x this weight. Empty
+        // for non-hash / legacy callers (they keep the GPU probs).
+        w_router_f32: &[f32],
         // HASH ROUTING (Phase-A layers L0/1/2): Some((routing_table, token_ids[K],
         // n_experts_used)) → experts selected from the table, weighted from probs
         // (hash_router_weights_from_probs), NOT top-k. Runs mm_id MoE + returns early.
@@ -6197,28 +11495,91 @@ impl<'a> BatchScope<'a> {
         let d_embd = n_embd;
         // DS4_KERNEL_PROFILE_FINE: per-stage GPU attribution within the FFN half
         // (serializes via commit_wait_stage — diagnostic only, kills overlap).
-        let fine = std::env::var("DS4_KERNEL_PROFILE_FINE").is_ok();
+        let fine = ds4_engine::env_flags::flag_enabled("DS4_KERNEL_PROFILE_FINE", false);
 
         // 1. Fold attn_out into the HC residual (per K).
         let after_attn_k = self.hc_expand_attn_split_k(
-            attn_out_k, cur_hc_k, attn_split_k, n_hc, d_embd, k_positions,
+            attn_out_k,
+            cur_hc_k,
+            attn_split_k,
+            n_hc,
+            d_embd,
+            k_positions,
         )?;
-        if fine { self.commit_wait_stage("ffn_hc_expand_attn"); }
+        if fine {
+            self.commit_wait_stage("ffn_hc_expand_attn");
+        }
+        // Probe: capture this layer's post-attention residual (row 0) to split
+        // the attention half from the FFN half at pos=0 (see attn_half_cap).
+        if attn_half_cap_armed() {
+            let v = self.debug_read(&after_attn_k);
+            let hc_dim = n_hc * d_embd;
+            attn_half_cap_push(v[..hc_dim.min(v.len())].to_vec());
+        }
 
         // 2. FFN-side hc_collapse_norm (K iterations through the existing kernel).
         // Pool its normed_k under a DISTINCT key from the attn-collapse (no intra-layer alias).
         arm_attn_pool_key("hc_ffn_normed");
         let (ffn_split_k, _cur_k, normed_k) = self.hc_collapse_norm_k(
-            &after_attn_k, hc_ffn_fn, hc_ffn_scale, hc_ffn_base, hc_ffn_norm_gamma,
-            n_hc, n_embd, sinkhorn_iters, hc_eps, rms_eps, unit_gamma_hc, k_positions,
+            &after_attn_k,
+            hc_ffn_fn,
+            hc_ffn_scale,
+            hc_ffn_base,
+            hc_ffn_norm_gamma,
+            n_hc,
+            n_embd,
+            sinkhorn_iters,
+            hc_eps,
+            rms_eps,
+            unit_gamma_hc,
+            k_positions,
             hc_ffn_fn_is_f16,
         )?;
-        if fine { self.commit_wait_stage("ffn_hc_collapse"); }
+        if fine {
+            self.commit_wait_stage("ffn_hc_collapse");
+        }
+
+        // attn_split_probe FFN sub-split: capture this layer's FFN normed_k (post
+        // hc_collapse_norm, pre-router) into +14M for the full chunk. The probe
+        // reads row target_pos and diffs it vs the reference run_ffn_half normed
+        // (ffn_normed_ref) — splits the L0-FFN divergence into collapse-norm vs
+        // router/experts. Also +13M = after_attn_k (FFN input, pre-norm).
+        if ds4_engine::env_flags::flag_enabled("DS4_CHUNK_HALF_CHECK", false) {
+            let hc_dim = n_hc * d_embd;
+            let d13 = self.state.kv_buffer_or_alloc(
+                layer_idx + 13_000_000,
+                k_positions * hc_dim * std::mem::size_of::<f32>(),
+            );
+            self.copy_buf_into(&after_attn_k, &d13, 0);
+            let d14 = self.state.kv_buffer_or_alloc(
+                layer_idx + 14_000_000,
+                k_positions * d_embd * std::mem::size_of::<f32>(),
+            );
+            self.copy_buf_into(&normed_k, &d14, 0);
+        }
 
         // 3. Router logits at K (matvec + softplus_sqrt over flat K*n_experts).
         let probs_k = self.encode_router_logits_k(
-            w_router, &normed_k, n_experts, d_embd, k_positions, w_router_is_f16,
+            w_router,
+            &normed_k,
+            n_experts,
+            d_embd,
+            k_positions,
+            w_router_is_f16,
         )?;
+
+        // attn_split_probe: branch-independent router PROBS capture (+27M) — fires for
+        // ALL FFN branches (mm_id / blit / fused), so it resolves both which path L3
+        // takes and whether the router probs themselves drift. Drain first (probs_k is
+        // GPU-deferred). Also logs k_positions so we know if the FFN tiles into small-K
+        // groups (which would mean baseline uses blit, not mm_id).
+        if ds4_engine::env_flags::flag_enabled("DS4_CHUNK_HALF_CHECK", false) && layer_idx == 3 {
+            // debug_read fully drains all pending cbs, so probs_k (pooled, GPU-deferred)
+            // is read BEFORE any later layer reuses the "router_logits_k" pool buffer.
+            let probs = self.debug_read(&probs_k);
+            eprintln!("[ffn_chain_k] il=3 k_positions={k_positions} n_experts={n_experts} d_embd={d_embd} probs_len={}", probs.len());
+            CHUNK_L3_PROBS.with(|c| *c.borrow_mut() = Some(probs));
+        }
 
         // SSD-streaming chunked prefill: the chunk pool must hold THIS
         // layer's experts before the mm_id encode below. The CPU refill
@@ -6226,7 +11587,7 @@ impl<'a> BatchScope<'a> {
         // queued mm_id), so wait first. One wait + ~2.6 GB sequential
         // mmap read per layer per chunk — amortized over the chunk's K
         // tokens (the per-token path pays per token).
-        let ssd_stream = std::env::var("DS4_SSD_STREAM").is_ok();
+        let ssd_stream = ds4_engine::env_flags::flag_enabled("DS4_SSD_STREAM", false);
         if ssd_stream && self.state.chunk_pool_needs_refill(layer_idx) {
             self.commit_wait_stage("ssd_chunk_pool");
             let _ = self.state.chunk_pool_bind(layer_idx);
@@ -6249,72 +11610,279 @@ impl<'a> BatchScope<'a> {
         // 4-HASH. Phase-A hash layers: selection from the routing table, weights from
         // the router probs (no top-k). Self-contained — mm_id MoE + shared + fold, early return.
         if let Some((table, token_ids, k_used)) = hash_route {
-            anyhow::ensure!(token_ids.len() == k_positions, "hash_route: token_ids len != K");
+            anyhow::ensure!(
+                token_ids.len() == k_positions,
+                "hash_route: token_ids len != K"
+            );
             // Selection is a pure CPU routing-table lookup — never needs probs.
             let mut sel = vec![0i32; k_positions * 6];
             for kk in 0..k_positions {
                 let tok = token_ids[kk] as usize;
                 let base = tok * k_used;
-                anyhow::ensure!(base + k_used <= table.len(),
-                    "hash_route: token {tok} k_used {k_used} oob (table {})", table.len());
+                anyhow::ensure!(
+                    base + k_used <= table.len(),
+                    "hash_route: token {tok} k_used {k_used} oob (table {})",
+                    table.len()
+                );
                 for j in 0..k_used.min(6) {
                     sel[kk * 6 + j] = table[base + j] as i32;
                 }
             }
-            let sel_flat = DeferredBuf { buf: new_input_buffer(&self.state.device, &sel), n_elements: sel.len() };
-            // Chunk-graph stage 3 (DS4_CHUNK_HASH_GPU=1): weights on GPU from
-            // resident probs_k — removes the per-chunk drain. Default = CPU drain.
-            let hash_gpu = std::env::var("DS4_CHUNK_HASH_GPU").ok().as_deref() == Some("1")
-                && k_used == 6
-                && self.state.pipelines.contains_key("ds4_dsv4_router_weights_k");
-            let wt_flat = if hash_gpu {
-                let wt_db = self.pooled_scratch_f32("router_wt_k", k_positions * 6); // T4: pool+pin
-                let pipe = self.state.pipelines.get("ds4_dsv4_router_weights_k").unwrap().clone();
-                let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
-                enc.set_compute_pipeline_state(&pipe);
-                enc.set_buffer(0, Some(&probs_k.buf), 0);
-                enc.set_buffer(1, Some(&sel_flat.buf), 0);
-                enc.set_buffer(2, Some(&wt_db.buf), 0);
-                let ku = k_used as u32;
-                let ne = n_experts as u32;
-                let scale = ds4_engine::moe::router_scale();
-                let min_sum = 6.103515625e-5f32;
-                enc.set_bytes(3, 4, &ku as *const _ as *const _);
-                enc.set_bytes(4, 4, &ne as *const _ as *const _);
-                enc.set_bytes(5, 4, &scale as *const _ as *const _);
-                enc.set_bytes(6, 4, &min_sum as *const _ as *const _);
-                enc.dispatch_thread_groups(
-                    MTLSize::new(k_positions as u64, 1, 1),
-                    MTLSize::new(6, 1, 1),
-                );
-                crate::macos::end_shared_compute_enc(enc);
-                wt_db
+            // BIT-IDENTITY FIX (batched B=1 decode coherence): for small K route the
+            // hash-layer MoE+shared through the K=1 per-token blit-shim
+            // (encode_moe_and_shared_chain_k → moe_routed_step_encode / matvec_q8_0),
+            // which is byte-identical to the production single-token FFN. The mm_id
+            // GEMM path (matmul_k_q8_0) carries ~4e-4 non-assoc vs the K=1 matvec; that
+            // tiny per-layer diff ACCUMULATES and L2's ratio==4 sinkhorn collapse
+            // amplifies it catastrophically (q L2 cos 0.914 → 0/64-token garbage).
+            // Large-K chunk-prefill keeps mm_id (sub-linear, and its drift is tolerable
+            // there). Threshold mirrors the top-k branch's `large_k_mm_id` (k>=128).
+            // FIX (chunk-prefill hash-layer semantic collapse): the mm_id MoE path
+            // produces ZERO routed experts for hash layers (the token-id-skewed hash
+            // selection breaks its expert-token gather; measured moe_k=0 vs per-token
+            // ~400). The K=1 blit-shim (encode_moe_and_shared_chain_k) gathers per token
+            // and works. So route hash layers through the blit-shim at ANY K (was k<128
+            // only). DS4_HASH_MM_ID=1 reverts to the (broken) mm_id path.
+            // Router probs for hash-layer expert weighting — shared by BOTH the K=1 blit
+            // shim and the large-K mm_id GEMM. The GPU router (probs_k) returns ZERO for
+            // hash layers (the GPU softplus_sqrt kernel zeroes the early-layer logits), so
+            // recompute on CPU from normed × w_router_f32 (matches per-token run_ffn_half).
+            // The matvec (K×n_experts×d_embd, the expensive part) runs on the GPU
+            // (matvec_f32_k works); softplus_sqrt on CPU (cheap — it's the zero-producing
+            // kernel). Feeding EITHER MoE path the zero GPU probs makes route_weight=0 →
+            // silu(gate)·up·0 = 0 (dead routed experts = the chunk-prefill semantic
+            // collapse). DS4_HASH_ROUTER_GPU=1 keeps the (broken) GPU probs;
+            // DS4_HASH_CPU_MATVEC=1 keeps the matvec on CPU too.
+            let recompute = w_router_f32.len() == n_experts * d_embd
+                && std::env::var("DS4_HASH_ROUTER_GPU").ok().as_deref() != Some("1");
+            let probs_cpu: Vec<f32> = if recompute {
+                let logits = if std::env::var("DS4_HASH_CPU_MATVEC").ok().as_deref() == Some("1") {
+                    let normed_cpu = self.commit_wait_read_multi(&[&normed_k]).pop().unwrap();
+                    let mut l = vec![0f32; k_positions * n_experts];
+                    for kk in 0..k_positions {
+                        let h = &normed_cpu[kk * d_embd..(kk + 1) * d_embd];
+                        l[kk * n_experts..(kk + 1) * n_experts].copy_from_slice(
+                            &ds4_engine::forward::matvec_f32(w_router_f32, h, n_experts),
+                        );
+                    }
+                    l
+                } else {
+                    let w_db = self.weight_f32(w_router_f32);
+                    let logits_gpu =
+                        self.matvec_f32_k(&w_db, &normed_k, d_embd, n_experts, k_positions)?;
+                    self.commit_wait_read_multi(&[&logits_gpu]).pop().unwrap()
+                };
+                let mut p = vec![0f32; k_positions * n_experts];
+                for kk in 0..k_positions {
+                    p[kk * n_experts..(kk + 1) * n_experts].copy_from_slice(
+                        &ds4_engine::moe::softplus_sqrt(
+                            &logits[kk * n_experts..(kk + 1) * n_experts],
+                        ),
+                    );
+                }
+                p
             } else {
-                let probs_cpu = self.commit_wait_read_multi(&[&probs_k]).pop().unwrap();
+                self.commit_wait_read_multi(&[&probs_k]).pop().unwrap()
+            };
+
+            // hash-layer MoE path: the K-batched mm_id GEMM for large-K prefill (fast,
+            // sub-linear), the K=1 blit shim for small K (decode / batched-B=1 — byte-
+            // identical to the per-token FFN; the mm_id GEMM's ~4e-4 non-assoc drift is
+            // amplified by the L2 ratio==4 sinkhorn collapse at small K).
+            //
+            // NOTE: the mm_id path was previously corrupt on the chunk path (hash moe cos
+            // ~0.069 vs the CPU reference), so hash was routed through blit at any K as a
+            // workaround. ROOT CAUSE FOUND + FIXED (encode_mul_mm_id_qx_k pool-key
+            // rotation, commit a0dede2c9): the gate and up GEMMs shared the
+            // "moe_mmid_dst" pool buffer, so up overwrote gate before the SwiGLU — a
+            // pooled-buffer aliasing bug, NOT a skewed-selection / gather / clamp issue
+            // (sel/weights/normed/map0/gate/up all verified correct). With mm_id now
+            // correct (moe cos 1.0), route large-K hash prefill back through it.
+            // DS4_HASH_MM_ID=1 forces mm_id at any K; =0 forces blit.
+            let hash_k1 = match std::env::var("DS4_HASH_MM_ID").ok().as_deref() {
+                Some("1") => false,
+                Some("0") => true,
+                _ => k_positions < 128,
+            };
+            if hash_k1 {
+                let mut sel_wt_k: Vec<(DeferredBuf, DeferredBuf)> = Vec::with_capacity(k_positions);
+                for kk in 0..k_positions {
+                    let tok = token_ids[kk] as usize;
+                    let base = tok * k_used;
+                    let sel_row: Vec<usize> = table[base..base + k_used]
+                        .iter()
+                        .map(|&v| v as usize)
+                        .collect();
+                    let probs_row = &probs_cpu[kk * n_experts..(kk + 1) * n_experts];
+                    let w = ds4_engine::moe::hash_router_weights_from_probs(
+                        probs_row, &sel_row, k_used,
+                    );
+                    let s6: Vec<i32> = (0..6)
+                        .map(|j| if j < k_used { sel_row[j] as i32 } else { 0 })
+                        .collect();
+                    let w6: Vec<f32> = (0..6)
+                        .map(|j| if j < k_used { w[j] } else { 0.0 })
+                        .collect();
+                    sel_wt_k.push((
+                        DeferredBuf {
+                            buf: new_input_buffer(&self.state.device, &s6),
+                            n_elements: 6,
+                        },
+                        DeferredBuf {
+                            buf: new_input_buffer(&self.state.device, &w6),
+                            n_elements: 6,
+                        },
+                    ));
+                }
+                let (moe_k, shared_k) = self.encode_moe_and_shared_chain_k(
+                    layer_idx,
+                    &normed_k,
+                    &sel_wt_k,
+                    d_ffn,
+                    sh_w_gate,
+                    sh_w_up,
+                    sh_w_down,
+                    shared_dim,
+                    sh_w_gate_q8,
+                    sh_w_up_q8,
+                    sh_w_down_q8,
+                    d_embd,
+                    k_positions,
+                )?;
+                // attn_split_probe: blit-shim moe/shared (+17M/+18M) — run with
+                // DS4_HASH_MM_ID=0 to check whether the K=1 blit MoE is ALSO cos~0.069
+                // (deeper shared K-batch bug) or 1.0 (⇒ route hash→blit is the fix).
+                if ds4_engine::env_flags::flag_enabled("DS4_CHUNK_HALF_CHECK", false) {
+                    let d17 = self.state.kv_buffer_or_alloc(
+                        layer_idx + 17_000_000,
+                        k_positions * d_embd * std::mem::size_of::<f32>(),
+                    );
+                    self.copy_buf_into(&moe_k, &d17, 0);
+                    let d18 = self.state.kv_buffer_or_alloc(
+                        layer_idx + 18_000_000,
+                        k_positions * d_embd * std::mem::size_of::<f32>(),
+                    );
+                    self.copy_buf_into(&shared_k, &d18, 0);
+                }
+                let after_ffn_k = self.hc_expand_add_split_k(
+                    &shared_k,
+                    &moe_k,
+                    &after_attn_k,
+                    &ffn_split_k,
+                    n_hc,
+                    d_embd,
+                    k_positions,
+                )?;
+                let _ = (rms_eps, router_bias, &sel);
+                return Ok(after_ffn_k);
+            }
+            let sel_flat = DeferredBuf {
+                buf: new_input_buffer(&self.state.device, &sel),
+                n_elements: sel.len(),
+            };
+            // Route weights from the CPU-recomputed probs_cpu (the GPU probs_k is zero for
+            // hash — see above). Cheap: K*6 weights. The removed DS4_CHUNK_HASH_GPU GPU
+            // weight kernel read the zero probs_k → zero weights → dead MoE, so it could
+            // never be correct for hash layers.
+            let wt_flat = {
                 let mut wt = vec![0f32; k_positions * 6];
                 for kk in 0..k_positions {
                     let tok = token_ids[kk] as usize;
                     let base = tok * k_used;
-                    let sel_k: Vec<usize> = table[base..base + k_used].iter().map(|&v| v as usize).collect();
+                    let sel_k: Vec<usize> = table[base..base + k_used]
+                        .iter()
+                        .map(|&v| v as usize)
+                        .collect();
                     let probs_row = &probs_cpu[kk * n_experts..(kk + 1) * n_experts];
-                    let w = ds4_engine::moe::hash_router_weights_from_probs(probs_row, &sel_k, k_used);
+                    let w =
+                        ds4_engine::moe::hash_router_weights_from_probs(probs_row, &sel_k, k_used);
                     for j in 0..k_used.min(6) {
                         wt[kk * 6 + j] = w[j];
                     }
                 }
-                DeferredBuf { buf: new_input_buffer(&self.state.device, &wt), n_elements: wt.len() }
+                DeferredBuf {
+                    buf: new_input_buffer(&self.state.device, &wt),
+                    n_elements: wt.len(),
+                }
             };
+            // attn_split_probe: chunk hash sel_flat(+21M, i32)/wt_flat(+22M, f32) —
+            // final split of the routed-MoE divergence into wrong-experts (sel) vs
+            // wrong-weights (wt) vs the GEMM. k_positions*6 each; probe reads target_pos.
+            if ds4_engine::env_flags::flag_enabled("DS4_CHUNK_HALF_CHECK", false) {
+                let d21 = self.state.kv_buffer_or_alloc(
+                    layer_idx + 21_000_000,
+                    k_positions * 6 * std::mem::size_of::<i32>(),
+                );
+                self.copy_buf_into(&sel_flat, &d21, 0);
+                let d22 = self.state.kv_buffer_or_alloc(
+                    layer_idx + 22_000_000,
+                    k_positions * 6 * std::mem::size_of::<f32>(),
+                );
+                self.copy_buf_into(&wt_flat, &d22, 0);
+            }
             let moe_k = self.encode_moe_chain_mm_qx_k_auto(
-                layer_idx, &normed_k, &sel_flat, &wt_flat, d_embd, d_ffn, k_positions,
+                layer_idx,
+                &normed_k,
+                &sel_flat,
+                &wt_flat,
+                d_embd,
+                d_ffn,
+                k_positions,
             )?;
             let wg_db = self.weight_q8_0_raw(sh_w_gate_q8, shared_dim as usize * d_embd);
             let wu_db = self.weight_q8_0_raw(sh_w_up_q8, shared_dim as usize * d_embd);
             let wd_db = self.weight_q8_0_raw(sh_w_down_q8, d_embd * shared_dim as usize);
             let shared_k = self.encode_shared_chain_q8_k(
-                &normed_k, &wg_db, &wu_db, &wd_db, d_embd, shared_dim as usize, k_positions,
+                &normed_k,
+                &wg_db,
+                &wu_db,
+                &wd_db,
+                d_embd,
+                shared_dim as usize,
+                k_positions,
+                self.shared_swiglu_clamp(layer_idx as usize),
             )?;
+            // attn_split_probe FFN sub-split: chunk moe_k(+17M)/shared_k(+18M) for the
+            // downstream (of normed) split vs the per-token reference +19M/+20M.
+            if ds4_engine::env_flags::flag_enabled("DS4_CHUNK_HALF_CHECK", false) {
+                let d17 = self.state.kv_buffer_or_alloc(
+                    layer_idx + 17_000_000,
+                    k_positions * d_embd * std::mem::size_of::<f32>(),
+                );
+                self.copy_buf_into(&moe_k, &d17, 0);
+                let d18 = self.state.kv_buffer_or_alloc(
+                    layer_idx + 18_000_000,
+                    k_positions * d_embd * std::mem::size_of::<f32>(),
+                );
+                self.copy_buf_into(&shared_k, &d18, 0);
+            }
+            // DS4_BATCH_SKIP_SHARED=1 (DIAG, race bisection): zero the K=4 shared-
+            // expert chain output on hash layers. With SKIP_MOE also on, this
+            // leaves ONLY the K=4 hc_collapse/router/expand-fold stages active —
+            // isolates whether encode_shared_chain_q8_k is the K=4 FFN racer.
+            let shared_k = if std::env::var("DS4_BATCH_SKIP_SHARED").ok().as_deref() == Some("1") {
+                let z = self.alloc_f32(k_positions * d_embd);
+                self.gpu_zero_fill(&z);
+                z
+            } else {
+                shared_k
+            };
+            // DS4_BATCH_SKIP_MOE=1 (DIAG): drop routed-MoE on hash layers too.
+            let moe_k = if std::env::var("DS4_BATCH_SKIP_MOE").ok().as_deref() == Some("1") {
+                let z = self.alloc_f32(k_positions * d_embd);
+                self.gpu_zero_fill(&z);
+                z
+            } else {
+                moe_k
+            };
             let after_ffn_k = self.hc_expand_add_split_k(
-                &shared_k, &moe_k, &after_attn_k, &ffn_split_k, n_hc, d_embd, k_positions,
+                &shared_k,
+                &moe_k,
+                &after_attn_k,
+                &ffn_split_k,
+                n_hc,
+                d_embd,
+                k_positions,
             )?;
             let _ = (rms_eps, sh_w_gate, sh_w_up, sh_w_down, router_bias);
             return Ok(after_ffn_k);
@@ -6356,19 +11924,58 @@ impl<'a> BatchScope<'a> {
                 let swk = self.encode_router_finalize_k(&probs_k, router_bias, k_positions)?;
                 self.flatten_router_output_k(&swk)?
             };
-            if fine { self.commit_wait_stage("ffn_router"); }
+            if fine {
+                self.commit_wait_stage("ffn_router");
+            }
+            // attn_split_probe (non-hash L3): capture the batched router's sel(+25M)/wt(+26M)
+            // so the probe can diff row target_pos vs the per-token/CPU router. The FFN-input
+            // localization pinned the seed to router-weighting (normed bit-identical, experts
+            // mm_id≡blit-exonerated) — this measures the drift directly.
+            if ds4_engine::env_flags::flag_enabled("DS4_CHUNK_HALF_CHECK", false) {
+                // sel_flat/wt_flat are GPU-deferred (router-finalize kernel output). Drain
+                // before blitting or the capture reads stale memory (the [180,216,..]/all-0
+                // artifact). Gated on HALF_CHECK so production never pays the wait.
+                self.commit_wait_stage("router_cap_drain");
+                let d25 = self.state.kv_buffer_or_alloc(
+                    layer_idx + 25_000_000,
+                    k_positions * 6 * std::mem::size_of::<i32>(),
+                );
+                self.copy_buf_into(&sel_flat, &d25, 0);
+                let d26 = self.state.kv_buffer_or_alloc(
+                    layer_idx + 26_000_000,
+                    k_positions * 6 * std::mem::size_of::<f32>(),
+                );
+                self.copy_buf_into(&wt_flat, &d26, 0);
+                self.commit_wait_stage("router_cap_flush");
+            }
             let moe = self.encode_moe_chain_mm_qx_k_auto(
-                layer_idx, &normed_k, &sel_flat, &wt_flat, d_embd, d_ffn, k_positions,
+                layer_idx,
+                &normed_k,
+                &sel_flat,
+                &wt_flat,
+                d_embd,
+                d_ffn,
+                k_positions,
             )?;
             let wg_db = self.weight_q8_0_raw(sh_w_gate_q8, shared_dim as usize * d_embd);
-            let wu_db = self.weight_q8_0_raw(sh_w_up_q8,   shared_dim as usize * d_embd);
+            let wu_db = self.weight_q8_0_raw(sh_w_up_q8, shared_dim as usize * d_embd);
             let wd_db = self.weight_q8_0_raw(sh_w_down_q8, d_embd * shared_dim as usize);
-            if fine { self.commit_wait_stage("ffn_moe_experts"); }
+            if fine {
+                self.commit_wait_stage("ffn_moe_experts");
+            }
             let shared = self.encode_shared_chain_q8_k(
-                &normed_k, &wg_db, &wu_db, &wd_db,
-                d_embd, shared_dim as usize, k_positions,
+                &normed_k,
+                &wg_db,
+                &wu_db,
+                &wd_db,
+                d_embd,
+                shared_dim as usize,
+                k_positions,
+                self.shared_swiglu_clamp(layer_idx as usize),
             )?;
-            if fine { self.commit_wait_stage("ffn_shared"); }
+            if fine {
+                self.commit_wait_stage("ffn_shared");
+            }
             (moe, shared)
         } else if use_fused {
             // Fused-K path: flatten router outputs, dispatch fused-K MoE
@@ -6379,72 +11986,134 @@ impl<'a> BatchScope<'a> {
                 let swk = self.encode_router_finalize_k(&probs_k, router_bias, k_positions)?;
                 self.flatten_router_output_k(&swk)?
             };
-            if fine { self.commit_wait_stage("ffn_router"); }
+            if fine {
+                self.commit_wait_stage("ffn_router");
+            }
             // DS4_MOE_EXPERT_PROFILE: count DISTINCT experts across the K
             // candidates' top-6 selections this layer. distinct/6 = the per-layer
             // MoE blowup vs K=1 (tests the spec-decode-MoE divergence: if distinct
             // ≪ K*6 the candidates share experts → a dedup'd verify-MoE could read
             // each distinct expert once; if distinct ≈ K*6 the divergence is real
             // and the K=4 MoE cost is irreducible). Serializes the chain — gated.
-            if std::env::var("DS4_MOE_EXPERT_PROFILE").is_ok() {
+            if ds4_engine::env_flags::flag_enabled("DS4_MOE_EXPERT_PROFILE", false) {
                 self.commit_wait_stage("moe_expert_profile");
                 let n = k_positions * 6;
                 let sel = unsafe { read_buffer::<i32>(&sel_flat.buf, n) };
                 let mut seen = std::collections::BTreeSet::new();
-                for &e in &sel { seen.insert(e); }
+                for &e in &sel {
+                    seen.insert(e);
+                }
                 eprintln!(
                     "MOEEXP layer={} K={} slots={} distinct={} blowup={:.2}x",
-                    layer_idx, k_positions, n, seen.len(), seen.len() as f64 / 6.0
+                    layer_idx,
+                    k_positions,
+                    n,
+                    seen.len(),
+                    seen.len() as f64 / 6.0
                 );
             }
             let moe = self.encode_moe_chain_fused_K_auto(
-                layer_idx, &normed_k, &sel_flat, &wt_flat,
-                d_embd, d_ffn, k_positions,
+                layer_idx,
+                &normed_k,
+                &sel_flat,
+                &wt_flat,
+                d_embd,
+                d_ffn,
+                k_positions,
             )?;
             // Shared chain — already K-amortized; uploads its own Q8_0 bytes.
             let wg_db = self.weight_q8_0_raw(sh_w_gate_q8, shared_dim as usize * d_embd);
-            let wu_db = self.weight_q8_0_raw(sh_w_up_q8,   shared_dim as usize * d_embd);
+            let wu_db = self.weight_q8_0_raw(sh_w_up_q8, shared_dim as usize * d_embd);
             let wd_db = self.weight_q8_0_raw(sh_w_down_q8, d_embd * shared_dim as usize);
-            if fine { self.commit_wait_stage("ffn_moe_experts"); }
+            if fine {
+                self.commit_wait_stage("ffn_moe_experts");
+            }
             let shared = self.encode_shared_chain_q8_k(
-                &normed_k, &wg_db, &wu_db, &wd_db,
-                d_embd, shared_dim as usize, k_positions,
+                &normed_k,
+                &wg_db,
+                &wu_db,
+                &wd_db,
+                d_embd,
+                shared_dim as usize,
+                k_positions,
+                self.shared_swiglu_clamp(layer_idx as usize),
             )?;
-            if fine { self.commit_wait_stage("ffn_shared"); }
+            if fine {
+                self.commit_wait_stage("ffn_shared");
+            }
             (moe, shared)
         } else {
             // Blit-shim (small K, e.g. spec-decode): keep the per-token Vec.
             let sel_wt_k = self.encode_router_finalize_k(&probs_k, router_bias, k_positions)?;
-            if fine { self.commit_wait_stage("ffn_router"); }
+            if fine {
+                self.commit_wait_stage("ffn_router");
+            }
             self.encode_moe_and_shared_chain_k(
-                layer_idx, &normed_k, &sel_wt_k, d_ffn,
-                sh_w_gate, sh_w_up, sh_w_down, shared_dim,
-                sh_w_gate_q8, sh_w_up_q8, sh_w_down_q8,
-                d_embd, k_positions,
+                layer_idx,
+                &normed_k,
+                &sel_wt_k,
+                d_ffn,
+                sh_w_gate,
+                sh_w_up,
+                sh_w_down,
+                shared_dim,
+                sh_w_gate_q8,
+                sh_w_up_q8,
+                sh_w_down_q8,
+                d_embd,
+                k_positions,
             )?
         };
         let _ = (rms_eps, sh_w_gate, sh_w_up, sh_w_down);
 
+        // DS4_BATCH_SKIP_MOE=1 (DIAG): zero the routed-MoE contribution (keep the
+        // shared-expert chain) → folds shared-only. If the B≥4 forward goes
+        // deterministic with this, the racer is the ROUTED-EXPERT path
+        // (router-finalize + mm_id/blit-shim expert GEMM reading the 80GB expert
+        // weights); if it still races, the racer is the shared-expert chain or
+        // the router_logits/finalize itself.
+        let moe_k = if std::env::var("DS4_BATCH_SKIP_MOE").ok().as_deref() == Some("1") {
+            let z = self.alloc_f32(k_positions * d_embd);
+            self.gpu_zero_fill(&z);
+            z
+        } else {
+            moe_k
+        };
+
         // 6. Fold shared + moe back into HC residual.
         let after_ffn_k = self.hc_expand_add_split_k(
-            &shared_k, &moe_k, &after_attn_k, &ffn_split_k, n_hc, d_embd, k_positions,
+            &shared_k,
+            &moe_k,
+            &after_attn_k,
+            &ffn_split_k,
+            n_hc,
+            d_embd,
+            k_positions,
         )?;
 
         // DS4_DUMP_RESID_LAYER=L: dump the verifier's row-1 after_attn (post
         // output-proj + hc_expand_attn) and after_ffn (post FFN/MoE half) at
         // layer L, to split the post-flash path vs decode_step. Diagnostic only.
-        if std::env::var("DS4_DUMP_RESID_LAYER").ok().and_then(|s| s.parse::<u32>().ok())
-            == Some(layer_idx) && k_positions >= 2
+        if std::env::var("DS4_DUMP_RESID_LAYER")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            == Some(layer_idx)
+            && k_positions >= 2
         {
             self.commit_wait_stage("dump_resid_k");
             let hc = n_hc * d_embd;
             let dump = |label: &str, buf: &DeferredBuf| {
                 let ptr = buf.buf.contents() as *const f32;
                 let row1 = unsafe { std::slice::from_raw_parts(ptr.add(hc), hc) };
-                let rms = (row1.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>()
-                    / hc as f64).sqrt();
-                eprintln!("[ver-{}] layer {} row1: rms={:.4e} head={:?}",
-                    label, layer_idx, rms, &row1[..6]);
+                let rms =
+                    (row1.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>() / hc as f64).sqrt();
+                eprintln!(
+                    "[ver-{}] layer {} row1: rms={:.4e} head={:?}",
+                    label,
+                    layer_idx,
+                    rms,
+                    &row1[..6]
+                );
             };
             // attn_out_k is [K, d_embd] (output-proj result, pre-hc_expand) —
             // stride d_embd, not hc. Dump row 1 for the output_proj vs hc_expand split.
@@ -6452,9 +12121,14 @@ impl<'a> BatchScope<'a> {
                 let ptr = attn_out_k.buf.contents() as *const f32;
                 let row1 = unsafe { std::slice::from_raw_parts(ptr.add(d_embd), d_embd) };
                 let rms = (row1.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>()
-                    / d_embd as f64).sqrt();
-                eprintln!("[ver-attnout] layer {} row1: rms={:.4e} head={:?}",
-                    layer_idx, rms, &row1[..6]);
+                    / d_embd as f64)
+                    .sqrt();
+                eprintln!(
+                    "[ver-attnout] layer {} row1: rms={:.4e} head={:?}",
+                    layer_idx,
+                    rms,
+                    &row1[..6]
+                );
             }
             dump("afterattn", &after_attn_k);
             dump("afterffn", &after_ffn_k);
@@ -6463,7 +12137,7 @@ impl<'a> BatchScope<'a> {
         Ok(after_ffn_k)
     }
 
-    /// Phase 2 — FULL per-layer K-position forward pass. Composes
+    /// FULL per-layer K-position forward pass. Composes
     /// `encode_attn_chain_k` (attention half) + `encode_ffn_chain_k`
     /// (FFN half) into ONE scope. Input `prev_hc_k [K, n_hc, d_embd]`,
     /// output `after_ffn_k [K, n_hc, d_embd]` — ready to feed the next
@@ -6527,30 +12201,57 @@ impl<'a> BatchScope<'a> {
         base_slot: u32,
         base_pos: u32,
         attn_base_pos: u32,
-        attn_sinks: &DeferredBuf,   // [n_head] per-head softmax sink logits
+        attn_sinks: &DeferredBuf, // [n_head] per-head softmax sink logits
         k_positions: usize,
-        comp: Option<&CompVerifyCtx<'_>>,  // DS4_VERIFY_COMPRESSOR ctx (None = raw flash)
+        comp: Option<&CompVerifyCtx<'_>>, // DS4_VERIFY_COMPRESSOR ctx (None = raw flash)
     ) -> Result<DeferredBuf> {
         // DS4_LAYER_PROFILE: split per-layer GPU time into attn-half vs
         // ffn-half via synchronous commit_wait_stage boundaries (kills
         // overlap — profiling only). Pair with DS4_VERIFY_N_LAYERS=1 to read
         // a single layer's breakdown; commit_wait_traced emits each stage's
         // GPU-busy time under DS4_OP_TRACE.
-        let layer_prof = std::env::var("DS4_LAYER_PROFILE").is_ok();
+        let layer_prof = ds4_engine::env_flags::flag_enabled("DS4_LAYER_PROFILE", false);
 
         // Attention half — `attn_base_pos` defines the per-K causal window
         // forwarded into `flash_attn_k_mla`.  Verifier callers pass base_pos;
         // MTP drafter passes mtp_n_raw + draft_iter.
         let (half, attn_out_k) = self.encode_attn_chain_k(
             prev_hc_k,
-            hc_attn_fn, hc_attn_scale, hc_attn_base, hc_attn_norm_gamma, unit_gamma_hc,
-            attn_q_a_q8, gamma_q, attn_q_b_q8, attn_kv_q8, qkv_gamma_kv,
-            w_o_a_q8, w_o_b_q8,
-            n_hc, n_embd, n_lora_q, n_head, head_dim, kv_row,
-            n_groups, n_lora_o, group_dim, out_low_dim,
-            sinkhorn_iters, hc_eps, rms_eps, flash_scale,
-            layer_idx, layer_params, raw_cap, base_slot, base_pos,
-            attn_base_pos, attn_sinks, k_positions, comp,
+            hc_attn_fn,
+            hc_attn_scale,
+            hc_attn_base,
+            hc_attn_norm_gamma,
+            unit_gamma_hc,
+            attn_q_a_q8,
+            gamma_q,
+            attn_q_b_q8,
+            attn_kv_q8,
+            qkv_gamma_kv,
+            w_o_a_q8,
+            w_o_b_q8,
+            n_hc,
+            n_embd,
+            n_lora_q,
+            n_head,
+            head_dim,
+            kv_row,
+            n_groups,
+            n_lora_o,
+            group_dim,
+            out_low_dim,
+            sinkhorn_iters,
+            hc_eps,
+            rms_eps,
+            flash_scale,
+            layer_idx,
+            layer_params,
+            raw_cap,
+            base_slot,
+            base_pos,
+            attn_base_pos,
+            attn_sinks,
+            k_positions,
+            comp,
         )?;
 
         if layer_prof {
@@ -6559,14 +12260,35 @@ impl<'a> BatchScope<'a> {
 
         // FFN half.
         let out = self.encode_ffn_chain_k(
-            &attn_out_k, prev_hc_k, &half.split_k,
-            hc_ffn_fn, false, hc_ffn_scale, hc_ffn_base, hc_ffn_norm_gamma, unit_gamma_hc,
-            w_router, false, router_bias,
-            sh_w_gate, sh_w_up, sh_w_down,
-            sh_w_gate_q8, sh_w_up_q8, sh_w_down_q8,
-            n_hc, n_embd, n_experts, d_ffn, shared_dim,
-            sinkhorn_iters, hc_eps, rms_eps,
-            layer_idx, k_positions,
+            &attn_out_k,
+            prev_hc_k,
+            &half.split_k,
+            hc_ffn_fn,
+            false,
+            hc_ffn_scale,
+            hc_ffn_base,
+            hc_ffn_norm_gamma,
+            unit_gamma_hc,
+            w_router,
+            false,
+            router_bias,
+            sh_w_gate,
+            sh_w_up,
+            sh_w_down,
+            sh_w_gate_q8,
+            sh_w_up_q8,
+            sh_w_down_q8,
+            n_hc,
+            n_embd,
+            n_experts,
+            d_ffn,
+            shared_dim,
+            sinkhorn_iters,
+            hc_eps,
+            rms_eps,
+            layer_idx,
+            k_positions,
+            &[], // w_router_f32: legacy/non-hash path → GPU probs (unchanged)
             None,
         )?;
 
@@ -6577,7 +12299,1137 @@ impl<'a> BatchScope<'a> {
         Ok(out)
     }
 
-    /// Phase E M5.4.2: composable `kv_fp8_store` against the persistent
+    /// Continuous-batching — per-(seq,layer) compressor-aware attention.
+    ///
+    /// The compressor CPU weight slices the batched comp pipeline needs for one
+    /// `compress_ratio==4` layer (the `CompressorInputs` for the main attn
+    /// compressor + the layer's `attn_sinks`). Built per-layer by
+    /// `encode_batched_layers` from the verify bundle. `None` (or
+    /// `has_comp == false`) → the layer falls back to the raw SWA flash
+    /// (correct for the two `ratio==1` non-compressor layers L0/L1).
+    ///
+    /// Phase 1 attends `[ raw SWA window | comp_ring[0..post_n_comp) ]` with
+    /// the indexer selection ALL-ALLOWED (`post_n_comp <= top_k`), matching
+    /// production for contexts up to ~2048 tokens (the `raw_cap=128` gate is
+    /// far below that). The indexer compressor + top-k (only needed past
+    /// top_k) are deliberately omitted here.
+    pub fn batched_comp_inputs<'c>(
+        bundle: &'c BaseLayerVerifyBundle<'c>,
+    ) -> Option<BatchedCompLayer<'c>> {
+        let p = bundle.layer_params;
+        let has_comp = p.compress_ratio != 0
+            && (!bundle.attn_compressor_kv.is_empty() || bundle.attn_compressor_kv_f16.is_some());
+        if !has_comp {
+            return None;
+        }
+        Some(BatchedCompLayer {
+            comp: ds4_engine::attn_dispatch::CompressorInputs {
+                w_kv: bundle.attn_compressor_kv,
+                w_gate: bundle.attn_compressor_gate,
+                w_kv_f16: bundle.attn_compressor_kv_f16,
+                w_gate_f16: bundle.attn_compressor_gate_f16,
+                w_ape: bundle.attn_compressor_ape,
+                w_norm: bundle.attn_compressor_norm,
+                head_dim: p.head_dim,
+                compress_ratio: p.compress_ratio,
+            },
+            attn_sinks_cpu: bundle.attn_sinks_cpu,
+        })
+    }
+
+    /// Continuous-batching (M1) — FULL per-layer forward over B INDEPENDENT
+    /// sequences. Unlike `encode_layer_k` (which runs one K-row spec-verify
+    /// batch sharing a single KV ring with verifier-monotonic causal windows),
+    /// this runs the **attention half B times** — once per sequence, each with
+    /// its OWN `seq_idx` (→ own per-(seq,layer) KV ring, own `base_pos`/
+    /// `base_slot`), `k_positions=1`, so the B sequences are fully isolated
+    /// (no row sees another row's KV). The B single-row attn outputs are then
+    /// packed into `[B, d_embd]` (+ split `[B, mix_hc]`) and the
+    /// **weight-heavy FFN/MoE/router half runs ONCE over the B rows** — the
+    /// roofline escape: each ~80 GB weight read is amortized across B sequences.
+    ///
+    /// `prev_hc_b` is `[B, n_hc, n_embd]` (row b = sequence b's HC residual).
+    /// `base_pos_b` / `base_slot_b` / `seq_ids` are per-sequence (length B).
+    /// `comp` must be `None` for M1 (raw-flash path only). Returns the
+    /// post-FFN HC residual `[B, n_hc, n_embd]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_layer_k_batched(
+        &mut self,
+        prev_hc_b: &DeferredBuf,
+        // Attn-half weights
+        hc_attn_fn: &DeferredBuf,
+        hc_attn_scale: &DeferredBuf,
+        hc_attn_base: &DeferredBuf,
+        hc_attn_norm_gamma: &DeferredBuf,
+        unit_gamma_hc: &DeferredBuf,
+        attn_q_a_q8: &DeferredBuf,
+        gamma_q: &DeferredBuf,
+        attn_q_b_q8: &DeferredBuf,
+        attn_kv_q8: &DeferredBuf,
+        qkv_gamma_kv: &DeferredBuf,
+        w_o_a_q8: &DeferredBuf,
+        w_o_b_q8: &DeferredBuf,
+        // FFN-half weights
+        hc_ffn_fn: &DeferredBuf,
+        hc_ffn_scale: &DeferredBuf,
+        hc_ffn_base: &DeferredBuf,
+        hc_ffn_norm_gamma: &DeferredBuf,
+        w_router: &DeferredBuf,
+        router_bias: &DeferredBuf,
+        sh_w_gate: &[f32],
+        sh_w_up: &[f32],
+        sh_w_down: &[f32],
+        sh_w_gate_q8: &[u8],
+        sh_w_up_q8: &[u8],
+        sh_w_down_q8: &[u8],
+        // Shape params
+        n_hc: usize,
+        n_embd: usize,
+        n_lora_q: usize,
+        n_head: usize,
+        head_dim: usize,
+        kv_row: usize,
+        n_groups: usize,
+        n_lora_o: usize,
+        group_dim: usize,
+        out_low_dim: usize,
+        n_experts: usize,
+        d_ffn: usize,
+        shared_dim: u32,
+        sinkhorn_iters: i32,
+        hc_eps: f32,
+        rms_eps: f32,
+        flash_scale: f32,
+        layer_idx: u32,
+        layer_params: &ds4_engine::attn_dispatch::LayerParams,
+        raw_cap: u32,
+        // Per-sequence batch state (length B each).
+        seq_ids: &[u32],
+        base_slot_b: &[u32],
+        base_pos_b: &[u32],
+        attn_sinks: &DeferredBuf, // [n_head] per-head softmax sink logits
+        // HASH ROUTING (Phase-A layers L0/1/2): Some((routing_table, token_ids[B],
+        // n_experts_used)) → the FFN selects experts from the table per token id,
+        // weights from probs (NOT top-k). None = standard top-k layer. token_ids[bi]
+        // is the input token of batch row bi (the same hint production uses).
+        hash_route: Option<(&[i32], &[i32], usize)>,
+        // COMPRESSOR ATTENTION (Phase 1): when `Some`, this is a ratio==4
+        // compressor layer and the per-seq attention attends
+        // `[ raw SWA window | comp_ring[0..post_n_comp) ]` (built+maintained
+        // per seq from `seq_attn`) instead of the raw SWA-only flash. `None`
+        // (the two ratio==1 layers L0/L1) → raw flash, unchanged.
+        comp_layer: Option<&BatchedCompLayer<'_>>,
+        // Per-seq compressor/indexer CPU mirror (length B, aligned with
+        // `seq_ids`). Carried across decode steps in each `BatchSeqState.attn`.
+        // Mutated in place (comp_state pool resync + ratio-4 rotation + ring
+        // append + n_comp bump) when `comp_layer` is `Some`.
+        seq_attn: &mut [&mut ds4_engine::decode_step::AttnStepState],
+        // Dispatcher handle — the compressor pool allocators
+        // (`compressor_state_*_or_alloc`) live on `MetalDispatcher`; the
+        // comp-aware path needs it to drive `compressor_encode_in_scope`.
+        dispatcher: &crate::MetalDispatcher,
+    ) -> Result<DeferredBuf> {
+        let b = seq_ids.len();
+        anyhow::ensure!(b >= 1, "encode_layer_k_batched: B must be >= 1");
+        anyhow::ensure!(
+            comp_layer.is_none() || seq_attn.len() == b,
+            "encode_layer_k_batched: seq_attn len {} != B {b}",
+            seq_attn.len()
+        );
+        anyhow::ensure!(
+            base_slot_b.len() == b && base_pos_b.len() == b,
+            "encode_layer_k_batched: per-seq arrays must all be length B={b}"
+        );
+        let hc_dim = n_hc * n_embd;
+        anyhow::ensure!(
+            prev_hc_b.n_elements == b * hc_dim,
+            "encode_layer_k_batched: prev_hc_b {} != B*n_hc*n_embd = {}*{}",
+            prev_hc_b.n_elements,
+            b,
+            hc_dim
+        );
+        let mix_hc = 2 * n_hc + n_hc * n_hc;
+        let q_dim = n_head * head_dim;
+        let n_rot = layer_params.n_rot as usize;
+
+        // ════════════════════════════════════════════════════════════════════
+        // M2 K-BATCHED ATTENTION PROJECTIONS — the roofline escape.
+        //
+        // The dense projections (hc_collapse + q_a/q_b/kv/W_o LoRA GEMMs) read
+        // the SAME seq-independent weights for every batch row, so they run
+        // ONCE over B rows (like encode_verify_layers_K does for spec-verify).
+        // Only the position-dependent rope + the seq-dependent KV-store + flash
+        // loop per-seq (they touch MB-scale per-seq KV, no weights). This drops
+        // the M1 attn cost (which re-ran the full attn half B times) toward one
+        // projection pass + B cheap rope/KV/flash sub-dispatches. At B=2 this
+        // lifts aggregate ~12.2 → 14.6 tok/s and cuts step latency 163 → 137 ms.
+        //
+        // ⚠ B≥4 (K≥4) FALLS BACK TO THE LEGACY PER-SEQ PATH. The K-batched
+        // attention-projection chain (hc_collapse / qkv / W_o) at K=4 hits a
+        // drain-resistant GPU nondeterminism (run-to-run max|Δ|≈25 on step-0
+        // logits) that is NOT present at K=2 and is NOT fixed by any host-side
+        // commit/wait — it is an intra-kernel race in the K=4 specialization of
+        // the projection chain (the FFN's own K=4 path is byte-identical, so it
+        // is specific to the attention projections). Byte-identity is the gate,
+        // so we only K-batch where it holds (K∈{1,2}); B=4 keeps the proven M1
+        // per-seq path. DS4_BATCH_ATTN_PERSEQ=1 forces legacy at every B (A/B);
+        // DS4_BATCH_KBATCH_FORCE=1 forces K-batch at every B (to reproduce the
+        // K=4 race for a future kernel-level fix).
+        // ════════════════════════════════════════════════════════════════════
+        let force_kbatch = std::env::var("DS4_BATCH_KBATCH_FORCE").ok().as_deref() == Some("1");
+        let per_seq_legacy = std::env::var("DS4_BATCH_ATTN_PERSEQ").ok().as_deref() == Some("1")
+            || (b >= 4 && !force_kbatch);
+
+        if per_seq_legacy {
+            // Phase 1 wires the compressor into the K-batched per-seq loop only
+            // (the path B=1 takes by default). The legacy `encode_attn_chain_k`
+            // sub-dispatch carries only the spec-verify `CompVerifyCtx` template
+            // (no cross-step ring maintenance / ratio-4 rotation), so it cannot
+            // host the incremental decode compressor. B≥4 + comp is Phase 2.
+            // DS4_BATCH_NO_COMP=1 routes raw flash even on comp layers (A/B), so
+            // the legacy path is allowed then (comp ignored). Otherwise comp on
+            // the legacy path is Phase 2.
+            let no_comp_legacy = std::env::var("DS4_BATCH_NO_COMP").ok().as_deref() == Some("1");
+            anyhow::ensure!(
+                comp_layer.is_none() || no_comp_legacy,
+                "encode_layer_k_batched: comp-aware attention not yet wired into \
+                 the legacy per-seq path (B>=4 / DS4_BATCH_ATTN_PERSEQ); Phase 1 \
+                 supports the K-batched path (B<4) — unset DS4_BATCH_ATTN_PERSEQ \
+                 or set DS4_BATCH_NO_COMP=1"
+            );
+            // ── M1 path: B independent K=1 full-attn sub-dispatches ──────────
+            let attn_out_b = self.alloc_f32(b * n_embd);
+            let split_b = self.alloc_f32(b * mix_hc);
+            for (bi, &sid) in seq_ids.iter().enumerate() {
+                self.set_seq_idx(sid);
+                let prev_row = self.slice_out_f32(prev_hc_b, bi * hc_dim, hc_dim);
+                let (half, attn_out_row) = self.encode_attn_chain_k(
+                    &prev_row,
+                    hc_attn_fn,
+                    hc_attn_scale,
+                    hc_attn_base,
+                    hc_attn_norm_gamma,
+                    unit_gamma_hc,
+                    attn_q_a_q8,
+                    gamma_q,
+                    attn_q_b_q8,
+                    attn_kv_q8,
+                    qkv_gamma_kv,
+                    w_o_a_q8,
+                    w_o_b_q8,
+                    n_hc,
+                    n_embd,
+                    n_lora_q,
+                    n_head,
+                    head_dim,
+                    kv_row,
+                    n_groups,
+                    n_lora_o,
+                    group_dim,
+                    out_low_dim,
+                    sinkhorn_iters,
+                    hc_eps,
+                    rms_eps,
+                    flash_scale,
+                    layer_idx,
+                    layer_params,
+                    raw_cap,
+                    base_slot_b[bi],
+                    base_pos_b[bi],
+                    base_pos_b[bi],
+                    attn_sinks,
+                    1,
+                    None,
+                )?;
+                self.copy_buf_into(&attn_out_row, &attn_out_b.buf, bi * n_embd);
+                self.copy_buf_into(&half.split_k, &split_b.buf, bi * mix_hc);
+                // DIAG: serialize each legacy per-seq attention sub-dispatch.
+                if std::env::var("DS4_BATCH_LEGACY_SYNC_ITER").ok().as_deref() == Some("1") {
+                    self.commit_wait_stage("legacy_perseq_iter");
+                }
+            }
+            self.set_seq_idx(0);
+            let out = self.encode_ffn_chain_k(
+                &attn_out_b,
+                prev_hc_b,
+                &split_b,
+                hc_ffn_fn,
+                false,
+                hc_ffn_scale,
+                hc_ffn_base,
+                hc_ffn_norm_gamma,
+                unit_gamma_hc,
+                w_router,
+                false,
+                router_bias,
+                sh_w_gate,
+                sh_w_up,
+                sh_w_down,
+                sh_w_gate_q8,
+                sh_w_up_q8,
+                sh_w_down_q8,
+                n_hc,
+                n_embd,
+                n_experts,
+                d_ffn,
+                shared_dim,
+                sinkhorn_iters,
+                hc_eps,
+                rms_eps,
+                layer_idx,
+                b,
+                &[], // w_router_f32: legacy/non-hash path → GPU probs (unchanged)
+                hash_route,
+            )?;
+            return Ok(out);
+        }
+
+        // ── (1) SEQ-INDEPENDENT projections — ONE dispatch over all B rows ───
+        // Bind slot 0 (these touch only dense weight pools, not seq KV rings).
+        self.set_seq_idx(0);
+
+        // hc_collapse_norm over B → (split_b, _, normed_b).
+        let (split_b, _cur_b, normed_b) = self.hc_collapse_norm_k(
+            prev_hc_b,
+            hc_attn_fn,
+            hc_attn_scale,
+            hc_attn_base,
+            hc_attn_norm_gamma,
+            n_hc,
+            n_embd,
+            sinkhorn_iters,
+            hc_eps,
+            rms_eps,
+            unit_gamma_hc,
+            b,
+            false,
+        )?;
+        if ds4_engine::env_flags::flag_enabled("DS4_CAP", false) && layer_idx <= 4 {
+            self.cap_blit(&format!("B_normed_L{layer_idx}"), &normed_b);
+        }
+        // DIAG: drain after hc_collapse only.
+        if std::env::var("DS4_BATCH_SYNC_HC").ok().as_deref() == Some("1") {
+            self.commit_wait_stage("batch_hc");
+        }
+        // qkv chain over B → (qr_normed_b unused, q_heads_b, kv_raw_b).
+        let (qr_normed_b, q_heads_b, kv_raw_b) = self.encode_attn_qkv_chain_k(
+            &normed_b,
+            attn_q_a_q8,
+            gamma_q,
+            attn_q_b_q8,
+            attn_kv_q8,
+            n_lora_q,
+            n_head,
+            head_dim,
+            rms_eps,
+            kv_row,
+            n_embd,
+            b,
+        )?;
+        // qr_normed_b ([B, n_lora_q]) is consumed only by the indexer scoring
+        // path (omitted in Phase 1, ctx <= top_k); silence unused at the
+        // moment it is not read. (Kept named for the Phase-2 indexer port.)
+        let _ = &qr_normed_b;
+        // Non-draining q capture AFTER the qkv chain consumes normed_b — if this
+        // reads ~0 like B_normed, the batched attention input really is zero for
+        // ratio==4 (hc_collapse_norm_k bug), not a too-early-capture artifact.
+        if ds4_engine::env_flags::flag_enabled("DS4_CAP", false) && layer_idx <= 4 {
+            self.cap_blit(&format!("B_q_L{layer_idx}"), &q_heads_b);
+            self.cap_blit(&format!("B_normed2_L{layer_idx}"), &normed_b);
+            // qr_normed = rms_norm(attn_q_a @ normed) — the qkv's FIRST materialized
+            // output. Reliable proxy for the collapse output: if it diverges, normed
+            // (hc_collapse) is the root; if it matches, the bug is downstream in qkv.
+            self.cap_blit(&format!("B_qr_L{layer_idx}"), &qr_normed_b);
+        }
+        // DIAG: drain after qkv chain only.
+        if std::env::var("DS4_BATCH_SYNC_QKV").ok().as_deref() == Some("1") {
+            self.commit_wait_stage("batch_qkv");
+        }
+        // kv rms_norm over B (rope is per-seq below — positions differ per seq).
+        let kv_normed_b = self.rms_norm_mul_k(&kv_raw_b, qkv_gamma_kv, kv_row, b, rms_eps)?;
+        // BIND-LOG: the seq-INDEPENDENT shared projection outputs (written ONCE,
+        // read B times by the per-seq slices). Their gpu_address tells us if a
+        // later per-seq private alloc RECYCLES this same device range.
+        self.bind_log(
+            layer_idx,
+            0,
+            "q_heads_b/PROJ",
+            &q_heads_b.buf,
+            0,
+            q_heads_b.n_elements as u64 * 4,
+        );
+        self.bind_log(
+            layer_idx,
+            0,
+            "kv_normed_b/PROJ",
+            &kv_normed_b.buf,
+            0,
+            kv_normed_b.n_elements as u64 * 4,
+        );
+
+        // ── REAL-MAGNITUDE INPUT DUMP (DS4_BATCH_DUMP_KIN=L) ────────────────
+        // Capture the ACTUAL K=B inputs feeding the seq-INDEPENDENT projection
+        // kernels at layer L of a real B-batched forward, so a model-free
+        // determinism guardrail can replay each kernel ALONE on the real
+        // tensors (the synthetic guardrails used uniform [-0.5,0.5] data that
+        // does NOT trigger the data-dependent reduction). Files land in
+        // $DS4_BATCH_DUMP_DIR (default /tmp/ds4_kin). Drains (debug_read).
+        if std::env::var("DS4_BATCH_DUMP_KIN")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            == Some(layer_idx)
+        {
+            let dir = std::env::var("DS4_BATCH_DUMP_DIR").unwrap_or_else(|_| "/tmp/ds4_kin".into());
+            let _ = std::fs::create_dir_all(&dir);
+            let dump = |me: &mut Self, nm: &str, buf: &DeferredBuf| {
+                let v = me.debug_read(buf);
+                let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+                let path = format!("{dir}/{nm}.f32");
+                std::fs::write(&path, &bytes).expect("dump write");
+                let mut s = 0.0f64;
+                let mut mx = 0.0f32;
+                for &x in &v {
+                    s += (x as f64) * (x as f64);
+                    mx = mx.max(x.abs());
+                }
+                eprintln!(
+                    "[KIN-DUMP] L{layer_idx} {nm}: n={} sumsq={s:.6e} max={mx:.4} -> {path}",
+                    v.len()
+                );
+            };
+            // Inputs to the three seq-INDEPENDENT K-batched dense kernels:
+            //   prev_hc_b   -> hc_collapse_norm_k                [B, n_hc*n_embd]
+            //   normed_b    -> encode_attn_qkv_chain_k           [B, n_embd]
+            //   kv_raw_b    -> rms_norm_mul_k (THE un-guardrailed kernel) [B, kv_row]
+            // Shape metadata FIRST (so the rms_norm_mul_k guardrail works even if
+            // a later weight dump can't read a lean buffer).
+            let meta = format!(
+                "b={b}\nn_hc={n_hc}\nn_embd={n_embd}\nkv_row={kv_row}\nn_lora_q={n_lora_q}\nn_head={n_head}\nhead_dim={head_dim}\nrms_eps={rms_eps:e}\nsinkhorn_iters={sinkhorn_iters}\nhc_eps={hc_eps:e}\n"
+            );
+            std::fs::write(format!("{dir}/meta.txt"), meta).expect("meta write");
+            dump(self, "prev_hc_b", prev_hc_b);
+            dump(self, "normed_b", &normed_b);
+            dump(self, "kv_raw_b", &kv_raw_b);
+            // The gammas/weights are needed to replay rms_norm_mul_k faithfully.
+            dump(self, "qkv_gamma_kv", qkv_gamma_kv);
+            // ── CHAIN INPUTS (for the per-seq flash-chain guardrail) ──────────
+            // The projection OUTPUTS that feed the per-seq
+            // rope→kv_fp8_store→rope_q→flash→rope-reverse chain. These are the
+            // EXACT [B,q_dim] / [B,kv_row] tensors the chain consumes, so the
+            // model-free chain guardrail replays the real per-seq path verbatim.
+            dump(self, "q_heads_b", &q_heads_b);
+            dump(self, "kv_normed_b", &kv_normed_b);
+            // Chain meta: full rope/layer params + per-seq base_pos/base_slot +
+            // raw_cap, so the guardrail can drive kv_fp8_store_persistent_k /
+            // rope_tail / flash_attn_k_mla at the real positions.
+            {
+                let lp = layer_params;
+                let chain_meta = format!(
+                    "raw_cap={raw_cap}\nq_dim={q_dim}\nn_rot={}\nn_lora_kv={}\n\
+                     rope_orig_ctx={}\nrope_freq_base={:e}\nrope_freq_scale={:e}\n\
+                     rope_ext_factor={:e}\nrope_attn_factor={:e}\nflash_scale={:e}\n\
+                     base_pos_b={}\nbase_slot_b={}\nseq_ids={}\n",
+                    lp.n_rot,
+                    lp.n_lora_kv,
+                    lp.rope_orig_ctx,
+                    lp.rope_freq_base,
+                    lp.rope_freq_scale,
+                    lp.rope_ext_factor,
+                    lp.rope_attn_factor,
+                    flash_scale,
+                    base_pos_b
+                        .iter()
+                        .map(|x| x.to_string())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    base_slot_b
+                        .iter()
+                        .map(|x| x.to_string())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    seq_ids
+                        .iter()
+                        .map(|x| x.to_string())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                );
+                std::fs::write(format!("{dir}/chain_meta.txt"), chain_meta).expect("chain meta");
+            }
+            // hc_collapse_norm_k real weights — only if the buffer is a readable
+            // f32 (n_elements>0); lean f16 placeholders have n_elements==0.
+            let dump_opt = |me: &mut Self, nm: &str, buf: &DeferredBuf| {
+                if buf.n_elements == 0 {
+                    eprintln!("[KIN-DUMP] skip {nm}: lean/empty (n_elements=0)");
+                    return;
+                }
+                let v = me.debug_read(buf);
+                let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+                std::fs::write(format!("{dir}/{nm}.f32"), &bytes).expect("dump write");
+                eprintln!("[KIN-DUMP] L{layer_idx} {nm}: n={}", v.len());
+            };
+            dump_opt(self, "hc_attn_fn", hc_attn_fn);
+            dump_opt(self, "hc_attn_scale", hc_attn_scale);
+            dump_opt(self, "hc_attn_base", hc_attn_base);
+            dump_opt(self, "hc_attn_norm_gamma", hc_attn_norm_gamma);
+            dump_opt(self, "unit_gamma_hc", unit_gamma_hc);
+            eprintln!("[KIN-DUMP] L{layer_idx} meta + tensors written to {dir}");
+        }
+
+        // DIAG: drain right after the seq-INDEPENDENT projections, before the
+        // per-seq rope/KV/flash loop. If this alone makes B≥2 deterministic, the
+        // race is INSIDE the projection chain (hc_collapse/qkv/kv-rms).
+        if std::env::var("DS4_BATCH_SYNC_PROJ").ok().as_deref() == Some("1") {
+            self.commit_wait_stage("batch_proj");
+        }
+        // DIAG: dump the seq-INDEPENDENT projection outputs (q_heads_b, kv_normed_b)
+        // for one target layer — BEFORE the per-seq rope/KV/flash loop. If these are
+        // deterministic but ATTNOUT (post-flash) races, the race is the per-seq
+        // flash/KV loop, NOT the projections. DS4_BATCH_DUMP_PROJ=L.
+        if std::env::var("DS4_BATCH_DUMP_PROJ")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            == Some(layer_idx)
+        {
+            for (nm, buf) in [("q_heads", &q_heads_b), ("kv_normed", &kv_normed_b)] {
+                let v = self.debug_read(buf);
+                let mut s = 0.0f64;
+                let mut mx = 0.0f32;
+                for &x in &v {
+                    s += (x as f64) * (x as f64);
+                    mx = mx.max(x.abs());
+                }
+                eprintln!(
+                    "[PROJ] layer={layer_idx} {nm} sumsq={s:.6e} max={mx:.4} head={:?}",
+                    &v[..4.min(v.len())]
+                );
+            }
+        }
+
+        // ── (2) PER-SEQ position-dependent rope + KV-store + flash ───────────
+        // THE B≥4 RACE FIX (per-seq-private-buffer rewrite).
+        //
+        // The OLD path packed each seq's flash output into a shared `flash_out_b`
+        // via B `copy_buf_into(flash_row → flash_out_b[bi*q_dim])` blits — B
+        // separate blit encoders writing DISJOINT sub-ranges of ONE MTLBuffer.
+        // Metal's automatic hazard tracker (StorageModeShared, default-tracked)
+        // serializes by WHOLE resource, but with B≥4 concurrent producer chains
+        // the blit→blit WAW on disjoint ranges + the flash producers feeding them
+        // exposed a concurrent-write race no host barrier reached (the prior
+        // session's exhaustive bisection: B=4 races, B=2 clean, first-divergence
+        // L2 attn-out; W_o/FFN/flash/qkv all byte-identical in isolation).
+        //
+        // FIX: give each sequence its OWN private flash-output buffer. The flash
+        // kernel writes that buffer (sole writer; distinct MTLBuffer per seq →
+        // Metal tracks them independently, no cross-seq aliasing). rope-reverse
+        // runs in place on the private buffer. Only AFTER the per-seq loop fully
+        // completes do we pack the B private buffers into the contiguous
+        // [B,q_dim] the K-batched W_o requires — and the pack is the SOLE writer
+        // of flash_out_b (one producer, no B-way concurrent writes into it).
+        //
+        // DS4_BATCH_FLASH_SHARED_PACK=1 reverts to the OLD shared-blit-pack path
+        // (the A/B knob to confirm the rewrite is what removed the race).
+        let f32_b = std::mem::size_of::<f32>() as u64;
+        let shared_pack = std::env::var("DS4_BATCH_FLASH_SHARED_PACK").ok().as_deref() == Some("1");
+        // The packed [B,q_dim] buffer the W_o reads. Zeroed so any unwritten
+        // region is deterministic zero, never uninitialized garbage. GPU blit
+        // fill (hazard-tracked) by default — see gpu_zero_fill: a CPU write_bytes
+        // here can stomp recycled-but-queued GPU memory at B≥4 footprint.
+        let flash_out_b = self.alloc_f32(b * q_dim);
+        self.zero_fill_safe(&flash_out_b);
+        // Per-seq PRIVATE flash buffers (own MTLBuffer each → no shared-buffer
+        // concurrent write). Held until the post-loop pack.
+        let mut flash_rows: Vec<DeferredBuf> = Vec::with_capacity(b);
+        for (bi, &sid) in seq_ids.iter().enumerate() {
+            self.set_seq_idx(sid);
+            let pos = base_pos_b[bi];
+
+            // Extract this seq's KV row → its OWN private buffer first (no
+            // in-place mutation of the shared [B,kv_row] kv_normed_b), then
+            // rope-tail the private copy at this seq's position. Avoids a
+            // write-after-read hazard on the shared batched buffer across the
+            // B per-seq iterations.
+            // BIND-LOG: the SHARED kv_normed_b slice read (RAR across B) + the
+            // private kv_row_seq it lands in. Tail = last n_rot cols (rope tail).
+            self.bind_log(
+                layer_idx,
+                sid,
+                "kv_normed_b/R",
+                &kv_normed_b.buf,
+                (bi * kv_row) as u64 * f32_b,
+                kv_row as u64 * f32_b,
+            );
+            // NOTE: page-isolating this slice (DS4_BATCH_PAGE_ISOLATE_ALL=1) was
+            // PROVEN not to fix the B>=4 race (multi-launch: still 33-41), so the
+            // hazard is NOT cross-buffer page aliasing — kept as a plain slice.
+            let kv_row_seq = self.slice_out_f32(&kv_normed_b, bi * kv_row, kv_row);
+            self.bind_log(
+                layer_idx,
+                sid,
+                "kv_row_seq/W",
+                &kv_row_seq.buf,
+                0,
+                kv_row as u64 * f32_b,
+            );
+            if n_rot > 0 {
+                let tail_off = ((kv_row - n_rot) as u64) * f32_b;
+                self.rope_tail_in_place(&kv_row_seq, tail_off, 1, layer_params, pos, false)?;
+            }
+            let kv_cache = self.kv_fp8_store_persistent_k(
+                layer_idx,
+                &kv_row_seq,
+                layer_params,
+                raw_cap,
+                base_slot_b[bi],
+                1,
+            )?;
+            if ds4_engine::env_flags::flag_enabled("DS4_CAP", false) && layer_idx <= 4 {
+                self.cap_blit(&format!("B_kv_L{layer_idx}"), &kv_row_seq);
+            }
+            // BIND-LOG: the per-(seq,L) KV ring this store WROTE (slot base_slot)
+            // and the FULL ring the flash will READ. Store writes one row; flash
+            // reads all raw_cap rows (TAIL = the masked rows that must stay zero).
+            {
+                let row_b = (layer_params.n_lora_kv as u64) * f32_b;
+                self.bind_log(
+                    layer_idx,
+                    sid,
+                    "kvring/store/W",
+                    &kv_cache.buf,
+                    base_slot_b[bi] as u64 * row_b,
+                    row_b,
+                );
+                self.bind_log(
+                    layer_idx,
+                    sid,
+                    "kvring/flash/R",
+                    &kv_cache.buf,
+                    0,
+                    kv_cache.n_elements as u64 * f32_b,
+                );
+            }
+
+            // BIND-LOG: the SHARED q_heads_b slice read (RAR across B).
+            self.bind_log(
+                layer_idx,
+                sid,
+                "q_heads_b/R",
+                &q_heads_b.buf,
+                (bi * q_dim) as u64 * f32_b,
+                q_dim as u64 * f32_b,
+            );
+            // Extract this seq's q-heads row, rope-forward at this seq's pos.
+            let q_seq = self.slice_out_f32(&q_heads_b, bi * q_dim, q_dim);
+            self.bind_log(
+                layer_idx,
+                sid,
+                "q_seq/W",
+                &q_seq.buf,
+                0,
+                q_dim as u64 * f32_b,
+            );
+            self.rope_tail_q_heads_in_place_k(
+                &q_seq,
+                n_head,
+                head_dim,
+                layer_params,
+                pos,
+                1,
+                false,
+            )?;
+            // DIAG (DS4_BATCH_DUMP_CHAIN=L): drain + dump q_seq (post-rope), the
+            // KV ring, and the flash output at one target layer/seq to localize
+            // an L2-style NaN to rope vs kv-store vs flash. Drains (B=1 only).
+            let dump_chain = std::env::var("DS4_BATCH_DUMP_CHAIN")
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok())
+                == Some(layer_idx);
+            if dump_chain {
+                let nanstat = |me: &mut Self, nm: &str, buf: &DeferredBuf| {
+                    let v = me.debug_read(buf);
+                    let mut s = 0.0f64;
+                    let mut mx = 0.0f32;
+                    let mut nan = 0usize;
+                    for &x in &v {
+                        if x.is_finite() {
+                            s += (x as f64) * (x as f64);
+                            mx = mx.max(x.abs());
+                        } else {
+                            nan += 1;
+                        }
+                    }
+                    eprintln!("[CHAIN L{layer_idx} s{sid}] {nm}: n={} sumsq={s:.4e} max={mx:.4} nan={nan} pos={pos} head={:?}",
+                        v.len(), &v[..4.min(v.len())]);
+                };
+                nanstat(self, "q_seq(post-rope)", &q_seq);
+                nanstat(self, "kv_cache", &kv_cache);
+                eprintln!("[LP L{layer_idx}] rope_fb={:e} rope_fs={:e} ext={:e} attn_fac={:e} n_rot={} flash_scale={:e}",
+                    layer_params.rope_freq_base, layer_params.rope_freq_scale,
+                    layer_params.rope_ext_factor, layer_params.rope_attn_factor,
+                    layer_params.n_rot, flash_scale);
+            }
+            // ── Flash: comp-aware ([raw | comp ring]) when this is a ratio==4
+            //   compressor layer, else raw SWA flash. ────────────────────────
+            //
+            // COMPRESSOR ATTENTION (Phase 1 of the batched comp port). At a
+            // `compress_ratio==4` layer production attends the compressed-KV
+            // rows of EARLY tokens (built by the per-(seq,layer) main attn
+            // compressor) IN ADDITION to the raw SWA window — even within
+            // raw_cap. The raw-only flash above drops that context → B=1
+            // word-salad (first divergence at L2). Here, per seq, we mirror the
+            // production `bridge_merge` body: run the main compressor
+            // (matvec→store→pool→emit into the seq comp ring at row n_comp),
+            // flash over `[ raw window | comp_ring[0..post_n_comp) ]` with the
+            // indexer selection ALL-ALLOWED (valid while post_n_comp <= top_k,
+            // i.e. ctx <= ~2048 tok — the raw_cap=128 gate is far below), then
+            // run the deferred compressor finish (pool resync + ratio-4
+            // rotation + ring append + n_comp bump) so the state carries to the
+            // next decode step.
+            // The comp branch needs a populated per-seq mirror (built by
+            // `AttnStepState::new`). The legacy `BatchSeqState::new(slot)`
+            // (raw-flash determinism tests) carries an EMPTY mirror → fall back
+            // to raw flash so those tests keep their old semantics.
+            // DS4_BATCH_NO_COMP=1 (DIAG): force the raw SWA flash even on
+            // compressor layers (A/B — proves whether a divergence is in the
+            // comp path or the pre-existing raw attention substrate).
+            let no_comp = std::env::var("DS4_BATCH_NO_COMP").ok().as_deref() == Some("1");
+            let comp_ready = !no_comp
+                && comp_layer.is_some()
+                && seq_attn.get(bi).map_or(false, |st| {
+                    (layer_idx as usize) < st.comp_state_kv.len()
+                        && !st.comp_state_kv[layer_idx as usize].is_empty()
+                });
+            let flash_row = if let (true, Some(cl)) = (comp_ready, comp_layer) {
+                let st = &mut *seq_attn[bi];
+                let li = layer_idx as usize;
+                // Pools/rings/raw-KV keyed per-(seq,layer): pass the composite
+                // seq_layer_key as the `layer_idx` everywhere so this seq's
+                // compressor state + comp ring + raw KV ring are isolated.
+                let key = crate::macos::MetalState::seq_layer_key(sid, layer_idx);
+                let ratio = cl.comp.compress_ratio;
+                let head_dim_c = cl.comp.head_dim as usize;
+                let should_compress = (pos + 1) % ratio == 0;
+                let post_n_comp = st.n_comp[li] + should_compress as u32;
+                let n_raw = (pos + 1).min(raw_cap);
+                if std::env::var("DS4_BATCH_COMP_DBG")
+                    .ok()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    == Some(layer_idx)
+                {
+                    eprintln!("[COMP L{layer_idx} s{sid}] pos={pos} ratio={ratio} should_comp={should_compress} n_comp={} post_n_comp={post_n_comp} n_raw={n_raw}",
+                        st.n_comp[li]);
+                }
+
+                // The GPU-resident comp ring for this (seq,layer). Sized like
+                // production (comp_ring_rows(raw_cap) rows × head_dim).
+                let comp_ring = self.state.comp_ring_or_alloc(
+                    key,
+                    crate::single_buffer_encoder::comp_ring_rows(raw_cap)
+                        * head_dim_c
+                        * std::mem::size_of::<f32>(),
+                );
+                // Main attn compressor: matvec(kv,sc)→store_one(+APE)→(on emit)
+                // pool_ratio4→rms_norm→rope_tail, writing the finished emit row
+                // GPU-side into comp_ring[n_comp]. Reads this seq's `normed`
+                // row (resident in normed_b). Pools keyed by `key`.
+                let normed_seq = self.slice_out_f32(&normed_b, bi * n_embd, n_embd);
+                let (main_handle, main_emit_db) = crate::compressor::compressor_encode_in_scope(
+                    self,
+                    dispatcher,
+                    layer_params,
+                    &cl.comp,
+                    &normed_seq,
+                    st.comp_state_kv[li].len(),
+                    pos,
+                    key,
+                    false,
+                    Some((&comp_ring, st.n_comp[li])),
+                )?;
+                // Comp-aware flash over [raw | comp_ring[0..post_n_comp)]. The
+                // raw KV ring is read via `key` (the seq-keyed kv_buffer the
+                // attn-half store above wrote, == kv_buffer_or_alloc(key)).
+                let comp_sel: Vec<u32> = (0..post_n_comp).collect();
+                let flash_row = self.flash_attn_decode_persistent_compressor_qbuf_gpuring(
+                    key,
+                    layer_params,
+                    &q_seq,
+                    n_raw,
+                    raw_cap,
+                    &comp_ring,
+                    &comp_sel,
+                    post_n_comp,
+                    cl.attn_sinks_cpu,
+                )?;
+                // Deferred finish: read the emit row back (drains this scope but
+                // keeps it open) + run the CPU-mirror finish (pool resync +
+                // ratio-4 rotation + comp_kv_ring append + n_comp bump).
+                let main_pooled = match &main_emit_db {
+                    Some(e) => self.debug_read(e),
+                    None => Vec::new(),
+                };
+                if let Some(row) = crate::compressor::compressor_finish_in_scope(
+                    main_handle,
+                    dispatcher,
+                    layer_params,
+                    &cl.comp,
+                    main_pooled,
+                    &mut st.comp_state_kv[li],
+                    &mut st.comp_state_score[li],
+                    pos,
+                ) {
+                    st.comp_kv_ring[li].extend_from_slice(&row);
+                    st.n_comp[li] += 1;
+                }
+                flash_row
+            } else if head_dim == 512
+                && (layer_params.n_lora_kv as usize) == 512
+                && std::env::var("DS4_BATCH_RAW_KFLASH").ok().as_deref() != Some("1")
+            {
+                // PRODUCTION-MATCHING raw flash for the two ratio==1 layers
+                // (L0/L1) and any non-compressor layer. Production decode never
+                // uses the spec-verify `flash_attn_k_mla` — it uses the
+                // `flash_attn_decode_persistent_compressor_qbuf_gpuring` decode
+                // flash (with n_selected=0 → raw window only). The verify flash
+                // has different mask/sink/SWA semantics (it was the source of
+                // the pos=1 divergence on the raw layers). `comp_ring` is bound
+                // but never read when n_selected==0.
+                let key = crate::macos::MetalState::seq_layer_key(sid, layer_idx);
+                let n_raw = (pos + 1).min(raw_cap);
+                let comp_ring = self.state.comp_ring_or_alloc(
+                    key,
+                    crate::single_buffer_encoder::comp_ring_rows(raw_cap)
+                        * head_dim
+                        * std::mem::size_of::<f32>(),
+                );
+                let attn_sinks_cpu = match comp_layer {
+                    Some(cl) => cl.attn_sinks_cpu,
+                    None => &[][..],
+                };
+                // Raw layers carry their own sinks in the bundle's attn_sinks
+                // DeferredBuf, but the decode flash takes a CPU slice; read it
+                // back from the uploaded buffer (n_head floats, cheap).
+                let sinks_vec: Vec<f32> = if attn_sinks_cpu.is_empty() {
+                    self.debug_read(attn_sinks)
+                } else {
+                    attn_sinks_cpu.to_vec()
+                };
+                self.flash_attn_decode_persistent_compressor_qbuf_gpuring(
+                    key,
+                    layer_params,
+                    &q_seq,
+                    n_raw,
+                    raw_cap,
+                    &comp_ring,
+                    &[],
+                    0,
+                    &sinks_vec,
+                )?
+            } else {
+                // Fallback (non-512 head dim or DS4_BATCH_RAW_KFLASH=1): the
+                // spec-verify K-flash over [0, pos+1).
+                self.flash_attn_k_mla(
+                    &q_seq,
+                    &kv_cache,
+                    n_head,
+                    head_dim,
+                    head_dim,
+                    raw_cap as usize,
+                    1,
+                    flash_scale,
+                    pos,
+                    attn_sinks,
+                )?
+            };
+            if dump_chain {
+                let v = self.debug_read(&flash_row);
+                let mut s = 0.0f64;
+                let mut mx = 0.0f32;
+                let mut nan = 0usize;
+                for &x in &v {
+                    if x.is_finite() {
+                        s += (x as f64) * (x as f64);
+                        mx = mx.max(x.abs());
+                    } else {
+                        nan += 1;
+                    }
+                }
+                eprintln!("[CHAIN L{layer_idx} s{sid}] flash_row(pre-rope-rev): n={} sumsq={s:.4e} max={mx:.4} nan={nan} head={:?}",
+                    v.len(), &v[..4.min(v.len())]);
+            }
+            // rope-REVERSE on the flash output (MLA value latent carries the
+            // rope tail; un-rope before W_o), at this seq's pos — in place on
+            // the private buffer.
+            self.rope_tail_q_heads_in_place_k(
+                &flash_row,
+                n_head,
+                head_dim,
+                layer_params,
+                pos,
+                1,
+                true,
+            )?;
+            anyhow::ensure!(
+                flash_row.n_elements == q_dim,
+                "encode_layer_k_batched: flash_row {} != q_dim {}",
+                flash_row.n_elements,
+                q_dim
+            );
+            // BIND-LOG: flash output (private per-seq buf) + the shared packed
+            // flash_out_b slot it will be blitted into.
+            self.bind_log(
+                layer_idx,
+                sid,
+                "flash_row/W",
+                &flash_row.buf,
+                0,
+                q_dim as u64 * f32_b,
+            );
+            self.bind_log(
+                layer_idx,
+                sid,
+                "flash_out_b/W",
+                &flash_out_b.buf,
+                (bi * q_dim) as u64 * f32_b,
+                q_dim as u64 * f32_b,
+            );
+            if shared_pack {
+                // OLD path (A/B only): blit each private row into the shared
+                // packed buffer inside the loop (the B-way concurrent-write that
+                // raced at B≥4).
+                self.copy_buf_into(&flash_row, &flash_out_b.buf, bi * q_dim);
+            } else {
+                flash_rows.push(flash_row);
+            }
+            self.barrier_buffers();
+            // DIAG: per-iteration full drain. If this (but not SYNC_PROJ) makes
+            // B≥2 deterministic, the race is in the per-seq rope/KV/flash/pack loop.
+            if std::env::var("DS4_BATCH_SYNC_PERSEQ_ITER").ok().as_deref() == Some("1") {
+                self.commit_wait_stage("batch_perseq_iter");
+            }
+        }
+
+        // POST-LOOP pack: all B per-seq attention chains have been encoded into
+        // their PRIVATE buffers. Now pack them into the contiguous [B,q_dim] the
+        // K-batched W_o reads. This pack is the SOLE producer of flash_out_b —
+        // each blit reads a distinct private source and writes a distinct slot,
+        // sequenced after every flash producer (no B-way concurrent write into
+        // one shared buffer during the per-seq loop). With the new default the
+        // blits no longer interleave with the flash producers.
+        if !shared_pack {
+            for (bi, flash_row) in flash_rows.iter().enumerate() {
+                self.copy_buf_into(flash_row, &flash_out_b.buf, bi * q_dim);
+            }
+        }
+
+        // Order ALL B per-seq attention writes (the pack blits into flash_out_b)
+        // before the K-batched W_o reads the packed buffer.
+        self.barrier_buffers();
+
+        // DIAG: dump the PACKED FLASH OUTPUT (pre-W_o) for one target layer, to
+        // split the L2 attn-out race into the per-seq flash/KV path vs the
+        // K-batched W_o consumer. DS4_BATCH_DUMP_FLASHOUT=L. Drains.
+        if std::env::var("DS4_BATCH_DUMP_FLASHOUT")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            == Some(layer_idx)
+        {
+            let v = self.debug_read(&flash_out_b);
+            let mut s = 0.0f64;
+            let mut mx = 0.0f32;
+            for &x in &v {
+                s += (x as f64) * (x as f64);
+                mx = mx.max(x.abs());
+            }
+            eprintln!(
+                "[FLASHOUT] layer={layer_idx} B={b} sumsq={s:.6e} max={mx:.4} head={:?}",
+                &v[..4.min(v.len())]
+            );
+        }
+
+        // ── (3) SEQ-INDEPENDENT W_o output projection — ONE dispatch over B ──
+        self.set_seq_idx(0);
+        let (_attn_low_b, attn_out_b) = self.encode_attn_output_matmuls_q8_k(
+            &flash_out_b,
+            w_o_a_q8,
+            w_o_b_q8,
+            n_groups,
+            n_lora_o,
+            group_dim,
+            out_low_dim,
+            n_embd,
+            b,
+        )?;
+        if ds4_engine::env_flags::flag_enabled("DS4_CAP", false) && layer_idx <= 4 {
+            self.cap_blit(&format!("B_attnout_L{layer_idx}"), &attn_out_b);
+        }
+
+        // Order W_o (attn_out_b) before the FFN half reads it.
+        self.barrier_buffers();
+
+        // DIAG: dump the K-batched ATTENTION OUTPUT (post-W_o, pre-FFN) for one
+        // target layer, to split the layer-2 race into attn-half vs FFN-half.
+        // DS4_BATCH_DUMP_ATTNOUT=L. Drains.
+        if std::env::var("DS4_BATCH_DUMP_ATTNOUT")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            == Some(layer_idx)
+        {
+            let v = self.debug_read(&attn_out_b);
+            let mut s = 0.0f64;
+            let mut mx = 0.0f32;
+            for &x in &v {
+                s += (x as f64) * (x as f64);
+                mx = mx.max(x.abs());
+            }
+            eprintln!(
+                "[ATTNOUT] layer={layer_idx} B={b} sumsq={s:.6e} max={mx:.4} head={:?}",
+                &v[..4.min(v.len())]
+            );
+        }
+
+        // DS4_BATCH_SYNC_ATTN=1: serialize the per-seq attention pack before the
+        // FFN reads it (diagnostic anchor — proves whether the attn→FFN blit
+        // ordering is the nondeterminism source).
+        // DS4_BATCH_PROFILE=1 also splits per-layer attn-loop vs FFN GPU time
+        // (serializes — kills overlap, profiling only) to decide M2 (is the
+        // B-scaling cost the per-seq attention loop or the MoE expert union?).
+        if std::env::var("DS4_BATCH_SYNC_ATTN").ok().as_deref() == Some("1")
+            || std::env::var("DS4_BATCH_PROFILE").ok().as_deref() == Some("1")
+        {
+            self.commit_wait_stage("batch_attn_loop");
+        }
+
+        // ── FFN/MoE/router half ──────────────────────────────────────────────
+        // DIAG / B≥4 fallback (DS4_BATCH_FFN_PERSEQ=1): run the FFN half as B
+        // separate K=1 calls (each seq's own row), packing the B [hc_dim]
+        // outputs into [B,hc_dim]. This tests whether the residual B≥4 race
+        // lives in the K-batched FFN half (encode_ffn_chain_k at K=B): if the
+        // per-seq FFN is deterministic where the K-batched FFN races, the
+        // K-batched FFN is the racer. Each K=1 FFN call uses the shared MoE
+        // pool but is a self-contained producer→consumer; running them
+        // sequentially (no K-batch buffer interleave) removes the K-batched
+        // cross-row concurrency.
+        // DS4_BATCH_SKIP_FFN=1 (DIAG, cross-layer bisection): replace the entire
+        // router/MoE/shared FFN with just the attn→HC residual fold
+        // (hc_expand_attn_split_k) — i.e. FFN = identity-passthrough of the
+        // residual. The attn half ALONE is byte-identical (occupancy probe) and
+        // a dense K-batched consumer interleaved with attention is byte-identical
+        // (interleave probe), yet the full forward races — so this isolates
+        // whether the REAL MoE/router kernels are the cross-layer corruptor: if
+        // the full forward goes deterministic with FFN skipped, the racer is in
+        // encode_ffn_chain_k's router/MoE/shared, NOT the attention or the glue.
+        if std::env::var("DS4_BATCH_SKIP_FFN").ok().as_deref() == Some("1") {
+            // hc_expand_attn_split_k: fold attn_out into the HC residual (the
+            // first thing encode_ffn_chain_k does), return it as the layer output.
+            let after =
+                self.hc_expand_attn_split_k(&attn_out_b, prev_hc_b, &split_b, n_hc, n_embd, b)?;
+            return Ok(after);
+        }
+        let ffn_perseq = std::env::var("DS4_BATCH_FFN_PERSEQ").ok().as_deref() == Some("1");
+        let out = if ffn_perseq && b > 1 {
+            let out_b = self.alloc_f32(b * hc_dim);
+            self.zero_fill_safe(&out_b);
+            let mut ffn_rows: Vec<DeferredBuf> = Vec::with_capacity(b);
+            for bi in 0..b {
+                self.set_seq_idx(seq_ids[bi]);
+                let ao_row = self.slice_out_f32(&attn_out_b, bi * n_embd, n_embd);
+                let hc_row = self.slice_out_f32(prev_hc_b, bi * hc_dim, hc_dim);
+                let sp_row = self.slice_out_f32(&split_b, bi * mix_hc, mix_hc);
+                // Per-seq hash route (single token_id for this row).
+                let hr_seq = hash_route.map(|(tbl, tok, nu)| (tbl, &tok[bi..bi + 1], nu));
+                let row_out = self.encode_ffn_chain_k(
+                    &ao_row,
+                    &hc_row,
+                    &sp_row,
+                    hc_ffn_fn,
+                    false,
+                    hc_ffn_scale,
+                    hc_ffn_base,
+                    hc_ffn_norm_gamma,
+                    unit_gamma_hc,
+                    w_router,
+                    false,
+                    router_bias,
+                    sh_w_gate,
+                    sh_w_up,
+                    sh_w_down,
+                    sh_w_gate_q8,
+                    sh_w_up_q8,
+                    sh_w_down_q8,
+                    n_hc,
+                    n_embd,
+                    n_experts,
+                    d_ffn,
+                    shared_dim,
+                    sinkhorn_iters,
+                    hc_eps,
+                    rms_eps,
+                    layer_idx,
+                    1,
+                    &[], // w_router_f32: legacy/non-hash path → GPU probs (unchanged)
+                    hr_seq,
+                )?;
+                ffn_rows.push(row_out);
+                // Serialize each per-seq FFN sub-forward (determinism anchor:
+                // with both ATTN_PERSEQ + FFN_PERSEQ + this drain the B rows are
+                // fully serialized — if THAT is byte-identical the B≥4 effect is
+                // a concurrency race, not a logic bug).
+                if std::env::var("DS4_BATCH_SYNC_PERSEQ_ITER").ok().as_deref() == Some("1") {
+                    self.commit_wait_stage("batch_ffn_perseq_iter");
+                }
+            }
+            self.set_seq_idx(0);
+            for (bi, row) in ffn_rows.iter().enumerate() {
+                self.copy_buf_into(row, &out_b.buf, bi * hc_dim);
+            }
+            self.barrier_buffers();
+            out_b
+        } else {
+            // ── ONCE over all B rows (the roofline win) ──
+            self.encode_ffn_chain_k(
+                &attn_out_b,
+                prev_hc_b,
+                &split_b,
+                hc_ffn_fn,
+                false,
+                hc_ffn_scale,
+                hc_ffn_base,
+                hc_ffn_norm_gamma,
+                unit_gamma_hc,
+                w_router,
+                false,
+                router_bias,
+                sh_w_gate,
+                sh_w_up,
+                sh_w_down,
+                sh_w_gate_q8,
+                sh_w_up_q8,
+                sh_w_down_q8,
+                n_hc,
+                n_embd,
+                n_experts,
+                d_ffn,
+                shared_dim,
+                sinkhorn_iters,
+                hc_eps,
+                rms_eps,
+                layer_idx,
+                b,
+                &[], // w_router_f32: legacy/non-hash path → GPU probs (unchanged)
+                hash_route,
+            )?
+        };
+
+        if std::env::var("DS4_BATCH_PROFILE").ok().as_deref() == Some("1") {
+            self.commit_wait_stage("batch_ffn");
+        }
+        if ds4_engine::env_flags::flag_enabled("DS4_CAP", false) && layer_idx <= 4 {
+            self.cap_blit(&format!("B_ffnout_L{layer_idx}"), &out);
+        }
+
+        Ok(out)
+    }
+
+    /// composable `kv_fp8_store` against the persistent
     /// per-layer KV buffer. The kv row to store comes from a
     /// DeferredBuf (typically `kv_normed_rotated` from
     /// `encode_layer_attn_half`); the destination is the persistent
@@ -6608,22 +13460,28 @@ impl<'a> BatchScope<'a> {
             row
         );
         anyhow::ensure!(raw_cap > 0, "raw_cap must be > 0");
-        anyhow::ensure!(
-            slot < raw_cap,
-            "slot {} >= raw_cap {}",
-            slot,
-            raw_cap
-        );
+        anyhow::ensure!(slot < raw_cap, "slot {} >= raw_cap {}", slot, raw_cap);
 
+        // DS4_KV_RAW_F16=1: store the raw window as a plain FP16 round-trip
+        // (matches antirez `kv_cache_push_raw`) instead of the fp8 e4m3 snap.
+        // Same buffer/dispatch contract — pure pipeline swap.
+        let store_fn = if kv_raw_f16() {
+            "ds4_dsv4_kv_f16_store"
+        } else {
+            "ds4_dsv4_kv_fp8_store"
+        };
         let pipe = self
             .state
             .pipelines
-            .get("ds4_dsv4_kv_fp8_store")
-            .ok_or_else(|| anyhow::anyhow!("ds4_dsv4_kv_fp8_store pipeline not loaded"))?
+            .get(store_fn)
+            .ok_or_else(|| anyhow::anyhow!("{store_fn} pipeline not loaded"))?
             .clone();
 
         let cache_byte_len = (raw_cap as usize) * row * std::mem::size_of::<f32>();
-        let cache_buf_metal = self.state.kv_buffer_or_alloc(layer_idx, cache_byte_len);
+        // Continuous-batching: write into THIS scope's batch-slot KV ring.
+        let cache_buf_metal =
+            self.state
+                .kv_buffer_or_alloc_seq(self.seq_idx.get(), layer_idx, cache_byte_len);
         let cache_buf = DeferredBuf {
             buf: cache_buf_metal,
             n_elements: (raw_cap as usize) * row,
@@ -6634,17 +13492,15 @@ impl<'a> BatchScope<'a> {
 
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&cache_buf.buf), 0);
-        enc.set_buffer(1, Some(&kv_row.buf), 0);
+        crate::macos::cc_sb(enc, 0, &cache_buf.buf, 0);
+        crate::macos::cc_sb(enc, 1, &kv_row.buf, 0);
         set_scalar_bytes(enc, 2, &n_nope);
         set_scalar_bytes(enc, 3, &n_rot);
         set_scalar_bytes(enc, 4, &slot);
 
         let chunks = (n_nope / 64).max(1) as u64;
-        enc.dispatch_thread_groups(
-            MTLSize::new(1, 1, 1),
-            MTLSize::new(chunks.min(1024), 1, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(chunks.min(1024), 1, 1));
         crate::macos::end_shared_compute_enc(enc);
 
         Ok(cache_buf)
@@ -6679,8 +13535,8 @@ impl<'a> BatchScope<'a> {
     ///   this call: pass `attn_base_pos = N + i` so window = N + i + 1.
     pub fn flash_attn_k_mla(
         &self,
-        q_k: &DeferredBuf,       // [K, n_head, DK] f32
-        kv_cache: &DeferredBuf,   // [n_cache, DK] f32 (raw_cap × n_lora_kv)
+        q_k: &DeferredBuf,      // [K, n_head, DK] f32
+        kv_cache: &DeferredBuf, // [n_cache, DK] f32 (raw_cap × n_lora_kv)
         n_head: usize,
         dk: usize,
         dv: usize,
@@ -6688,22 +13544,70 @@ impl<'a> BatchScope<'a> {
         k_positions: usize,
         scale: f32,
         attn_base_pos: u32,
-        attn_sinks: &DeferredBuf,   // [n_head] per-head softmax sink logits
+        attn_sinks: &DeferredBuf, // [n_head] per-head softmax sink logits
+    ) -> Result<DeferredBuf> {
+        self.flash_attn_k_mla_into(
+            q_k,
+            kv_cache,
+            n_head,
+            dk,
+            dv,
+            n_cache,
+            k_positions,
+            scale,
+            attn_base_pos,
+            attn_sinks,
+            None,
+        )
+    }
+
+    /// Like [`Self::flash_attn_k_mla`] but writes the `[K, n_head, DV]` output
+    /// into the caller-provided destination at `(dst_buf, dst_elem_off)` when
+    /// `out_into = Some(...)`, instead of allocating a fresh output buffer. The
+    /// flash kernel is then the SOLE writer of that disjoint slot — used by the
+    /// batched-decode per-seq loop so each sequence's attention output lands in
+    /// its own region of the packed `[B, q_dim]` buffer WITHOUT a follow-up
+    /// blit-pack (the B blits into one shared buffer were the B≥4 concurrent-
+    /// write hazard the host-side barriers could not order). Returns a
+    /// `DeferredBuf` that VIEWS the destination slot (n_elements only — same
+    /// `metal::Buffer`, offset baked into subsequent rope dispatches by the
+    /// caller via explicit byte offsets), or a fresh buffer when `None`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn flash_attn_k_mla_into(
+        &self,
+        q_k: &DeferredBuf,      // [K, n_head, DK] f32
+        kv_cache: &DeferredBuf, // [n_cache, DK] f32 (raw_cap × n_lora_kv)
+        n_head: usize,
+        dk: usize,
+        dv: usize,
+        n_cache: usize,
+        k_positions: usize,
+        scale: f32,
+        attn_base_pos: u32,
+        attn_sinks: &DeferredBuf, // [n_head] per-head softmax sink logits
+        out_into: Option<(&metal::Buffer, u64)>, // (dst, dst_elem_off) or None
     ) -> Result<DeferredBuf> {
         anyhow::ensure!(
             q_k.n_elements == k_positions * n_head * dk,
             "flash_attn_k_mla: q_k has {} elems, expected K*n_head*DK = {}*{}*{}",
-            q_k.n_elements, k_positions, n_head, dk
+            q_k.n_elements,
+            k_positions,
+            n_head,
+            dk
         );
         anyhow::ensure!(
             attn_sinks.n_elements == n_head,
             "flash_attn_k_mla: attn_sinks has {} elems, expected n_head={}",
-            attn_sinks.n_elements, n_head
+            attn_sinks.n_elements,
+            n_head
         );
         anyhow::ensure!(dk == 512 && dv == 512, "MLA DS4 shape: DK=DV=512");
         anyhow::ensure!(n_cache % 8 == 0, "n_cache must be multiple of 8 (C=8)");
-        anyhow::ensure!(matches!(k_positions, 1 | 2 | 4 | 8),
-                         "K must be in {{1,2,4,8}} (got {})", k_positions);
+        anyhow::ensure!(
+            matches!(k_positions, 1 | 2 | 4 | 8),
+            "K must be in {{1,2,4,8}} (got {})",
+            k_positions
+        );
 
         let dk_i32: i32 = dk as i32;
         let dv_i32: i32 = dv as i32;
@@ -6714,18 +13618,46 @@ impl<'a> BatchScope<'a> {
         key.extend_from_slice(&dv_i32.to_le_bytes());
         key.extend_from_slice(&k_i32.to_le_bytes());
         key.extend_from_slice(&nc_i32.to_le_bytes());
-        let pipe = self
-            .state
-            .specialized_pipeline("ds4_kernel_flash_attn_K_mla_f32_sg", &key, |fcv| {
-                fcv.set_constant_value_at_index(&dk_i32 as *const _ as *const _, MTLDataType::Int, 1600);
-                fcv.set_constant_value_at_index(&dv_i32 as *const _ as *const _, MTLDataType::Int, 1601);
-                fcv.set_constant_value_at_index(&k_i32 as *const _ as *const _, MTLDataType::Int, 1602);
-                fcv.set_constant_value_at_index(&nc_i32 as *const _ as *const _, MTLDataType::Int, 1603);
-                let has_mask = false;
-                fcv.set_constant_value_at_index(&has_mask as *const _ as *const _, MTLDataType::Bool, 1604);
-            })?;
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_kernel_flash_attn_K_mla_f32_sg", &key, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &dk_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1600,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &dv_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1601,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &k_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1602,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &nc_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1603,
+                    );
+                    let has_mask = false;
+                    fcv.set_constant_value_at_index(
+                        &has_mask as *const _ as *const _,
+                        MTLDataType::Bool,
+                        1604,
+                    );
+                })?;
 
-        let out = self.alloc_f32(k_positions * n_head * dv);
+        // Output destination: either a fresh per-call buffer (out_into=None,
+        // legacy behavior) or a disjoint slot of the caller's packed buffer
+        // (out_into=Some) so the kernel writes directly into [B,q_dim] with NO
+        // intermediate buffer + blit-pack.
+        let n_out = k_positions * n_head * dv;
+        let (out_buf, out_byte_off): (metal::Buffer, u64) = match out_into {
+            Some((dst, elem_off)) => (dst.clone(), elem_off * std::mem::size_of::<f32>() as u64),
+            None => (self.alloc_f32(n_out).buf, 0),
+        };
 
         // Threadgroup memory: SQ + SK + SV (halves) + SS (floats) = 24KB at DK=DV=512.
         let q_bytes: u64 = 8 * (dk as u64) * 2;
@@ -6741,19 +13673,25 @@ impl<'a> BatchScope<'a> {
             let q_ptr = q_k.buf.contents() as *const f32;
             let kv_ptr = kv_cache.buf.contents() as *const f32;
             let rd = |p: *const f32, off: usize, n: usize| -> (f64, Vec<f32>) {
-                let mut s = 0.0f64; let mut head = Vec::new();
-                for i in 0..n { let v = unsafe { *p.add(off + i) };
-                    s += (v as f64) * (v as f64); if i < 4 { head.push(v); } }
+                let mut s = 0.0f64;
+                let mut head = Vec::new();
+                for i in 0..n {
+                    let v = unsafe { *p.add(off + i) };
+                    s += (v as f64) * (v as f64);
+                    if i < 4 {
+                        head.push(v);
+                    }
+                }
                 ((s / n as f64).sqrt(), head)
             };
             // q layout = [K, n_head, DK]; head h at k=0 is offset h*DK.
-            let (q0r, _) = rd(q_ptr, 0, dk);                  // head 0
-            let (q1r, _) = rd(q_ptr, dk, dk);                 // head 1
-            let (q2r, _) = rd(q_ptr, 2 * dk, dk);             // head 2
-            let qlr = rd(q_ptr, (n_head - 1) * dk, dk).0;     // last head
-            // whole-q rms over all heads (K=0 row)
+            let (q0r, _) = rd(q_ptr, 0, dk); // head 0
+            let (q1r, _) = rd(q_ptr, dk, dk); // head 1
+            let (q2r, _) = rd(q_ptr, 2 * dk, dk); // head 2
+            let qlr = rd(q_ptr, (n_head - 1) * dk, dk).0; // last head
+                                                          // whole-q rms over all heads (K=0 row)
             let qall = rd(q_ptr, 0, n_head * dk).0;
-            let (k0r, _) = rd(kv_ptr, 0, dk);                 // KV slot 0
+            let (k0r, _) = rd(kv_ptr, 0, dk); // KV slot 0
             let (kbr, _) = rd(kv_ptr, (attn_base_pos as usize) * dk, dk);
             eprintln!("  [FLASH-IN gpu] q rms: h0={:.4} h1={:.4} h2={:.4} h{}={:.4} all={:.4} | kv[0]={:.4} kv[{}]={:.4}",
                 q0r, q1r, q2r, n_head - 1, qlr, qall, k0r, attn_base_pos, kbr);
@@ -6762,27 +13700,35 @@ impl<'a> BatchScope<'a> {
         let n_head_u32: u32 = n_head as u32;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&q_k.buf), 0);
-        enc.set_buffer(1, Some(&kv_cache.buf), 0);
-        enc.set_buffer(2, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 0, &q_k.buf, 0);
+        crate::macos::cc_sb(enc, 1, &kv_cache.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out_buf, out_byte_off);
         set_scalar_bytes(enc, 3, &scale);
         set_scalar_bytes(enc, 4, &n_head_u32);
         set_scalar_bytes(enc, 5, &attn_base_pos);
-        enc.set_buffer(6, Some(&attn_sinks.buf), 0);
+        crate::macos::cc_sb(enc, 6, &attn_sinks.buf, 0);
         // Buffers 7/8/9 (comp ring + n_comp + comp_avail): raw path attends no
         // compressed rows, so bind kv_cache as a harmless dummy and n_comp=0
         // (kernel skips the comp loop). The compressor-aware path uses
         // flash_attn_k_mla_comp.
-        enc.set_buffer(7, Some(&kv_cache.buf), 0);
+        crate::macos::cc_sb(enc, 7, &kv_cache.buf, 0);
         set_scalar_bytes(enc, 8, &0u32);
-        enc.set_buffer(9, Some(&kv_cache.buf), 0);
+        crate::macos::cc_sb(enc, 9, &kv_cache.buf, 0);
         enc.set_threadgroup_memory_length(0, shmem_bytes);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_head as u64, 1, 1),
-            MTLSize::new(32, 4, 1),  // NSG=4 simdgroups × NW=32 lanes
+            MTLSize::new(32, 4, 1), // NSG=4 simdgroups × NW=32 lanes
         );
         crate::macos::end_shared_compute_enc(enc);
-        Ok(out)
+        // When writing into a caller slot, return a view with the right
+        // n_elements (the caller drives subsequent rope via explicit byte
+        // offsets into the same dst buffer; the returned DeferredBuf is used
+        // only for its n_elements bookkeeping). Otherwise return the fresh buf.
+        Ok(DeferredBuf {
+            buf: out_buf,
+            n_elements: n_out,
+        })
     }
 
     /// Compressor-aware K-query MLA flash: like [`Self::flash_attn_k_mla`] but
@@ -6799,7 +13745,7 @@ impl<'a> BatchScope<'a> {
         kv_cache: &DeferredBuf,
         comp_ring: &metal::Buffer,
         n_comp: u32,
-        comp_avail: &[u32],   // [n_comp] position each comp row becomes attendable (0 = prefill)
+        comp_avail: &[u32], // [n_comp] position each comp row becomes attendable (0 = prefill)
         n_head: usize,
         dk: usize,
         dv: usize,
@@ -6812,18 +13758,28 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             q_k.n_elements == k_positions * n_head * dk,
             "flash_attn_k_mla_comp: q_k has {} elems, expected K*n_head*DK = {}*{}*{}",
-            q_k.n_elements, k_positions, n_head, dk
+            q_k.n_elements,
+            k_positions,
+            n_head,
+            dk
         );
         anyhow::ensure!(
             comp_avail.len() == n_comp as usize,
             "flash_attn_k_mla_comp: comp_avail len {} != n_comp {}",
-            comp_avail.len(), n_comp
+            comp_avail.len(),
+            n_comp
         );
-        anyhow::ensure!(attn_sinks.n_elements == n_head, "attn_sinks n_head mismatch");
+        anyhow::ensure!(
+            attn_sinks.n_elements == n_head,
+            "attn_sinks n_head mismatch"
+        );
         anyhow::ensure!(dk == 512 && dv == 512, "MLA DS4 shape: DK=DV=512");
         anyhow::ensure!(n_cache % 8 == 0, "n_cache must be multiple of 8 (C=8)");
-        anyhow::ensure!(matches!(k_positions, 1 | 2 | 4 | 8),
-                         "K must be in {{1,2,4,8}} (got {})", k_positions);
+        anyhow::ensure!(
+            matches!(k_positions, 1 | 2 | 4 | 8),
+            "K must be in {{1,2,4,8}} (got {})",
+            k_positions
+        );
 
         let dk_i32 = dk as i32;
         let dv_i32 = dv as i32;
@@ -6834,16 +13790,36 @@ impl<'a> BatchScope<'a> {
         key.extend_from_slice(&dv_i32.to_le_bytes());
         key.extend_from_slice(&k_i32.to_le_bytes());
         key.extend_from_slice(&nc_i32.to_le_bytes());
-        let pipe = self
-            .state
-            .specialized_pipeline("ds4_kernel_flash_attn_K_mla_f32_sg", &key, |fcv| {
-                fcv.set_constant_value_at_index(&dk_i32 as *const _ as *const _, MTLDataType::Int, 1600);
-                fcv.set_constant_value_at_index(&dv_i32 as *const _ as *const _, MTLDataType::Int, 1601);
-                fcv.set_constant_value_at_index(&k_i32 as *const _ as *const _, MTLDataType::Int, 1602);
-                fcv.set_constant_value_at_index(&nc_i32 as *const _ as *const _, MTLDataType::Int, 1603);
-                let has_mask = false;
-                fcv.set_constant_value_at_index(&has_mask as *const _ as *const _, MTLDataType::Bool, 1604);
-            })?;
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_kernel_flash_attn_K_mla_f32_sg", &key, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &dk_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1600,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &dv_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1601,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &k_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1602,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &nc_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1603,
+                    );
+                    let has_mask = false;
+                    fcv.set_constant_value_at_index(
+                        &has_mask as *const _ as *const _,
+                        MTLDataType::Bool,
+                        1604,
+                    );
+                })?;
 
         let out = self.alloc_f32(k_positions * n_head * dv);
         let q_bytes: u64 = 8 * (dk as u64) * 2;
@@ -6854,28 +13830,30 @@ impl<'a> BatchScope<'a> {
         let n_head_u32 = n_head as u32;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&q_k.buf), 0);
-        enc.set_buffer(1, Some(&kv_cache.buf), 0);
-        enc.set_buffer(2, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 0, &q_k.buf, 0);
+        crate::macos::cc_sb(enc, 1, &kv_cache.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
         set_scalar_bytes(enc, 3, &scale);
         set_scalar_bytes(enc, 4, &n_head_u32);
         set_scalar_bytes(enc, 5, &attn_base_pos);
-        enc.set_buffer(6, Some(&attn_sinks.buf), 0);
-        enc.set_buffer(7, Some(comp_ring), 0);
+        crate::macos::cc_sb(enc, 6, &attn_sinks.buf, 0);
+        crate::macos::cc_sb(enc, 7, comp_ring, 0);
         set_scalar_bytes(enc, 8, &n_comp);
         // comp_avail: upload [n_comp] u32 (>=1 elem so the buffer is non-null).
-        let avail_pad: Vec<u32> = if comp_avail.is_empty() { vec![0u32] } else { comp_avail.to_vec() };
+        let avail_pad: Vec<u32> = if comp_avail.is_empty() {
+            vec![0u32]
+        } else {
+            comp_avail.to_vec()
+        };
         let avail_buf = self.state.device.new_buffer_with_data(
             avail_pad.as_ptr() as *const _,
             (avail_pad.len() * std::mem::size_of::<u32>()) as u64,
             metal::MTLResourceOptions::StorageModeShared,
         );
-        enc.set_buffer(9, Some(&avail_buf), 0);
+        crate::macos::cc_sb(enc, 9, &avail_buf, 0);
         enc.set_threadgroup_memory_length(0, shmem_bytes);
-        enc.dispatch_thread_groups(
-            MTLSize::new(n_head as u64, 1, 1),
-            MTLSize::new(32, 4, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(n_head as u64, 1, 1), MTLSize::new(32, 4, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(out)
     }
@@ -6904,11 +13882,11 @@ impl<'a> BatchScope<'a> {
         kv_window: &DeferredBuf,
         comp_ring: &metal::Buffer,
         n_comp: u32,
-        mask: &[u16],          // [k_positions, n_raw + n_comp] f16 additive
+        mask: &[u16], // [k_positions, n_raw + n_comp] f16 additive
         n_head: usize,
         dk: usize,
         dv: usize,
-        n_cache: usize,        // == n_raw, multiple of 8
+        n_cache: usize, // == n_raw, multiple of 8
         k_positions: usize,
         scale: f32,
         attn_sinks: &DeferredBuf,
@@ -6916,18 +13894,29 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             q_k.n_elements == k_positions * n_head * dk,
             "flash_attn_k_mla_comp_masked: q_k has {} elems, expected K*n_head*DK = {}*{}*{}",
-            q_k.n_elements, k_positions, n_head, dk
+            q_k.n_elements,
+            k_positions,
+            n_head,
+            dk
         );
-        anyhow::ensure!(attn_sinks.n_elements == n_head, "attn_sinks n_head mismatch");
+        anyhow::ensure!(
+            attn_sinks.n_elements == n_head,
+            "attn_sinks n_head mismatch"
+        );
         anyhow::ensure!(dk == 512 && dv == 512, "MLA DS4 shape: DK=DV=512");
         anyhow::ensure!(n_cache % 8 == 0, "n_cache must be multiple of 8 (C=8)");
-        anyhow::ensure!(matches!(k_positions, 1 | 2 | 4 | 8),
-                         "K must be in {{1,2,4,8}} (got {})", k_positions);
+        anyhow::ensure!(
+            matches!(k_positions, 1 | 2 | 4 | 8),
+            "K must be in {{1,2,4,8}} (got {})",
+            k_positions
+        );
         let mask_row = n_cache + n_comp as usize;
         anyhow::ensure!(
             mask.len() == k_positions * mask_row,
             "flash_attn_k_mla_comp_masked: mask len {} != K*(n_raw+n_comp) = {}*{}",
-            mask.len(), k_positions, mask_row
+            mask.len(),
+            k_positions,
+            mask_row
         );
 
         let dk_i32 = dk as i32;
@@ -6940,16 +13929,36 @@ impl<'a> BatchScope<'a> {
         key.extend_from_slice(&k_i32.to_le_bytes());
         key.extend_from_slice(&nc_i32.to_le_bytes());
         key.push(1u8); // has_mask discriminator (distinct pipeline cache entry)
-        let pipe = self
-            .state
-            .specialized_pipeline("ds4_kernel_flash_attn_K_mla_f32_sg", &key, |fcv| {
-                fcv.set_constant_value_at_index(&dk_i32 as *const _ as *const _, MTLDataType::Int, 1600);
-                fcv.set_constant_value_at_index(&dv_i32 as *const _ as *const _, MTLDataType::Int, 1601);
-                fcv.set_constant_value_at_index(&k_i32 as *const _ as *const _, MTLDataType::Int, 1602);
-                fcv.set_constant_value_at_index(&nc_i32 as *const _ as *const _, MTLDataType::Int, 1603);
-                let has_mask = true;
-                fcv.set_constant_value_at_index(&has_mask as *const _ as *const _, MTLDataType::Bool, 1604);
-            })?;
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_kernel_flash_attn_K_mla_f32_sg", &key, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &dk_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1600,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &dv_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1601,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &k_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1602,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &nc_i32 as *const _ as *const _,
+                        MTLDataType::Int,
+                        1603,
+                    );
+                    let has_mask = true;
+                    fcv.set_constant_value_at_index(
+                        &has_mask as *const _ as *const _,
+                        MTLDataType::Bool,
+                        1604,
+                    );
+                })?;
 
         let out = self.alloc_f32(k_positions * n_head * dv);
         let q_bytes: u64 = 8 * (dk as u64) * 2;
@@ -6966,23 +13975,21 @@ impl<'a> BatchScope<'a> {
         );
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&q_k.buf), 0);
-        enc.set_buffer(1, Some(&kv_window.buf), 0);
-        enc.set_buffer(2, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 0, &q_k.buf, 0);
+        crate::macos::cc_sb(enc, 1, &kv_window.buf, 0);
+        crate::macos::cc_sb(enc, 2, &out.buf, 0);
         set_scalar_bytes(enc, 3, &scale);
         set_scalar_bytes(enc, 4, &n_head_u32);
         set_scalar_bytes(enc, 5, &0u32); // attn_base_pos unused under HAS_MASK
-        enc.set_buffer(6, Some(&attn_sinks.buf), 0);
-        enc.set_buffer(7, Some(comp_ring), 0);
+        crate::macos::cc_sb(enc, 6, &attn_sinks.buf, 0);
+        crate::macos::cc_sb(enc, 7, comp_ring, 0);
         set_scalar_bytes(enc, 8, &n_comp);
-        enc.set_buffer(9, Some(comp_ring), 0); // comp_avail unused under HAS_MASK (dummy)
-        enc.set_buffer(10, Some(&mask_buf), 0);
+        crate::macos::cc_sb(enc, 9, comp_ring, 0); // comp_avail unused under HAS_MASK (dummy)
+        crate::macos::cc_sb(enc, 10, &mask_buf, 0);
         set_scalar_bytes(enc, 11, &mask_row_u32);
         enc.set_threadgroup_memory_length(0, shmem_bytes);
-        enc.dispatch_thread_groups(
-            MTLSize::new(n_head as u64, 1, 1),
-            MTLSize::new(32, 4, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(n_head as u64, 1, 1), MTLSize::new(32, 4, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(out)
     }
@@ -7013,16 +14020,27 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             kv_row_k.n_elements == k_positions * row,
             "kv_fp8_store_persistent_k: kv_row_k has {} elems, expected K*n_lora_kv = {}*{}",
-            kv_row_k.n_elements, k_positions, row
+            kv_row_k.n_elements,
+            k_positions,
+            row
         );
         anyhow::ensure!(raw_cap > 0, "raw_cap must be > 0");
         anyhow::ensure!(
-            base_slot.checked_add(k_positions as u32).map(|s| s <= raw_cap).unwrap_or(false),
-            "base_slot {} + K {} would exceed raw_cap {}", base_slot, k_positions, raw_cap
+            base_slot
+                .checked_add(k_positions as u32)
+                .map(|s| s <= raw_cap)
+                .unwrap_or(false),
+            "base_slot {} + K {} would exceed raw_cap {}",
+            base_slot,
+            k_positions,
+            raw_cap
         );
 
         let cache_byte_len = (raw_cap as usize) * row * std::mem::size_of::<f32>();
-        let cache_buf_metal = self.state.kv_buffer_or_alloc(layer_idx, cache_byte_len);
+        // Continuous-batching: write KV into THIS scope's batch-slot ring.
+        let cache_buf_metal =
+            self.state
+                .kv_buffer_or_alloc_seq(self.seq_idx.get(), layer_idx, cache_byte_len);
         let cache_buf = DeferredBuf {
             buf: cache_buf_metal,
             n_elements: (raw_cap as usize) * row,
@@ -7042,16 +14060,28 @@ impl<'a> BatchScope<'a> {
         // "0"=K-enc per-slot, "enc"=1-enc per-slot, anything else/default=merged kernel.
         let merge_mode = std::env::var("DS4_KV_STORE_MERGE").unwrap_or_default();
         let use_merged_kernel = merge_mode != "0" && merge_mode != "enc";
-        if let Some(pipe_k) = self.state.pipelines.get("ds4_dsv4_kv_fp8_store_k")
+        // DS4_KV_RAW_F16=1: FP16 round-trip raw store (matches antirez) vs
+        // the fp8 e4m3 snap. Pure pipeline swap — identical buffers/dispatch.
+        let raw_f16 = kv_raw_f16();
+        let (store_fn_k, store_fn) = if raw_f16 {
+            ("ds4_dsv4_kv_f16_store_k", "ds4_dsv4_kv_f16_store")
+        } else {
+            ("ds4_dsv4_kv_fp8_store_k", "ds4_dsv4_kv_fp8_store")
+        };
+        if let Some(pipe_k) = self
+            .state
+            .pipelines
+            .get(store_fn_k)
             .filter(|_| use_merged_kernel)
         {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(pipe_k);
-            enc.set_buffer(0, Some(&cache_buf.buf), 0);
-            enc.set_buffer(1, Some(&kv_row_k.buf), 0);
+            crate::macos::cc_sb(enc, 0, &cache_buf.buf, 0);
+            crate::macos::cc_sb(enc, 1, &kv_row_k.buf, 0);
             set_scalar_bytes(enc, 2, &n_nope);
             set_scalar_bytes(enc, 3, &n_rot);
             set_scalar_bytes(enc, 4, &base_slot);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(k_positions as u64, 1, 1),
                 MTLSize::new(chunks.min(1024), 1, 1),
@@ -7063,8 +14093,8 @@ impl<'a> BatchScope<'a> {
         let pipe = self
             .state
             .pipelines
-            .get("ds4_dsv4_kv_fp8_store")
-            .ok_or_else(|| anyhow::anyhow!("ds4_dsv4_kv_fp8_store pipeline not loaded"))?
+            .get(store_fn)
+            .ok_or_else(|| anyhow::anyhow!("{store_fn} pipeline not loaded"))?
             .clone();
         let row_bytes = (row * std::mem::size_of::<f32>()) as u64;
         // DS4_KV_STORE_MERGE=enc → issue the K per-slot dispatches into ONE
@@ -7074,17 +14104,19 @@ impl<'a> BatchScope<'a> {
         //   "enc" = 1 encoder,  K dispatches   (isolates encoder cost)
         //   "1"   = 1 encoder,  1 dispatch     (merged kernel)
         let one_encoder = std::env::var("DS4_KV_STORE_MERGE")
-            .map(|v| v == "enc").unwrap_or(false);
+            .map(|v| v == "enc")
+            .unwrap_or(false);
         if one_encoder {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
             for k in 0..k_positions {
                 let slot = base_slot + k as u32;
-                enc.set_buffer(0, Some(&cache_buf.buf), 0);
-                enc.set_buffer(1, Some(&kv_row_k.buf), (k as u64) * row_bytes);
+                crate::macos::cc_sb(enc, 0, &cache_buf.buf, 0);
+                crate::macos::cc_sb(enc, 1, &kv_row_k.buf, (k as u64) * row_bytes);
                 set_scalar_bytes(enc, 2, &n_nope);
                 set_scalar_bytes(enc, 3, &n_rot);
                 set_scalar_bytes(enc, 4, &slot);
+                crate::macos::cc_dispatch_barrier();
                 enc.dispatch_thread_groups(
                     MTLSize::new(1, 1, 1),
                     MTLSize::new(chunks.min(1024), 1, 1),
@@ -7098,21 +14130,19 @@ impl<'a> BatchScope<'a> {
             let kv_row_offset = (k as u64) * row_bytes;
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
-            enc.set_buffer(0, Some(&cache_buf.buf), 0);
-            enc.set_buffer(1, Some(&kv_row_k.buf), kv_row_offset);
+            crate::macos::cc_sb(enc, 0, &cache_buf.buf, 0);
+            crate::macos::cc_sb(enc, 1, &kv_row_k.buf, kv_row_offset);
             set_scalar_bytes(enc, 2, &n_nope);
             set_scalar_bytes(enc, 3, &n_rot);
             set_scalar_bytes(enc, 4, &slot);
-            enc.dispatch_thread_groups(
-                MTLSize::new(1, 1, 1),
-                MTLSize::new(chunks.min(1024), 1, 1),
-            );
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(chunks.min(1024), 1, 1));
             crate::macos::end_shared_compute_enc(enc);
         }
         Ok(cache_buf)
     }
 
-    /// Phase E M5.4.3: composable `attn_output_matmuls_batched`.
+    /// composable `attn_output_matmuls_batched`.
     /// Two-stage attention output projection encoded into THIS scope:
     ///
     ///   Stage 1 (per-group, `n_groups` matvecs):
@@ -7146,42 +14176,74 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(n_lora_o % 2 == 0, "n_lora_o must be % 2 (NR0=2)");
         anyhow::ensure!(out_low_dim % 4 == 0, "out_low_dim must be % 4");
         anyhow::ensure!(d_embd % 2 == 0, "d_embd must be % 2 (NR0=2)");
-        anyhow::ensure!(out_low_dim == n_groups * n_lora_o, "out_low_dim shape mismatch");
-        anyhow::ensure!(heads.n_elements == n_groups * group_dim, "heads shape mismatch");
-        anyhow::ensure!(w_o_a.n_elements == out_low_dim * group_dim, "w_o_a shape mismatch");
-        anyhow::ensure!(w_o_b.n_elements == d_embd * out_low_dim, "w_o_b shape mismatch");
+        anyhow::ensure!(
+            out_low_dim == n_groups * n_lora_o,
+            "out_low_dim shape mismatch"
+        );
+        anyhow::ensure!(
+            heads.n_elements == n_groups * group_dim,
+            "heads shape mismatch"
+        );
+        anyhow::ensure!(
+            w_o_a.n_elements == out_low_dim * group_dim,
+            "w_o_a shape mismatch"
+        );
+        anyhow::ensure!(
+            w_o_b.n_elements == d_embd * out_low_dim,
+            "w_o_b shape mismatch"
+        );
 
         // Pipelines specialized on group_dim (stage 1) and out_low_dim (stage 2).
         let nsg_s1: i16 = (((group_dim as u64 + 127) / 128).clamp(1, 8)) as i16;
-        let nxpsg_s1: i16 = if group_dim % 256 == 0 { 16 } else if group_dim % 128 == 0 { 8 } else { 4 };
+        let nxpsg_s1: i16 = if group_dim % 256 == 0 {
+            16
+        } else if group_dim % 128 == 0 {
+            8
+        } else {
+            4
+        };
         let mut key_s1 = Vec::with_capacity(4);
         key_s1.extend_from_slice(&nsg_s1.to_le_bytes());
         key_s1.extend_from_slice(&nxpsg_s1.to_le_bytes());
-        let pipe_s1 = self
-            .state
-            .specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key_s1, |fcv| {
-                fcv.set_constant_value_at_index(
-                    &nsg_s1 as *const _ as *const _, MTLDataType::Short, 600,
-                );
-                fcv.set_constant_value_at_index(
-                    &nxpsg_s1 as *const _ as *const _, MTLDataType::Short, 601,
-                );
-            })?;
+        let pipe_s1 =
+            self.state
+                .specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key_s1, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &nsg_s1 as *const _ as *const _,
+                        MTLDataType::Short,
+                        600,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &nxpsg_s1 as *const _ as *const _,
+                        MTLDataType::Short,
+                        601,
+                    );
+                })?;
         let nsg_s2: i16 = (((out_low_dim as u64 + 127) / 128).clamp(1, 8)) as i16;
-        let nxpsg_s2: i16 = if out_low_dim % 256 == 0 { 16 } else if out_low_dim % 128 == 0 { 8 } else { 4 };
+        let nxpsg_s2: i16 = if out_low_dim % 256 == 0 {
+            16
+        } else if out_low_dim % 128 == 0 {
+            8
+        } else {
+            4
+        };
         let mut key_s2 = Vec::with_capacity(4);
         key_s2.extend_from_slice(&nsg_s2.to_le_bytes());
         key_s2.extend_from_slice(&nxpsg_s2.to_le_bytes());
-        let pipe_s2 = self
-            .state
-            .specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key_s2, |fcv| {
-                fcv.set_constant_value_at_index(
-                    &nsg_s2 as *const _ as *const _, MTLDataType::Short, 600,
-                );
-                fcv.set_constant_value_at_index(
-                    &nxpsg_s2 as *const _ as *const _, MTLDataType::Short, 601,
-                );
-            })?;
+        let pipe_s2 =
+            self.state
+                .specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key_s2, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &nsg_s2 as *const _ as *const _,
+                        MTLDataType::Short,
+                        600,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &nxpsg_s2 as *const _ as *const _,
+                        MTLDataType::Short,
+                        601,
+                    );
+                })?;
 
         let attn_low = self.alloc_f32(out_low_dim);
         let attn_out = self.alloc_f32(d_embd);
@@ -7189,11 +14251,27 @@ impl<'a> BatchScope<'a> {
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvArgs {
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64, nb03: u64,
-            ne10: i32, ne11: i32, ne12: i32, _pad1: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32, nr0: i32, r2: i16, r3: i16,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            _pad1: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            nr0: i32,
+            r2: i16,
+            r3: i16,
         }
         let shmem: u64 = 32 * 2 * 4;
         // Stage 1: ONE batched grouped matvec over n_groups instead of
@@ -7204,24 +14282,38 @@ impl<'a> BatchScope<'a> {
         // lets all n_groups run concurrently (more occupancy) — and is one
         // dispatch instead of n_groups.
         let s1_args = MulMvArgs {
-            ne00: group_dim as i32, ne01: n_lora_o as i32, ne02: n_groups as i32, _pad0: 0,
-            nb00: 4, nb01: (group_dim * 4) as u64,
+            ne00: group_dim as i32,
+            ne01: n_lora_o as i32,
+            ne02: n_groups as i32,
+            _pad0: 0,
+            nb00: 4,
+            nb01: (group_dim * 4) as u64,
             nb02: (group_dim * n_lora_o * 4) as u64,
             nb03: (group_dim * n_lora_o * 4) as u64,
-            ne10: group_dim as i32, ne11: 1, ne12: n_groups as i32, _pad1: 0,
-            nb10: 4, nb11: (group_dim * 4) as u64,
-            nb12: (group_dim * 4) as u64, nb13: (group_dim * 4) as u64,
-            ne0: n_lora_o as i32, ne1: 1, nr0: 2, r2: 1, r3: 1,
+            ne10: group_dim as i32,
+            ne11: 1,
+            ne12: n_groups as i32,
+            _pad1: 0,
+            nb10: 4,
+            nb11: (group_dim * 4) as u64,
+            nb12: (group_dim * 4) as u64,
+            nb13: (group_dim * 4) as u64,
+            ne0: n_lora_o as i32,
+            ne1: 1,
+            nr0: 2,
+            r2: 1,
+            r3: 1,
         };
         let s1_n_row_tg = ((n_lora_o as u64) + 1) / 2;
         {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe_s1);
             set_scalar_bytes(enc, 0, &s1_args);
-            enc.set_buffer(1, Some(&w_o_a.buf), 0);
-            enc.set_buffer(2, Some(&heads.buf), 0);
-            enc.set_buffer(3, Some(&attn_low.buf), 0);
+            crate::macos::cc_sb(enc, 1, &w_o_a.buf, 0);
+            crate::macos::cc_sb(enc, 2, &heads.buf, 0);
+            crate::macos::cc_sb(enc, 3, &attn_low.buf, 0);
             enc.set_threadgroup_memory_length(0, shmem);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(s1_n_row_tg, 1, n_groups as u64),
                 MTLSize::new(32, nsg_s1 as u64, 1),
@@ -7231,23 +14323,37 @@ impl<'a> BatchScope<'a> {
 
         // Stage 2: dense matvec — w_o_b · attn_low → attn_out.
         let s2_args = MulMvArgs {
-            ne00: out_low_dim as i32, ne01: d_embd as i32, ne02: 1, _pad0: 0,
-            nb00: 4, nb01: (out_low_dim * 4) as u64,
+            ne00: out_low_dim as i32,
+            ne01: d_embd as i32,
+            ne02: 1,
+            _pad0: 0,
+            nb00: 4,
+            nb01: (out_low_dim * 4) as u64,
             nb02: (out_low_dim * d_embd * 4) as u64,
             nb03: (out_low_dim * d_embd * 4) as u64,
-            ne10: out_low_dim as i32, ne11: 1, ne12: 1, _pad1: 0,
-            nb10: 4, nb11: (out_low_dim * 4) as u64,
-            nb12: (out_low_dim * 4) as u64, nb13: (out_low_dim * 4) as u64,
-            ne0: d_embd as i32, ne1: 1, nr0: 2, r2: 1, r3: 1,
+            ne10: out_low_dim as i32,
+            ne11: 1,
+            ne12: 1,
+            _pad1: 0,
+            nb10: 4,
+            nb11: (out_low_dim * 4) as u64,
+            nb12: (out_low_dim * 4) as u64,
+            nb13: (out_low_dim * 4) as u64,
+            ne0: d_embd as i32,
+            ne1: 1,
+            nr0: 2,
+            r2: 1,
+            r3: 1,
         };
         let s2_n_row_tg = ((d_embd as u64) + 1) / 2;
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe_s2);
         set_scalar_bytes(enc, 0, &s2_args);
-        enc.set_buffer(1, Some(&w_o_b.buf), 0);
-        enc.set_buffer(2, Some(&attn_low.buf), 0);
-        enc.set_buffer(3, Some(&attn_out.buf), 0);
+        crate::macos::cc_sb(enc, 1, &w_o_b.buf, 0);
+        crate::macos::cc_sb(enc, 2, &attn_low.buf, 0);
+        crate::macos::cc_sb(enc, 3, &attn_out.buf, 0);
         enc.set_threadgroup_memory_length(0, shmem);
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(s2_n_row_tg, 1, 1),
             MTLSize::new(32, nsg_s2 as u64, 1),
@@ -7277,9 +14383,18 @@ impl<'a> BatchScope<'a> {
     ) -> Result<(DeferredBuf, DeferredBuf)> {
         anyhow::ensure!(group_dim % 32 == 0, "group_dim must be % 32 (Q8_0)");
         anyhow::ensure!(n_lora_o % 2 == 0, "n_lora_o must be % 2 (NR0=2)");
-        anyhow::ensure!(out_low_dim == n_groups * n_lora_o, "out_low_dim shape mismatch");
-        anyhow::ensure!(heads.n_elements == n_groups * group_dim, "heads shape mismatch");
-        anyhow::ensure!(w_o_a_q8.n_elements == out_low_dim * group_dim, "w_o_a shape mismatch");
+        anyhow::ensure!(
+            out_low_dim == n_groups * n_lora_o,
+            "out_low_dim shape mismatch"
+        );
+        anyhow::ensure!(
+            heads.n_elements == n_groups * group_dim,
+            "heads shape mismatch"
+        );
+        anyhow::ensure!(
+            w_o_a_q8.n_elements == out_low_dim * group_dim,
+            "w_o_a shape mismatch"
+        );
 
         let row_stride = (group_dim / 32) * 34;
         // nsg geometry (tuned 2026-05-31): the old clamp(group_dim/128) keyed on
@@ -7290,7 +14405,13 @@ impl<'a> BatchScope<'a> {
         let nsg: i16 = std::env::var("DS4_ATTN_OUT_NSG")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(if n_lora_o >= 8192 { 1 } else if n_lora_o >= 1024 { 2 } else { 4 });
+            .unwrap_or(if n_lora_o >= 8192 {
+                1
+            } else if n_lora_o >= 1024 {
+                2
+            } else {
+                4
+            });
         let nxpsg: i16 = if group_dim % 256 == 0 {
             16
         } else if group_dim % 128 == 0 {
@@ -7301,31 +14422,70 @@ impl<'a> BatchScope<'a> {
         let mut key = Vec::with_capacity(4);
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&nxpsg.to_le_bytes());
-        let pipe = self
-            .state
-            .specialized_pipeline("ds4_dsv4_attn_out_low_q8_0_f32", &key, |fcv| {
-                fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-                fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
-            })?;
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_dsv4_attn_out_low_q8_0_f32", &key, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &nsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        600,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &nxpsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        601,
+                    );
+                })?;
 
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvIdArgs {
-            nei0: i32, nei1: i32, nbi1: u64,
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64,
-            ne10: i32, ne11: i32, ne12: i32, ne13: i32,
-            nb10: u64, nb11: u64, nb12: u64,
-            ne0: i32, ne1: i32, nb1: u64, nr0: i32, _pad1: i32,
+            nei0: i32,
+            nei1: i32,
+            nbi1: u64,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            ne13: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            ne0: i32,
+            ne1: i32,
+            nb1: u64,
+            nr0: i32,
+            _pad1: i32,
         }
         let args = MulMvIdArgs {
-            nei0: n_groups as i32, nei1: 1, nbi1: 0,
-            ne00: group_dim as i32, ne01: n_lora_o as i32, ne02: n_groups as i32, _pad0: 0,
-            nb00: 2, nb01: row_stride as u64, nb02: (row_stride * n_lora_o) as u64,
-            ne10: group_dim as i32, ne11: n_groups as i32, ne12: 1, ne13: 1,
-            nb10: 4, nb11: (group_dim * 4) as u64, nb12: (heads.n_elements * 4) as u64,
-            ne0: n_lora_o as i32, ne1: out_low_dim as i32, nb1: (n_lora_o * 4) as u64,
-            nr0: 2, _pad1: 0,
+            nei0: n_groups as i32,
+            nei1: 1,
+            nbi1: 0,
+            ne00: group_dim as i32,
+            ne01: n_lora_o as i32,
+            ne02: n_groups as i32,
+            _pad0: 0,
+            nb00: 2,
+            nb01: row_stride as u64,
+            nb02: (row_stride * n_lora_o) as u64,
+            ne10: group_dim as i32,
+            ne11: n_groups as i32,
+            ne12: 1,
+            ne13: 1,
+            nb10: 4,
+            nb11: (group_dim * 4) as u64,
+            nb12: (heads.n_elements * 4) as u64,
+            ne0: n_lora_o as i32,
+            ne1: out_low_dim as i32,
+            nb1: (n_lora_o * 4) as u64,
+            nr0: 2,
+            _pad1: 0,
         };
 
         let attn_low = self.alloc_f32(out_low_dim);
@@ -7333,10 +14493,11 @@ impl<'a> BatchScope<'a> {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
             set_scalar_bytes(enc, 0, &args);
-            enc.set_buffer(1, Some(&w_o_a_q8.buf), 0);
-            enc.set_buffer(2, Some(&heads.buf), 0);
-            enc.set_buffer(3, Some(&attn_low.buf), 0);
+            crate::macos::cc_sb(enc, 1, &w_o_a_q8.buf, 0);
+            crate::macos::cc_sb(enc, 2, &heads.buf, 0);
+            crate::macos::cc_sb(enc, 3, &attn_low.buf, 0);
             enc.set_threadgroup_memory_length(0, 32 * 2 * 4);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(((n_lora_o as u64) + 1) / 2, 1, n_groups as u64),
                 MTLSize::new(32, nsg as u64, 1),
@@ -7373,13 +14534,22 @@ impl<'a> BatchScope<'a> {
     ) -> Result<(DeferredBuf, DeferredBuf)> {
         anyhow::ensure!(group_dim % 32 == 0, "group_dim must be % 32 (Q8_0)");
         anyhow::ensure!(n_lora_o % 2 == 0, "n_lora_o must be % 2 (NR0=2)");
-        anyhow::ensure!(out_low_dim == n_groups * n_lora_o, "out_low_dim shape mismatch");
+        anyhow::ensure!(
+            out_low_dim == n_groups * n_lora_o,
+            "out_low_dim shape mismatch"
+        );
         anyhow::ensure!(
             heads_k.n_elements == k_positions * n_groups * group_dim,
             "heads_k shape mismatch: {} vs K*n_groups*group_dim = {}*{}*{}",
-            heads_k.n_elements, k_positions, n_groups, group_dim
+            heads_k.n_elements,
+            k_positions,
+            n_groups,
+            group_dim
         );
-        anyhow::ensure!(w_o_a_q8.n_elements == out_low_dim * group_dim, "w_o_a shape mismatch");
+        anyhow::ensure!(
+            w_o_a_q8.n_elements == out_low_dim * group_dim,
+            "w_o_a shape mismatch"
+        );
 
         // Stage 1 pipeline (shared across K-iterations — built once).
         let row_stride = (group_dim / 32) * 34;
@@ -7391,41 +14561,90 @@ impl<'a> BatchScope<'a> {
         let nsg: i16 = std::env::var("DS4_ATTN_OUT_NSG")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(if n_lora_o >= 8192 { 1 } else if n_lora_o >= 1024 { 2 } else { 4 });
-        let nxpsg: i16 = if group_dim % 256 == 0 { 16 }
-                          else if group_dim % 128 == 0 { 8 }
-                          else { 4 };
+            .unwrap_or(if n_lora_o >= 8192 {
+                1
+            } else if n_lora_o >= 1024 {
+                2
+            } else {
+                4
+            });
+        let nxpsg: i16 = if group_dim % 256 == 0 {
+            16
+        } else if group_dim % 128 == 0 {
+            8
+        } else {
+            4
+        };
         let mut key = Vec::with_capacity(4);
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&nxpsg.to_le_bytes());
-        let pipe = self
-            .state
-            .specialized_pipeline("ds4_dsv4_attn_out_low_q8_0_f32", &key, |fcv| {
-                fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-                fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
-            })?;
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_dsv4_attn_out_low_q8_0_f32", &key, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &nsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        600,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &nxpsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        601,
+                    );
+                })?;
 
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvIdArgs {
-            nei0: i32, nei1: i32, nbi1: u64,
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64,
-            ne10: i32, ne11: i32, ne12: i32, ne13: i32,
-            nb10: u64, nb11: u64, nb12: u64,
-            ne0: i32, ne1: i32, nb1: u64, nr0: i32, _pad1: i32,
+            nei0: i32,
+            nei1: i32,
+            nbi1: u64,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            ne13: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            ne0: i32,
+            ne1: i32,
+            nb1: u64,
+            nr0: i32,
+            _pad1: i32,
         }
         // Per-K-iter args. heads.n_elements is now per-K-row (n_groups*group_dim).
         let heads_per_k_bytes = (n_groups * group_dim * 4) as u64;
         let attn_low_per_k_bytes = (out_low_dim * 4) as u64;
         let args = MulMvIdArgs {
-            nei0: n_groups as i32, nei1: 1, nbi1: 0,
-            ne00: group_dim as i32, ne01: n_lora_o as i32, ne02: n_groups as i32, _pad0: 0,
-            nb00: 2, nb01: row_stride as u64, nb02: (row_stride * n_lora_o) as u64,
-            ne10: group_dim as i32, ne11: n_groups as i32, ne12: 1, ne13: 1,
-            nb10: 4, nb11: (group_dim * 4) as u64, nb12: heads_per_k_bytes,
-            ne0: n_lora_o as i32, ne1: out_low_dim as i32, nb1: (n_lora_o * 4) as u64,
-            nr0: 2, _pad1: 0,
+            nei0: n_groups as i32,
+            nei1: 1,
+            nbi1: 0,
+            ne00: group_dim as i32,
+            ne01: n_lora_o as i32,
+            ne02: n_groups as i32,
+            _pad0: 0,
+            nb00: 2,
+            nb01: row_stride as u64,
+            nb02: (row_stride * n_lora_o) as u64,
+            ne10: group_dim as i32,
+            ne11: n_groups as i32,
+            ne12: 1,
+            ne13: 1,
+            nb10: 4,
+            nb11: (group_dim * 4) as u64,
+            nb12: heads_per_k_bytes,
+            ne0: n_lora_o as i32,
+            ne1: out_low_dim as i32,
+            nb1: (n_lora_o * 4) as u64,
+            nr0: 2,
+            _pad1: 0,
         };
 
         let attn_low_k = self.alloc_f32(k_positions * out_low_dim);
@@ -7444,34 +14663,57 @@ impl<'a> BatchScope<'a> {
         // the weight K× (~K× weight bandwidth at large K). The one non-GEMM Q8
         // matmul left in the prefill. Stage 2 (w_o_b) is already a GEMM below.
         if std::env::var("DS4_ATTN_OUT_GEMM").ok().as_deref() == Some("1") && k_positions > 8 {
-            let gm = self.matmul_k_q8_0_grouped(w_o_a_q8, heads_k, group_dim, n_lora_o, n_groups, k_positions)?;
+            let gm = self.matmul_k_q8_0_grouped(
+                w_o_a_q8,
+                heads_k,
+                group_dim,
+                n_lora_o,
+                n_groups,
+                k_positions,
+            )?;
             let il = self.interleave_group_major(&gm, n_groups, k_positions, n_lora_o)?;
             self.copy_buf_into(&il, attn_low_k.buffer(), 0);
-            let attn_out_k = self.matmul_k_attn_proj(w_o_b_q8, &attn_low_k, out_low_dim, d_embd, k_positions)?;
+            let attn_out_k =
+                self.matmul_k_attn_proj(w_o_b_q8, &attn_low_k, out_low_dim, d_embd, k_positions)?;
             return Ok((attn_low_k, attn_out_k));
         }
         let attn_out_merge = std::env::var("DS4_ATTN_OUT_MERGE")
-            .map(|v| v == "1").unwrap_or(false);
+            .map(|v| v == "1")
+            .unwrap_or(false);
         let pipe_k = if attn_out_merge {
-            self.state.specialized_pipeline(
-                "ds4_dsv4_attn_out_low_q8_0_f32_k", &key,
-                |fcv| {
-                    fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-                    fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
-                },
-            ).ok()
-        } else { None };
+            self.state
+                .specialized_pipeline("ds4_dsv4_attn_out_low_q8_0_f32_k", &key, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &nsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        600,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &nxpsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        601,
+                    );
+                })
+                .ok()
+        } else {
+            None
+        };
 
         if let Some(pipe_k) = pipe_k {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe_k);
             set_scalar_bytes(enc, 0, &args);
-            enc.set_buffer(1, Some(&w_o_a_q8.buf), 0);
-            enc.set_buffer(2, Some(&heads_k.buf), 0);
-            enc.set_buffer(3, Some(&attn_low_k.buf), 0);
+            crate::macos::cc_sb(enc, 1, &w_o_a_q8.buf, 0);
+            crate::macos::cc_sb(enc, 2, &heads_k.buf, 0);
+            crate::macos::cc_sb(enc, 3, &attn_low_k.buf, 0);
             enc.set_threadgroup_memory_length(0, 32 * 2 * 4);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
-                MTLSize::new(((n_lora_o as u64) + 1) / 2, 1, (k_positions as u64) * n_groups as u64),
+                MTLSize::new(
+                    ((n_lora_o as u64) + 1) / 2,
+                    1,
+                    (k_positions as u64) * n_groups as u64,
+                ),
                 MTLSize::new(32, nsg as u64, 1),
             );
             crate::macos::end_shared_compute_enc(enc);
@@ -7481,10 +14723,11 @@ impl<'a> BatchScope<'a> {
                 let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
                 enc.set_compute_pipeline_state(&pipe);
                 set_scalar_bytes(enc, 0, &args);
-                enc.set_buffer(1, Some(&w_o_a_q8.buf), 0);
-                enc.set_buffer(2, Some(&heads_k.buf), (k as u64) * heads_per_k_bytes);
-                enc.set_buffer(3, Some(&attn_low_k.buf), (k as u64) * attn_low_per_k_bytes);
+                crate::macos::cc_sb(enc, 1, &w_o_a_q8.buf, 0);
+                crate::macos::cc_sb(enc, 2, &heads_k.buf, (k as u64) * heads_per_k_bytes);
+                crate::macos::cc_sb(enc, 3, &attn_low_k.buf, (k as u64) * attn_low_per_k_bytes);
                 enc.set_threadgroup_memory_length(0, 32 * 2 * 4);
+                crate::macos::cc_dispatch_barrier();
                 enc.dispatch_thread_groups(
                     MTLSize::new(((n_lora_o as u64) + 1) / 2, 1, n_groups as u64),
                     MTLSize::new(32, nsg as u64, 1),
@@ -7494,7 +14737,8 @@ impl<'a> BatchScope<'a> {
         }
 
         // Stage 2: single K-amortized matvec via simdgroup-matrix kernel.
-        let attn_out_k = self.matmul_k_attn_proj(w_o_b_q8, &attn_low_k, out_low_dim, d_embd, k_positions)?;
+        let attn_out_k =
+            self.matmul_k_attn_proj(w_o_b_q8, &attn_low_k, out_low_dim, d_embd, k_positions)?;
         Ok((attn_low_k, attn_out_k))
     }
 
@@ -7511,6 +14755,20 @@ impl<'a> BatchScope<'a> {
     /// dispatch (K iterations of a tiny kernel — sd ≤ a few thousand floats).
     /// K supported in `{1, 2, 4, 8}`.
     #[allow(clippy::too_many_arguments)]
+    /// Model-declared shared-expert SwiGLU clamp for `layer_idx`, or 0.0
+    /// (unclamped) when the model declares none.
+    pub(crate) fn shared_swiglu_clamp(&self, layer_idx: usize) -> f32 {
+        self.state
+            .shared_swiglu_clamp
+            .get(layer_idx)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// `swiglu_clamp` is the model-declared shared-expert clamp for THIS layer.
+    /// Pass 0.0 for the unclamped models — `kernel_swiglu_f32` gates on
+    /// `limit > 1e-6`, so 0.0 reproduces the plain `silu(gate) * up` this path
+    /// has always computed.
     pub fn encode_shared_chain_q8_k(
         &self,
         normed_k: &DeferredBuf,
@@ -7520,16 +14778,21 @@ impl<'a> BatchScope<'a> {
         d_embd: usize,
         sd: usize,
         k_positions: usize,
+        swiglu_clamp: f32,
     ) -> Result<DeferredBuf> {
         anyhow::ensure!(
             normed_k.n_elements == k_positions * d_embd,
             "encode_shared_chain_q8_k: normed_k shape mismatch"
         );
-        anyhow::ensure!(sd % 32 == 0, "shared_chain_k: sd ({}) must be %32 (Q8_0)", sd);
+        anyhow::ensure!(
+            sd % 32 == 0,
+            "shared_chain_k: sd ({}) must be %32 (Q8_0)",
+            sd
+        );
         anyhow::ensure!(d_embd % 32 == 0, "shared_chain_k: d_embd must be %32");
 
         let g_k = self.matmul_k_q8_0_auto(w_gate_q8, normed_k, d_embd, sd, k_positions)?;
-        let u_k = self.matmul_k_q8_0_auto(w_up_q8,   normed_k, d_embd, sd, k_positions)?;
+        let u_k = self.matmul_k_q8_0_auto(w_up_q8, normed_k, d_embd, sd, k_positions)?;
 
         // K iterations of swiglu (per-K-position elementwise; sd ≤ a few thousand).
         let mid_k = self.pooled_scratch_f32("shared_mid", k_positions * sd);
@@ -7542,18 +14805,32 @@ impl<'a> BatchScope<'a> {
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct GluArgs {
-            ne00: i32, nb01: u64, ne10: i32, nb11: u64,
-            ne0: i32, nb1: u64, i00: i32, i10: i32,
-            alpha: f32, limit: f32,
+            ne00: i32,
+            nb01: u64,
+            ne10: i32,
+            nb11: u64,
+            ne0: i32,
+            nb1: u64,
+            i00: i32,
+            i10: i32,
+            alpha: f32,
+            limit: f32,
         }
         let glu_args = GluArgs {
-            ne00: sd as i32, nb01: (sd * 4) as u64,
-            ne10: sd as i32, nb11: (sd * 4) as u64,
-            ne0:  sd as i32, nb1:  (sd * 4) as u64,
-            i00: 0, i10: 0, alpha: 0.0, limit: 0.0,
+            ne00: sd as i32,
+            nb01: (sd * 4) as u64,
+            ne10: sd as i32,
+            nb11: (sd * 4) as u64,
+            ne0: sd as i32,
+            nb1: (sd * 4) as u64,
+            i00: 0,
+            i10: 0,
+            alpha: 0.0,
+            limit: swiglu_clamp,
         };
         let glu_threads = (glu_pipe.max_total_threads_per_threadgroup() as u64)
-            .min(sd as u64).max(1);
+            .min(sd as u64)
+            .max(1);
         // DS4_CHUNK_BATCH_ROUTER=1: the swiglu kernel already rows by tgpig (row =
         // tgpig*nb01), so K per-token dispatches collapse into ONE with grid.x=K
         // (each threadgroup = one K-position). K dispatches → 1, byte-identical.
@@ -7561,9 +14838,10 @@ impl<'a> BatchScope<'a> {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&glu_pipe);
             set_scalar_bytes(enc, 0, &glu_args); // nb01/nb11/nb1 = sd*4 → per-row stride
-            enc.set_buffer(1, Some(&g_k.buf), 0);
-            enc.set_buffer(2, Some(&u_k.buf), 0);
-            enc.set_buffer(3, Some(&mid_k.buf), 0);
+            crate::macos::cc_sb(enc, 1, &g_k.buf, 0);
+            crate::macos::cc_sb(enc, 2, &u_k.buf, 0);
+            crate::macos::cc_sb(enc, 3, &mid_k.buf, 0);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(k_positions as u64, 1, 1),
                 MTLSize::new(glu_threads, 1, 1),
@@ -7575,13 +14853,11 @@ impl<'a> BatchScope<'a> {
                 let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
                 enc.set_compute_pipeline_state(&glu_pipe);
                 set_scalar_bytes(enc, 0, &glu_args);
-                enc.set_buffer(1, Some(&g_k.buf), off);
-                enc.set_buffer(2, Some(&u_k.buf), off);
-                enc.set_buffer(3, Some(&mid_k.buf), off);
-                enc.dispatch_thread_groups(
-                    MTLSize::new(1, 1, 1),
-                    MTLSize::new(glu_threads, 1, 1),
-                );
+                crate::macos::cc_sb(enc, 1, &g_k.buf, off);
+                crate::macos::cc_sb(enc, 2, &u_k.buf, off);
+                crate::macos::cc_sb(enc, 3, &mid_k.buf, off);
+                crate::macos::cc_dispatch_barrier();
+                enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(glu_threads, 1, 1));
                 crate::macos::end_shared_compute_enc(enc);
             }
         }
@@ -7590,7 +14866,7 @@ impl<'a> BatchScope<'a> {
         Ok(out_k)
     }
 
-    /// Phase E M5.4.4: composable `softplus_sqrt` activation.
+    /// composable `softplus_sqrt` activation.
     /// Mirrors `softplus_sqrt_impl` (macos.rs:722) but encodes into
     /// THIS scope. Length must be divisible by 4 (float4 lanes).
     pub fn softplus_sqrt(&self, x: &DeferredBuf) -> Result<DeferredBuf> {
@@ -7607,25 +14883,38 @@ impl<'a> BatchScope<'a> {
             .ok_or_else(|| anyhow::anyhow!("softplus_sqrt pipeline not loaded"))?
             .clone();
         let out = self.alloc_f32(n);
-        let ne0_4: u32 = (n / 4) as u32;
-        let nb: u32 = (n * 4) as u32;
+        let ne0_4: usize = n / 4;
 
-        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
-        enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&x.buf), 0);
-        enc.set_buffer(1, Some(&out.buf), 0);
-        set_scalar_bytes(enc, 2, &ne0_4);
-        set_scalar_bytes(enc, 3, &nb);
-        set_scalar_bytes(enc, 4, &nb);
-        enc.dispatch_threads(
-            MTLSize::new(ne0_4 as u64, 1, 1),
-            MTLSize::new(ne0_4 as u64, 1, 1),
-        );
-        crate::macos::end_shared_compute_enc(enc);
+        // BUG FIX (chunk-prefill coherence): the dispatch was a SINGLE threadgroup of
+        // ne0_4 threads (grid==tg). For the per-token router (n_experts=256 → ne0_4=64)
+        // that is one valid group, but the K-batched router softpluses a FLAT
+        // K*n_experts buffer (e.g. 754*256 → ne0_4=48256), far over Metal's
+        // maxThreadsPerThreadgroup — so only the first group's lanes ran, leaving most
+        // positions with RAW (un-softplus'd) logits → wrong top-k selection → the
+        // long-context chunk drift. The kernel indexes threadgroup-locally (a bounded
+        // multi-group single dispatch was a no-op), so tile into single-group chunks at
+        // byte offsets. Per-token path (ne0_4 ≤ max) is unchanged (one chunk).
+        let max_tg = (pipe.max_total_threads_per_threadgroup() as usize).max(1);
+        let mut off4 = 0usize; // offset in float4 units
+        while off4 < ne0_4 {
+            let chunk = (ne0_4 - off4).min(max_tg);
+            let cn: u32 = chunk as u32;
+            let cnb: u32 = (chunk * 16) as u32; // bytes covered by this chunk (float4 = 16 B)
+            let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+            enc.set_compute_pipeline_state(&pipe);
+            crate::macos::cc_sb(enc, 0, &x.buf, (off4 * 16) as u64);
+            crate::macos::cc_sb(enc, 1, &out.buf, (off4 * 16) as u64);
+            set_scalar_bytes(enc, 2, &cn);
+            set_scalar_bytes(enc, 3, &cnb);
+            set_scalar_bytes(enc, 4, &cnb);
+            enc.dispatch_threads(MTLSize::new(cn as u64, 1, 1), MTLSize::new(cn as u64, 1, 1));
+            crate::macos::end_shared_compute_enc(enc);
+            off4 += chunk;
+        }
         Ok(out)
     }
 
-    /// Phase E M5.4.4: composable `router_logits_batched`.
+    /// composable `router_logits_batched`.
     /// `matvec_f32(w_router, h_norm) → logits` then
     /// `softplus_sqrt(logits) → probs`, both encoded into THIS scope.
     /// Returns `probs` (length n_experts). Caller uploads weights and
@@ -7660,7 +14949,7 @@ impl<'a> BatchScope<'a> {
         self.softplus_sqrt(&logits)
     }
 
-    /// Phase 2 — K-position router logits. K iterations of the existing
+    /// K-position router logits. K iterations of the existing
     /// `ds4_kernel_mul_mv_f32_f32_4` matvec kernel (router weights are
     /// f32) with byte offsets into `h_norm_k` and the per-K output slice,
     /// then ONE flat softplus_sqrt over the K*n_experts buffer. The
@@ -7678,7 +14967,9 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             h_norm_k.n_elements == k_positions * d_embd,
             "encode_router_logits_k: h_norm_k has {} elems, expected K*d_embd = {}*{}",
-            h_norm_k.n_elements, k_positions, d_embd
+            h_norm_k.n_elements,
+            k_positions,
+            d_embd
         );
         anyhow::ensure!(
             w_router.n_elements == n_experts * d_embd,
@@ -7686,23 +14977,37 @@ impl<'a> BatchScope<'a> {
         );
         anyhow::ensure!(d_embd % 4 == 0, "router_logits_k: d_embd must be %4");
         anyhow::ensure!(n_experts % 2 == 0, "router_logits_k: n_experts must be %2");
-        anyhow::ensure!(n_experts % 4 == 0, "router_logits_k: n_experts must be %4 for softplus_sqrt");
+        anyhow::ensure!(
+            n_experts % 4 == 0,
+            "router_logits_k: n_experts must be %4 for softplus_sqrt"
+        );
 
         let nsg: i16 = (((d_embd as u64 + 127) / 128).clamp(1, 8)) as i16;
-        let nxpsg: i16 = if d_embd % 256 == 0 { 16 }
-                          else if d_embd % 128 == 0 { 8 } else { 4 };
+        let nxpsg: i16 = if d_embd % 256 == 0 {
+            16
+        } else if d_embd % 128 == 0 {
+            8
+        } else {
+            4
+        };
         let mut key = Vec::with_capacity(4);
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&nxpsg.to_le_bytes());
         // Lean weights keep w_router as F16 only — same kernel family, f16 twin.
-        let kernel = if w_is_f16 { "ds4_kernel_mul_mv_f16_f32_4" } else { "ds4_kernel_mul_mv_f32_f32_4" };
+        let kernel = if w_is_f16 {
+            "ds4_kernel_mul_mv_f16_f32_4"
+        } else {
+            "ds4_kernel_mul_mv_f32_f32_4"
+        };
         let wb: u64 = if w_is_f16 { 2 } else { 4 };
-        let pipe = self
-            .state
-            .specialized_pipeline(kernel, &key, |fcv| {
-                fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-                fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
-            })?;
+        let pipe = self.state.specialized_pipeline(kernel, &key, |fcv| {
+            fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
+            fcv.set_constant_value_at_index(
+                &nxpsg as *const _ as *const _,
+                MTLDataType::Short,
+                601,
+            );
+        })?;
 
         // T4 (bounded-working-set): pool+pin the router logits/probs. The
         // GPU hash-routing path (DS4_CHUNK_HASH_GPU) reads this on the GPU with
@@ -7716,21 +15021,50 @@ impl<'a> BatchScope<'a> {
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvArgs {
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64, nb03: u64,
-            ne10: i32, ne11: i32, ne12: i32, _pad1: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne0: i32, ne1: i32, nr0: i32, r2: i16, r3: i16,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            _pad1: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne0: i32,
+            ne1: i32,
+            nr0: i32,
+            r2: i16,
+            r3: i16,
         }
         let args = MulMvArgs {
-            ne00: d_embd as i32, ne01: n_experts as i32, ne02: 1, _pad0: 0,
-            nb00: wb, nb01: d_embd as u64 * wb,
+            ne00: d_embd as i32,
+            ne01: n_experts as i32,
+            ne02: 1,
+            _pad0: 0,
+            nb00: wb,
+            nb01: d_embd as u64 * wb,
             nb02: (d_embd * n_experts) as u64 * wb,
             nb03: (d_embd * n_experts) as u64 * wb,
-            ne10: d_embd as i32, ne11: 1, ne12: 1, _pad1: 0,
-            nb10: 4, nb11: (d_embd * 4) as u64,
-            nb12: (d_embd * 4) as u64, nb13: (d_embd * 4) as u64,
-            ne0: n_experts as i32, ne1: 1, nr0: 2, r2: 1, r3: 1,
+            ne10: d_embd as i32,
+            ne11: 1,
+            ne12: 1,
+            _pad1: 0,
+            nb10: 4,
+            nb11: (d_embd * 4) as u64,
+            nb12: (d_embd * 4) as u64,
+            nb13: (d_embd * 4) as u64,
+            ne0: n_experts as i32,
+            ne1: 1,
+            nr0: 2,
+            r2: 1,
+            r3: 1,
         };
         let shmem_bytes: u64 = 32 * 2 * 4;
         let n_row_tg = ((n_experts as u64) + 1) / 2;
@@ -7750,10 +15084,11 @@ impl<'a> BatchScope<'a> {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
             set_scalar_bytes(enc, 0, &bargs);
-            enc.set_buffer(1, Some(&w_router.buf), 0);
-            enc.set_buffer(2, Some(&h_norm_k.buf), 0);
-            enc.set_buffer(3, Some(&logits_k.buf), 0);
+            crate::macos::cc_sb(enc, 1, &w_router.buf, 0);
+            crate::macos::cc_sb(enc, 2, &h_norm_k.buf, 0);
+            crate::macos::cc_sb(enc, 3, &logits_k.buf, 0);
             enc.set_threadgroup_memory_length(0, shmem_bytes);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(n_row_tg, 1, k_positions as u64),
                 MTLSize::new(32, nsg as u64, 1),
@@ -7765,10 +15100,11 @@ impl<'a> BatchScope<'a> {
                 let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
                 enc.set_compute_pipeline_state(&pipe);
                 set_scalar_bytes(enc, 0, &args);
-                enc.set_buffer(1, Some(&w_router.buf), 0);
-                enc.set_buffer(2, Some(&h_norm_k.buf), k64 * x_per_k_bytes);
-                enc.set_buffer(3, Some(&logits_k.buf), k64 * out_per_k_bytes);
+                crate::macos::cc_sb(enc, 1, &w_router.buf, 0);
+                crate::macos::cc_sb(enc, 2, &h_norm_k.buf, k64 * x_per_k_bytes);
+                crate::macos::cc_sb(enc, 3, &logits_k.buf, k64 * out_per_k_bytes);
                 enc.set_threadgroup_memory_length(0, shmem_bytes);
+                crate::macos::cc_dispatch_barrier();
                 enc.dispatch_thread_groups(
                     MTLSize::new(n_row_tg, 1, 1),
                     MTLSize::new(32, nsg as u64, 1),
@@ -7780,7 +15116,7 @@ impl<'a> BatchScope<'a> {
         self.softplus_sqrt(&logits_k)
     }
 
-    /// Phase F task #86 — `attn_output_proj` as a single composable
+    /// `attn_output_proj` as a single composable
     /// BatchScope op. Combines the existing `encode_attn_output_matmuls`
     /// (two-stage matvec: per-group lo + dense out_low_dim → d_embd)
     /// with `hc_expand_attn` (HC fold over the n_hc residual). Mirrors
@@ -7816,18 +15152,34 @@ impl<'a> BatchScope<'a> {
         n_hc: usize,
         d_embd: usize,
     ) -> Result<DeferredBuf> {
-        let use_q8 = std::env::var("DS4_Q8_PROJ").map(|v| v != "0").unwrap_or(true)
+        let use_q8 = std::env::var("DS4_Q8_PROJ")
+            .map(|v| v != "0")
+            .unwrap_or(true)
             && !w_o_a_q8.is_empty()
             && !w_o_b_q8.is_empty();
         let (_attn_low, attn_out) = if use_q8 {
             let a = self.weight_q8_0_raw(w_o_a_q8, (w_o_a_q8.len() / 34) * 32);
             let b = self.weight_q8_0_raw(w_o_b_q8, (w_o_b_q8.len() / 34) * 32);
             self.encode_attn_output_matmuls_q8(
-                heads, &a, &b, n_groups, n_lora_o, group_dim, out_low_dim, d_embd,
+                heads,
+                &a,
+                &b,
+                n_groups,
+                n_lora_o,
+                group_dim,
+                out_low_dim,
+                d_embd,
             )?
         } else {
             self.encode_attn_output_matmuls(
-                heads, w_o_a, w_o_b, n_groups, n_lora_o, group_dim, out_low_dim, d_embd,
+                heads,
+                w_o_a,
+                w_o_b,
+                n_groups,
+                n_lora_o,
+                group_dim,
+                out_low_dim,
+                d_embd,
             )?
         };
         self.hc_expand_attn(
@@ -7853,7 +15205,7 @@ impl<'a> BatchScope<'a> {
         DeferredBuf { buf, n_elements: n }
     }
 
-    /// Phase E M5.4.4-followup: composable `router_finalize`.
+    /// composable `router_finalize`.
     /// Runs the two GPU kernels (router_finalize_one + router_weights_one)
     /// in THIS scope and returns `(selected_buf, weights_buf)` as
     /// DeferredBufs — selected as 6 i32, weights as 6 f32.
@@ -7868,7 +15220,7 @@ impl<'a> BatchScope<'a> {
     /// `probs.n_elements == 256`, `bias.n_elements == 256`, k=6
     /// hardcoded (DS4).
     pub fn encode_router_finalize(
-        &self,
+        &mut self,
         probs: &DeferredBuf,
         bias: &DeferredBuf,
     ) -> Result<(DeferredBuf, DeferredBuf)> {
@@ -7888,8 +15240,7 @@ impl<'a> BatchScope<'a> {
         // Flash (256 experts, scale 1.5) keeps the upstream hardcoded
         // kernels (bit-identical default); anything else takes the
         // width/scale-generic bridge shims.
-        let generic = n_experts != 256
-            || ds4_engine::moe::router_scale() != 1.5;
+        let generic = n_experts != 256 || ds4_engine::moe::router_scale() != 1.5;
         let npow2: u64 = (n_experts as u64).next_power_of_two();
 
         let select_pipe = self
@@ -7947,16 +15298,14 @@ impl<'a> BatchScope<'a> {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&select_pipe);
             set_scalar_bytes(enc, 0, &args);
-            enc.set_buffer(1, Some(&probs.buf), 0);
-            enc.set_buffer(2, Some(&bias.buf), 0);
-            enc.set_buffer(3, Some(&hash_buf), 0);
-            enc.set_buffer(4, Some(&tokens_buf), 0);
-            enc.set_buffer(5, Some(&selected_buf.buf), 0);
+            crate::macos::cc_sb(enc, 1, &probs.buf, 0);
+            crate::macos::cc_sb(enc, 2, &bias.buf, 0);
+            crate::macos::cc_sb(enc, 3, &hash_buf, 0);
+            crate::macos::cc_sb(enc, 4, &tokens_buf, 0);
+            crate::macos::cc_sb(enc, 5, &selected_buf.buf, 0);
             enc.set_threadgroup_memory_length(0, shmem);
-            enc.dispatch_thread_groups(
-                MTLSize::new(1, 1, 1),
-                MTLSize::new(tg_threads, 1, 1),
-            );
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(tg_threads, 1, 1));
             crate::macos::end_shared_compute_enc(enc);
         }
 
@@ -7964,22 +15313,45 @@ impl<'a> BatchScope<'a> {
         {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&weights_pipe);
-            enc.set_buffer(0, Some(&probs.buf), 0);
-            enc.set_buffer(1, Some(&selected_buf.buf), 0);
-            enc.set_buffer(2, Some(&weights_buf.buf), 0);
+            crate::macos::cc_sb(enc, 0, &probs.buf, 0);
+            crate::macos::cc_sb(enc, 1, &selected_buf.buf, 0);
+            crate::macos::cc_sb(enc, 2, &weights_buf.buf, 0);
             let num_experts: u32 = k as u32;
             let scale: f32 = ds4_engine::moe::router_scale();
             let min_sum: f32 = 6.103515625e-5;
             set_scalar_bytes(enc, 3, &num_experts);
             set_scalar_bytes(enc, 4, &scale);
             set_scalar_bytes(enc, 5, &min_sum);
-            enc.dispatch_threads(
-                MTLSize::new(k as u64, 1, 1),
-                MTLSize::new(k as u64, 1, 1),
-            );
+            enc.dispatch_threads(MTLSize::new(k as u64, 1, 1), MTLSize::new(k as u64, 1, 1));
             crate::macos::end_shared_compute_enc(enc);
         }
 
+        // DS4_ROUTE_TRACE — capture the MoE expert selection. THE choke point: every
+        // MoE branch (5 inline sites in encode_first_half_inner + run_ffn_half_metal_scoped)
+        // routes through here, so one hook cannot miss a sibling.
+        //
+        // WHY: the ~81 GB residency pin is ~75% of committed memory and gates single-chunk
+        // prefill, 96 GB machines and multi-instance. A BOUNDED cache is the one untried
+        // lever, and it lives or dies on expert reuse across tokens — unmeasured for
+        // DS4-Flash. (GLM-5.2 measured ~3% overlap, but it is a different regime: ~952
+        // distinct experts/token vs 258 here, so its number does NOT transfer.)
+        //
+        // Key = a monotonic call index. All 43 blocks are MoE and run in order, so decode
+        // rows reconstruct as layer = idx % 43. Prefill rows are distinguishable by length
+        // (K*6 vs 6) and filtered offline. cap_blit is the non-draining capture.
+        if ds4_engine::env_flags::flag_enabled("DS4_ROUTE_TRACE", false) {
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let idx = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // Drain the PREVIOUS token's captures: its cbs have committed and completed by
+            // the time we encode the next token's layer 0. cap_take requires that.
+            // Lag by 2 tokens: the chain pipelines, so the previous token's deep-layer
+            // blits are still in flight at its layer 0 (measured: 27% all-zero rows,
+            // 97.5% of them at layer 42).
+            if idx % 43 == 0 {
+                route_trace_drain_upto(idx.saturating_sub(43 * 2));
+            }
+            self.cap_blit(&format!("{idx}"), &selected_buf);
+        }
         Ok((selected_buf, weights_buf))
     }
 
@@ -8006,8 +15378,7 @@ impl<'a> BatchScope<'a> {
             selected.n_elements
         );
         let k = selected.n_elements;
-        let generic = probs.n_elements != 256
-            || ds4_engine::moe::router_scale() != 1.5;
+        let generic = probs.n_elements != 256 || ds4_engine::moe::router_scale() != 1.5;
         let weights_pipe = self
             .state
             .pipelines
@@ -8021,9 +15392,9 @@ impl<'a> BatchScope<'a> {
         let weights_buf = self.alloc_f32(k);
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&weights_pipe);
-        enc.set_buffer(0, Some(&probs.buf), 0);
-        enc.set_buffer(1, Some(&selected.buf), 0);
-        enc.set_buffer(2, Some(&weights_buf.buf), 0);
+        crate::macos::cc_sb(enc, 0, &probs.buf, 0);
+        crate::macos::cc_sb(enc, 1, &selected.buf, 0);
+        crate::macos::cc_sb(enc, 2, &weights_buf.buf, 0);
         let num_experts: u32 = k as u32;
         let scale: f32 = ds4_engine::moe::router_scale();
         let min_sum: f32 = 6.103515625e-5;
@@ -8035,7 +15406,7 @@ impl<'a> BatchScope<'a> {
         Ok(weights_buf)
     }
 
-    /// Phase 2 — K-position router finalize. K iterations of the two
+    /// K-position router finalize. K iterations of the two
     /// existing kernels (`ds4_dsv4_router_finalize_one` +
     /// `ds4_dsv4_router_weights_one`). Allocates K SEPARATE (selected,
     /// weights) buffer pairs (6 i32 + 6 f32 each) — small allocations
@@ -8058,13 +15429,17 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             probs_k.n_elements == k_positions * n_experts,
             "encode_router_finalize_k: probs_k has {} elems, expected K*n_experts = {}*{}",
-            probs_k.n_elements, k_positions, n_experts
+            probs_k.n_elements,
+            k_positions,
+            n_experts
         );
         let generic = n_experts != 256 || ds4_engine::moe::router_scale() != 1.5;
         let npow2: u64 = (n_experts as u64).next_power_of_two();
         let k_top: usize = 6;
 
-        let select_pipe = self.state.pipelines
+        let select_pipe = self
+            .state
+            .pipelines
             .get(if generic {
                 "ds4_dsv4_router_finalize_one_any"
             } else {
@@ -8072,7 +15447,9 @@ impl<'a> BatchScope<'a> {
             })
             .ok_or_else(|| anyhow::anyhow!("router_finalize_one pipeline not loaded"))?
             .clone();
-        let weights_pipe = self.state.pipelines
+        let weights_pipe = self
+            .state
+            .pipelines
             .get(if generic {
                 "ds4_dsv4_router_weights_one_any"
             } else {
@@ -8087,11 +15464,19 @@ impl<'a> BatchScope<'a> {
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct SelectArgs {
-            has_bias: u32, hash_mode: u32, use_token_buffer: u32, token: u32, hash_rows: u32,
+            has_bias: u32,
+            hash_mode: u32,
+            use_token_buffer: u32,
+            token: u32,
+            hash_rows: u32,
             n_experts: u32, // consumed by the _any shim only
         }
         let select_args = SelectArgs {
-            has_bias: 1, hash_mode: 0, use_token_buffer: 0, token: 0, hash_rows: 1,
+            has_bias: 1,
+            hash_mode: 0,
+            use_token_buffer: 0,
+            token: 0,
+            hash_rows: 1,
             n_experts: n_experts as u32,
         };
         let num_experts: u32 = k_top as u32;
@@ -8114,12 +15499,13 @@ impl<'a> BatchScope<'a> {
                 let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
                 enc.set_compute_pipeline_state(&select_pipe);
                 set_scalar_bytes(enc, 0, &select_args);
-                enc.set_buffer(1, Some(&probs_k.buf), k64 * probs_per_k_bytes);
-                enc.set_buffer(2, Some(&bias.buf), 0);
-                enc.set_buffer(3, Some(&hash_buf), 0);
-                enc.set_buffer(4, Some(&tokens_buf), 0);
-                enc.set_buffer(5, Some(&selected_buf.buf), 0);
+                crate::macos::cc_sb(enc, 1, &probs_k.buf, k64 * probs_per_k_bytes);
+                crate::macos::cc_sb(enc, 2, &bias.buf, 0);
+                crate::macos::cc_sb(enc, 3, &hash_buf, 0);
+                crate::macos::cc_sb(enc, 4, &tokens_buf, 0);
+                crate::macos::cc_sb(enc, 5, &selected_buf.buf, 0);
                 enc.set_threadgroup_memory_length(0, sel_shmem);
+                crate::macos::cc_dispatch_barrier();
                 enc.dispatch_thread_groups(
                     MTLSize::new(1, 1, 1),
                     MTLSize::new(sel_tg_threads, 1, 1),
@@ -8130,9 +15516,9 @@ impl<'a> BatchScope<'a> {
             {
                 let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
                 enc.set_compute_pipeline_state(&weights_pipe);
-                enc.set_buffer(0, Some(&probs_k.buf), k64 * probs_per_k_bytes);
-                enc.set_buffer(1, Some(&selected_buf.buf), 0);
-                enc.set_buffer(2, Some(&weights_buf.buf), 0);
+                crate::macos::cc_sb(enc, 0, &probs_k.buf, k64 * probs_per_k_bytes);
+                crate::macos::cc_sb(enc, 1, &selected_buf.buf, 0);
+                crate::macos::cc_sb(enc, 2, &weights_buf.buf, 0);
                 set_scalar_bytes(enc, 3, &num_experts);
                 set_scalar_bytes(enc, 4, &scale);
                 set_scalar_bytes(enc, 5, &min_sum);
@@ -8160,19 +15546,29 @@ impl<'a> BatchScope<'a> {
         k_positions: usize,
     ) -> Result<(DeferredBuf, DeferredBuf)> {
         let n_experts = bias.n_elements;
-        anyhow::ensure!(n_experts > 0 && n_experts <= 1024,
-            "router_finalize_flat_k: n_experts out of range ({n_experts})");
-        anyhow::ensure!(probs_k.n_elements == k_positions * n_experts,
-            "router_finalize_flat_k: probs_k {} != K*n_experts {}", probs_k.n_elements, k_positions * n_experts);
+        anyhow::ensure!(
+            n_experts > 0 && n_experts <= 1024,
+            "router_finalize_flat_k: n_experts out of range ({n_experts})"
+        );
+        anyhow::ensure!(
+            probs_k.n_elements == k_positions * n_experts,
+            "router_finalize_flat_k: probs_k {} != K*n_experts {}",
+            probs_k.n_elements,
+            k_positions * n_experts
+        );
         let k_top: usize = 6;
         let npow2: u64 = (n_experts as u64).next_power_of_two();
         let scale: f32 = ds4_engine::moe::router_scale();
         let min_sum: f32 = 6.103515625e-5;
 
         let select_pipe = self.state.specialized_pipeline(
-            "ds4_dsv4_router_finalize_one_any_k", &[], |_fcv| {})?;
-        let weights_pipe = self.state.specialized_pipeline(
-            "ds4_dsv4_router_weights_one_any_k", &[], |_fcv| {})?;
+            "ds4_dsv4_router_finalize_one_any_k",
+            &[],
+            |_fcv| {},
+        )?;
+        let weights_pipe =
+            self.state
+                .specialized_pipeline("ds4_dsv4_router_weights_one_any_k", &[], |_fcv| {})?;
 
         let sel_flat = self.alloc_i32(k_positions * k_top);
         let wt_flat = self.alloc_f32(k_positions * k_top);
@@ -8180,10 +15576,19 @@ impl<'a> BatchScope<'a> {
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct SelectArgs {
-            has_bias: u32, hash_mode: u32, use_token_buffer: u32, token: u32, hash_rows: u32, n_experts: u32,
+            has_bias: u32,
+            hash_mode: u32,
+            use_token_buffer: u32,
+            token: u32,
+            hash_rows: u32,
+            n_experts: u32,
         }
         let select_args = SelectArgs {
-            has_bias: 1, hash_mode: 0, use_token_buffer: 0, token: 0, hash_rows: 1,
+            has_bias: 1,
+            hash_mode: 0,
+            use_token_buffer: 0,
+            token: 0,
+            hash_rows: 1,
             n_experts: n_experts as u32,
         };
         let sel_shmem = 2 * npow2 * 4;
@@ -8193,10 +15598,11 @@ impl<'a> BatchScope<'a> {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&select_pipe);
             set_scalar_bytes(enc, 0, &select_args);
-            enc.set_buffer(1, Some(&probs_k.buf), 0);
-            enc.set_buffer(2, Some(&bias.buf), 0);
-            enc.set_buffer(3, Some(&sel_flat.buf), 0);
+            crate::macos::cc_sb(enc, 1, &probs_k.buf, 0);
+            crate::macos::cc_sb(enc, 2, &bias.buf, 0);
+            crate::macos::cc_sb(enc, 3, &sel_flat.buf, 0);
             enc.set_threadgroup_memory_length(0, sel_shmem);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(k_positions as u64, 1, 1),
                 MTLSize::new(npow2, 1, 1),
@@ -8209,13 +15615,14 @@ impl<'a> BatchScope<'a> {
             let ne: u32 = n_experts as u32;
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&weights_pipe);
-            enc.set_buffer(0, Some(&probs_k.buf), 0);
-            enc.set_buffer(1, Some(&sel_flat.buf), 0);
-            enc.set_buffer(2, Some(&wt_flat.buf), 0);
+            crate::macos::cc_sb(enc, 0, &probs_k.buf, 0);
+            crate::macos::cc_sb(enc, 1, &sel_flat.buf, 0);
+            crate::macos::cc_sb(enc, 2, &wt_flat.buf, 0);
             set_scalar_bytes(enc, 3, &k_used);
             set_scalar_bytes(enc, 4, &scale);
             set_scalar_bytes(enc, 5, &min_sum);
             set_scalar_bytes(enc, 6, &ne);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(
                 MTLSize::new(k_positions as u64, 1, 1),
                 MTLSize::new(k_top as u64, 1, 1),
@@ -8225,14 +15632,14 @@ impl<'a> BatchScope<'a> {
         Ok((sel_flat, wt_flat))
     }
 
-    /// Phase E M5.4.5-prep: composable `moe_and_shared_chain` —
+    /// composable `moe_and_shared_chain` —
     /// encodes the per-layer MoE+shared FFN body into THIS scope
     /// instead of opening its own cb.
     ///
     /// Closes the last remaining boundary inside the per-layer
     /// compute graph (the other is `flash_attn_decode`, deferred —
     /// needs GPU f32→f16 conversion). With this method composable,
-    /// M5.4.5's orchestrator can chain (in one cb per layer):
+    /// 5's orchestrator can chain (in one cb per layer):
     ///   hc_collapse_attn → qkv → kv_norm_rope → kv_fp8_store
     ///   ──── flash_attn boundary ────
     ///   attn_output_matmuls → hc_expand_attn (has_add=0)
@@ -8286,7 +15693,11 @@ impl<'a> BatchScope<'a> {
                 )
             })?;
         let selected_i32: Vec<i32> = moe_selected.iter().map(|&i| i as i32).collect();
-        let d_ffn_eff = if d_ffn == 0 { qew.d_ffn as usize } else { d_ffn };
+        let d_ffn_eff = if d_ffn == 0 {
+            qew.d_ffn as usize
+        } else {
+            d_ffn
+        };
         let d_in = moe_x.len();
         let d_embd = sh_ffn_norm.len();
 
@@ -8332,6 +15743,7 @@ impl<'a> BatchScope<'a> {
             None,
             None,
             None,
+            self.shared_swiglu_clamp(layer_idx as usize),
         )?;
 
         Ok((
@@ -8346,7 +15758,7 @@ impl<'a> BatchScope<'a> {
         ))
     }
 
-    /// M5 task #98 — variant of `encode_moe_and_shared_chain` that
+    /// variant of `encode_moe_and_shared_chain` that
     /// consumes the router's GPU outputs directly. `selected` (i32, 6)
     /// and `weights` (f32, 6) come from `encode_router_finalize` in the
     /// same scope; this binds those buffers straight into the moe pair
@@ -8399,7 +15811,11 @@ impl<'a> BatchScope<'a> {
                     self.state.expert_weights.len(),
                 )
             })?;
-        let d_ffn_eff = if d_ffn == 0 { qew.d_ffn as usize } else { d_ffn };
+        let d_ffn_eff = if d_ffn == 0 {
+            qew.d_ffn as usize
+        } else {
+            d_ffn
+        };
         let d_in = moe_x.len();
         let d_embd = sh_ffn_norm.len();
 
@@ -8424,8 +15840,16 @@ impl<'a> BatchScope<'a> {
         )?;
         // Route the shared matmul through the no-copy q8 path when present
         // (DS4_Q8_PROJ on) — required under lean. Mirrors the `_db` variant.
-        let q8_on = std::env::var("DS4_Q8_PROJ").map(|v| v != "0").unwrap_or(true);
-        let opt = |b: &'a [u8]| if q8_on && !b.is_empty() { Some(b) } else { None };
+        let q8_on = std::env::var("DS4_Q8_PROJ")
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        let opt = |b: &'a [u8]| {
+            if q8_on && !b.is_empty() {
+                Some(b)
+            } else {
+                None
+            }
+        };
         let (_cb_sh, shared_dst) = self.state.shared_chain_batched_encode(
             Some(&self.cmd_buf),
             sh_ffn_norm,
@@ -8438,6 +15862,7 @@ impl<'a> BatchScope<'a> {
             opt(sh_w_gate_q8),
             opt(sh_w_up_q8),
             opt(sh_w_down_q8),
+            self.shared_swiglu_clamp(layer_idx as usize),
         )?;
 
         Ok((
@@ -8452,7 +15877,7 @@ impl<'a> BatchScope<'a> {
         ))
     }
 
-    /// M5 task #100 — fully-on-GPU FFN-half body. Same compute as
+    /// fully-on-GPU FFN-half body. Same compute as
     /// `encode_moe_and_shared_chain_with_router_bufs`, but moe_x and
     /// sh_ffn_norm arrive as `DeferredBuf` (typically from
     /// `hc_collapse_norm`'s `normed` output) instead of CPU slices.
@@ -8507,7 +15932,11 @@ impl<'a> BatchScope<'a> {
                     self.state.expert_weights.len(),
                 )
             })?;
-        let d_ffn_eff = if d_ffn == 0 { qew.d_ffn as usize } else { d_ffn };
+        let d_ffn_eff = if d_ffn == 0 {
+            qew.d_ffn as usize
+        } else {
+            d_ffn
+        };
         let d_in = moe_x_db.n_elements;
         let d_embd = sh_ffn_norm_db.n_elements;
 
@@ -8528,7 +15957,11 @@ impl<'a> BatchScope<'a> {
             .state
             .expert_caches
             .get(layer_idx as usize)
-            .and_then(|c| c.lock().ok().map(|c| (c.gate.clone(), c.up.clone(), c.down.clone())));
+            .and_then(|c| {
+                c.lock()
+                    .ok()
+                    .map(|c| (c.gate.clone(), c.up.clone(), c.down.clone()))
+            });
         let (gate_buf, up_buf, down_buf) = match &stream_cache {
             Some((g, u, d)) => (g, u, d),
             None => (&qew.gate.metal_buf, &qew.up.metal_buf, &qew.down.metal_buf),
@@ -8550,7 +15983,9 @@ impl<'a> BatchScope<'a> {
         )?;
         // Gate the shared-expert Q8_0 weight path on DS4_Q8_PROJ (consistent with
         // the q/kv + output projections); `opt` also guards against absent bytes.
-        let q8_on = std::env::var("DS4_Q8_PROJ").map(|v| v != "0").unwrap_or(true);
+        let q8_on = std::env::var("DS4_Q8_PROJ")
+            .map(|v| v != "0")
+            .unwrap_or(true);
         fn opt(on: bool, b: &[u8]) -> Option<&[u8]> {
             if on && !b.is_empty() {
                 Some(b)
@@ -8570,6 +16005,7 @@ impl<'a> BatchScope<'a> {
             opt(q8_on, sh_w_gate_q8),
             opt(q8_on, sh_w_up_q8),
             opt(q8_on, sh_w_down_q8),
+            self.shared_swiglu_clamp(layer_idx as usize),
         )?;
 
         Ok((
@@ -8584,7 +16020,7 @@ impl<'a> BatchScope<'a> {
         ))
     }
 
-    /// Phase 2 MoE-K Step 1 — dispatch `kernel_mul_mm_id_map0_ne20_6` to
+    /// K Step 1 — dispatch `kernel_mul_mm_id_map0_ne20_6` to
     /// build the expert→token map from a `selected_k [K, 6]` (i32) buffer.
     /// Returns `(tpe [n_experts] u32, ids [n_experts*K] i32)`.
     ///
@@ -8602,7 +16038,8 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             selected_k.n_elements == k_positions * 6,
             "encode_mul_mm_id_map0_k: selected_k has {} elems, expected K*6 = {}*6",
-            selected_k.n_elements, k_positions
+            selected_k.n_elements,
+            k_positions
         );
         anyhow::ensure!(n_experts == 256, "DS4 hard-codes n_experts=256");
 
@@ -8610,12 +16047,14 @@ impl<'a> BatchScope<'a> {
         // empty key (the bridge lib has it but the preloader skips
         // ne20_6 since only ne20_8 is in the KernelSpec registry).
         let empty_key: &[u8] = &[];
-        let pipe = self
-            .state
-            .specialized_pipeline("ds4_kernel_mul_mm_id_map0_ne20_6", empty_key, |_fcv| {})?;
+        let pipe = self.state.specialized_pipeline(
+            "ds4_kernel_mul_mm_id_map0_ne20_6",
+            empty_key,
+            |_fcv| {},
+        )?;
 
         // Output buffers: tpe[n_experts] u32, ids[n_experts * K] i32.
-        let tpe = self.alloc_i32(n_experts);             // u32 storage, alloc_i32 OK (4-byte stride)
+        let tpe = self.alloc_i32(n_experts); // u32 storage, alloc_i32 OK (4-byte stride)
         let ids = self.alloc_i32(n_experts * k_positions);
 
         // map0 args (per moe.metal:290). Only `ne21`, `ne20`, `nb21` are
@@ -8623,15 +16062,21 @@ impl<'a> BatchScope<'a> {
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct Map0Args {
-            ne02: i32, ne10: i32, ne11: i32,
-            nb11: u64, nb12: u64,
-            ne21: i32, ne20: i32,
+            ne02: i32,
+            ne10: i32,
+            ne11: i32,
+            nb11: u64,
+            nb12: u64,
+            ne21: i32,
+            ne20: i32,
             nb21: u64,
         }
         let args = Map0Args {
             ne02: n_experts as i32,
-            ne10: 1, ne11: 1,
-            nb11: 0, nb12: 0,
+            ne10: 1,
+            ne11: 1,
+            nb11: 0,
+            nb12: 0,
             ne21: k_positions as i32,
             ne20: 6,
             nb21: (6 * std::mem::size_of::<i32>()) as u64,
@@ -8644,20 +16089,18 @@ impl<'a> BatchScope<'a> {
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&selected_k.buf), 0);
-        enc.set_buffer(2, Some(&tpe.buf), 0);
-        enc.set_buffer(3, Some(&ids.buf), 0);
+        crate::macos::cc_sb(enc, 1, &selected_k.buf, 0);
+        crate::macos::cc_sb(enc, 2, &tpe.buf, 0);
+        crate::macos::cc_sb(enc, 3, &ids.buf, 0);
         enc.set_threadgroup_memory_length(0, shmem_bytes);
-        enc.dispatch_thread_groups(
-            MTLSize::new(1, 1, 1),
-            MTLSize::new(n_experts as u64, 1, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(n_experts as u64, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
 
         Ok((tpe, ids))
     }
 
-    /// Phase 2 MoE-K Step 4 — generic K-batched MoE matmul dispatcher.
+    /// K Step 4 — generic K-batched MoE matmul dispatcher.
     /// Targets ANY upstream `kernel_mul_mm_id_<quant>_f32` (q8_0 / q4_K /
     /// iq2_xxs / q2_K) — same args struct, same dispatch shape, only the
     /// kernel name + block bytes + block elements (QK) differ.
@@ -8711,7 +16154,8 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             d_in % block_qk == 0,
             "mul_mm_id_qx_k: d_in ({}) must be %block_qk={}",
-            d_in, block_qk
+            d_in,
+            block_qk
         );
         anyhow::ensure!(
             matches!(act_slots, 1 | 6),
@@ -8721,7 +16165,10 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             x_k.n_elements == k_positions * act_slots * d_in,
             "mul_mm_id_qx_k: x_k has {} elems, expected K*act_slots*d_in = {}*{}*{}",
-            x_k.n_elements, k_positions, act_slots, d_in
+            x_k.n_elements,
+            k_positions,
+            act_slots,
+            d_in
         );
         anyhow::ensure!(tpe.n_elements == n_experts);
         anyhow::ensure!(ids.n_elements == n_experts * k_positions);
@@ -8732,16 +16179,18 @@ impl<'a> BatchScope<'a> {
         let mut key = Vec::with_capacity(2);
         key.push(bc_inp as u8);
         key.push(bc_out as u8);
-        let pipe = self
-            .state
-            .specialized_pipeline(kernel_name, &key, |fcv| {
-                fcv.set_constant_value_at_index(
-                    &bc_inp as *const _ as *const _, MTLDataType::Bool, 700,
-                );
-                fcv.set_constant_value_at_index(
-                    &bc_out as *const _ as *const _, MTLDataType::Bool, 701,
-                );
-            })?;
+        let pipe = self.state.specialized_pipeline(kernel_name, &key, |fcv| {
+            fcv.set_constant_value_at_index(
+                &bc_inp as *const _ as *const _,
+                MTLDataType::Bool,
+                700,
+            );
+            fcv.set_constant_value_at_index(
+                &bc_out as *const _ as *const _,
+                MTLDataType::Bool,
+                701,
+            );
+        })?;
 
         // Per-quant row stride: ceil(d_in / block_qk) * block_bytes.
         let nb_per_row = (d_in as u64 / block_qk as u64) * block_bytes;
@@ -8750,13 +16199,22 @@ impl<'a> BatchScope<'a> {
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMmIdArgs {
-            ne00: i32, ne02: i32,
-            nb01: u64, nb02: u64, nb03: u64,
+            ne00: i32,
+            ne02: i32,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
             ne11: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne20: i32, ne21: i32,
-            ne0: i32, ne1: i32,
-            r2: i16, r3: i16,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne20: i32,
+            ne21: i32,
+            ne0: i32,
+            ne1: i32,
+            r2: i16,
+            r3: i16,
         }
         let args = MulMmIdArgs {
             ne00: d_in as i32,
@@ -8765,19 +16223,39 @@ impl<'a> BatchScope<'a> {
             nb02: nb_per_expert,
             nb03: nb_per_expert * n_experts as u64,
             ne11: act_slots as i32,
-            nb10: act_bytes,                                         // 4=f32, 2=f16 activation (mid)
-            nb11: (d_in as u64) * act_bytes,                        // per slot (or per token when act_slots=1)
-            nb12: (act_slots as u64) * (d_in as u64) * act_bytes,    // per token
+            nb10: act_bytes,                 // 4=f32, 2=f16 activation (mid)
+            nb11: (d_in as u64) * act_bytes, // per slot (or per token when act_slots=1)
+            nb12: (act_slots as u64) * (d_in as u64) * act_bytes, // per token
             nb13: (k_positions as u64) * (act_slots as u64) * (d_in as u64) * act_bytes,
             ne20: 6,
             ne21: k_positions as i32,
             ne0: d_out as i32,
             ne1: 6,
-            r2: 1, r3: 1,
+            r2: 1,
+            r3: 1,
         };
 
         // Output buffer: dst[K, 6, d_out] floats.
-        let dst = self.pooled_scratch_f32("moe_mmid_dst", k_positions * 6 * d_out); // T4: pool+pin (merged-cb working set)
+        // POOL-ALIAS FIX: the pooled scratch is keyed, so two calls with the SAME key
+        // return the SAME buffer. The MoE chain issues gate → up → down as three
+        // consecutive mm_id GEMMs, and gate_out AND up_out are BOTH live when the
+        // downstream SwiGLU reads them. Sharing one "moe_mmid_dst" key made the up GEMM
+        // overwrite gate_out before the SwiGLU ran → silu(garbage)·up → wrong MoE (only
+        // triggered with DS4_CHUNK_POOL_SCRATCH on, the chunk-prefill default; measured
+        // moe cos 0.069 vs the CPU reference, restored to 1.0 with the pool off). Rotate
+        // the key per call so consecutive GEMMs (gate, up) get DISTINCT buffers; down
+        // (the 3rd call) reuses gate's buffer, dead after the SwiGLU — the same reuse as
+        // before. A no-op when the pool is off (fresh alloc_f32 each call).
+        let mmid_key: &'static str = MMID_DST_ROT.with(|c| {
+            let p = c.get();
+            c.set(p ^ 1);
+            if p == 0 {
+                "moe_mmid_dst_a"
+            } else {
+                "moe_mmid_dst_b"
+            }
+        });
+        let dst = self.pooled_scratch_f32(mmid_key, k_positions * 6 * d_out); // T4: pool+pin (merged-cb working set)
 
         // Dispatch grid: tgpig.z = expert (n_experts),
         //                tgpig.y = ceil(d_out / NR0=64),
@@ -8848,21 +16326,24 @@ impl<'a> BatchScope<'a> {
         // tpe > coverage — no reduce/barrier), TODO. Kept gated as scaffolding.
         let indirect = std::env::var("DS4_MOE_GRID_INDIRECT").ok().as_deref() == Some("1")
             && std::env::var("DS4_MOE_GRID_WIDE").ok().as_deref() != Some("1")
-            && std::env::var("DS4_MOE_GRID_DIV").is_err();
+            && !ds4_engine::env_flags::flag_enabled("DS4_MOE_GRID_DIV", false);
         if indirect {
             // Stage 1: GPU-compute the indirect grid [grid_x=ceil(max_tpe/NR1), grid_y, grid_z].
             let args_buf = self.alloc_i32(3); // 3×u32 MTLDispatchThreadgroupsIndirectArguments
             let empty_key: &[u8] = &[];
-            let gpipe = self.state.specialized_pipeline("ds4_kernel_moe_grid_args", empty_key, |_| {})?;
+            let gpipe =
+                self.state
+                    .specialized_pipeline("ds4_kernel_moe_grid_args", empty_key, |_| {})?;
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&gpipe);
-            enc.set_buffer(0, Some(&tpe.buf), 0);
+            crate::macos::cc_sb(enc, 0, &tpe.buf, 0);
             set_scalar_bytes(enc, 1, &(n_experts as u32));
             set_scalar_bytes(enc, 2, &(NR1 as u32));
             set_scalar_bytes(enc, 3, &(grid_y as u32));
             set_scalar_bytes(enc, 4, &(grid_z as u32));
-            enc.set_buffer(5, Some(&args_buf.buf), 0);
+            crate::macos::cc_sb(enc, 5, &args_buf.buf, 0);
             enc.set_threadgroup_memory_length(0, 256 * 4);
+            crate::macos::cc_dispatch_barrier();
             enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(256, 1, 1));
             // Light in-encoder barrier so the args write is visible to the indirect grid read
             // — far cheaper than ending the encoder (which broke pipelining: +3.6% vs the
@@ -8874,11 +16355,11 @@ impl<'a> BatchScope<'a> {
             // Stage 2: the GEMM, grid sized indirectly from args_buf (same encoder).
             enc.set_compute_pipeline_state(&pipe);
             set_scalar_bytes(enc, 0, &args);
-            enc.set_buffer(1, Some(&experts_w.buf), 0);
-            enc.set_buffer(2, Some(&x_k.buf), 0);
-            enc.set_buffer(3, Some(&tpe.buf), 0);
-            enc.set_buffer(4, Some(&ids.buf), 0);
-            enc.set_buffer(5, Some(&dst.buf), 0);
+            crate::macos::cc_sb(enc, 1, &experts_w.buf, 0);
+            crate::macos::cc_sb(enc, 2, &x_k.buf, 0);
+            crate::macos::cc_sb(enc, 3, &tpe.buf, 0);
+            crate::macos::cc_sb(enc, 4, &ids.buf, 0);
+            crate::macos::cc_sb(enc, 5, &dst.buf, 0);
             enc.set_threadgroup_memory_length(0, shmem_bytes);
             enc.dispatch_thread_groups_indirect(&args_buf.buf, 0, tg_threads);
             crate::macos::end_shared_compute_enc(enc);
@@ -8886,16 +16367,14 @@ impl<'a> BatchScope<'a> {
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
             set_scalar_bytes(enc, 0, &args);
-            enc.set_buffer(1, Some(&experts_w.buf), 0);
-            enc.set_buffer(2, Some(&x_k.buf), 0);
-            enc.set_buffer(3, Some(&tpe.buf), 0);
-            enc.set_buffer(4, Some(&ids.buf), 0);
-            enc.set_buffer(5, Some(&dst.buf), 0);
+            crate::macos::cc_sb(enc, 1, &experts_w.buf, 0);
+            crate::macos::cc_sb(enc, 2, &x_k.buf, 0);
+            crate::macos::cc_sb(enc, 3, &tpe.buf, 0);
+            crate::macos::cc_sb(enc, 4, &ids.buf, 0);
+            crate::macos::cc_sb(enc, 5, &dst.buf, 0);
             enc.set_threadgroup_memory_length(0, shmem_bytes);
-            enc.dispatch_thread_groups(
-                MTLSize::new(grid_x, grid_y, grid_z),
-                tg_threads,
-            );
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(MTLSize::new(grid_x, grid_y, grid_z), tg_threads);
             crate::macos::end_shared_compute_enc(enc);
         }
 
@@ -8930,16 +16409,24 @@ impl<'a> BatchScope<'a> {
             d_embd > 0 && d_ffn > 0 && n_experts > 0,
             "mul_mm_id_iq2_pair_swiglu: dims must be >0 (d_embd={d_embd} d_ffn={d_ffn} n_experts={n_experts})"
         );
-        anyhow::ensure!(d_embd % 256 == 0, "iq2 pair_swiglu: d_embd ({d_embd}) %256 != 0");
+        anyhow::ensure!(
+            d_embd % 256 == 0,
+            "iq2 pair_swiglu: d_embd ({d_embd}) %256 != 0"
+        );
         anyhow::ensure!(
             x_k.n_elements == k_positions * d_embd,
-            "iq2 pair_swiglu: x_k {} != K*d_embd = {}*{}", x_k.n_elements, k_positions, d_embd
+            "iq2 pair_swiglu: x_k {} != K*d_embd = {}*{}",
+            x_k.n_elements,
+            k_positions,
+            d_embd
         );
         anyhow::ensure!(tpe.n_elements == n_experts);
         anyhow::ensure!(ids.n_elements == n_experts * k_positions);
         anyhow::ensure!(
             wt_flat.n_elements == k_positions * 6,
-            "iq2 pair_swiglu: wt_flat {} != K*6 = {}", wt_flat.n_elements, k_positions * 6
+            "iq2 pair_swiglu: wt_flat {} != K*6 = {}",
+            wt_flat.n_elements,
+            k_positions * 6
         );
 
         // iq2_xxs block: QK_K=256, 66 bytes/block.
@@ -8949,13 +16436,22 @@ impl<'a> BatchScope<'a> {
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMmIdArgs {
-            ne00: i32, ne02: i32,
-            nb01: u64, nb02: u64, nb03: u64,
+            ne00: i32,
+            ne02: i32,
+            nb01: u64,
+            nb02: u64,
+            nb03: u64,
             ne11: i32,
-            nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-            ne20: i32, ne21: i32,
-            ne0: i32, ne1: i32,
-            r2: i16, r3: i16,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            nb13: u64,
+            ne20: i32,
+            ne21: i32,
+            ne0: i32,
+            ne1: i32,
+            r2: i16,
+            r3: i16,
         }
         let args = MulMmIdArgs {
             ne00: d_embd as i32,
@@ -8972,15 +16468,21 @@ impl<'a> BatchScope<'a> {
             ne21: k_positions as i32,
             ne0: d_ffn as i32,
             ne1: 6,
-            r2: 1, r3: 1,
+            r2: 1,
+            r3: 1,
         };
 
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MoeSwigluActArgs {
-            width: u32, rows: u32,
-            gate_row_stride: u64, up_row_stride: u64, mid_row_stride: u64, weight_stride: u64,
-            write_clamped: u32, clamp_value: f32,
+            width: u32,
+            rows: u32,
+            gate_row_stride: u64,
+            up_row_stride: u64,
+            mid_row_stride: u64,
+            weight_stride: u64,
+            write_clamped: u32,
+            clamp_value: f32,
         }
         let act = MoeSwigluActArgs {
             width: d_ffn as u32,
@@ -8998,7 +16500,9 @@ impl<'a> BatchScope<'a> {
 
         let empty_key: &[u8] = &[];
         let pipe = self.state.specialized_pipeline(
-            "ds4_kernel_mul_mm_id_iq2_xxs_pair_swiglu_f32", empty_key, |_fcv| {},
+            "ds4_kernel_mul_mm_id_iq2_xxs_pair_swiglu_f32",
+            empty_key,
+            |_fcv| {},
         )?;
 
         // Grid: x = ceil(max_tpe/NR1), y = ceil(d_ffn/NR0), z = n_experts. Each
@@ -9016,18 +16520,16 @@ impl<'a> BatchScope<'a> {
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
         set_scalar_bytes(enc, 1, &act);
-        enc.set_buffer(2, Some(&gate_w.buf), 0);
-        enc.set_buffer(3, Some(&up_w.buf), 0);
-        enc.set_buffer(4, Some(&x_k.buf), 0);
-        enc.set_buffer(5, Some(&tpe.buf), 0);
-        enc.set_buffer(6, Some(&ids.buf), 0);
-        enc.set_buffer(7, Some(&mid.buf), 0);
-        enc.set_buffer(8, Some(&wt_flat.buf), 0);
+        crate::macos::cc_sb(enc, 2, &gate_w.buf, 0);
+        crate::macos::cc_sb(enc, 3, &up_w.buf, 0);
+        crate::macos::cc_sb(enc, 4, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 5, &tpe.buf, 0);
+        crate::macos::cc_sb(enc, 6, &ids.buf, 0);
+        crate::macos::cc_sb(enc, 7, &mid.buf, 0);
+        crate::macos::cc_sb(enc, 8, &wt_flat.buf, 0);
         enc.set_threadgroup_memory_length(0, shmem_bytes);
-        enc.dispatch_thread_groups(
-            MTLSize::new(grid_x, grid_y, grid_z),
-            MTLSize::new(32, 4, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(grid_x, grid_y, grid_z), MTLSize::new(32, 4, 1));
         crate::macos::end_shared_compute_enc(enc);
 
         Ok(mid)
@@ -9048,9 +16550,19 @@ impl<'a> BatchScope<'a> {
         act_slots: usize,
     ) -> Result<DeferredBuf> {
         self.encode_mul_mm_id_qx_k(
-            "ds4_kernel_mul_mm_id_q8_0_f32", 32, 34,
-            experts_w_q8, x_k, tpe, ids,
-            n_experts, d_in, d_out, k_positions, act_slots, 4,
+            "ds4_kernel_mul_mm_id_q8_0_f32",
+            32,
+            34,
+            experts_w_q8,
+            x_k,
+            tpe,
+            ids,
+            n_experts,
+            d_in,
+            d_out,
+            k_positions,
+            act_slots,
+            4,
         )
     }
 
@@ -9070,9 +16582,19 @@ impl<'a> BatchScope<'a> {
         act_slots: usize,
     ) -> Result<DeferredBuf> {
         self.encode_mul_mm_id_qx_k(
-            "ds4_kernel_mul_mm_id_q4_K_f32", 256, 144,
-            experts_w_q4k, x_k, tpe, ids,
-            n_experts, d_in, d_out, k_positions, act_slots, 4,
+            "ds4_kernel_mul_mm_id_q4_K_f32",
+            256,
+            144,
+            experts_w_q4k,
+            x_k,
+            tpe,
+            ids,
+            n_experts,
+            d_in,
+            d_out,
+            k_positions,
+            act_slots,
+            4,
         )
     }
 
@@ -9091,9 +16613,19 @@ impl<'a> BatchScope<'a> {
         act_slots: usize,
     ) -> Result<DeferredBuf> {
         self.encode_mul_mm_id_qx_k(
-            "ds4_kernel_mul_mm_id_q2_K_f32", 256, 84,
-            experts_w_q2k, x_k, tpe, ids,
-            n_experts, d_in, d_out, k_positions, act_slots, 4,
+            "ds4_kernel_mul_mm_id_q2_K_f32",
+            256,
+            84,
+            experts_w_q2k,
+            x_k,
+            tpe,
+            ids,
+            n_experts,
+            d_in,
+            d_out,
+            k_positions,
+            act_slots,
+            4,
         )
     }
 
@@ -9113,13 +16645,23 @@ impl<'a> BatchScope<'a> {
         act_slots: usize,
     ) -> Result<DeferredBuf> {
         self.encode_mul_mm_id_qx_k(
-            "ds4_kernel_mul_mm_id_iq2_xxs_f32", 256, 66,
-            experts_w_iq2xxs, x_k, tpe, ids,
-            n_experts, d_in, d_out, k_positions, act_slots, 4,
+            "ds4_kernel_mul_mm_id_iq2_xxs_f32",
+            256,
+            66,
+            experts_w_iq2xxs,
+            x_k,
+            tpe,
+            ids,
+            n_experts,
+            d_in,
+            d_out,
+            k_positions,
+            act_slots,
+            4,
         )
     }
 
-    /// Phase 2 MoE-K Option A — auto-dispatch K-batched fused MoE chain
+    /// K Option A — auto-dispatch K-batched fused MoE chain
     /// based on the layer's expert quant types. Pulls expert weights from
     /// `state.expert_weights[layer_idx]` (loaded via
     /// `MetalDispatcher::load_expert_weights`) and selects the matching
@@ -9137,7 +16679,7 @@ impl<'a> BatchScope<'a> {
         layer_idx: u32,
         normed_k: &DeferredBuf,
         sel_flat: &DeferredBuf,
-        wt_flat:  &DeferredBuf,
+        wt_flat: &DeferredBuf,
         d_embd: usize,
         d_ffn: usize,
         k_positions: usize,
@@ -9147,22 +16689,30 @@ impl<'a> BatchScope<'a> {
             .state
             .expert_weights
             .get(layer_idx as usize)
-            .ok_or_else(|| anyhow::anyhow!(
-                "encode_moe_chain_fused_K_auto: no expert weights for layer {} (loaded={})",
-                layer_idx, self.state.expert_weights.len()
-            ))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "encode_moe_chain_fused_K_auto: no expert weights for layer {} (loaded={})",
+                    layer_idx,
+                    self.state.expert_weights.len()
+                )
+            })?;
         let n_experts = qew.n_experts as usize;
         // d_ffn from QEW when the caller passes 0 (composed moe.d_ffn is 0). See the
         // mm_qx_k_auto fix above — same chunk-prefill OOB/SEGV root cause.
-        let d_ffn = if d_ffn != 0 { d_ffn } else { qew.d_ffn as usize };
+        let d_ffn = if d_ffn != 0 {
+            d_ffn
+        } else {
+            qew.d_ffn as usize
+        };
         let gate_db = DeferredBuf::from_external_buffer(
-            qew.gate.metal_buf.clone(), n_experts * d_ffn * d_embd,
+            qew.gate.metal_buf.clone(),
+            n_experts * d_ffn * d_embd,
         );
-        let up_db = DeferredBuf::from_external_buffer(
-            qew.up.metal_buf.clone(), n_experts * d_ffn * d_embd,
-        );
+        let up_db =
+            DeferredBuf::from_external_buffer(qew.up.metal_buf.clone(), n_experts * d_ffn * d_embd);
         let down_db = DeferredBuf::from_external_buffer(
-            qew.down.metal_buf.clone(), n_experts * d_embd * d_ffn,
+            qew.down.metal_buf.clone(),
+            n_experts * d_embd * d_ffn,
         );
 
         match (qew.gate.ttype, qew.up.ttype, qew.down.ttype) {
@@ -9196,7 +16746,7 @@ impl<'a> BatchScope<'a> {
     /// maps each tensor's quant type to its `mul_mm_id` kernel. This is the
     /// MoE engine for chunked prefill.
     pub fn encode_moe_chain_mm_qx_k_auto(
-        &self,
+        &mut self,
         layer_idx: u32,
         normed_k: &DeferredBuf,
         sel_flat: &DeferredBuf,
@@ -9215,30 +16765,44 @@ impl<'a> BatchScope<'a> {
                 other => anyhow::bail!("mm_id MoE chain: unsupported quant {:?}", other),
             })
         }
-        let qew = self.state.expert_weights.get(layer_idx as usize).ok_or_else(|| {
-            anyhow::anyhow!(
-                "encode_moe_chain_mm_qx_k_auto: no expert weights for layer {} (loaded={})",
-                layer_idx, self.state.expert_weights.len()
-            )
-        })?;
+        let qew = self
+            .state
+            .expert_weights
+            .get(layer_idx as usize)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "encode_moe_chain_mm_qx_k_auto: no expert weights for layer {} (loaded={})",
+                    layer_idx,
+                    self.state.expert_weights.len()
+                )
+            })?;
         let n_experts = qew.n_experts as usize;
         // d_ffn comes from the QEW expert tensor when the caller passes 0 — the
         // composed model's moe.d_ffn is intentionally 0 (decode_step.rs:574
         // "MetalDispatcher reads d_ffn from QEW"). Trusting that 0 yields 0-sized
         // buffer views + degenerate grid/stride math → OOB/SEGV (the chunk-prefill
         // mm_id MoE fault). Fall back to the real tensor dim.
-        let d_ffn = if d_ffn != 0 { d_ffn } else { qew.d_ffn as usize };
+        let d_ffn = if d_ffn != 0 {
+            d_ffn
+        } else {
+            qew.d_ffn as usize
+        };
         // SSD-streaming: the stacked tensors are mmap-only (16 KB GPU stubs —
         // never bindable). Bind the whole-layer chunk pool instead; the
         // caller synced + refilled it for this layer (ssd_chunk_pool_sync).
         // Expert ids are identity in the pool — no remap needed.
-        let (gate_buf, up_buf, down_buf) = if std::env::var("DS4_SSD_STREAM").is_ok() {
-            self.state.chunk_pool_bind(layer_idx).ok_or_else(|| {
-                anyhow::anyhow!("mm_id stream: no chunk pool for layer {layer_idx}")
-            })?
-        } else {
-            (qew.gate.metal_buf.clone(), qew.up.metal_buf.clone(), qew.down.metal_buf.clone())
-        };
+        let (gate_buf, up_buf, down_buf) =
+            if ds4_engine::env_flags::flag_enabled("DS4_SSD_STREAM", false) {
+                self.state.chunk_pool_bind(layer_idx).ok_or_else(|| {
+                    anyhow::anyhow!("mm_id stream: no chunk pool for layer {layer_idx}")
+                })?
+            } else {
+                (
+                    qew.gate.metal_buf.clone(),
+                    qew.up.metal_buf.clone(),
+                    qew.down.metal_buf.clone(),
+                )
+            };
         let gate_db = DeferredBuf::from_external_buffer(gate_buf, n_experts * d_ffn * d_embd);
         let up_db = DeferredBuf::from_external_buffer(up_buf, n_experts * d_ffn * d_embd);
         let down_db = DeferredBuf::from_external_buffer(down_buf, n_experts * d_embd * d_ffn);
@@ -9246,14 +16810,29 @@ impl<'a> BatchScope<'a> {
         let (uk, uqk, ub) = kinfo(qew.up.ttype)?;
         let (dk, dqk, db) = kinfo(qew.down.ttype)?;
         self.encode_moe_chain_mm_qx_k(
-            normed_k, sel_flat, wt_flat,
-            &gate_db, &up_db, &down_db,
-            gk, gqk, gb, uk, uqk, ub, dk, dqk, db,
-            n_experts, d_embd, d_ffn, k_positions,
+            normed_k,
+            sel_flat,
+            wt_flat,
+            &gate_db,
+            &up_db,
+            &down_db,
+            gk,
+            gqk,
+            gb,
+            uk,
+            uqk,
+            ub,
+            dk,
+            dqk,
+            db,
+            n_experts,
+            d_embd,
+            d_ffn,
+            k_positions,
         )
     }
 
-    /// Phase 2 MoE-K Option A — flatten `encode_router_finalize_k`'s
+    /// K Option A — flatten `encode_router_finalize_k`'s
     /// `Vec<(selected, weights)>` output into flat `[K*6]` i32 + f32
     /// DeferredBufs. The fused-K MoE chain consumes flat buffers; this
     /// helper bridges the existing router_finalize_k API.
@@ -9265,7 +16844,7 @@ impl<'a> BatchScope<'a> {
     ) -> Result<(DeferredBuf, DeferredBuf)> {
         let k = sel_wt_k.len();
         let sel_flat = self.alloc_i32(k * 6);
-        let wt_flat  = self.alloc_f32(k * 6);
+        let wt_flat = self.alloc_f32(k * 6);
         let f32_b: u64 = 4;
         let row_bytes: u64 = 6 * f32_b;
         for (i, (sel, wt)) in sel_wt_k.iter().enumerate() {
@@ -9273,13 +16852,13 @@ impl<'a> BatchScope<'a> {
             crate::macos::end_shared_compute_enc_force();
             let enc = self.cmd_buf.new_blit_command_encoder();
             enc.copy_from_buffer(&sel.buf, 0, &sel_flat.buf, off, row_bytes);
-            enc.copy_from_buffer(&wt.buf,  0, &wt_flat.buf,  off, row_bytes);
+            enc.copy_from_buffer(&wt.buf, 0, &wt_flat.buf, off, row_bytes);
             enc.end_encoding();
         }
         Ok((sel_flat, wt_flat))
     }
 
-    /// Phase 2 — K-position MoE + shared-expert chain. K iterations of
+    /// K-position MoE + shared-expert chain. K iterations of
     /// `encode_moe_and_shared_chain_with_router_bufs_db` with blit-copy
     /// shimming around the per-K normed input and the dual per-K outputs.
     ///
@@ -9298,7 +16877,7 @@ impl<'a> BatchScope<'a> {
     /// reuse expert weight reads across K activations (analogous to
     /// matvec_k_q8_0 vs matvec_q8_0).
     ///
-    /// Phase 2 MoE-K Step 2 — per-row swiglu + route-weight multiplication.
+    /// K Step 2 — per-row swiglu + route-weight multiplication.
     /// Dispatches `kernel_dsv4_moe_swiglu_weight` with `rows = K*6` (one
     /// row per expert slot per K-position). Writes mid in place:
     ///
@@ -9329,8 +16908,13 @@ impl<'a> BatchScope<'a> {
         // the _f16 twin writes `device half` mid (half the down-GEMM read bytes).
         let empty_key: &[u8] = &[];
         let pipe = self.state.specialized_pipeline(
-            if mid_f16 { "ds4_dsv4_moe_swiglu_weight_f16" } else { "ds4_dsv4_moe_swiglu_weight" },
-            empty_key, |_fcv| {},
+            if mid_f16 {
+                "ds4_dsv4_moe_swiglu_weight_f16"
+            } else {
+                "ds4_dsv4_moe_swiglu_weight"
+            },
+            empty_key,
+            |_fcv| {},
         )?;
         let mid_bytes: u64 = if mid_f16 { 2 } else { 4 };
 
@@ -9350,8 +16934,8 @@ impl<'a> BatchScope<'a> {
             width: d_ffn as u32,
             rows: rows as u32,
             gate_row_stride: (d_ffn as u64) * 4,
-            up_row_stride:   (d_ffn as u64) * 4,
-            mid_row_stride:  (d_ffn as u64) * mid_bytes,
+            up_row_stride: (d_ffn as u64) * 4,
+            mid_row_stride: (d_ffn as u64) * mid_bytes,
             weight_stride: 4,
             write_clamped: 0,
             // SwiGLU clamp = the model's swiglu_clamp_exp. antirez validates the GGUF array
@@ -9364,12 +16948,14 @@ impl<'a> BatchScope<'a> {
             // antirez AND bounds the f16 mid. Opt out: DS4_MOE_SWIGLU_CLAMP=0.
             // DS4_MOE_MID_CLAMP overrides the 10.0 value. (TODO: load the per-layer value from
             // the GGUF instead of hardcoding 10.0, for models whose array isn't uniform.)
-            clamp_value: if !mid_f16
-                && std::env::var("DS4_MOE_SWIGLU_CLAMP").as_deref() == Ok("0")
+            clamp_value: if !mid_f16 && std::env::var("DS4_MOE_SWIGLU_CLAMP").as_deref() == Ok("0")
             {
                 f32::INFINITY
             } else {
-                std::env::var("DS4_MOE_MID_CLAMP").ok().and_then(|v| v.parse().ok()).unwrap_or(10.0f32)
+                std::env::var("DS4_MOE_MID_CLAMP")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(10.0f32)
             },
         };
 
@@ -9387,24 +16973,23 @@ impl<'a> BatchScope<'a> {
 
         // One threadgroup per row; threads loop over the width.
         let tcount: u64 = (pipe.max_total_threads_per_threadgroup() as u64)
-            .min(d_ffn as u64).max(1);
+            .min(d_ffn as u64)
+            .max(1);
 
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &args);
-        enc.set_buffer(1, Some(&gate_k.buf), 0);
-        enc.set_buffer(2, Some(&up_k.buf), 0);
-        enc.set_buffer(3, Some(&mid_k.buf), 0);
-        enc.set_buffer(4, Some(&weights_k_flat.buf), 0);
-        enc.dispatch_thread_groups(
-            MTLSize::new(rows as u64, 1, 1),
-            MTLSize::new(tcount, 1, 1),
-        );
+        crate::macos::cc_sb(enc, 1, &gate_k.buf, 0);
+        crate::macos::cc_sb(enc, 2, &up_k.buf, 0);
+        crate::macos::cc_sb(enc, 3, &mid_k.buf, 0);
+        crate::macos::cc_sb(enc, 4, &weights_k_flat.buf, 0);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(rows as u64, 1, 1), MTLSize::new(tcount, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(mid_k)
     }
 
-    /// Phase 2 MoE-K Step 2 — sum 6 expert-slot contributions per K-position.
+    /// K Step 2 — sum 6 expert-slot contributions per K-position.
     /// Reduces `down_out [K, 6, d_embd]` → `[K, d_embd]` via the bridge
     /// shim `ds4_kernel_dsv4_sum6_k_f32`.
     pub fn sum6_k(
@@ -9416,35 +17001,36 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             down_out_k.n_elements == k_positions * 6 * d_embd,
             "sum6_k: input has {} elems, expected K*6*d_embd = {}*6*{}",
-            down_out_k.n_elements, k_positions, d_embd
+            down_out_k.n_elements,
+            k_positions,
+            d_embd
         );
         let empty_key: &[u8] = &[];
-        let pipe = self.state.specialized_pipeline(
-            "ds4_kernel_dsv4_sum6_k_f32", empty_key, |_fcv| {},
-        )?;
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_kernel_dsv4_sum6_k_f32", empty_key, |_fcv| {})?;
         let out = self.pooled_scratch_f32("moe_mmid_out", k_positions * d_embd); // T4: pool+pin (merged-cb working set)
         let d_embd_u32 = d_embd as u32;
         let k_u32 = k_positions as u32;
         let total = (k_positions * d_embd) as u64;
         let tcount: u64 = (pipe.max_total_threads_per_threadgroup() as u64)
-            .min(total).max(1);
+            .min(total)
+            .max(1);
         let tg_count = (total + tcount - 1) / tcount;
 
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&down_out_k.buf), 0);
-        enc.set_buffer(1, Some(&out.buf), 0);
+        crate::macos::cc_sb(enc, 0, &down_out_k.buf, 0);
+        crate::macos::cc_sb(enc, 1, &out.buf, 0);
         set_scalar_bytes(enc, 2, &d_embd_u32);
         set_scalar_bytes(enc, 3, &k_u32);
-        enc.dispatch_thread_groups(
-            MTLSize::new(tg_count, 1, 1),
-            MTLSize::new(tcount, 1, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(tg_count, 1, 1), MTLSize::new(tcount, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
         Ok(out)
     }
 
-    /// Phase 2 MoE-K Step 2 — FULL K-amortized MoE chain via mul_mm_id.
+    /// K Step 2 — FULL K-amortized MoE chain via mul_mm_id.
     /// Replaces the K-linear blit-shim path in encode_moe_and_shared_chain_k's
     /// MoE component with a K-batched matmul pipeline.
     ///
@@ -9466,22 +17052,28 @@ impl<'a> BatchScope<'a> {
     ///
     /// Returns `moe_k [K, d_embd]` ready to feed `hc_expand_add_split_k`.
     ///
-    /// Phase 2 MoE-K Step 5 — mixed-quant variant. DS4 V4 Flash uses
+    /// K Step 5 — mixed-quant variant. DS4 V4 Flash uses
     /// per-layer quant choices (e.g. iq2_xxs gate/up + q4_K down, or all
     /// q4_K, etc.). Each stage specified by (kernel_name, block_qk,
     /// block_bytes); see `encode_mul_mm_id_qx_k` for the per-quant matrix.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_moe_chain_mm_qx_k(
-        &self,
+        &mut self,
         normed_k: &DeferredBuf,
         sel_k_flat: &DeferredBuf,
         wt_k_flat: &DeferredBuf,
         gate_w: &DeferredBuf,
-        up_w:   &DeferredBuf,
+        up_w: &DeferredBuf,
         down_w: &DeferredBuf,
-        gate_kernel: &str, gate_qk: usize, gate_bytes: u64,
-        up_kernel:   &str, up_qk:   usize, up_bytes:   u64,
-        down_kernel: &str, down_qk: usize, down_bytes: u64,
+        gate_kernel: &str,
+        gate_qk: usize,
+        gate_bytes: u64,
+        up_kernel: &str,
+        up_qk: usize,
+        up_bytes: u64,
+        down_kernel: &str,
+        down_qk: usize,
+        down_bytes: u64,
         n_experts: usize,
         d_embd: usize,
         d_ffn: usize,
@@ -9496,6 +17088,44 @@ impl<'a> BatchScope<'a> {
 
         // 1. Build expert→token map.
         let (tpe, ids) = self.encode_mul_mm_id_map0_k(sel_k_flat, n_experts, k_positions)?;
+
+        // DIAG (DS4_MMID_MAP0_CHECK): validate map0 inverts sel on THIS distribution.
+        // For each expert e and n<tpe[e], ids[e*K+n]=token*6+slot must satisfy
+        // sel[token*6+slot]==e, and every (token,slot) pair must appear exactly once.
+        if ds4_engine::env_flags::flag_enabled("DS4_MMID_MAP0_CHECK", false) {
+            let r = self.commit_wait_read_multi(&[sel_k_flat, &tpe, &ids]);
+            let sel: Vec<i32> = r[0].iter().map(|x| x.to_bits() as i32).collect();
+            let tpe_v: Vec<u32> = r[1].iter().map(|x| x.to_bits()).collect();
+            let ids_v: Vec<i32> = r[2].iter().map(|x| x.to_bits() as i32).collect();
+            let tpe_sum: u64 = tpe_v.iter().take(n_experts).map(|&x| x as u64).sum();
+            let tpe_max = tpe_v.iter().take(n_experts).copied().max().unwrap_or(0);
+            let mut seen = vec![false; k_positions * 6];
+            let (mut mismatch, mut oob, mut dup) = (0u64, 0u64, 0u64);
+            for e in 0..n_experts {
+                let cnt = tpe_v[e] as usize;
+                for n in 0..cnt {
+                    let id = ids_v[e * k_positions + n];
+                    if id < 0 || (id as usize) >= k_positions * 6 {
+                        oob += 1;
+                        continue;
+                    }
+                    let (tok, slot) = ((id as usize) / 6, (id as usize) % 6);
+                    if seen[tok * 6 + slot] {
+                        dup += 1;
+                    } else {
+                        seen[tok * 6 + slot] = true;
+                    }
+                    if sel[tok * 6 + slot] != e as i32 {
+                        mismatch += 1;
+                    }
+                }
+            }
+            let covered = seen.iter().filter(|&&b| b).count();
+            eprintln!("[map0] K={k_positions} gate_kernel={gate_kernel} down_kernel={down_kernel} d_ffn={d_ffn} \
+                       tpe_sum={tpe_sum} (expect {}) tpe_max={tpe_max} \
+                       mismatch={mismatch} oob={oob} dup={dup} covered={covered}/{}",
+                k_positions * 6, k_positions * 6);
+        }
 
         // 2-4. Gate + up + SwiGLU. DS4_MOE_FUSED_MMID=1 fuses all three into one
         // dispatch when both are iq2_xxs (antirez's prefill MoE kernel); otherwise
@@ -9515,37 +17145,79 @@ impl<'a> BatchScope<'a> {
         let mid_f16 = std::env::var("DS4_MOE_MID_F16").ok().as_deref() != Some("0") && !fuse;
         let mid = if fuse {
             self.encode_mul_mm_id_iq2_pair_swiglu_k(
-                gate_w, up_w, normed_k, &tpe, &ids, wt_k_flat,
-                n_experts, d_embd, d_ffn, k_positions,
+                gate_w,
+                up_w,
+                normed_k,
+                &tpe,
+                &ids,
+                wt_k_flat,
+                n_experts,
+                d_embd,
+                d_ffn,
+                k_positions,
             )?
         } else {
             let gate_out = self.encode_mul_mm_id_qx_k(
-                gate_kernel, gate_qk, gate_bytes,
-                gate_w, normed_k, &tpe, &ids,
-                n_experts, d_embd, d_ffn, k_positions, 1, 4,
+                gate_kernel,
+                gate_qk,
+                gate_bytes,
+                gate_w,
+                normed_k,
+                &tpe,
+                &ids,
+                n_experts,
+                d_embd,
+                d_ffn,
+                k_positions,
+                1,
+                4,
             )?;
             let up_out = self.encode_mul_mm_id_qx_k(
-                up_kernel, up_qk, up_bytes,
-                up_w, normed_k, &tpe, &ids,
-                n_experts, d_embd, d_ffn, k_positions, 1, 4,
+                up_kernel,
+                up_qk,
+                up_bytes,
+                up_w,
+                normed_k,
+                &tpe,
+                &ids,
+                n_experts,
+                d_embd,
+                d_ffn,
+                k_positions,
+                1,
+                4,
             )?;
             self.moe_swiglu_weight_k(&gate_out, &up_out, wt_k_flat, d_ffn, k_positions, mid_f16)?
         };
 
         // 5. Down matmul (ne11=6, per-slot activations from mid). DS4_MOE_MID_F16: the
         // mid is f16 → read it via the f16-RHS down kernel (_f32 → _f16, act_bytes=2).
-        let down_k = if mid_f16 { down_kernel.replace("_f32", "_f16") } else { down_kernel.to_string() };
+        let down_k = if mid_f16 {
+            down_kernel.replace("_f32", "_f16")
+        } else {
+            down_kernel.to_string()
+        };
         let down_out = self.encode_mul_mm_id_qx_k(
-            &down_k, down_qk, down_bytes,
-            down_w, &mid, &tpe, &ids,
-            n_experts, d_ffn, d_embd, k_positions, 6, if mid_f16 { 2 } else { 4 },
+            &down_k,
+            down_qk,
+            down_bytes,
+            down_w,
+            &mid,
+            &tpe,
+            &ids,
+            n_experts,
+            d_ffn,
+            d_embd,
+            k_positions,
+            6,
+            if mid_f16 { 2 } else { 4 },
         )?;
 
         // 6. Sum 6 expert-slot contributions per K-position.
         self.sum6_k(&down_out, d_embd, k_positions)
     }
 
-    /// Phase 2 MoE-K Option A — K-batched FUSED pair_swiglu for iq2_xxs
+    /// K Option A — K-batched FUSED pair_swiglu for iq2_xxs
     /// experts. Dispatches the bridge shim `ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_K_f32`
     /// — a clone of the K=1 production fused kernel with two-line offset
     /// modification to support K tokens per dispatch. Each (token, slot)
@@ -9557,10 +17229,10 @@ impl<'a> BatchScope<'a> {
     pub fn encode_pair_swiglu_K_iq2_xxs(
         &self,
         experts_w_gate_iq2: &DeferredBuf,
-        experts_w_up_iq2:   &DeferredBuf,
-        x_k:        &DeferredBuf,        // [K, d_in] f32
-        ids_flat:   &DeferredBuf,        // [K*6] i32
-        weights_flat: &DeferredBuf,      // [K*6] f32
+        experts_w_up_iq2: &DeferredBuf,
+        x_k: &DeferredBuf,          // [K, d_in] f32
+        ids_flat: &DeferredBuf,     // [K*6] i32
+        weights_flat: &DeferredBuf, // [K*6] f32
         _n_experts: usize,
         d_in: usize,
         d_ffn: usize,
@@ -9570,7 +17242,9 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             x_k.n_elements == k_positions * d_in,
             "encode_pair_swiglu_K_iq2_xxs: x_k {} vs K*d_in = {}*{}",
-            x_k.n_elements, k_positions, d_in
+            x_k.n_elements,
+            k_positions,
+            d_in
         );
         anyhow::ensure!(ids_flat.n_elements == k_positions * 6);
         anyhow::ensure!(weights_flat.n_elements == k_positions * 6);
@@ -9586,10 +17260,19 @@ impl<'a> BatchScope<'a> {
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&nxpsg.to_le_bytes());
         let pipe = self.state.specialized_pipeline(
-            "ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_K_f32", &key,
+            "ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_K_f32",
+            &key,
             |fcv| {
-                fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-                fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
+                fcv.set_constant_value_at_index(
+                    &nsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    600,
+                );
+                fcv.set_constant_value_at_index(
+                    &nxpsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    601,
+                );
             },
         )?;
 
@@ -9598,40 +17281,69 @@ impl<'a> BatchScope<'a> {
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvIdArgs {
-            nei0: i32, nei1: i32, nbi1: u64,
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64,
-            ne10: i32, ne11: i32, ne12: i32, ne13: i32,
-            nb10: u64, nb11: u64, nb12: u64,
-            ne0: i32, ne1: i32, nb1: u64, nr0: i32, _pad1: i32,
+            nei0: i32,
+            nei1: i32,
+            nbi1: u64,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            ne13: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            ne0: i32,
+            ne1: i32,
+            nb1: u64,
+            nr0: i32,
+            _pad1: i32,
         }
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MoeSwigluActArgs {
-            width: u32, rows: u32,
-            gate_row_stride: u64, up_row_stride: u64,
-            mid_row_stride: u64, weight_stride: u64,
-            write_clamped: u32, clamp_value: f32,
+            width: u32,
+            rows: u32,
+            gate_row_stride: u64,
+            up_row_stride: u64,
+            mid_row_stride: u64,
+            weight_stride: u64,
+            write_clamped: u32,
+            clamp_value: f32,
         }
 
         const QK_K: u64 = 256;
-        let pair_nb_per_row = (d_in as u64 / QK_K) * 66;     // iq2_xxs block_bytes = 66
-        let pair_nr0: i32 = 4;                                // N_R0_IQ2_XXS = 4
+        let pair_nb_per_row = (d_in as u64 / QK_K) * 66; // iq2_xxs block_bytes = 66
+        let pair_nr0: i32 = 4; // N_R0_IQ2_XXS = 4
 
         let pair_args = MulMvIdArgs {
-            nei0: 6, nei1: k_positions as i32,
+            nei0: 6,
+            nei1: k_positions as i32,
             nbi1: (6 * std::mem::size_of::<i32>()) as u64,
-            ne00: d_in as i32, ne01: d_ffn as i32, ne02: 1, _pad0: 0,
+            ne00: d_in as i32,
+            ne01: d_ffn as i32,
+            ne02: 1,
+            _pad0: 0,
             nb00: 2,
             nb01: pair_nb_per_row,
             nb02: pair_nb_per_row * d_ffn as u64,
-            ne10: d_in as i32, ne11: 1, ne12: 1, ne13: 1,
+            ne10: d_in as i32,
+            ne11: 1,
+            ne12: 1,
+            ne13: 1,
             nb10: 4,
             nb11: (d_in * 4) as u64,
             nb12: (d_in * 4) as u64,
-            ne0: d_ffn as i32, ne1: 1,
+            ne0: d_ffn as i32,
+            ne1: 1,
             nb1: (d_ffn * 4) as u64,
-            nr0: pair_nr0, _pad1: 0,
+            nr0: pair_nr0,
+            _pad1: 0,
         };
         let act_args = MoeSwigluActArgs {
             width: d_ffn as u32,
@@ -9650,16 +17362,17 @@ impl<'a> BatchScope<'a> {
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &pair_args);
         set_scalar_bytes(enc, 1, &act_args);
-        enc.set_buffer(2, Some(&experts_w_gate_iq2.buf), 0);
-        enc.set_buffer(3, Some(&experts_w_up_iq2.buf), 0);
-        enc.set_buffer(4, Some(&x_k.buf), 0);
-        enc.set_buffer(5, Some(&mid.buf), 0);
-        enc.set_buffer(6, Some(&ids_flat.buf), 0);
-        enc.set_buffer(7, Some(&weights_flat.buf), 0);
+        crate::macos::cc_sb(enc, 2, &experts_w_gate_iq2.buf, 0);
+        crate::macos::cc_sb(enc, 3, &experts_w_up_iq2.buf, 0);
+        crate::macos::cc_sb(enc, 4, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 5, &mid.buf, 0);
+        crate::macos::cc_sb(enc, 6, &ids_flat.buf, 0);
+        crate::macos::cc_sb(enc, 7, &weights_flat.buf, 0);
         enc.set_threadgroup_memory_length(0, 8192);
         // Grid: (ceil(d_ffn / (NSG * N_R0_IQ2_XXS=4)), 1, K * nei0=6)
         let rows_per_tg = (nsg as u64) * (pair_nr0 as u64);
         let n_row_tg = ((d_ffn as u64) + rows_per_tg - 1) / rows_per_tg;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_row_tg, 1, (k_positions * 6) as u64),
             MTLSize::new(32, nsg as u64, 1),
@@ -9669,7 +17382,164 @@ impl<'a> BatchScope<'a> {
         Ok(mid)
     }
 
-    /// Phase 2 MoE-K Option A — K-batched FUSED pair_swiglu for Q4_K
+    /// GLM decode (K=1) FUSED pair_swiglu for IQ2_XXS experts — the antirez
+    /// `mul_mv_id_iq2_xxs_pair_swiglu` kernel (SIMD-group reduce + shmem grid +
+    /// register-block + fused gate·up·silu·route-weight) generalized to `n_active`
+    /// experts (GLM=8 vs DeepSeek=6). `experts_w_*` may be the compact gathered
+    /// experts (ids 0..n_active) — no big-buffer thrash. Returns `mid [n_active,
+    /// d_ffn]` = silu(gate·x)·(up·x)·weight per expert, ready for the down+sum stage.
+    #[allow(clippy::too_many_arguments, non_snake_case)]
+    pub fn encode_glm_pair_swiglu_iq2_xxs(
+        &self,
+        experts_w_gate: &DeferredBuf,
+        experts_w_up: &DeferredBuf,
+        x: &DeferredBuf,       // [d_in] f32
+        ids: &DeferredBuf,     // [n_active] i32
+        weights: &DeferredBuf, // [n_active] f32
+        n_active: usize,
+        d_in: usize,
+        d_ffn: usize,
+    ) -> Result<DeferredBuf> {
+        anyhow::ensure!(d_in % 256 == 0, "iq2_xxs requires d_in % 256");
+        anyhow::ensure!(
+            x.n_elements == d_in,
+            "pair_swiglu: x {} != d_in {d_in}",
+            x.n_elements
+        );
+        anyhow::ensure!(
+            ids.n_elements == n_active && weights.n_elements == n_active,
+            "pair_swiglu: ids/weights != n_active"
+        );
+        let nsg: i16 = std::env::var("DS4_MOE_NSG")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2);
+        let nxpsg: i16 = 4;
+        let mut key = Vec::with_capacity(4);
+        key.extend_from_slice(&nsg.to_le_bytes());
+        key.extend_from_slice(&nxpsg.to_le_bytes());
+        // Base K=1 production kernel (the _K shim isn't in this worktree). It writes
+        // dst_gate/dst_up (scratch) + dst_mid (the silu·up·route output).
+        let pipe = self.state.specialized_pipeline(
+            "ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32",
+            &key,
+            |fcv| {
+                fcv.set_constant_value_at_index(
+                    &nsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    600,
+                );
+                fcv.set_constant_value_at_index(
+                    &nxpsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    601,
+                );
+            },
+        )?;
+        #[repr(C)]
+        #[derive(Copy, Clone)]
+        struct MulMvIdArgs {
+            nei0: i32,
+            nei1: i32,
+            nbi1: u64,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            ne13: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            ne0: i32,
+            ne1: i32,
+            nb1: u64,
+            nr0: i32,
+            _pad1: i32,
+        }
+        #[repr(C)]
+        #[derive(Copy, Clone)]
+        struct MoeSwigluActArgs {
+            width: u32,
+            rows: u32,
+            gate_row_stride: u64,
+            up_row_stride: u64,
+            mid_row_stride: u64,
+            weight_stride: u64,
+            write_clamped: u32,
+            clamp_value: f32,
+        }
+        const QK_K: u64 = 256;
+        let pair_nb_per_row = (d_in as u64 / QK_K) * 66;
+        let pair_nr0: i32 = 4;
+        let na = n_active as i32;
+        let pair_args = MulMvIdArgs {
+            nei0: na,
+            nei1: 1,
+            nbi1: (n_active * 4) as u64,
+            ne00: d_in as i32,
+            ne01: d_ffn as i32,
+            ne02: 1,
+            _pad0: 0,
+            nb00: 2,
+            nb01: pair_nb_per_row,
+            nb02: pair_nb_per_row * d_ffn as u64,
+            ne10: d_in as i32,
+            ne11: 1,
+            ne12: 1,
+            ne13: 1,
+            nb10: 4,
+            nb11: (d_in * 4) as u64,
+            nb12: (d_in * 4) as u64,
+            ne0: d_ffn as i32,
+            ne1: 1,
+            nb1: (d_ffn * 4) as u64,
+            nr0: pair_nr0,
+            _pad1: 0,
+        };
+        let act_args = MoeSwigluActArgs {
+            width: d_ffn as u32,
+            rows: n_active as u32,
+            gate_row_stride: (d_ffn * 4) as u64,
+            up_row_stride: (d_ffn * 4) as u64,
+            mid_row_stride: (d_ffn * 4) as u64,
+            weight_stride: 4,
+            write_clamped: 0,
+            clamp_value: f32::INFINITY,
+        };
+        let dst_gate = self.pooled_scratch_f32("glm_moe_dstg", n_active * d_ffn);
+        let dst_up = self.pooled_scratch_f32("glm_moe_dstu", n_active * d_ffn);
+        let mid = self.pooled_scratch_f32("glm_moe_mid", n_active * d_ffn);
+        let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
+        enc.set_compute_pipeline_state(&pipe);
+        set_scalar_bytes(enc, 0, &pair_args);
+        set_scalar_bytes(enc, 1, &act_args);
+        crate::macos::cc_sb(enc, 2, &experts_w_gate.buf, 0);
+        crate::macos::cc_sb(enc, 3, &experts_w_up.buf, 0);
+        crate::macos::cc_sb(enc, 4, &x.buf, 0);
+        crate::macos::cc_sb(enc, 5, &dst_gate.buf, 0);
+        crate::macos::cc_sb(enc, 6, &dst_up.buf, 0);
+        crate::macos::cc_sb(enc, 7, &mid.buf, 0);
+        crate::macos::cc_sb(enc, 8, &ids.buf, 0);
+        crate::macos::cc_sb(enc, 9, &weights.buf, 0);
+        enc.set_threadgroup_memory_length(0, 8192);
+        let rows_per_tg = (nsg as u64) * (pair_nr0 as u64);
+        let n_row_tg = ((d_ffn as u64) + rows_per_tg - 1) / rows_per_tg;
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(
+            MTLSize::new(n_row_tg, 1, n_active as u64),
+            MTLSize::new(32, nsg as u64, 1),
+        );
+        crate::macos::end_shared_compute_enc(enc);
+        Ok(mid)
+    }
+
+    /// K Option A — K-batched FUSED pair_swiglu for Q4_K
     /// experts. Mirror of `encode_pair_swiglu_K_iq2_xxs` with Q4_K-specific
     /// block size (144 bytes, QK_K=256, N_R0_Q4_K=2). Sets `ne1 = 6` in
     /// args so the kernel's dst_gate/up scratch addressing formula
@@ -9682,9 +17552,9 @@ impl<'a> BatchScope<'a> {
     pub fn encode_pair_swiglu_K_q4_K(
         &self,
         experts_w_gate_q4k: &DeferredBuf,
-        experts_w_up_q4k:   &DeferredBuf,
-        x_k:        &DeferredBuf,
-        ids_flat:   &DeferredBuf,
+        experts_w_up_q4k: &DeferredBuf,
+        x_k: &DeferredBuf,
+        ids_flat: &DeferredBuf,
         weights_flat: &DeferredBuf,
         _n_experts: usize,
         d_in: usize,
@@ -9695,7 +17565,9 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             x_k.n_elements == k_positions * d_in,
             "encode_pair_swiglu_K_q4_K: x_k {} vs K*d_in = {}*{}",
-            x_k.n_elements, k_positions, d_in
+            x_k.n_elements,
+            k_positions,
+            d_in
         );
         anyhow::ensure!(ids_flat.n_elements == k_positions * 6);
         anyhow::ensure!(weights_flat.n_elements == k_positions * 6);
@@ -9706,54 +17578,92 @@ impl<'a> BatchScope<'a> {
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&nxpsg.to_le_bytes());
         let pipe = self.state.specialized_pipeline(
-            "ds4_kernel_mul_mv_id_q4_K_pair_swiglu_K_f32", &key,
+            "ds4_kernel_mul_mv_id_q4_K_pair_swiglu_K_f32",
+            &key,
             |fcv| {
-                fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-                fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
+                fcv.set_constant_value_at_index(
+                    &nsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    600,
+                );
+                fcv.set_constant_value_at_index(
+                    &nxpsg as *const _ as *const _,
+                    MTLDataType::Short,
+                    601,
+                );
             },
         )?;
 
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvIdArgs {
-            nei0: i32, nei1: i32, nbi1: u64,
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64,
-            ne10: i32, ne11: i32, ne12: i32, ne13: i32,
-            nb10: u64, nb11: u64, nb12: u64,
-            ne0: i32, ne1: i32, nb1: u64, nr0: i32, _pad1: i32,
+            nei0: i32,
+            nei1: i32,
+            nbi1: u64,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            ne13: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            ne0: i32,
+            ne1: i32,
+            nb1: u64,
+            nr0: i32,
+            _pad1: i32,
         }
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MoeSwigluActArgs {
-            width: u32, rows: u32,
-            gate_row_stride: u64, up_row_stride: u64,
-            mid_row_stride: u64, weight_stride: u64,
-            write_clamped: u32, clamp_value: f32,
+            width: u32,
+            rows: u32,
+            gate_row_stride: u64,
+            up_row_stride: u64,
+            mid_row_stride: u64,
+            weight_stride: u64,
+            write_clamped: u32,
+            clamp_value: f32,
         }
 
         const QK_K: u64 = 256;
-        let pair_nb_per_row = (d_in as u64 / QK_K) * 144;    // q4_K block_bytes = 144
-        let pair_nr0: i32 = 2;                                // N_R0_Q4_K = 2
+        let pair_nb_per_row = (d_in as u64 / QK_K) * 144; // q4_K block_bytes = 144
+        let pair_nr0: i32 = 2; // N_R0_Q4_K = 2
 
         // ne1 = 6 (NOT 1 like K=1 production) so the kernel's dst_gate/up
         // addressing `(idx + i12*ne1)*ne0` reduces to linear_slot*ne0 for
         // K-batched. At K=1 (i12=0), this still gives idx*ne0 — same as
         // K=1 production layout.
         let pair_args = MulMvIdArgs {
-            nei0: 6, nei1: k_positions as i32,
+            nei0: 6,
+            nei1: k_positions as i32,
             nbi1: (6 * std::mem::size_of::<i32>()) as u64,
-            ne00: d_in as i32, ne01: d_ffn as i32, ne02: 1, _pad0: 0,
+            ne00: d_in as i32,
+            ne01: d_ffn as i32,
+            ne02: 1,
+            _pad0: 0,
             nb00: 2,
             nb01: pair_nb_per_row,
             nb02: pair_nb_per_row * d_ffn as u64,
-            ne10: d_in as i32, ne11: 1, ne12: 1, ne13: 1,
+            ne10: d_in as i32,
+            ne11: 1,
+            ne12: 1,
+            ne13: 1,
             nb10: 4,
             nb11: (d_in * 4) as u64,
             nb12: (d_in * 4) as u64,
-            ne0: d_ffn as i32, ne1: 6,                       // ← 6, not 1
+            ne0: d_ffn as i32,
+            ne1: 6, // ← 6, not 1
             nb1: (d_ffn * 4) as u64,
-            nr0: pair_nr0, _pad1: 0,
+            nr0: pair_nr0,
+            _pad1: 0,
         };
         let act_args = MoeSwigluActArgs {
             width: d_ffn as u32,
@@ -9769,24 +17679,25 @@ impl<'a> BatchScope<'a> {
         // dst_gate/dst_up scratch: K*6 slots × d_ffn floats each.
         let scratch_size = k_positions * 6 * d_ffn;
         let dst_gate_scratch = self.alloc_f32(scratch_size);
-        let dst_up_scratch   = self.alloc_f32(scratch_size);
+        let dst_up_scratch = self.alloc_f32(scratch_size);
         let mid = self.pooled_scratch_f32("moe_mid", k_positions * 6 * d_ffn);
 
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &pair_args);
         set_scalar_bytes(enc, 1, &act_args);
-        enc.set_buffer(2, Some(&experts_w_gate_q4k.buf), 0);
-        enc.set_buffer(3, Some(&experts_w_up_q4k.buf), 0);
-        enc.set_buffer(4, Some(&x_k.buf), 0);
-        enc.set_buffer(5, Some(&dst_gate_scratch.buf), 0);
-        enc.set_buffer(6, Some(&dst_up_scratch.buf), 0);
-        enc.set_buffer(7, Some(&mid.buf), 0);
-        enc.set_buffer(8, Some(&ids_flat.buf), 0);
-        enc.set_buffer(9, Some(&weights_flat.buf), 0);
+        crate::macos::cc_sb(enc, 2, &experts_w_gate_q4k.buf, 0);
+        crate::macos::cc_sb(enc, 3, &experts_w_up_q4k.buf, 0);
+        crate::macos::cc_sb(enc, 4, &x_k.buf, 0);
+        crate::macos::cc_sb(enc, 5, &dst_gate_scratch.buf, 0);
+        crate::macos::cc_sb(enc, 6, &dst_up_scratch.buf, 0);
+        crate::macos::cc_sb(enc, 7, &mid.buf, 0);
+        crate::macos::cc_sb(enc, 8, &ids_flat.buf, 0);
+        crate::macos::cc_sb(enc, 9, &weights_flat.buf, 0);
         enc.set_threadgroup_memory_length(0, 8192);
         let rows_per_tg = (nsg as u64) * (pair_nr0 as u64);
         let n_row_tg = ((d_ffn as u64) + rows_per_tg - 1) / rows_per_tg;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_row_tg, 1, (k_positions * 6) as u64),
             MTLSize::new(32, nsg as u64, 1),
@@ -9796,7 +17707,7 @@ impl<'a> BatchScope<'a> {
         Ok(mid)
     }
 
-    /// Phase 2 MoE-K Option A — K-batched sum6 for Q4_K experts. Existing
+    /// K Option A — K-batched sum6 for Q4_K experts. Existing
     /// upstream `kernel_mul_mv_id_q4_K_sum6_f32` ALREADY supports K via
     /// `tgpig.y = token` (same as Q2_K variant).
     #[allow(clippy::too_many_arguments, non_snake_case)]
@@ -9817,44 +17728,76 @@ impl<'a> BatchScope<'a> {
         let mut key = Vec::with_capacity(4);
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&nxpsg.to_le_bytes());
-        let pipe = self.state.specialized_pipeline(
-            "ds4_kernel_mul_mv_id_q4_K_sum6_f32", &key,
-            |fcv| {
-                fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-                fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
-            },
-        )?;
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_kernel_mul_mv_id_q4_K_sum6_f32", &key, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &nsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        600,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &nxpsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        601,
+                    );
+                })?;
 
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvIdArgs {
-            nei0: i32, nei1: i32, nbi1: u64,
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64,
-            ne10: i32, ne11: i32, ne12: i32, ne13: i32,
-            nb10: u64, nb11: u64, nb12: u64,
-            ne0: i32, ne1: i32, nb1: u64, nr0: i32, _pad1: i32,
+            nei0: i32,
+            nei1: i32,
+            nbi1: u64,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            ne13: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            ne0: i32,
+            ne1: i32,
+            nb1: u64,
+            nr0: i32,
+            _pad1: i32,
         }
 
         const QK_K: u64 = 256;
-        let down_block_bytes: u64 = 144;                     // q4_K
-        let down_nr0: i32 = 2;                                // N_R0_Q4_K = 2
+        let down_block_bytes: u64 = 144; // q4_K
+        let down_nr0: i32 = 2; // N_R0_Q4_K = 2
         let down_nb_per_row = (d_ffn as u64 / QK_K) * down_block_bytes;
 
         let down_args = MulMvIdArgs {
-            nei0: 6, nei1: k_positions as i32,
+            nei0: 6,
+            nei1: k_positions as i32,
             nbi1: (6 * std::mem::size_of::<i32>()) as u64,
-            ne00: d_ffn as i32, ne01: d_embd as i32, ne02: 1, _pad0: 0,
+            ne00: d_ffn as i32,
+            ne01: d_embd as i32,
+            ne02: 1,
+            _pad0: 0,
             nb00: 2,
             nb01: down_nb_per_row,
             nb02: down_nb_per_row * d_embd as u64,
-            ne10: d_ffn as i32, ne11: 6, ne12: 1, ne13: 1,
+            ne10: d_ffn as i32,
+            ne11: 6,
+            ne12: 1,
+            ne13: 1,
             nb10: 4,
             nb11: (d_ffn * 4) as u64,
             nb12: (6 * d_ffn * 4) as u64,
-            ne0: d_embd as i32, ne1: k_positions as i32,
+            ne0: d_embd as i32,
+            ne1: k_positions as i32,
             nb1: (d_embd * 4) as u64,
-            nr0: down_nr0, _pad1: 0,
+            nr0: down_nr0,
+            _pad1: 0,
         };
 
         let out = self.alloc_f32(k_positions * d_embd);
@@ -9862,13 +17805,14 @@ impl<'a> BatchScope<'a> {
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &down_args);
-        enc.set_buffer(1, Some(&experts_w_down_q4k.buf), 0);
-        enc.set_buffer(2, Some(&mid_K.buf), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
-        enc.set_buffer(4, Some(&ids_flat.buf), 0);
+        crate::macos::cc_sb(enc, 1, &experts_w_down_q4k.buf, 0);
+        crate::macos::cc_sb(enc, 2, &mid_K.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
+        crate::macos::cc_sb(enc, 4, &ids_flat.buf, 0);
         enc.set_threadgroup_memory_length(0, 8192);
         let rows_per_tg = (nsg as u64) * (down_nr0 as u64);
         let n_row_tg = ((d_embd as u64) + rows_per_tg - 1) / rows_per_tg;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_row_tg, k_positions as u64, 1),
             MTLSize::new(32, nsg as u64, 1),
@@ -9878,7 +17822,7 @@ impl<'a> BatchScope<'a> {
         Ok(out)
     }
 
-    /// Phase 2 MoE-K Option A — Q4_K-uniform fused chain (gate/up/down all Q4_K).
+    /// K Option A — Q4_K-uniform fused chain (gate/up/down all Q4_K).
     #[allow(clippy::too_many_arguments, non_snake_case)]
     pub fn encode_moe_chain_fused_K_q4_K_q4_K(
         &self,
@@ -9886,7 +17830,7 @@ impl<'a> BatchScope<'a> {
         ids_flat: &DeferredBuf,
         weights_flat: &DeferredBuf,
         experts_w_gate_q4k: &DeferredBuf,
-        experts_w_up_q4k:   &DeferredBuf,
+        experts_w_up_q4k: &DeferredBuf,
         experts_w_down_q4k: &DeferredBuf,
         n_experts: usize,
         d_embd: usize,
@@ -9894,17 +17838,28 @@ impl<'a> BatchScope<'a> {
         k_positions: usize,
     ) -> Result<DeferredBuf> {
         let mid_k = self.encode_pair_swiglu_K_q4_K(
-            experts_w_gate_q4k, experts_w_up_q4k,
-            normed_k, ids_flat, weights_flat,
-            n_experts, d_embd, d_ffn, k_positions,
+            experts_w_gate_q4k,
+            experts_w_up_q4k,
+            normed_k,
+            ids_flat,
+            weights_flat,
+            n_experts,
+            d_embd,
+            d_ffn,
+            k_positions,
         )?;
         self.encode_sum6_K_q4_K(
-            experts_w_down_q4k, &mid_k, ids_flat,
-            n_experts, d_ffn, d_embd, k_positions,
+            experts_w_down_q4k,
+            &mid_k,
+            ids_flat,
+            n_experts,
+            d_ffn,
+            d_embd,
+            k_positions,
         )
     }
 
-    /// Phase 2 MoE-K Option A — K-batched sum6 down projection (Q2_K
+    /// K Option A — K-batched sum6 down projection (Q2_K
     /// experts). The existing `kernel_mul_mv_id_q2_K_sum6_f32` ALREADY
     /// supports K via tgpig.y; this dispatcher just sets grid_y = K and
     /// passes per-token-strided args.
@@ -9916,11 +17871,11 @@ impl<'a> BatchScope<'a> {
     pub fn encode_sum6_K_q2_K(
         &self,
         experts_w_down_q2k: &DeferredBuf,
-        mid_K: &DeferredBuf,           // [K*6, d_ffn] f32 (from pair_swiglu_K)
-        ids_flat: &DeferredBuf,        // [K*6] i32 — same as pair_swiglu_K
+        mid_K: &DeferredBuf,    // [K*6, d_ffn] f32 (from pair_swiglu_K)
+        ids_flat: &DeferredBuf, // [K*6] i32 — same as pair_swiglu_K
         _n_experts: usize,
-        d_ffn: usize,                  // input dim (per-slot rows)
-        d_embd: usize,                 // output dim (d_in of model, kernel's ne0)
+        d_ffn: usize,  // input dim (per-slot rows)
+        d_embd: usize, // output dim (d_in of model, kernel's ne0)
         k_positions: usize,
     ) -> Result<DeferredBuf> {
         anyhow::ensure!(d_ffn % 256 == 0, "q2_K down requires d_ffn % 256");
@@ -9930,44 +17885,76 @@ impl<'a> BatchScope<'a> {
         let mut key = Vec::with_capacity(4);
         key.extend_from_slice(&nsg.to_le_bytes());
         key.extend_from_slice(&nxpsg.to_le_bytes());
-        let pipe = self.state.specialized_pipeline(
-            "ds4_kernel_mul_mv_id_q2_K_sum6_f32", &key,
-            |fcv| {
-                fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-                fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
-            },
-        )?;
+        let pipe =
+            self.state
+                .specialized_pipeline("ds4_kernel_mul_mv_id_q2_K_sum6_f32", &key, |fcv| {
+                    fcv.set_constant_value_at_index(
+                        &nsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        600,
+                    );
+                    fcv.set_constant_value_at_index(
+                        &nxpsg as *const _ as *const _,
+                        MTLDataType::Short,
+                        601,
+                    );
+                })?;
 
         #[repr(C)]
         #[derive(Copy, Clone)]
         struct MulMvIdArgs {
-            nei0: i32, nei1: i32, nbi1: u64,
-            ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-            nb00: u64, nb01: u64, nb02: u64,
-            ne10: i32, ne11: i32, ne12: i32, ne13: i32,
-            nb10: u64, nb11: u64, nb12: u64,
-            ne0: i32, ne1: i32, nb1: u64, nr0: i32, _pad1: i32,
+            nei0: i32,
+            nei1: i32,
+            nbi1: u64,
+            ne00: i32,
+            ne01: i32,
+            ne02: i32,
+            _pad0: i32,
+            nb00: u64,
+            nb01: u64,
+            nb02: u64,
+            ne10: i32,
+            ne11: i32,
+            ne12: i32,
+            ne13: i32,
+            nb10: u64,
+            nb11: u64,
+            nb12: u64,
+            ne0: i32,
+            ne1: i32,
+            nb1: u64,
+            nr0: i32,
+            _pad1: i32,
         }
 
         const QK_K: u64 = 256;
-        let down_block_bytes: u64 = 84;                       // q2_K
-        let down_nr0: i32 = 4;                                // N_R0_Q2_K = 4
+        let down_block_bytes: u64 = 84; // q2_K
+        let down_nr0: i32 = 4; // N_R0_Q2_K = 4
         let down_nb_per_row = (d_ffn as u64 / QK_K) * down_block_bytes;
 
         let down_args = MulMvIdArgs {
-            nei0: 6, nei1: k_positions as i32,
+            nei0: 6,
+            nei1: k_positions as i32,
             nbi1: (6 * std::mem::size_of::<i32>()) as u64,
-            ne00: d_ffn as i32, ne01: d_embd as i32, ne02: 1, _pad0: 0,
+            ne00: d_ffn as i32,
+            ne01: d_embd as i32,
+            ne02: 1,
+            _pad0: 0,
             nb00: 2,
             nb01: down_nb_per_row,
             nb02: down_nb_per_row * d_embd as u64,
-            ne10: d_ffn as i32, ne11: 6, ne12: 1, ne13: 1,
+            ne10: d_ffn as i32,
+            ne11: 6,
+            ne12: 1,
+            ne13: 1,
             nb10: 4,
-            nb11: (d_ffn * 4) as u64,                        // per-slot stride within token
-            nb12: (6 * d_ffn * 4) as u64,                    // per-token stride (6 slots)
-            ne0: d_embd as i32, ne1: k_positions as i32,
-            nb1: (d_embd * 4) as u64,                        // per-token output stride
-            nr0: down_nr0, _pad1: 0,
+            nb11: (d_ffn * 4) as u64,     // per-slot stride within token
+            nb12: (6 * d_ffn * 4) as u64, // per-token stride (6 slots)
+            ne0: d_embd as i32,
+            ne1: k_positions as i32,
+            nb1: (d_embd * 4) as u64, // per-token output stride
+            nr0: down_nr0,
+            _pad1: 0,
         };
 
         let out = self.alloc_f32(k_positions * d_embd);
@@ -9975,14 +17962,15 @@ impl<'a> BatchScope<'a> {
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
         set_scalar_bytes(enc, 0, &down_args);
-        enc.set_buffer(1, Some(&experts_w_down_q2k.buf), 0);
-        enc.set_buffer(2, Some(&mid_K.buf), 0);
-        enc.set_buffer(3, Some(&out.buf), 0);
-        enc.set_buffer(4, Some(&ids_flat.buf), 0);
+        crate::macos::cc_sb(enc, 1, &experts_w_down_q2k.buf, 0);
+        crate::macos::cc_sb(enc, 2, &mid_K.buf, 0);
+        crate::macos::cc_sb(enc, 3, &out.buf, 0);
+        crate::macos::cc_sb(enc, 4, &ids_flat.buf, 0);
         enc.set_threadgroup_memory_length(0, 8192);
         // Grid: (ceil(d_embd / (NSG * N_R0_Q2_K=4)), K, 1)
         let rows_per_tg = (nsg as u64) * (down_nr0 as u64);
         let n_row_tg = ((d_embd as u64) + rows_per_tg - 1) / rows_per_tg;
+        crate::macos::cc_dispatch_barrier();
         enc.dispatch_thread_groups(
             MTLSize::new(n_row_tg, k_positions as u64, 1),
             MTLSize::new(32, nsg as u64, 1),
@@ -9992,7 +17980,7 @@ impl<'a> BatchScope<'a> {
         Ok(out)
     }
 
-    /// Phase 2 MoE-K Option A — FULL fused K-batched MoE chain for the
+    /// K Option A — FULL fused K-batched MoE chain for the
     /// (IQ2_XXS gate/up + Q2_K down) layer type (DS4 V4 Flash layer 5 etc.).
     ///
     /// 2 dispatches total (vs 6 for the mm_id path; vs 2 for K=1 production):
@@ -10008,7 +17996,7 @@ impl<'a> BatchScope<'a> {
         ids_flat: &DeferredBuf,
         weights_flat: &DeferredBuf,
         experts_w_gate_iq2: &DeferredBuf,
-        experts_w_up_iq2:   &DeferredBuf,
+        experts_w_up_iq2: &DeferredBuf,
         experts_w_down_q2k: &DeferredBuf,
         n_experts: usize,
         d_embd: usize,
@@ -10016,13 +18004,24 @@ impl<'a> BatchScope<'a> {
         k_positions: usize,
     ) -> Result<DeferredBuf> {
         let mid_k = self.encode_pair_swiglu_K_iq2_xxs(
-            experts_w_gate_iq2, experts_w_up_iq2,
-            normed_k, ids_flat, weights_flat,
-            n_experts, d_embd, d_ffn, k_positions,
+            experts_w_gate_iq2,
+            experts_w_up_iq2,
+            normed_k,
+            ids_flat,
+            weights_flat,
+            n_experts,
+            d_embd,
+            d_ffn,
+            k_positions,
         )?;
         self.encode_sum6_K_q2_K(
-            experts_w_down_q2k, &mid_k, ids_flat,
-            n_experts, d_ffn, d_embd, k_positions,
+            experts_w_down_q2k,
+            &mid_k,
+            ids_flat,
+            n_experts,
+            d_ffn,
+            d_embd,
+            k_positions,
         )
     }
 
@@ -10034,7 +18033,7 @@ impl<'a> BatchScope<'a> {
         sel_k_flat: &DeferredBuf,
         wt_k_flat: &DeferredBuf,
         gate_w_q8: &DeferredBuf,
-        up_w_q8:   &DeferredBuf,
+        up_w_q8: &DeferredBuf,
         down_w_q8: &DeferredBuf,
         n_experts: usize,
         d_embd: usize,
@@ -10056,21 +18055,43 @@ impl<'a> BatchScope<'a> {
 
         // 2-3. Gate + up matmuls (ne11=1, activations broadcast across slots).
         let gate_out = self.encode_mul_mm_id_q8_0_k(
-            gate_w_q8, normed_k, &tpe, &ids,
-            n_experts, d_embd, d_ffn, k_positions, 1,
+            gate_w_q8,
+            normed_k,
+            &tpe,
+            &ids,
+            n_experts,
+            d_embd,
+            d_ffn,
+            k_positions,
+            1,
         )?;
         let up_out = self.encode_mul_mm_id_q8_0_k(
-            up_w_q8, normed_k, &tpe, &ids,
-            n_experts, d_embd, d_ffn, k_positions, 1,
+            up_w_q8,
+            normed_k,
+            &tpe,
+            &ids,
+            n_experts,
+            d_embd,
+            d_ffn,
+            k_positions,
+            1,
         )?;
 
         // 4. SwiGLU + route-weight multiplication, in flat [K*6, d_ffn] layout.
-        let mid = self.moe_swiglu_weight_k(&gate_out, &up_out, wt_k_flat, d_ffn, k_positions, false)?;
+        let mid =
+            self.moe_swiglu_weight_k(&gate_out, &up_out, wt_k_flat, d_ffn, k_positions, false)?;
 
         // 5. Down matmul (ne11=6, per-slot activations from mid).
         let down_out = self.encode_mul_mm_id_q8_0_k(
-            down_w_q8, &mid, &tpe, &ids,
-            n_experts, d_ffn, d_embd, k_positions, 6,
+            down_w_q8,
+            &mid,
+            &tpe,
+            &ids,
+            n_experts,
+            d_ffn,
+            d_embd,
+            k_positions,
+            6,
         )?;
 
         // 6. Sum 6 expert-slot contributions per K-position.
@@ -10100,18 +18121,37 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             normed_k.n_elements == k_positions * d_embd,
             "encode_moe_and_shared_chain_k: normed_k has {} elems, expected K*d_embd = {}*{}",
-            normed_k.n_elements, k_positions, d_embd
+            normed_k.n_elements,
+            k_positions,
+            d_embd
         );
         anyhow::ensure!(
             selected_weights_k.len() == k_positions,
             "encode_moe_and_shared_chain_k: selected_weights_k.len() != K"
         );
 
-        let moe_k    = self.alloc_f32(k_positions * d_embd);
+        let moe_k = self.alloc_f32(k_positions * d_embd);
         let shared_k = self.alloc_f32(k_positions * d_embd);
         let f32_b: u64 = 4;
         let row_bytes = (d_embd as u64) * f32_b;
 
+        // NOTE: the per-K MoE producer (`moe_routed_step_encode`) returns POOLED
+        // scratch keyed by (d_in,d_ffn) — its output buffer ALIASES across K
+        // iterations. The in-loop blit (step 3) copies each K-row's result into
+        // moe_k[k] BEFORE the next iteration overwrites the pool.
+        // DIAG (DS4_BATCH_MOE_SUPPRESS=1): fresh-per-call MoE scratch (no pool
+        // aliasing across the K iterations) — to test whether the shared MoE
+        // scratch pool is the B≥4 concurrent-write hazard.
+        let moe_suppress = std::env::var("DS4_BATCH_MOE_SUPPRESS").ok().as_deref() == Some("1");
+        let prev_suppress = self
+            .state
+            .moe_scratch_suppress
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if moe_suppress {
+            self.state
+                .moe_scratch_suppress
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         for k in 0..k_positions {
             let k64 = k as u64;
             let (selected, weights) = &selected_weights_k[k];
@@ -10122,32 +18162,57 @@ impl<'a> BatchScope<'a> {
                 crate::macos::end_shared_compute_enc_force();
                 let enc = self.cmd_buf.new_blit_command_encoder();
                 enc.copy_from_buffer(
-                    &normed_k.buf, k64 * row_bytes,
-                    &temp_normed.buf, 0, row_bytes,
+                    &normed_k.buf,
+                    k64 * row_bytes,
+                    &temp_normed.buf,
+                    0,
+                    row_bytes,
                 );
                 enc.end_encoding();
             }
 
             // 2. Run existing K=1 MoE + shared-chain on temp_normed.
             let (moe_dst, shared_dst) = self.encode_moe_and_shared_chain_with_router_bufs_db(
-                layer_idx, &temp_normed, selected, weights, d_ffn,
-                &temp_normed, sh_w_gate, sh_w_up, sh_w_down, shared_dim,
-                sh_w_gate_q8, sh_w_up_q8, sh_w_down_q8,
+                layer_idx,
+                &temp_normed,
+                selected,
+                weights,
+                d_ffn,
+                &temp_normed,
+                sh_w_gate,
+                sh_w_up,
+                sh_w_down,
+                shared_dim,
+                sh_w_gate_q8,
+                sh_w_up_q8,
+                sh_w_down_q8,
             )?;
 
-            // 3. Blit results into K-tiled output buffers.
+            // 3. Blit results into K-tiled output buffers (REQUIRED before the
+            //    pooled scratch is overwritten by the next K iteration).
             {
                 crate::macos::end_shared_compute_enc_force();
                 let enc = self.cmd_buf.new_blit_command_encoder();
                 enc.copy_from_buffer(&moe_dst.buf, 0, &moe_k.buf, k64 * row_bytes, row_bytes);
-                enc.copy_from_buffer(&shared_dst.buf, 0, &shared_k.buf, k64 * row_bytes, row_bytes);
+                enc.copy_from_buffer(
+                    &shared_dst.buf,
+                    0,
+                    &shared_k.buf,
+                    k64 * row_bytes,
+                    row_bytes,
+                );
                 enc.end_encoding();
             }
+        }
+        if moe_suppress {
+            self.state
+                .moe_scratch_suppress
+                .store(prev_suppress, std::sync::atomic::Ordering::Relaxed);
         }
         Ok((moe_k, shared_k))
     }
 
-    /// Phase 3 MTP — drafter input mixer (steps 2-7 of the MTP forward pass).
+    /// drafter input mixer (steps 2-7 of the MTP forward pass).
     ///
     /// Composes the per-token embedding mixer that produces the mtp_input_hc
     /// used as the prev_hc for the drafter's single decode layer. Mirrors
@@ -10172,12 +18237,12 @@ impl<'a> BatchScope<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn encode_mtp_input_mix(
         &self,
-        token_embed_db: &DeferredBuf,    // [n_embd]   (caller-extracted from base.token_embd)
-        prev_hc_db:     &DeferredBuf,    // [n_hc, n_embd]
-        enorm_gamma_db: &DeferredBuf,    // [n_embd]
-        e_proj_q8_db:   &DeferredBuf,    // [n_embd, n_embd] Q8_0
-        hnorm_gamma_db: &DeferredBuf,    // [n_embd]
-        h_proj_q8_db:   &DeferredBuf,    // [n_embd, n_embd] Q8_0
+        token_embed_db: &DeferredBuf, // [n_embd]   (caller-extracted from base.token_embd)
+        prev_hc_db: &DeferredBuf,     // [n_hc, n_embd]
+        enorm_gamma_db: &DeferredBuf, // [n_embd]
+        e_proj_q8_db: &DeferredBuf,   // [n_embd, n_embd] Q8_0
+        hnorm_gamma_db: &DeferredBuf, // [n_embd]
+        h_proj_q8_db: &DeferredBuf,   // [n_embd, n_embd] Q8_0
         n_embd: usize,
         n_hc: usize,
         rms_eps: f32,
@@ -10185,12 +18250,15 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             token_embed_db.n_elements == n_embd,
             "encode_mtp_input_mix: token_embed has {} elems, expected n_embd={}",
-            token_embed_db.n_elements, n_embd
+            token_embed_db.n_elements,
+            n_embd
         );
         anyhow::ensure!(
             prev_hc_db.n_elements == n_hc * n_embd,
             "encode_mtp_input_mix: prev_hc has {} elems, expected n_hc*n_embd = {}*{}",
-            prev_hc_db.n_elements, n_hc, n_embd
+            prev_hc_db.n_elements,
+            n_hc,
+            n_embd
         );
         anyhow::ensure!(
             matches!(n_hc, 1 | 2 | 4 | 8),
@@ -10210,33 +18278,34 @@ impl<'a> BatchScope<'a> {
         // Step 7 (fused broadcast-add): mtp_input_hc[r, c] = eproj[c] + hproj_hc[r, c].
         let empty_key: &[u8] = &[];
         let pipe = self.state.specialized_pipeline(
-            "ds4_kernel_dsv4_mtp_input_mix_broadcast_add_f32", empty_key, |_fcv| {},
+            "ds4_kernel_dsv4_mtp_input_mix_broadcast_add_f32",
+            empty_key,
+            |_fcv| {},
         )?;
         let mtp_input_hc = self.alloc_f32(n_hc * n_embd);
         let n_embd_u32 = n_embd as u32;
         let n_hc_u32 = n_hc as u32;
         let total = (n_hc * n_embd) as u64;
         let tcount: u64 = (pipe.max_total_threads_per_threadgroup() as u64)
-            .min(total).max(1);
+            .min(total)
+            .max(1);
         let tg_count = (total + tcount - 1) / tcount;
 
         let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
         enc.set_compute_pipeline_state(&pipe);
-        enc.set_buffer(0, Some(&eproj.buf), 0);
-        enc.set_buffer(1, Some(&hproj_hc.buf), 0);
-        enc.set_buffer(2, Some(&mtp_input_hc.buf), 0);
+        crate::macos::cc_sb(enc, 0, &eproj.buf, 0);
+        crate::macos::cc_sb(enc, 1, &hproj_hc.buf, 0);
+        crate::macos::cc_sb(enc, 2, &mtp_input_hc.buf, 0);
         set_scalar_bytes(enc, 3, &n_embd_u32);
         set_scalar_bytes(enc, 4, &n_hc_u32);
-        enc.dispatch_thread_groups(
-            MTLSize::new(tg_count, 1, 1),
-            MTLSize::new(tcount, 1, 1),
-        );
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(MTLSize::new(tg_count, 1, 1), MTLSize::new(tcount, 1, 1));
         crate::macos::end_shared_compute_enc(enc);
 
         Ok(mtp_input_hc)
     }
 
-    /// Phase 3 MTP — drafter output head (steps 1-6 of antirez
+    /// drafter output head (steps 1-6 of antirez
     /// `metal_graph_encode_output_head_mtp` at ds4.c:9590).
     ///
     /// Composes the drafter's final LM-head pipeline:
@@ -10260,13 +18329,13 @@ impl<'a> BatchScope<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn encode_mtp_output_head(
         &self,
-        cur_hc_db:          &DeferredBuf, // [n_hc, n_embd]
+        cur_hc_db: &DeferredBuf,            // [n_hc, n_embd]
         unit_gamma_hc_dim_db: &DeferredBuf, // [hc_dim] all-ones
-        hc_head_fn_db:      &DeferredBuf, // [hc_dim, n_hc] f32
-        hc_head_scale_db:   &DeferredBuf, // [1] f32
-        hc_head_base_db:    &DeferredBuf, // [n_hc] f32
-        mtp_norm_gamma_db:  &DeferredBuf, // [n_embd] f32 (mtp.norm)
-        base_lm_head_q8_db: &DeferredBuf, // [n_embd, vocab] Q8_0 (base.output)
+        hc_head_fn_db: &DeferredBuf,        // [hc_dim, n_hc] f32
+        hc_head_scale_db: &DeferredBuf,     // [1] f32
+        hc_head_base_db: &DeferredBuf,      // [n_hc] f32
+        mtp_norm_gamma_db: &DeferredBuf,    // [n_embd] f32 (mtp.norm)
+        base_lm_head_q8_db: &DeferredBuf,   // [n_embd, vocab] Q8_0 (base.output)
         n_embd: usize,
         n_hc: usize,
         vocab: usize,
@@ -10274,13 +18343,22 @@ impl<'a> BatchScope<'a> {
         hc_eps: f32,
     ) -> Result<DeferredBuf> {
         let hc_dim = n_hc * n_embd;
-        anyhow::ensure!(cur_hc_db.n_elements == hc_dim,
-            "encode_mtp_output_head: cur_hc {} vs hc_dim={}", cur_hc_db.n_elements, hc_dim);
-        anyhow::ensure!(unit_gamma_hc_dim_db.n_elements == hc_dim,
+        anyhow::ensure!(
+            cur_hc_db.n_elements == hc_dim,
+            "encode_mtp_output_head: cur_hc {} vs hc_dim={}",
+            cur_hc_db.n_elements,
+            hc_dim
+        );
+        anyhow::ensure!(
+            unit_gamma_hc_dim_db.n_elements == hc_dim,
             "encode_mtp_output_head: unit_gamma {} vs hc_dim={}",
-            unit_gamma_hc_dim_db.n_elements, hc_dim);
-        anyhow::ensure!(hc_head_fn_db.n_elements == hc_dim * n_hc,
-            "encode_mtp_output_head: hc_head_fn shape mismatch");
+            unit_gamma_hc_dim_db.n_elements,
+            hc_dim
+        );
+        anyhow::ensure!(
+            hc_head_fn_db.n_elements == hc_dim * n_hc,
+            "encode_mtp_output_head: hc_head_fn shape mismatch"
+        );
         anyhow::ensure!(hc_head_base_db.n_elements == n_hc);
         anyhow::ensure!(mtp_norm_gamma_db.n_elements == n_embd);
 
@@ -10295,23 +18373,24 @@ impl<'a> BatchScope<'a> {
         {
             let empty_key: &[u8] = &[];
             let pipe = self.state.specialized_pipeline(
-                "ds4_kernel_dsv4_mtp_output_hc_weights_f32", empty_key, |_fcv| {},
+                "ds4_kernel_dsv4_mtp_output_hc_weights_f32",
+                empty_key,
+                |_fcv| {},
             )?;
             let n_hc_u32 = n_hc as u32;
             let tcount = (pipe.max_total_threads_per_threadgroup() as u64)
-                .min(n_hc as u64).max(1);
+                .min(n_hc as u64)
+                .max(1);
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
-            enc.set_buffer(0, Some(&output_pre.buf), 0);
-            enc.set_buffer(1, Some(&hc_head_scale_db.buf), 0);
-            enc.set_buffer(2, Some(&hc_head_base_db.buf), 0);
-            enc.set_buffer(3, Some(&output_weights.buf), 0);
+            crate::macos::cc_sb(enc, 0, &output_pre.buf, 0);
+            crate::macos::cc_sb(enc, 1, &hc_head_scale_db.buf, 0);
+            crate::macos::cc_sb(enc, 2, &hc_head_base_db.buf, 0);
+            crate::macos::cc_sb(enc, 3, &output_weights.buf, 0);
             set_scalar_bytes(enc, 4, &n_hc_u32);
             set_scalar_bytes(enc, 5, &hc_eps);
-            enc.dispatch_thread_groups(
-                MTLSize::new(1, 1, 1),
-                MTLSize::new(tcount, 1, 1),
-            );
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(tcount, 1, 1));
             crate::macos::end_shared_compute_enc(enc);
         }
 
@@ -10320,19 +18399,29 @@ impl<'a> BatchScope<'a> {
         {
             let empty_key: &[u8] = &[];
             let pipe = self.state.specialized_pipeline(
-                "ds4_dsv4_hc_weighted_sum", empty_key, |_fcv| {},
+                "ds4_dsv4_hc_weighted_sum",
+                empty_key,
+                |_fcv| {},
             )?;
             #[repr(C)]
             #[derive(Copy, Clone)]
             struct HcWsArgs {
-                n_embd: i64, n_hc: i64, n_tokens: i64,
-                nb_x0: u64, nb_x1: u64, nb_x2: u64,
-                nb_w0: u64, nb_w1: u64,
-                nb0: u64, nb1: u64,
+                n_embd: i64,
+                n_hc: i64,
+                n_tokens: i64,
+                nb_x0: u64,
+                nb_x1: u64,
+                nb_x2: u64,
+                nb_w0: u64,
+                nb_w1: u64,
+                nb0: u64,
+                nb1: u64,
             }
             let f32_b: u64 = 4;
             let args = HcWsArgs {
-                n_embd: n_embd as i64, n_hc: n_hc as i64, n_tokens: 1,
+                n_embd: n_embd as i64,
+                n_hc: n_hc as i64,
+                n_tokens: 1,
                 // cur_hc layout: [n_hc, n_embd]. Kernel indexes as
                 // x[d*nb_x0 + h*nb_x1 + t*nb_x2]. d = n_embd col, h = n_hc row.
                 // So nb_x0 = f32 (per-element across d), nb_x1 = n_embd*4 (per-row).
@@ -10348,18 +18437,17 @@ impl<'a> BatchScope<'a> {
             };
             let total = (n_embd as u64) * 1; // n_tokens=1
             let tcount = (pipe.max_total_threads_per_threadgroup() as u64)
-                .min(total).max(1);
+                .min(total)
+                .max(1);
             let tg_count = (total + tcount - 1) / tcount;
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
             set_scalar_bytes(enc, 0, &args);
-            enc.set_buffer(1, Some(&cur_hc_db.buf), 0);
-            enc.set_buffer(2, Some(&output_weights.buf), 0);
-            enc.set_buffer(3, Some(&output_embd.buf), 0);
-            enc.dispatch_thread_groups(
-                MTLSize::new(tg_count, 1, 1),
-                MTLSize::new(tcount, 1, 1),
-            );
+            crate::macos::cc_sb(enc, 1, &cur_hc_db.buf, 0);
+            crate::macos::cc_sb(enc, 2, &output_weights.buf, 0);
+            crate::macos::cc_sb(enc, 3, &output_embd.buf, 0);
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(MTLSize::new(tg_count, 1, 1), MTLSize::new(tcount, 1, 1));
             crate::macos::end_shared_compute_enc(enc);
         }
 
@@ -10397,13 +18485,13 @@ impl<'a> BatchScope<'a> {
     #[allow(clippy::too_many_arguments, non_snake_case)]
     pub fn encode_verify_output_head_K(
         &self,
-        cur_hc_K:           &DeferredBuf,    // [K, hc_dim] flat
-        unit_gamma_hc_dim:  &DeferredBuf,    // [hc_dim] ones
-        hc_head_fn:         &DeferredBuf,    // [hc_dim, n_hc] f32
-        hc_head_scale:      &DeferredBuf,    // [1] f32
-        hc_head_base:       &DeferredBuf,    // [n_hc] f32
-        final_norm_gamma:   &DeferredBuf,    // [n_embd] f32 (model.final_norm)
-        base_lm_head_q8:    &DeferredBuf,    // [vocab, n_embd] Q8_0 (base.output)
+        cur_hc_K: &DeferredBuf,          // [K, hc_dim] flat
+        unit_gamma_hc_dim: &DeferredBuf, // [hc_dim] ones
+        hc_head_fn: &DeferredBuf,        // [hc_dim, n_hc] f32
+        hc_head_scale: &DeferredBuf,     // [1] f32
+        hc_head_base: &DeferredBuf,      // [n_hc] f32
+        final_norm_gamma: &DeferredBuf,  // [n_embd] f32 (model.final_norm)
+        base_lm_head_q8: &DeferredBuf,   // [vocab, n_embd] Q8_0 (base.output)
         n_embd: usize,
         n_hc: usize,
         vocab: usize,
@@ -10415,7 +18503,9 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(
             cur_hc_K.n_elements == k_positions * hc_dim,
             "encode_verify_output_head_K: cur_hc_K {} != K*hc_dim = {}*{}",
-            cur_hc_K.n_elements, k_positions, hc_dim,
+            cur_hc_K.n_elements,
+            k_positions,
+            hc_dim,
         );
         anyhow::ensure!(unit_gamma_hc_dim.n_elements == hc_dim);
         anyhow::ensure!(hc_head_fn.n_elements == hc_dim * n_hc);
@@ -10423,44 +18513,85 @@ impl<'a> BatchScope<'a> {
         anyhow::ensure!(final_norm_gamma.n_elements == n_embd);
 
         // Step 1: K-batched RMS-norm-plain. rms_norm_mul_k handles K rows.
-        let flat_hc_K = self.rms_norm_mul_k(
-            cur_hc_K, unit_gamma_hc_dim, hc_dim, k_positions, rms_eps,
-        )?;
+        let flat_hc_K =
+            self.rms_norm_mul_k(cur_hc_K, unit_gamma_hc_dim, hc_dim, k_positions, rms_eps)?;
 
         // Step 2: K iterations of matvec_f32(hc_head_fn, flat_hc[k]) → output_pre_K [K, n_hc].
         // Mirrors encode_router_logits_k's loop pattern. n_hc is tiny (4),
         // so K iters of a small matvec is fine.
         let output_pre_K = {
             let nsg: i16 = (((hc_dim as u64 + 127) / 128).clamp(1, 8)) as i16;
-            let nxpsg: i16 = if hc_dim % 256 == 0 { 16 }
-                              else if hc_dim % 128 == 0 { 8 } else { 4 };
+            let nxpsg: i16 = if hc_dim % 256 == 0 {
+                16
+            } else if hc_dim % 128 == 0 {
+                8
+            } else {
+                4
+            };
             let mut key = Vec::with_capacity(4);
             key.extend_from_slice(&nsg.to_le_bytes());
             key.extend_from_slice(&nxpsg.to_le_bytes());
-            let pipe = self.state.specialized_pipeline(
-                "ds4_kernel_mul_mv_f32_f32_4", &key, |fcv| {
-                    fcv.set_constant_value_at_index(&nsg as *const _ as *const _, MTLDataType::Short, 600);
-                    fcv.set_constant_value_at_index(&nxpsg as *const _ as *const _, MTLDataType::Short, 601);
-                },
-            )?;
+            let pipe =
+                self.state
+                    .specialized_pipeline("ds4_kernel_mul_mv_f32_f32_4", &key, |fcv| {
+                        fcv.set_constant_value_at_index(
+                            &nsg as *const _ as *const _,
+                            MTLDataType::Short,
+                            600,
+                        );
+                        fcv.set_constant_value_at_index(
+                            &nxpsg as *const _ as *const _,
+                            MTLDataType::Short,
+                            601,
+                        );
+                    })?;
             #[repr(C)]
             #[derive(Copy, Clone)]
             struct MulMvArgs {
-                ne00: i32, ne01: i32, ne02: i32, _pad0: i32,
-                nb00: u64, nb01: u64, nb02: u64, nb03: u64,
-                ne10: i32, ne11: i32, ne12: i32, _pad1: i32,
-                nb10: u64, nb11: u64, nb12: u64, nb13: u64,
-                ne0: i32, ne1: i32, nr0: i32, r2: i16, r3: i16,
+                ne00: i32,
+                ne01: i32,
+                ne02: i32,
+                _pad0: i32,
+                nb00: u64,
+                nb01: u64,
+                nb02: u64,
+                nb03: u64,
+                ne10: i32,
+                ne11: i32,
+                ne12: i32,
+                _pad1: i32,
+                nb10: u64,
+                nb11: u64,
+                nb12: u64,
+                nb13: u64,
+                ne0: i32,
+                ne1: i32,
+                nr0: i32,
+                r2: i16,
+                r3: i16,
             }
             let args = MulMvArgs {
-                ne00: hc_dim as i32, ne01: n_hc as i32, ne02: 1, _pad0: 0,
-                nb00: 4, nb01: (hc_dim * 4) as u64,
+                ne00: hc_dim as i32,
+                ne01: n_hc as i32,
+                ne02: 1,
+                _pad0: 0,
+                nb00: 4,
+                nb01: (hc_dim * 4) as u64,
                 nb02: (hc_dim * n_hc * 4) as u64,
                 nb03: (hc_dim * n_hc * 4) as u64,
-                ne10: hc_dim as i32, ne11: 1, ne12: 1, _pad1: 0,
-                nb10: 4, nb11: (hc_dim * 4) as u64,
-                nb12: (hc_dim * 4) as u64, nb13: (hc_dim * 4) as u64,
-                ne0: n_hc as i32, ne1: 1, nr0: 2, r2: 1, r3: 1,
+                ne10: hc_dim as i32,
+                ne11: 1,
+                ne12: 1,
+                _pad1: 0,
+                nb10: 4,
+                nb11: (hc_dim * 4) as u64,
+                nb12: (hc_dim * 4) as u64,
+                nb13: (hc_dim * 4) as u64,
+                ne0: n_hc as i32,
+                ne1: 1,
+                nr0: 2,
+                r2: 1,
+                r3: 1,
             };
             let shmem: u64 = 32 * 2 * 4;
             let n_row_tg = ((n_hc as u64) + 1) / 2;
@@ -10472,10 +18603,11 @@ impl<'a> BatchScope<'a> {
                 let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
                 enc.set_compute_pipeline_state(&pipe);
                 set_scalar_bytes(enc, 0, &args);
-                enc.set_buffer(1, Some(&hc_head_fn.buf), 0);
-                enc.set_buffer(2, Some(&flat_hc_K.buf), k64 * x_per_k_bytes);
-                enc.set_buffer(3, Some(&out_K.buf), k64 * out_per_k_bytes);
+                crate::macos::cc_sb(enc, 1, &hc_head_fn.buf, 0);
+                crate::macos::cc_sb(enc, 2, &flat_hc_K.buf, k64 * x_per_k_bytes);
+                crate::macos::cc_sb(enc, 3, &out_K.buf, k64 * out_per_k_bytes);
                 enc.set_threadgroup_memory_length(0, shmem);
+                crate::macos::cc_dispatch_barrier();
                 enc.dispatch_thread_groups(
                     MTLSize::new(n_row_tg, 1, 1),
                     MTLSize::new(32, nsg as u64, 1),
@@ -10490,26 +18622,27 @@ impl<'a> BatchScope<'a> {
         {
             let empty_key: &[u8] = &[];
             let pipe = self.state.specialized_pipeline(
-                "ds4_kernel_dsv4_mtp_output_hc_weights_f32", empty_key, |_fcv| {},
+                "ds4_kernel_dsv4_mtp_output_hc_weights_f32",
+                empty_key,
+                |_fcv| {},
             )?;
             let n_hc_u32 = n_hc as u32;
             let tcount = (pipe.max_total_threads_per_threadgroup() as u64)
-                .min(n_hc as u64).max(1);
+                .min(n_hc as u64)
+                .max(1);
             let per_k_bytes = (n_hc * 4) as u64;
             for k in 0..k_positions {
                 let k64 = k as u64;
                 let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
                 enc.set_compute_pipeline_state(&pipe);
-                enc.set_buffer(0, Some(&output_pre_K.buf), k64 * per_k_bytes);
-                enc.set_buffer(1, Some(&hc_head_scale.buf), 0);
-                enc.set_buffer(2, Some(&hc_head_base.buf), 0);
-                enc.set_buffer(3, Some(&output_weights_K.buf), k64 * per_k_bytes);
+                crate::macos::cc_sb(enc, 0, &output_pre_K.buf, k64 * per_k_bytes);
+                crate::macos::cc_sb(enc, 1, &hc_head_scale.buf, 0);
+                crate::macos::cc_sb(enc, 2, &hc_head_base.buf, 0);
+                crate::macos::cc_sb(enc, 3, &output_weights_K.buf, k64 * per_k_bytes);
                 set_scalar_bytes(enc, 4, &n_hc_u32);
                 set_scalar_bytes(enc, 5, &hc_eps);
-                enc.dispatch_thread_groups(
-                    MTLSize::new(1, 1, 1),
-                    MTLSize::new(tcount, 1, 1),
-                );
+                crate::macos::cc_dispatch_barrier();
+                enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(tcount, 1, 1));
                 crate::macos::end_shared_compute_enc(enc);
             }
         }
@@ -10520,55 +18653,67 @@ impl<'a> BatchScope<'a> {
         {
             let empty_key: &[u8] = &[];
             let pipe = self.state.specialized_pipeline(
-                "ds4_dsv4_hc_weighted_sum", empty_key, |_fcv| {},
+                "ds4_dsv4_hc_weighted_sum",
+                empty_key,
+                |_fcv| {},
             )?;
             #[repr(C)]
             #[derive(Copy, Clone)]
             struct HcWsArgs {
-                n_embd: i64, n_hc: i64, n_tokens: i64,
-                nb_x0: u64, nb_x1: u64, nb_x2: u64,
-                nb_w0: u64, nb_w1: u64,
-                nb0: u64, nb1: u64,
+                n_embd: i64,
+                n_hc: i64,
+                n_tokens: i64,
+                nb_x0: u64,
+                nb_x1: u64,
+                nb_x2: u64,
+                nb_w0: u64,
+                nb_w1: u64,
+                nb0: u64,
+                nb1: u64,
             }
             let f32_b: u64 = 4;
             let args = HcWsArgs {
-                n_embd: n_embd as i64, n_hc: n_hc as i64,
+                n_embd: n_embd as i64,
+                n_hc: n_hc as i64,
                 n_tokens: k_positions as i64,
                 nb_x0: f32_b,
-                nb_x1: (n_embd as u64) * f32_b,    // per-h stride
-                nb_x2: (hc_dim as u64) * f32_b,    // per-K stride
+                nb_x1: (n_embd as u64) * f32_b, // per-h stride
+                nb_x2: (hc_dim as u64) * f32_b, // per-K stride
                 nb_w0: f32_b,
-                nb_w1: (n_hc as u64) * f32_b,      // per-K weights stride
+                nb_w1: (n_hc as u64) * f32_b, // per-K weights stride
                 nb0: f32_b,
                 nb1: (n_embd as u64) * f32_b,
             };
             let total = (n_embd as u64) * (k_positions as u64);
             let tcount = (pipe.max_total_threads_per_threadgroup() as u64)
-                .min(total).max(1);
+                .min(total)
+                .max(1);
             let tg_count = (total + tcount - 1) / tcount;
             let enc = crate::macos::shared_compute_enc(&self.cmd_buf);
             enc.set_compute_pipeline_state(&pipe);
             set_scalar_bytes(enc, 0, &args);
-            enc.set_buffer(1, Some(&cur_hc_K.buf), 0);
-            enc.set_buffer(2, Some(&output_weights_K.buf), 0);
-            enc.set_buffer(3, Some(&output_embd_K.buf), 0);
-            enc.dispatch_thread_groups(
-                MTLSize::new(tg_count, 1, 1),
-                MTLSize::new(tcount, 1, 1),
-            );
+            crate::macos::cc_sb(enc, 1, &cur_hc_K.buf, 0);
+            crate::macos::cc_sb(enc, 2, &output_weights_K.buf, 0);
+            crate::macos::cc_sb(enc, 3, &output_embd_K.buf, 0);
+            crate::macos::cc_dispatch_barrier();
+            enc.dispatch_thread_groups(MTLSize::new(tg_count, 1, 1), MTLSize::new(tcount, 1, 1));
             crate::macos::end_shared_compute_enc(enc);
         }
 
         // Step 5: K-batched RMS-norm-mul with final_norm gamma.
         let output_norm_K = self.rms_norm_mul_k(
-            &output_embd_K, final_norm_gamma, n_embd, k_positions, rms_eps,
+            &output_embd_K,
+            final_norm_gamma,
+            n_embd,
+            k_positions,
+            rms_eps,
         )?;
 
         // Step 6: K-amortized matvec against base LM head.
         self.matvec_k_q8_0(base_lm_head_q8, &output_norm_K, n_embd, vocab, k_positions)
     }
 
-    /// Phase 3 MTP — FULL drafter forward pass (the full 10-step pipeline
+    /// FULL drafter forward pass (the full 10-step pipeline
     /// from antirez `metal_graph_eval_mtp_draft_from_hc` at ds4.c:12225).
     ///
     /// Composes:
@@ -10615,9 +18760,18 @@ impl<'a> BatchScope<'a> {
         attn_base_pos: u32,
     ) -> Result<DeferredBuf> {
         let (_out_hc, logits) = self.encode_mtp_draft_with_out_hc(
-            prev_hc_db, token_embed_db,
-            input_mix, layer, output_head, shape,
-            layer_params, mtp_layer_idx, raw_cap, base_slot, base_pos, attn_base_pos,
+            prev_hc_db,
+            token_embed_db,
+            input_mix,
+            layer,
+            output_head,
+            shape,
+            layer_params,
+            mtp_layer_idx,
+            raw_cap,
+            base_slot,
+            base_pos,
+            attn_base_pos,
         )?;
         Ok(logits)
     }
@@ -10648,47 +18802,89 @@ impl<'a> BatchScope<'a> {
     ) -> Result<(DeferredBuf, DeferredBuf)> {
         // 1. Input-mix prefix — produces mtp_input_hc [n_hc, n_embd].
         let mtp_input_hc = self.encode_mtp_input_mix(
-            token_embed_db, prev_hc_db,
-            input_mix.enorm_gamma, input_mix.e_proj_q8,
-            input_mix.hnorm_gamma, input_mix.h_proj_q8,
-            shape.n_embd, shape.n_hc, shape.rms_eps,
+            token_embed_db,
+            prev_hc_db,
+            input_mix.enorm_gamma,
+            input_mix.e_proj_q8,
+            input_mix.hnorm_gamma,
+            input_mix.h_proj_q8,
+            shape.n_embd,
+            shape.n_hc,
+            shape.rms_eps,
         )?;
 
         // 2. The drafter's single decode layer at K=1 via encode_layer_k.
         let out_hc = self.encode_layer_k(
             &mtp_input_hc,
             // attn-half
-            layer.hc_attn_fn, layer.hc_attn_scale, layer.hc_attn_base,
-            layer.attn_norm, output_head.unit_gamma_hc,
-            layer.attn_q_a_q8, layer.gamma_q, layer.attn_q_b_q8,
-            layer.attn_kv_q8, layer.gamma_kv,
-            layer.w_o_a_q8, layer.w_o_b_q8,
+            layer.hc_attn_fn,
+            layer.hc_attn_scale,
+            layer.hc_attn_base,
+            layer.attn_norm,
+            output_head.unit_gamma_hc,
+            layer.attn_q_a_q8,
+            layer.gamma_q,
+            layer.attn_q_b_q8,
+            layer.attn_kv_q8,
+            layer.gamma_kv,
+            layer.w_o_a_q8,
+            layer.w_o_b_q8,
             // ffn-half
-            layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base,
+            layer.hc_ffn_fn,
+            layer.hc_ffn_scale,
+            layer.hc_ffn_base,
             layer.ffn_norm,
-            layer.w_router, layer.router_bias,
-            layer.sh_w_gate, layer.sh_w_up, layer.sh_w_down,
-            layer.sh_w_gate_q8, layer.sh_w_up_q8, layer.sh_w_down_q8,
+            layer.w_router,
+            layer.router_bias,
+            layer.sh_w_gate,
+            layer.sh_w_up,
+            layer.sh_w_down,
+            layer.sh_w_gate_q8,
+            layer.sh_w_up_q8,
+            layer.sh_w_down_q8,
             // shape
-            shape.n_hc, shape.n_embd,
-            shape.n_lora_q, shape.n_head, shape.head_dim, shape.kv_row,
-            shape.n_groups, shape.n_lora_o, shape.group_dim, shape.out_low_dim,
-            shape.n_experts, shape.d_ffn, shape.shared_dim,
-            shape.sinkhorn_iters, shape.hc_eps, shape.rms_eps, shape.flash_scale,
-            mtp_layer_idx, layer_params, raw_cap, base_slot, base_pos,
-            attn_base_pos, layer.attn_sinks, /*k_positions=*/1,
-            /*comp=*/None,
+            shape.n_hc,
+            shape.n_embd,
+            shape.n_lora_q,
+            shape.n_head,
+            shape.head_dim,
+            shape.kv_row,
+            shape.n_groups,
+            shape.n_lora_o,
+            shape.group_dim,
+            shape.out_low_dim,
+            shape.n_experts,
+            shape.d_ffn,
+            shape.shared_dim,
+            shape.sinkhorn_iters,
+            shape.hc_eps,
+            shape.rms_eps,
+            shape.flash_scale,
+            mtp_layer_idx,
+            layer_params,
+            raw_cap,
+            base_slot,
+            base_pos,
+            attn_base_pos,
+            layer.attn_sinks,
+            /*k_positions=*/ 1,
+            /*comp=*/ None,
         )?;
 
         // 3. Output head → logits [vocab].
         let logits = self.encode_mtp_output_head(
             &out_hc,
             output_head.unit_gamma_hc,
-            output_head.hc_head_fn, output_head.hc_head_scale, output_head.hc_head_base,
+            output_head.hc_head_fn,
+            output_head.hc_head_scale,
+            output_head.hc_head_base,
             output_head.mtp_norm,
             output_head.base_lm_head_q8,
-            shape.n_embd, shape.n_hc, shape.vocab,
-            shape.rms_eps, shape.hc_eps,
+            shape.n_embd,
+            shape.n_hc,
+            shape.vocab,
+            shape.rms_eps,
+            shape.hc_eps,
         )?;
 
         Ok((out_hc, logits))
@@ -10715,9 +18911,9 @@ impl<'a> BatchScope<'a> {
     #[allow(clippy::too_many_arguments, non_snake_case)]
     pub fn encode_verify_layers_K(
         &mut self,
-        prev_hc_k: &DeferredBuf,                   // [K, n_hc, n_embd]
-        layers: &[BaseLayerVerifyBundle<'_>],      // 43 entries for DS4 V4 Flash
-        unit_gamma_hc: &DeferredBuf,                // [n_hc * n_embd] ones
+        prev_hc_k: &DeferredBuf,              // [K, n_hc, n_embd]
+        layers: &[BaseLayerVerifyBundle<'_>], // 43 entries for DS4 V4 Flash
+        unit_gamma_hc: &DeferredBuf,          // [n_hc * n_embd] ones
         // Common shape — per-layer dims are uniform in DS4 V4 Flash.
         n_hc: usize,
         n_embd: usize,
@@ -10754,14 +18950,17 @@ impl<'a> BatchScope<'a> {
             anyhow::ensure!(
                 cn.len() == layers.len(),
                 "encode_verify_layers_K: comp_n_per_layer len {} != layers {}",
-                cn.len(), layers.len()
+                cn.len(),
+                layers.len()
             );
         }
         let hc_dim = n_hc * n_embd;
         anyhow::ensure!(
             prev_hc_k.n_elements == k_positions * hc_dim,
             "encode_verify_layers_K: prev_hc_k {} != K*n_hc*n_embd = {}*{}",
-            prev_hc_k.n_elements, k_positions, hc_dim,
+            prev_hc_k.n_elements,
+            k_positions,
+            hc_dim,
         );
         anyhow::ensure!(!layers.is_empty(), "encode_verify_layers_K: no layers");
 
@@ -10769,7 +18968,8 @@ impl<'a> BatchScope<'a> {
         // layers (commit_keep_open, no wait) to enable CPU-encode / GPU-execute
         // overlap and shrink the per-cb scheduling footprint. None = single cb.
         let cb_split: Option<usize> = std::env::var("DS4_VERIFY_CB_SPLIT")
-            .ok().and_then(|s| s.parse().ok());
+            .ok()
+            .and_then(|s| s.parse().ok());
 
         // Chain N layers; each layer's output becomes next layer's input.
         // `encode_layer_k` returns a fresh DeferredBuf for `after_ffn_k`,
@@ -10784,7 +18984,9 @@ impl<'a> BatchScope<'a> {
         // greedy truncates to match). cur_hc after L layers is comparable; the
         // logits are invalid when truncated (diagnostic only).
         let verify_n_layers: usize = std::env::var("DS4_VERIFY_N_LAYERS")
-            .ok().and_then(|s| s.parse().ok()).unwrap_or(layers.len())
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(layers.len())
             .min(layers.len());
 
         for (layer_idx, layer) in layers.iter().enumerate().take(verify_n_layers) {
@@ -10800,8 +19002,7 @@ impl<'a> BatchScope<'a> {
             let comp_ctx = if comp_n_per_layer.is_some()
                 && ratio == 4
                 && n_comp > 0
-                && (!layer.attn_compressor_kv.is_empty()
-                    || layer.attn_compressor_kv_f16.is_some())
+                && (!layer.attn_compressor_kv.is_empty() || layer.attn_compressor_kv_f16.is_some())
             {
                 Some(CompVerifyCtx {
                     n_comp,
@@ -10833,25 +19034,57 @@ impl<'a> BatchScope<'a> {
             let next = self.encode_layer_k(
                 prev,
                 // attn-half
-                layer.hc_attn_fn, layer.hc_attn_scale, layer.hc_attn_base,
-                layer.attn_norm, unit_gamma_hc,
-                layer.attn_q_a_q8, layer.gamma_q, layer.attn_q_b_q8,
-                layer.attn_kv_q8, layer.gamma_kv,
-                layer.w_o_a_q8, layer.w_o_b_q8,
+                layer.hc_attn_fn,
+                layer.hc_attn_scale,
+                layer.hc_attn_base,
+                layer.attn_norm,
+                unit_gamma_hc,
+                layer.attn_q_a_q8,
+                layer.gamma_q,
+                layer.attn_q_b_q8,
+                layer.attn_kv_q8,
+                layer.gamma_kv,
+                layer.w_o_a_q8,
+                layer.w_o_b_q8,
                 // ffn-half
-                layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base,
+                layer.hc_ffn_fn,
+                layer.hc_ffn_scale,
+                layer.hc_ffn_base,
                 layer.ffn_norm,
-                layer.w_router, layer.router_bias,
-                layer.sh_w_gate, layer.sh_w_up, layer.sh_w_down,
-                layer.sh_w_gate_q8, layer.sh_w_up_q8, layer.sh_w_down_q8,
+                layer.w_router,
+                layer.router_bias,
+                layer.sh_w_gate,
+                layer.sh_w_up,
+                layer.sh_w_down,
+                layer.sh_w_gate_q8,
+                layer.sh_w_up_q8,
+                layer.sh_w_down_q8,
                 // shape
-                n_hc, n_embd,
-                n_lora_q, n_head, head_dim, kv_row,
-                n_groups, n_lora_o, group_dim, out_low_dim,
-                n_experts, d_ffn, shared_dim,
-                sinkhorn_iters, hc_eps, rms_eps, flash_scale,
-                layer_idx as u32, layer.layer_params,
-                raw_cap, base_slot, base_pos, attn_base_pos, layer.attn_sinks, k_positions,
+                n_hc,
+                n_embd,
+                n_lora_q,
+                n_head,
+                head_dim,
+                kv_row,
+                n_groups,
+                n_lora_o,
+                group_dim,
+                out_low_dim,
+                n_experts,
+                d_ffn,
+                shared_dim,
+                sinkhorn_iters,
+                hc_eps,
+                rms_eps,
+                flash_scale,
+                layer_idx as u32,
+                layer.layer_params,
+                raw_cap,
+                base_slot,
+                base_pos,
+                attn_base_pos,
+                layer.attn_sinks,
+                k_positions,
                 comp_ctx.as_ref(),
             )?;
             current = Some(next);
@@ -10862,7 +19095,9 @@ impl<'a> BatchScope<'a> {
             // valid, then read each row's RMS. Serializes the chain (diagnostic
             // only — kills overlap). A row whose RMS jumps orders of magnitude
             // at some layer pinpoints the diverging layer.
-            if std::env::var("DS4_VERIFY_DUMP_LAYER_RMS").is_ok() && k_positions >= 3 {
+            if ds4_engine::env_flags::flag_enabled("DS4_VERIFY_DUMP_LAYER_RMS", false)
+                && k_positions >= 3
+            {
                 self.commit_wait_stage("verify_layer_rms");
                 let cur = current.as_ref().unwrap();
                 let ptr = cur.buf.contents() as *const f32;
@@ -10901,12 +19136,204 @@ impl<'a> BatchScope<'a> {
         Ok(current.unwrap())
     }
 
+    /// Continuous-batching (M1) — run ALL base decode layers over B
+    /// INDEPENDENT sequences. Per layer: B per-seq K=1 attention sub-dispatches
+    /// (own KV ring / base_pos via `seq_ids[b]`) + ONE FFN/MoE pass over the B
+    /// rows. Returns the final HC residual `[B, n_hc, n_embd]`.
+    ///
+    /// `prev_hc_b` is `[B, n_hc, n_embd]`; `seq_ids` / `base_slot_b` /
+    /// `base_pos_b` are per-sequence (length B). Raw-flash path only (M1).
+    #[allow(clippy::too_many_arguments, non_snake_case)]
+    pub fn encode_batched_layers(
+        &mut self,
+        prev_hc_b: &DeferredBuf, // [B, n_hc, n_embd]
+        layers: &[BaseLayerVerifyBundle<'_>],
+        unit_gamma_hc: &DeferredBuf,
+        n_hc: usize,
+        n_embd: usize,
+        n_lora_q: usize,
+        n_head: usize,
+        head_dim: usize,
+        kv_row: usize,
+        n_groups: usize,
+        n_lora_o: usize,
+        group_dim: usize,
+        out_low_dim: usize,
+        n_experts: usize,
+        d_ffn: usize,
+        shared_dim: u32,
+        sinkhorn_iters: i32,
+        hc_eps: f32,
+        rms_eps: f32,
+        flash_scale: f32,
+        raw_cap: u32,
+        seq_ids: &[u32],
+        base_slot_b: &[u32],
+        base_pos_b: &[u32],
+        // Per-row input token ids [B] — drive the Phase-A hash-router table
+        // lookup for layers whose bundle carries a `routing_table`.
+        token_ids: &[i32],
+        // Per-seq compressor/indexer CPU mirror (length B, aligned with
+        // `seq_ids`). Carried across decode steps in each `BatchSeqState.attn`.
+        // The comp-aware attention at ratio==4 layers builds + attends each
+        // seq's compressed-KV ring from this mirror. Must be `b` long.
+        seq_attn: &mut [&mut ds4_engine::decode_step::AttnStepState],
+        // Dispatcher handle for the compressor pool allocators (see
+        // `encode_layer_k_batched`).
+        dispatcher: &crate::MetalDispatcher,
+    ) -> Result<DeferredBuf> {
+        let b = seq_ids.len();
+        let hc_dim = n_hc * n_embd;
+        anyhow::ensure!(b >= 1, "encode_batched_layers: B must be >= 1");
+        anyhow::ensure!(
+            seq_attn.len() == b,
+            "encode_batched_layers: seq_attn len {} != B {b}",
+            seq_attn.len()
+        );
+        anyhow::ensure!(
+            base_slot_b.len() == b && base_pos_b.len() == b,
+            "encode_batched_layers: per-seq arrays must be length B={b}"
+        );
+        anyhow::ensure!(
+            prev_hc_b.n_elements == b * hc_dim,
+            "encode_batched_layers: prev_hc_b {} != B*n_hc*n_embd = {}*{}",
+            prev_hc_b.n_elements,
+            b,
+            hc_dim,
+        );
+        anyhow::ensure!(!layers.is_empty(), "encode_batched_layers: no layers");
+        anyhow::ensure!(
+            token_ids.len() == b,
+            "encode_batched_layers: token_ids len {} != B {b}",
+            token_ids.len()
+        );
+
+        let cb_split: Option<usize> = std::env::var("DS4_BATCH_CB_SPLIT")
+            .ok()
+            .and_then(|s| s.parse().ok());
+
+        let mut current: Option<DeferredBuf> = None;
+        for (layer_idx, layer) in layers.iter().enumerate() {
+            let prev = match &current {
+                Some(c) => c,
+                None => prev_hc_b,
+            };
+            // Probe: capture this layer's INPUT residual (row 0) so a test can
+            // index-align it against production RESID_CAP and localize the first
+            // divergent layer at pos=0. Drains (debug_read).
+            if batch_resid_cap_armed() {
+                let v = self.debug_read(prev);
+                let hc_dim = n_hc * n_embd;
+                let row0 = v[..hc_dim.min(v.len())].to_vec();
+                BATCH_RESID_CAP.with(|c| {
+                    if let Some(layers) = c.borrow_mut().as_mut() {
+                        layers.push(row0);
+                    }
+                });
+            }
+            // Phase-A hash layers (L0/1/2): route experts from the table per
+            // token id. Standard layers → None (top-k). Without this the batched
+            // path mis-routes hash layers as top-k (correctness bug + the
+            // layer-2 nondeterminism the bisection localized).
+            let hash_route: Option<(&[i32], &[i32], usize)> = layer
+                .routing_table
+                .map(|t| (t, token_ids, layer.n_experts_used));
+            // Build the comp-layer weights for ratio==4 compressor layers
+            // (None for the two ratio==1 layers L0/L1 → raw flash, unchanged).
+            let comp_layer = Self::batched_comp_inputs(layer);
+            let next = self.encode_layer_k_batched(
+                prev,
+                layer.hc_attn_fn,
+                layer.hc_attn_scale,
+                layer.hc_attn_base,
+                layer.attn_norm,
+                unit_gamma_hc,
+                layer.attn_q_a_q8,
+                layer.gamma_q,
+                layer.attn_q_b_q8,
+                layer.attn_kv_q8,
+                layer.gamma_kv,
+                layer.w_o_a_q8,
+                layer.w_o_b_q8,
+                layer.hc_ffn_fn,
+                layer.hc_ffn_scale,
+                layer.hc_ffn_base,
+                layer.ffn_norm,
+                layer.w_router,
+                layer.router_bias,
+                layer.sh_w_gate,
+                layer.sh_w_up,
+                layer.sh_w_down,
+                layer.sh_w_gate_q8,
+                layer.sh_w_up_q8,
+                layer.sh_w_down_q8,
+                n_hc,
+                n_embd,
+                n_lora_q,
+                n_head,
+                head_dim,
+                kv_row,
+                n_groups,
+                n_lora_o,
+                group_dim,
+                out_low_dim,
+                n_experts,
+                d_ffn,
+                shared_dim,
+                sinkhorn_iters,
+                hc_eps,
+                rms_eps,
+                flash_scale,
+                layer_idx as u32,
+                layer.layer_params,
+                raw_cap,
+                seq_ids,
+                base_slot_b,
+                base_pos_b,
+                layer.attn_sinks,
+                hash_route,
+                comp_layer.as_ref(),
+                seq_attn,
+                dispatcher,
+            )?;
+            current = Some(next);
+
+            // DIAG: per-layer cur_hc checksum (drains — localizes the FIRST layer
+            // whose output diverges run-to-run). DS4_BATCH_LAYER_DUMP=1.
+            if std::env::var("DS4_BATCH_LAYER_DUMP").ok().as_deref() == Some("1") {
+                let cur = current.as_ref().unwrap();
+                let v = self.debug_read(cur);
+                let mut s = 0.0f64;
+                let mut mx = 0.0f32;
+                for &x in &v {
+                    s += (x as f64) * (x as f64);
+                    mx = mx.max(x.abs());
+                }
+                eprintln!(
+                    "[LDUMP] layer={layer_idx} sumsq={:.6e} max={:.4} head={:?}",
+                    s,
+                    mx,
+                    &v[..4.min(v.len())]
+                );
+            }
+
+            if let Some(split) = cb_split {
+                if split > 0 && (layer_idx + 1) % split == 0 && layer_idx + 1 < layers.len() {
+                    self.commit_keep_open();
+                }
+            }
+        }
+
+        Ok(current.unwrap())
+    }
+
     /// Commit the accumulated command buffer, wait for the GPU to finish,
     /// and read back the chosen output as a `Vec<f32>`. Consumes the
     /// scope — no further ops can be added.
     #[track_caller]
     pub fn flush_and_read(self, out: &DeferredBuf) -> Vec<f32> {
-        crate::macos::end_shared_compute_enc_force();        drain_trace_record(std::panic::Location::caller(), self.pending_cbs.len());
+        crate::macos::end_shared_compute_enc_force();
+        drain_trace_record(std::panic::Location::caller(), self.pending_cbs.len());
         // Wait on any pending cbs first so their writes are visible
         // before we read the output (Metal serialization within a
         // queue means the current cb sees prior writes, but the CPU
@@ -10914,8 +19341,40 @@ impl<'a> BatchScope<'a> {
         for cb in &self.pending_cbs {
             cb.wait_until_completed();
         }
-        self.state.commit_wait_traced(&self.cmd_buf, "BatchScope::flush_and_read");
+        self.state
+            .commit_wait_traced(&self.cmd_buf, "BatchScope::flush_and_read");
         unsafe { read_buffer::<f32>(&out.buf, out.n_elements) }
+    }
+
+    /// `flush_and_read`, plus the command buffer's GPU-BUSY micros
+    /// (GPUEndTime − GPUStartTime).
+    ///
+    /// Exists to split CPU from GPU on the real prefill path. Per-op micro-benchmarks
+    /// accounted for only ~57% of measured prefill, and allocation, dependency
+    /// serialization and cold-weight streaming were each measured and ruled OUT as the
+    /// remainder. Wall-vs-GPU-busy is the split those benches cannot give: if GPU-busy is
+    /// close to wall, the missing time is real GPU work the per-op benches understate; if it
+    /// is far below, the time is CPU-side encode/submit and no kernel change will touch it.
+    pub fn flush_and_read_gpu_us(self, out: &DeferredBuf) -> (Vec<f32>, u128) {
+        crate::macos::end_shared_compute_enc_force();
+        for cb in &self.pending_cbs {
+            cb.wait_until_completed();
+        }
+        let cb = self.cmd_buf.clone();
+        self.state
+            .commit_wait_traced(&self.cmd_buf, "BatchScope::flush_and_read_gpu_us");
+        let gpu_us = {
+            use metal::foreign_types::ForeignTypeRef;
+            use objc::runtime::Object;
+            use objc::{msg_send, sel, sel_impl};
+            let (st, en): (f64, f64) = unsafe {
+                let ptr: *mut Object = std::mem::transmute(cb.as_ptr());
+                (msg_send![ptr, GPUStartTime], msg_send![ptr, GPUEndTime])
+            };
+            (((en - st) * 1_000_000.0).max(0.0)) as u128
+        };
+        let data = unsafe { read_buffer::<f32>(&out.buf, out.n_elements) };
+        (data, gpu_us)
     }
 
     /// Like `flush_and_read` but returns multiple buffers in one call.
@@ -10924,7 +19383,8 @@ impl<'a> BatchScope<'a> {
     /// `kv_raw_row`). Order matches the input slice.
     #[track_caller]
     pub fn flush_and_read_multi(self, outs: &[&DeferredBuf]) -> Vec<Vec<f32>> {
-        crate::macos::end_shared_compute_enc_force();        drain_trace_record(std::panic::Location::caller(), self.pending_cbs.len());
+        crate::macos::end_shared_compute_enc_force();
+        drain_trace_record(std::panic::Location::caller(), self.pending_cbs.len());
         for cb in &self.pending_cbs {
             cb.wait_until_completed();
         }
@@ -10939,7 +19399,8 @@ impl<'a> BatchScope<'a> {
     /// top-k `selected` index buffer).
     #[track_caller]
     pub fn flush_and_read_i32(self, out: &DeferredBuf) -> Vec<i32> {
-        crate::macos::end_shared_compute_enc_force();        drain_trace_record(std::panic::Location::caller(), self.pending_cbs.len());
+        crate::macos::end_shared_compute_enc_force();
+        drain_trace_record(std::panic::Location::caller(), self.pending_cbs.len());
         for cb in &self.pending_cbs {
             cb.wait_until_completed();
         }
@@ -10956,7 +19417,189 @@ impl crate::MetalDispatcher {
         BatchScope::new(&self.inner)
     }
 
-    /// Phase C-B Slice 2 (M4 #330p). Fuses the attention-half Q/K/V chain
+    /// Continuous-batching B≥4 correctness: set the STATE-level threshold so every
+    /// `BatchScope::alloc_f32` (incl. helper sub-scopes) zero-initializes scratch
+    /// ≥ `min` elements. `BatchedDecoder` sets this around the batched forward then
+    /// restores 0. See `MetalState::batch_zero_scratch_min`.
+    pub fn set_batch_zero_scratch_min(&self, min: usize) {
+        self.inner
+            .batch_zero_scratch_min
+            .store(min, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Phase-A driver: FUSED iq2_xxs pair_swiglu over NO-COPY expert weights (cached
+    /// by ptr, like the real slot-cache/mmap path — no per-call upload). Returns
+    /// `mid [n_active·d_ffn]`. `gate`/`up` = compact n_active experts' iq2 bytes.
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn glm_pair_swiglu_iq2_xxs(
+        &self,
+        gate: &[u8],
+        up: &[u8],
+        x: &[f32],
+        ids: &[i32],
+        weights: &[f32],
+        n_active: usize,
+        d_in: usize,
+        d_ffn: usize,
+    ) -> Result<Vec<f32>> {
+        let gbuf = self.inner.cached_q8_0_raw_buffer(gate); // no-copy, cached by ptr
+        let ubuf = self.inner.cached_q8_0_raw_buffer(up);
+        let sc = self.batch_scope();
+        let g = DeferredBuf::from_external_buffer(gbuf, gate.len());
+        let u = DeferredBuf::from_external_buffer(ubuf, up.len());
+        let xb = sc.upload_f32(x);
+        let ib = sc.upload_i32(ids);
+        let wb = sc.upload_f32(weights);
+        let mid =
+            sc.encode_glm_pair_swiglu_iq2_xxs(&g, &u, &xb, &ib, &wb, n_active, d_in, d_ffn)?;
+        Ok(sc.flush_and_read(&mid))
+    }
+
+    /// Create a GPU-resident f32 buffer from host data, OUTSIDE any scope (Phase A:
+    /// the decode residual carrier `h`, threaded across all layers). The data is
+    /// memcpy'd into a shared-storage buffer immediately — valid without a commit.
+    #[cfg(target_os = "macos")]
+    /// DIAGNOSTIC: per-pipeline occupancy limits — `(name, maxTotalThreadsPerThreadgroup,
+    /// threadExecutionWidth, staticThreadgroupMemoryLength)`.
+    ///
+    /// `maxTotalThreadsPerThreadgroup` is a direct read on REGISTER PRESSURE: the compiler
+    /// reports how many threads it can actually co-resident given the registers the kernel
+    /// allocates. 1024 means unconstrained; a low number means the kernel is register-heavy,
+    /// which caps occupancy and latency hiding. Attention runs ~3x below our GEMM and four
+    /// structural explanations have already been measured and rejected, so this asks the
+    /// compiler what the kernels actually cost instead of hypothesising again.
+    pub fn probe_pipeline_limits(&self) -> Vec<(String, u64, u64, u64)> {
+        let st = &self.inner;
+        let mut out = Vec::new();
+        let mut push = |name: &str, r: Result<&metal::ComputePipelineState>| {
+            if let Ok(p) = r {
+                out.push((
+                    name.to_string(),
+                    p.max_total_threads_per_threadgroup(),
+                    p.thread_execution_width(),
+                    p.static_threadgroup_memory_length(),
+                ));
+            }
+        };
+        push(
+            "attn mma      (KB=32, default)",
+            st.ensure_qwen_attn_verify_mma_pipeline(),
+        );
+        push(
+            "attn mma16    (KB=16)",
+            st.ensure_qwen_attn_verify_mma16_pipeline(),
+        );
+        push(
+            "attn mmav     (KB=56, f32 PV)",
+            st.ensure_qwen_attn_verify_mmav_pipeline(),
+        );
+        push(
+            "attn mmaq     (QB=16, <=16KB)",
+            st.ensure_qwen_attn_verify_mmaq_pipeline(),
+        );
+        push(
+            "attn mmaw     (QB=64, KB=24)",
+            st.ensure_qwen_attn_verify_mmaw_pipeline(),
+        );
+        push(
+            "attn mmar     (register softmax)",
+            st.ensure_qwen_attn_verify_mmar_pipeline(),
+        );
+        push(
+            "attn tiled    (Q-blocked)",
+            st.ensure_qwen_attn_verify_tiled_pipeline(),
+        );
+        push(
+            "GEMM mm       (Q4_K 64x32)",
+            st.ensure_glm_matmul_q4_k_mm_pipeline(),
+        );
+        push(
+            "GEMM mma32h   (Q4_K 32x32)",
+            st.ensure_glm_matmul_q4_k_mma32h_pipeline(),
+        );
+        push("GEMM f16 mm", st.ensure_glm_matmul_f16_mm_pipeline());
+        out
+    }
+
+    /// DIAGNOSTIC: returns the 64 values of a `simdgroup_float8x8` as seen through
+    /// `thread_elements()`, indexed `[lane*2 + slot]`, for a matrix whose element (r,c) is
+    /// r*8+c. MSL does not specify this layout, so a register-resident softmax must measure
+    /// it rather than assume it. See `tests/simdgroup_layout_probe.rs`.
+    pub fn probe_simdgroup_layout(&self) -> Vec<f32> {
+        let pipeline = self
+            .inner
+            .ensure_simdgroup_layout_probe_pipeline()
+            .expect("probe pipeline")
+            .to_owned();
+        let out = crate::macos::new_output_buffer::<f32>(&self.inner.device, 384);
+        let cb = self.inner.command_queue.new_command_buffer().to_owned();
+        let enc = cb.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(&pipeline);
+        crate::macos::cc_sb(enc, 0, &out, 0);
+        crate::macos::cc_dispatch_barrier();
+        enc.dispatch_thread_groups(metal::MTLSize::new(1, 1, 1), metal::MTLSize::new(32, 1, 1));
+        enc.end_encoding();
+        cb.commit();
+        cb.wait_until_completed();
+        unsafe { crate::macos::read_buffer::<f32>(&out, 384) }
+    }
+
+    pub fn resident_f32(&self, data: &[f32]) -> DeferredBuf {
+        let buf = crate::macos::new_input_buffer(&self.inner.device, data);
+        DeferredBuf::from_external_buffer(buf, data.len())
+    }
+
+    /// Read the first `n` f32 of a resident `DeferredBuf` to host (the caller must
+    /// have committed+waited any producing ops first).
+    #[cfg(target_os = "macos")]
+    pub fn read_resident_f32(&self, db: &DeferredBuf, n: usize) -> Vec<f32> {
+        unsafe { read_buffer::<f32>(db.buffer(), n) }
+    }
+
+    /// i32 twin of [`Self::read_resident_f32`] — for the router's expert ids. Same contract:
+    /// the producing cb must already have completed (shared storage; no commit here).
+    pub fn read_resident_i32(&self, db: &DeferredBuf, n: usize) -> Vec<i32> {
+        unsafe { read_buffer::<i32>(db.buffer(), n) }
+    }
+
+    /// Write `data` into a resident (shared-storage) `DeferredBuf` starting at element
+    /// `off_elems` — a host memcpy into the buffer's contents (no commit needed). Used
+    /// by the batched prefill to populate the KV rings at all P positions: the values
+    /// were produced by the same rms/rope kernels decode uses, just relocated here, so
+    /// the ring bytes are bit-identical to decode's on-GPU `*_into` writes.
+    #[cfg(target_os = "macos")]
+    pub fn write_resident_f32_at(&self, db: &DeferredBuf, off_elems: usize, data: &[f32]) {
+        let ptr = db.buffer().contents() as *mut f32;
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.add(off_elems), data.len());
+        }
+    }
+
+    /// Batched inline-dequant matmul dispatched by quant type — `[rows×d_in]` @ Wᵀ →
+    /// `[rows×d_out]`. Thin type switch over the `glm_matmul_*` twins for the batched
+    /// prefill projections.
+    #[cfg(target_os = "macos")]
+    pub fn glm_matmul_qk(
+        &self,
+        w_bytes: &[u8],
+        x: &[f32],
+        rows: usize,
+        d_in: usize,
+        d_out: usize,
+        tt: ds4_engine::gguf::GgmlType,
+    ) -> Result<Vec<f32>> {
+        use ds4_engine::gguf::GgmlType;
+        match tt {
+            GgmlType::Q8_0 => self.glm_matmul_q8_0(w_bytes, x, rows, d_in, d_out),
+            GgmlType::Q5_K => self.glm_matmul_q5_k(w_bytes, x, rows, d_in, d_out),
+            GgmlType::Q4_K => self.glm_matmul_q4_k(w_bytes, x, rows, d_in, d_out),
+            GgmlType::Q6_K => self.glm_matmul_q6_k(w_bytes, x, rows, d_in, d_out),
+            other => anyhow::bail!("glm_matmul_qk: unsupported type {other:?}"),
+        }
+    }
+
+    /// B Slice 2. Fuses the attention-half Q/K/V chain
     /// into ONE `MTLCommandBuffer`:
     ///
     /// ```text
@@ -11036,7 +19679,10 @@ impl crate::MetalDispatcher {
             kv_row,
             d_embd
         );
-        anyhow::ensure!(head_dim >= 1, "attn_qkv_chain_batched: head_dim must be >= 1");
+        anyhow::ensure!(
+            head_dim >= 1,
+            "attn_qkv_chain_batched: head_dim must be >= 1"
+        );
 
         let scope = self.batch_scope();
         let x_b = scope.upload_f32(normed);
@@ -11059,7 +19705,7 @@ impl crate::MetalDispatcher {
         Ok((qr_normed_v, q_heads_v, kv_raw_row_v))
     }
 
-    /// Phase C-B Slice 4 (M4 #330p). Fuse `kv_rms_norm_row → rope_tail(KV)`
+    /// B Slice 4. Fuse `kv_rms_norm_row → rope_tail(KV)`
     /// into ONE `MTLCommandBuffer`:
     ///
     /// ```text
@@ -11136,7 +19782,10 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let d_in: usize = 128;
         let d_out: usize = 64;
@@ -11145,12 +19794,16 @@ mod tests {
         let row_bytes = nb * 34;
         let mut w_bytes = vec![0u8; d_out * row_bytes];
         let mut rng: u32 = 0x9E3779B9;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         for r in 0..d_out {
             for b in 0..nb {
                 let off = r * row_bytes + b * 34;
                 // Set scale = half(1.0) and qs to small signed ints.
-                w_bytes[off] = 0x00; w_bytes[off+1] = 0x3C;
+                w_bytes[off] = 0x00;
+                w_bytes[off + 1] = 0x3C;
                 for i in 0..32 {
                     w_bytes[off + 2 + i] = (((next() & 0x3f) as i32 - 32) as i8) as u8;
                 }
@@ -11170,10 +19823,14 @@ mod tests {
         let w_db = scope.weight_q8_0_raw(&w_bytes, d_in * d_out);
         // K=4 path.
         let x_k4_db = scope.upload_f32(&x);
-        let out_k4 = scope.matvec_k_q8_0(&w_db, &x_k4_db, d_in, d_out, 4).expect("k=4");
+        let out_k4 = scope
+            .matvec_k_q8_0(&w_db, &x_k4_db, d_in, d_out, 4)
+            .expect("k=4");
         // K=1 path (same kernel, K=1 specialization).
         let x_k1_db = scope.upload_f32(&x_k1);
-        let out_k1 = scope.matvec_k_q8_0(&w_db, &x_k1_db, d_in, d_out, 1).expect("k=1");
+        let out_k1 = scope
+            .matvec_k_q8_0(&w_db, &x_k1_db, d_in, d_out, 1)
+            .expect("k=1");
         let outs = scope.flush_and_read_multi(&[&out_k4, &out_k1]);
         let v_k4 = &outs[0]; // [K=4, d_out]
         let v_k1 = &outs[1]; // [d_out]
@@ -11182,17 +19839,33 @@ mod tests {
         // The K=4 output's first K-row should match the K=1 output (same x).
         let mut max_abs = 0.0f32;
         for r in 0..d_out {
-            let a = v_k4[r];                 // K=4 layout: dst[0*d_out + r]
+            let a = v_k4[r]; // K=4 layout: dst[0*d_out + r]
             let b = v_k1[r];
             let d = (a - b).abs();
-            if d > max_abs { max_abs = d; }
+            if d > max_abs {
+                max_abs = d;
+            }
             assert!(a.is_finite() && b.is_finite(), "non-finite at r={}", r);
         }
-        assert!(max_abs < 1e-3, "K=4[0] vs K=1 max_abs = {} (expected < 1e-3)", max_abs);
+        assert!(
+            max_abs < 1e-3,
+            "K=4[0] vs K=1 max_abs = {} (expected < 1e-3)",
+            max_abs
+        );
         // Outputs are non-trivial.
         let nz_k4 = v_k4.iter().filter(|&&v| v != 0.0).count();
-        assert!(nz_k4 > k_positions * d_out / 2, "too many zeros in K=4 output: {} / {}", nz_k4, v_k4.len());
-        eprintln!("matvec_k_q8_0_smoke: K=4[0] vs K=1 max_abs = {:.2e}, nz_k4 = {}/{}", max_abs, nz_k4, v_k4.len());
+        assert!(
+            nz_k4 > k_positions * d_out / 2,
+            "too many zeros in K=4 output: {} / {}",
+            nz_k4,
+            v_k4.len()
+        );
+        eprintln!(
+            "matvec_k_q8_0_smoke: K=4[0] vs K=1 max_abs = {:.2e}, nz_k4 = {}/{}",
+            max_abs,
+            nz_k4,
+            v_k4.len()
+        );
     }
 
     /// Validates the f16-no-copy matvec infra (commit 5a7f7219) that the
@@ -11208,10 +19881,16 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let mut rng: u32 = 0x1234_5678;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         for (d_in, d_out) in [(512usize, 256usize), (512, 1024)] {
             // Weights exactly representable in f16: m/1024 with |m| < 2048.
             let w_f32: Vec<f32> = (0..d_in * d_out)
@@ -11230,13 +19909,19 @@ mod tests {
             let x_db = scope.upload_f32(&x);
             let w32_db = scope.weight_f32(&w_f32);
             let w16_db = scope.weight_f16(&w_f16);
-            let out32 = scope.matvec_f32(&w32_db, &x_db, d_in, d_out).expect("matvec_f32");
-            let out16 = scope.matvec_f16(&w16_db, &x_db, d_in, d_out).expect("matvec_f16");
+            let out32 = scope
+                .matvec_f32(&w32_db, &x_db, d_in, d_out)
+                .expect("matvec_f32");
+            let out16 = scope
+                .matvec_f16(&w16_db, &x_db, d_in, d_out)
+                .expect("matvec_f16");
             let outs = scope.flush_and_read_multi(&[&out32, &out16]);
             let (v32, v16) = (&outs[0], &outs[1]);
             assert_eq!(v32.len(), d_out);
             assert_eq!(v16.len(), d_out);
-            let max_abs = v32.iter().zip(v16.iter())
+            let max_abs = v32
+                .iter()
+                .zip(v16.iter())
                 .map(|(&a, &b)| (a - b).abs())
                 .fold(0.0f32, f32::max);
             assert!(
@@ -11247,7 +19932,7 @@ mod tests {
         }
     }
 
-    /// Phase 1 chain: matvec_k_q8_0 → rms_norm_mul_k. Validates that the
+    /// matvec_k_q8_0 → rms_norm_mul_k. Validates that the
     /// K=2 chained output bit-matches two K=1 chains run independently on the
     /// same activations. This is the foundational building block of
     /// encode_attn_qkv_chain_K (q-LoRA: q_a · x → rms_q → q_b · qr_normed).
@@ -11256,19 +19941,26 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let d_in: usize = 128;
-        let d_out: usize = 64;  // must be %4 for rms_norm_mul
+        let d_out: usize = 64; // must be %4 for rms_norm_mul
         let nb = d_in / 32;
         let row_bytes = nb * 34;
         let mut w_bytes = vec![0u8; d_out * row_bytes];
         let mut rng: u32 = 0xCAFEBABE;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         for r in 0..d_out {
             for b in 0..nb {
                 let off = r * row_bytes + b * 34;
-                w_bytes[off] = 0x00; w_bytes[off+1] = 0x3C;  // half 1.0
+                w_bytes[off] = 0x00;
+                w_bytes[off + 1] = 0x3C; // half 1.0
                 for i in 0..32 {
                     w_bytes[off + 2 + i] = (((next() & 0x3f) as i32 - 32) as i8) as u8;
                 }
@@ -11279,7 +19971,9 @@ mod tests {
         for _ in 0..(k_positions * d_in) {
             x_k.push((next() & 0xffff) as f32 / 65536.0 - 0.5);
         }
-        let gamma: Vec<f32> = (0..d_out).map(|i| 1.0 + (i as f32 * 0.011).sin() * 0.05).collect();
+        let gamma: Vec<f32> = (0..d_out)
+            .map(|i| 1.0 + (i as f32 * 0.011).sin() * 0.05)
+            .collect();
         let eps: f32 = 1e-5;
 
         // K=2 chained path.
@@ -11287,23 +19981,31 @@ mod tests {
         let w_db = scope.weight_q8_0_raw(&w_bytes, d_in * d_out);
         let x_k_db = scope.upload_f32(&x_k);
         let gamma_db = scope.weight_f32(&gamma);
-        let mv_k = scope.matvec_k_q8_0(&w_db, &x_k_db, d_in, d_out, 2).expect("mv k=2");
-        let rms_k = scope.rms_norm_mul_k(&mv_k, &gamma_db, d_out, 2, eps).expect("rms k=2");
+        let mv_k = scope
+            .matvec_k_q8_0(&w_db, &x_k_db, d_in, d_out, 2)
+            .expect("mv k=2");
+        let rms_k = scope
+            .rms_norm_mul_k(&mv_k, &gamma_db, d_out, 2, eps)
+            .expect("rms k=2");
 
         // Two K=1 references (using the production rms_norm_mul).
         let x_k0: Vec<f32> = x_k[0..d_in].to_vec();
-        let x_k1: Vec<f32> = x_k[d_in..2*d_in].to_vec();
+        let x_k1: Vec<f32> = x_k[d_in..2 * d_in].to_vec();
         let x_k0_db = scope.upload_f32(&x_k0);
         let x_k1_db = scope.upload_f32(&x_k1);
-        let mv_0 = scope.matvec_k_q8_0(&w_db, &x_k0_db, d_in, d_out, 1).expect("mv k0");
-        let mv_1 = scope.matvec_k_q8_0(&w_db, &x_k1_db, d_in, d_out, 1).expect("mv k1");
+        let mv_0 = scope
+            .matvec_k_q8_0(&w_db, &x_k0_db, d_in, d_out, 1)
+            .expect("mv k0");
+        let mv_1 = scope
+            .matvec_k_q8_0(&w_db, &x_k1_db, d_in, d_out, 1)
+            .expect("mv k1");
         let rms_0 = scope.rms_norm_mul(&mv_0, &gamma_db, eps).expect("rms k0");
         let rms_1 = scope.rms_norm_mul(&mv_1, &gamma_db, eps).expect("rms k1");
 
         let outs = scope.flush_and_read_multi(&[&rms_k, &rms_0, &rms_1]);
-        let v_k = &outs[0];   // [K=2, d_out]
-        let v_0 = &outs[1];   // [d_out]
-        let v_1 = &outs[2];   // [d_out]
+        let v_k = &outs[0]; // [K=2, d_out]
+        let v_0 = &outs[1]; // [d_out]
+        let v_1 = &outs[2]; // [d_out]
         assert_eq!(v_k.len(), 2 * d_out);
         assert_eq!(v_0.len(), d_out);
         assert_eq!(v_1.len(), d_out);
@@ -11314,8 +20016,12 @@ mod tests {
         for r in 0..d_out {
             let d0 = (v_k[r] - v_0[r]).abs();
             let d1 = (v_k[d_out + r] - v_1[r]).abs();
-            if d0 > max_abs_0 { max_abs_0 = d0; }
-            if d1 > max_abs_1 { max_abs_1 = d1; }
+            if d0 > max_abs_0 {
+                max_abs_0 = d0;
+            }
+            if d1 > max_abs_1 {
+                max_abs_1 = d1;
+            }
         }
         eprintln!(
             "matvec_k_then_rms_norm_k: K=2 row0 vs K=1 max_abs={:.2e}, K=2 row1 vs K=1 max_abs={:.2e}",
@@ -11335,14 +20041,17 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         // Tiny but representative shape (matches Q8_0 / rms / head constraints).
-        let d_embd: usize = 128;          // %32 (Q8_0) and %4 (rms)
-        let n_lora_q: usize = 64;         // %4 (rms)
+        let d_embd: usize = 128; // %32 (Q8_0) and %4 (rms)
+        let n_lora_q: usize = 64; // %4 (rms)
         let n_head: usize = 4;
         let head_dim: usize = 32;
-        let q_dim: usize = n_head * head_dim;  // 128
+        let q_dim: usize = n_head * head_dim; // 128
         let kv_row: usize = 64;
         let eps: f32 = 1e-5;
 
@@ -11352,11 +20061,15 @@ mod tests {
             let row_bytes = nb * 34;
             let mut v = vec![0u8; d_out * row_bytes];
             let mut rng = seed0;
-            let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
             for r in 0..d_out {
                 for b in 0..nb {
                     let off = r * row_bytes + b * 34;
-                    v[off] = 0x00; v[off+1] = 0x3C;  // half 1.0
+                    v[off] = 0x00;
+                    v[off + 1] = 0x3C; // half 1.0
                     for i in 0..32 {
                         v[off + 2 + i] = (((next() & 0x3f) as i32 - 32) as i8) as u8;
                     }
@@ -11369,15 +20082,34 @@ mod tests {
         let w_kv = rand_q8(kv_row, d_embd, 0x3333_3333);
 
         // K=2 activations: [2, d_embd] random.
-        let k_positions: usize = std::env::var("DS4_TEST_K").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
+        let k_positions: usize = std::env::var("DS4_TEST_K")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(2);
         let mut rng: u32 = 0xBEEFCAFE;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         let normed_k: Vec<f32> = (0..k_positions * d_embd)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let gamma_q: Vec<f32> = (0..n_lora_q)
-            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05).collect();
+            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
+            .collect();
 
         let scope = disp.batch_scope();
+        // REQUIRED: the weights below are raw Q8_0 blocks. `encode_attn_qkv_chain_k`
+        // delegates to the non-K `encode_attn_qkv_chain` at K=1, and that path branches on
+        // `q8_proj` -- without this it takes the f32 arm and hands `matvec_f32` a buffer of
+        // Q8_0 blocks, reinterpreting quantized bytes as floats. The K path has no such
+        // branch (`matmul_k_attn_proj` assumes Q8_0), so only the K=1 reference was wrong:
+        // kv_raw came back at ~1e37 while qrn/qh were bit-exact.
+        //
+        // The shape guard cannot catch this: `weight_q8_0_raw` reports n_elements as the
+        // LOGICAL weight count, so `w.n_elements == d_in * d_out` passes even though the
+        // buffer holds ~1.06 bytes/weight of block data. Every production caller sets this.
+        scope.set_q8_proj(true);
         let w_qa_db = scope.weight_q8_0_raw(&w_qa, n_lora_q * d_embd);
         let w_qb_db = scope.weight_q8_0_raw(&w_qb, q_dim * n_lora_q);
         let w_kv_db = scope.weight_q8_0_raw(&w_kv, kv_row * d_embd);
@@ -11385,55 +20117,121 @@ mod tests {
 
         // K=2 chained path.
         let normed_k_db = scope.upload_f32(&normed_k);
-        let (qr_normed_k, q_heads_k, kv_raw_k) = scope.encode_attn_qkv_chain_k(
-            &normed_k_db, &w_qa_db, &gamma_q_db, &w_qb_db, &w_kv_db,
-            n_lora_q, n_head, head_dim, eps, kv_row, d_embd, k_positions,
-        ).expect("k=2 chain");
+        let (qr_normed_k, q_heads_k, kv_raw_k) = scope
+            .encode_attn_qkv_chain_k(
+                &normed_k_db,
+                &w_qa_db,
+                &gamma_q_db,
+                &w_qb_db,
+                &w_kv_db,
+                n_lora_q,
+                n_head,
+                head_dim,
+                eps,
+                kv_row,
+                d_embd,
+                k_positions,
+            )
+            .expect("k=2 chain");
 
         // Two K=1 reference paths (using the same _k entry point with K=1).
         let normed_0: Vec<f32> = normed_k[0..d_embd].to_vec();
-        let normed_1: Vec<f32> = normed_k[d_embd..2*d_embd].to_vec();
+        let normed_1: Vec<f32> = normed_k[d_embd..2 * d_embd].to_vec();
         let n0_db = scope.upload_f32(&normed_0);
         let n1_db = scope.upload_f32(&normed_1);
-        let (qrn_0, qh_0, kv_0) = scope.encode_attn_qkv_chain_k(
-            &n0_db, &w_qa_db, &gamma_q_db, &w_qb_db, &w_kv_db,
-            n_lora_q, n_head, head_dim, eps, kv_row, d_embd, 1,
-        ).expect("k=1 path 0");
-        let (qrn_1, qh_1, kv_1) = scope.encode_attn_qkv_chain_k(
-            &n1_db, &w_qa_db, &gamma_q_db, &w_qb_db, &w_kv_db,
-            n_lora_q, n_head, head_dim, eps, kv_row, d_embd, 1,
-        ).expect("k=1 path 1");
+        let (qrn_0, qh_0, kv_0) = scope
+            .encode_attn_qkv_chain_k(
+                &n0_db,
+                &w_qa_db,
+                &gamma_q_db,
+                &w_qb_db,
+                &w_kv_db,
+                n_lora_q,
+                n_head,
+                head_dim,
+                eps,
+                kv_row,
+                d_embd,
+                1,
+            )
+            .expect("k=1 path 0");
+        let (qrn_1, qh_1, kv_1) = scope
+            .encode_attn_qkv_chain_k(
+                &n1_db,
+                &w_qa_db,
+                &gamma_q_db,
+                &w_qb_db,
+                &w_kv_db,
+                n_lora_q,
+                n_head,
+                head_dim,
+                eps,
+                kv_row,
+                d_embd,
+                1,
+            )
+            .expect("k=1 path 1");
 
         let outs = scope.flush_and_read_multi(&[
-            &qr_normed_k, &q_heads_k, &kv_raw_k,
-            &qrn_0, &qh_0, &kv_0,
-            &qrn_1, &qh_1, &kv_1,
+            &qr_normed_k,
+            &q_heads_k,
+            &kv_raw_k,
+            &qrn_0,
+            &qh_0,
+            &kv_0,
+            &qrn_1,
+            &qh_1,
+            &kv_1,
         ]);
-        let qrn_k = &outs[0]; let qh_k = &outs[1]; let kv_k = &outs[2];
-        let qrn_r0 = &outs[3]; let qh_r0 = &outs[4]; let kv_r0 = &outs[5];
-        let qrn_r1 = &outs[6]; let qh_r1 = &outs[7]; let kv_r1 = &outs[8];
+        let qrn_k = &outs[0];
+        let qh_k = &outs[1];
+        let kv_k = &outs[2];
+        let qrn_r0 = &outs[3];
+        let qh_r0 = &outs[4];
+        let kv_r0 = &outs[5];
+        let qrn_r1 = &outs[6];
+        let qh_r1 = &outs[7];
+        let kv_r1 = &outs[8];
         assert_eq!(qrn_k.len(), k_positions * n_lora_q);
         assert_eq!(qh_k.len(), k_positions * q_dim);
         assert_eq!(kv_k.len(), k_positions * kv_row);
 
         // Helper: max-abs over an aligned slice.
         let max_abs = |a: &[f32], b: &[f32]| -> f32 {
-            a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max)
         };
         let mqrn0 = max_abs(&qrn_k[0..n_lora_q], qrn_r0);
-        let mqrn1 = max_abs(&qrn_k[n_lora_q..2*n_lora_q], qrn_r1);
-        let mqh0  = max_abs(&qh_k[0..q_dim], qh_r0);
-        let mqh1  = max_abs(&qh_k[q_dim..2*q_dim], qh_r1);
-        let mkv0  = max_abs(&kv_k[0..kv_row], kv_r0);
-        let mkv1  = max_abs(&kv_k[kv_row..2*kv_row], kv_r1);
+        let mqrn1 = max_abs(&qrn_k[n_lora_q..2 * n_lora_q], qrn_r1);
+        let mqh0 = max_abs(&qh_k[0..q_dim], qh_r0);
+        let mqh1 = max_abs(&qh_k[q_dim..2 * q_dim], qh_r1);
+        let mkv0 = max_abs(&kv_k[0..kv_row], kv_r0);
+        let mkv1 = max_abs(&kv_k[kv_row..2 * kv_row], kv_r1);
         eprintln!(
             "encode_attn_qkv_chain_k: qrn[{:.2e},{:.2e}] qh[{:.2e},{:.2e}] kv[{:.2e},{:.2e}]",
             mqrn0, mqrn1, mqh0, mqh1, mkv0, mkv1
         );
         let tol = 1e-3f32;
-        assert!(mqrn0 < tol && mqrn1 < tol, "qr_normed mismatch: {} {}", mqrn0, mqrn1);
-        assert!(mqh0 < tol && mqh1 < tol, "q_heads mismatch: {} {}", mqh0, mqh1);
-        assert!(mkv0 < tol && mkv1 < tol, "kv_raw mismatch: {} {}", mkv0, mkv1);
+        assert!(
+            mqrn0 < tol && mqrn1 < tol,
+            "qr_normed mismatch: {} {}",
+            mqrn0,
+            mqrn1
+        );
+        assert!(
+            mqh0 < tol && mqh1 < tol,
+            "q_heads mismatch: {} {}",
+            mqh0,
+            mqh1
+        );
+        assert!(
+            mkv0 < tol && mkv1 < tol,
+            "kv_raw mismatch: {} {}",
+            mkv0,
+            mkv1
+        );
     }
 
     /// Phase 1 output projection at K: encode_attn_output_matmuls_q8_k at
@@ -11445,13 +20243,16 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let n_groups: usize = 4;
-        let group_dim: usize = 64;             // %32 (Q8_0), %4 (matvec_k)
-        let n_lora_o: usize = 8;               // %2 (NR0)
-        let out_low_dim: usize = n_groups * n_lora_o;  // 32
-        let d_embd: usize = 64;                // %4
+        let group_dim: usize = 64; // %32 (Q8_0), %4 (matvec_k)
+        let n_lora_o: usize = 8; // %2 (NR0)
+        let out_low_dim: usize = n_groups * n_lora_o; // 32
+        let d_embd: usize = 64; // %4
 
         // Random Q8_0 weights.
         fn rand_q8(d_out: usize, d_in: usize, seed: u32) -> Vec<u8> {
@@ -11459,11 +20260,15 @@ mod tests {
             let row_bytes = nb * 34;
             let mut v = vec![0u8; d_out * row_bytes];
             let mut rng = seed;
-            let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
             for r in 0..d_out {
                 for b in 0..nb {
                     let off = r * row_bytes + b * 34;
-                    v[off] = 0x00; v[off+1] = 0x3C;  // half 1.0
+                    v[off] = 0x00;
+                    v[off + 1] = 0x3C; // half 1.0
                     for i in 0..32 {
                         v[off + 2 + i] = (((next() & 0x3f) as i32 - 32) as i8) as u8;
                     }
@@ -11475,11 +20280,18 @@ mod tests {
         let w_o_b = rand_q8(d_embd, out_low_dim, 0x5555_5555);
 
         // K=2 heads: [2, n_groups, group_dim].
-        let k_positions: usize = std::env::var("DS4_TEST_K").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
+        let k_positions: usize = std::env::var("DS4_TEST_K")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(2);
         let mut rng: u32 = 0xFACE_1234;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         let heads_k: Vec<f32> = (0..k_positions * n_groups * group_dim)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
 
         let scope = disp.batch_scope();
         let w_o_a_db = scope.weight_q8_0_raw(&w_o_a, out_low_dim * group_dim);
@@ -11487,49 +20299,95 @@ mod tests {
 
         // K=2 path.
         let heads_k_db = scope.upload_f32(&heads_k);
-        let (low_k, out_k) = scope.encode_attn_output_matmuls_q8_k(
-            &heads_k_db, &w_o_a_db, &w_o_b_db,
-            n_groups, n_lora_o, group_dim, out_low_dim, d_embd, k_positions,
-        ).expect("k=2 output proj");
+        let (low_k, out_k) = scope
+            .encode_attn_output_matmuls_q8_k(
+                &heads_k_db,
+                &w_o_a_db,
+                &w_o_b_db,
+                n_groups,
+                n_lora_o,
+                group_dim,
+                out_low_dim,
+                d_embd,
+                k_positions,
+            )
+            .expect("k=2 output proj");
 
         // Two K=1 reference paths — use the SAME _k entry point at K=1 so
         // the comparison is kernel-identical (matvec_k_q8_0 is half-precision
         // intermediates; matvec_q8_0 is float — they differ by ~half-precision
         // noise which would mask K-amortization correctness errors).
         let heads_0: Vec<f32> = heads_k[0..n_groups * group_dim].to_vec();
-        let heads_1: Vec<f32> = heads_k[n_groups * group_dim..2*n_groups * group_dim].to_vec();
+        let heads_1: Vec<f32> = heads_k[n_groups * group_dim..2 * n_groups * group_dim].to_vec();
         let h0_db = scope.upload_f32(&heads_0);
         let h1_db = scope.upload_f32(&heads_1);
-        let (low_0, out_0) = scope.encode_attn_output_matmuls_q8_k(
-            &h0_db, &w_o_a_db, &w_o_b_db,
-            n_groups, n_lora_o, group_dim, out_low_dim, d_embd, 1,
-        ).expect("k=1 path 0");
-        let (low_1, out_1) = scope.encode_attn_output_matmuls_q8_k(
-            &h1_db, &w_o_a_db, &w_o_b_db,
-            n_groups, n_lora_o, group_dim, out_low_dim, d_embd, 1,
-        ).expect("k=1 path 1");
+        let (low_0, out_0) = scope
+            .encode_attn_output_matmuls_q8_k(
+                &h0_db,
+                &w_o_a_db,
+                &w_o_b_db,
+                n_groups,
+                n_lora_o,
+                group_dim,
+                out_low_dim,
+                d_embd,
+                1,
+            )
+            .expect("k=1 path 0");
+        let (low_1, out_1) = scope
+            .encode_attn_output_matmuls_q8_k(
+                &h1_db,
+                &w_o_a_db,
+                &w_o_b_db,
+                n_groups,
+                n_lora_o,
+                group_dim,
+                out_low_dim,
+                d_embd,
+                1,
+            )
+            .expect("k=1 path 1");
 
         let outs = scope.flush_and_read_multi(&[&low_k, &out_k, &low_0, &out_0, &low_1, &out_1]);
-        let low_k_v = &outs[0]; let out_k_v = &outs[1];
-        let low_0_v = &outs[2]; let out_0_v = &outs[3];
-        let low_1_v = &outs[4]; let out_1_v = &outs[5];
+        let low_k_v = &outs[0];
+        let out_k_v = &outs[1];
+        let low_0_v = &outs[2];
+        let out_0_v = &outs[3];
+        let low_1_v = &outs[4];
+        let out_1_v = &outs[5];
         assert_eq!(low_k_v.len(), k_positions * out_low_dim);
         assert_eq!(out_k_v.len(), k_positions * d_embd);
 
         let max_abs = |a: &[f32], b: &[f32]| -> f32 {
-            a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max)
         };
         let m_low_0 = max_abs(&low_k_v[0..out_low_dim], low_0_v);
-        let m_low_1 = max_abs(&low_k_v[out_low_dim..2*out_low_dim], low_1_v);
+        let m_low_1 = max_abs(&low_k_v[out_low_dim..2 * out_low_dim], low_1_v);
         let m_out_0 = max_abs(&out_k_v[0..d_embd], out_0_v);
-        let m_out_1 = max_abs(&out_k_v[d_embd..2*d_embd], out_1_v);
+        let m_out_1 = max_abs(&out_k_v[d_embd..2 * d_embd], out_1_v);
         eprintln!(
             "encode_attn_output_matmuls_q8_k: low[{:.2e},{:.2e}]  out[{:.2e},{:.2e}]",
             m_low_0, m_low_1, m_out_0, m_out_1
         );
-        let tol = std::env::var("DS4_TEST_TOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-3f32);
-        assert!(m_low_0 < tol && m_low_1 < tol, "low mismatch: {} {}", m_low_0, m_low_1);
-        assert!(m_out_0 < tol && m_out_1 < tol, "out mismatch: {} {}", m_out_0, m_out_1);
+        let tol = std::env::var("DS4_TEST_TOL")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1e-3f32);
+        assert!(
+            m_low_0 < tol && m_low_1 < tol,
+            "low mismatch: {} {}",
+            m_low_0,
+            m_low_1
+        );
+        assert!(
+            m_out_0 < tol && m_out_1 < tol,
+            "out mismatch: {} {}",
+            m_out_0,
+            m_out_1
+        );
     }
 
     /// Phase 1 shared chain at K: encode_shared_chain_q8_k at K=2 matches
@@ -11540,7 +20398,10 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let d_embd: usize = 128;
         let sd: usize = 64;
@@ -11549,11 +20410,15 @@ mod tests {
             let row_bytes = nb * 34;
             let mut v = vec![0u8; d_out * row_bytes];
             let mut rng = seed;
-            let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
             for r in 0..d_out {
                 for b in 0..nb {
                     let off = r * row_bytes + b * 34;
-                    v[off] = 0x00; v[off+1] = 0x3C;
+                    v[off] = 0x00;
+                    v[off + 1] = 0x3C;
                     for i in 0..32 {
                         v[off + 2 + i] = (((next() & 0x3f) as i32 - 32) as i8) as u8;
                     }
@@ -11562,46 +20427,69 @@ mod tests {
             v
         }
         let w_gate = rand_q8(sd, d_embd, 0x6666_6666);
-        let w_up   = rand_q8(sd, d_embd, 0x7777_7777);
+        let w_up = rand_q8(sd, d_embd, 0x7777_7777);
         let w_down = rand_q8(d_embd, sd, 0x8888_8888);
 
         let k_positions: usize = 2;
         let mut rng: u32 = 0xDEAD_BEEF;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         let normed_k: Vec<f32> = (0..k_positions * d_embd)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
 
         let scope = disp.batch_scope();
         let w_gate_db = scope.weight_q8_0_raw(&w_gate, sd * d_embd);
-        let w_up_db   = scope.weight_q8_0_raw(&w_up,   sd * d_embd);
+        let w_up_db = scope.weight_q8_0_raw(&w_up, sd * d_embd);
         let w_down_db = scope.weight_q8_0_raw(&w_down, d_embd * sd);
 
         let normed_k_db = scope.upload_f32(&normed_k);
-        let out_k = scope.encode_shared_chain_q8_k(
-            &normed_k_db, &w_gate_db, &w_up_db, &w_down_db, d_embd, sd, 2,
-        ).expect("k=2 shared");
+        let out_k = scope
+            .encode_shared_chain_q8_k(
+                &normed_k_db,
+                &w_gate_db,
+                &w_up_db,
+                &w_down_db,
+                d_embd,
+                sd,
+                2,
+                0.0,
+            )
+            .expect("k=2 shared");
 
         let n0: Vec<f32> = normed_k[0..d_embd].to_vec();
-        let n1: Vec<f32> = normed_k[d_embd..2*d_embd].to_vec();
+        let n1: Vec<f32> = normed_k[d_embd..2 * d_embd].to_vec();
         let n0_db = scope.upload_f32(&n0);
         let n1_db = scope.upload_f32(&n1);
-        let out_0 = scope.encode_shared_chain_q8_k(
-            &n0_db, &w_gate_db, &w_up_db, &w_down_db, d_embd, sd, 1,
-        ).expect("k=1 row0");
-        let out_1 = scope.encode_shared_chain_q8_k(
-            &n1_db, &w_gate_db, &w_up_db, &w_down_db, d_embd, sd, 1,
-        ).expect("k=1 row1");
+        let out_0 = scope
+            .encode_shared_chain_q8_k(&n0_db, &w_gate_db, &w_up_db, &w_down_db, d_embd, sd, 1, 0.0)
+            .expect("k=1 row0");
+        let out_1 = scope
+            .encode_shared_chain_q8_k(&n1_db, &w_gate_db, &w_up_db, &w_down_db, d_embd, sd, 1, 0.0)
+            .expect("k=1 row1");
 
         let outs = scope.flush_and_read_multi(&[&out_k, &out_0, &out_1]);
-        let v_k = &outs[0]; let v_0 = &outs[1]; let v_1 = &outs[2];
+        let v_k = &outs[0];
+        let v_0 = &outs[1];
+        let v_1 = &outs[2];
         assert_eq!(v_k.len(), 2 * d_embd);
         let max_abs = |a: &[f32], b: &[f32]| -> f32 {
-            a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max)
         };
         let m0 = max_abs(&v_k[0..d_embd], v_0);
-        let m1 = max_abs(&v_k[d_embd..2*d_embd], v_1);
+        let m1 = max_abs(&v_k[d_embd..2 * d_embd], v_1);
         eprintln!("encode_shared_chain_q8_k: row0={:.2e}, row1={:.2e}", m0, m1);
-        assert!(m0 < 1e-3 && m1 < 1e-3, "shared chain mismatch: {} {}", m0, m1);
+        assert!(
+            m0 < 1e-3 && m1 < 1e-3,
+            "shared chain mismatch: {} {}",
+            m0,
+            m1
+        );
     }
 
     /// Phase 1 hc_collapse_norm at K: hc_collapse_norm_k at K=2 matches two
@@ -11612,27 +20500,39 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let n_hc: usize = 4;
         let n_embd: usize = 4096;
-        let hc_dim = n_hc * n_embd;            // 16384
-        let mix_hc = 2 * n_hc + n_hc * n_hc;  // 24
+        let hc_dim = n_hc * n_embd; // 16384
+        let mix_hc = 2 * n_hc + n_hc * n_hc; // 24
         let sinkhorn_iters: i32 = 5;
         let hc_eps: f32 = 1e-6;
         let rms_eps: f32 = 1e-5;
 
         let mut rng: u32 = 0xC0FFEE_42;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
-        let k_positions: usize = std::env::var("DS4_TEST_K").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
+        let k_positions: usize = std::env::var("DS4_TEST_K")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(2);
         let prev_hc_k: Vec<f32> = (0..k_positions * hc_dim)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let hc_fn: Vec<f32> = (0..hc_dim * mix_hc)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let hc_scale: Vec<f32> = vec![1.0, 0.5, 2.0];
         let hc_base: Vec<f32> = (0..mix_hc).map(|i| 0.1 + i as f32 * 0.01).collect();
         let hc_norm_gamma: Vec<f32> = (0..n_embd)
-            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05).collect();
+            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
+            .collect();
         let unit_gamma_hc: Vec<f32> = vec![1.0; hc_dim];
 
         let scope = disp.batch_scope();
@@ -11644,22 +20544,46 @@ mod tests {
 
         // K=2 chained path.
         let prev_hc_k_db = scope.upload_f32(&prev_hc_k);
-        let (_split_k, _cur_k, normed_k) = scope.hc_collapse_norm_k(
-            &prev_hc_k_db, &hc_fn_db, &hc_scale_db, &hc_base_db, &hc_norm_gamma_db,
-            n_hc, n_embd, sinkhorn_iters, hc_eps, rms_eps,
-            &unit_gamma_db, k_positions, false,
-        ).expect("k=2 hc_collapse");
+        let (_split_k, _cur_k, normed_k) = scope
+            .hc_collapse_norm_k(
+                &prev_hc_k_db,
+                &hc_fn_db,
+                &hc_scale_db,
+                &hc_base_db,
+                &hc_norm_gamma_db,
+                n_hc,
+                n_embd,
+                sinkhorn_iters,
+                hc_eps,
+                rms_eps,
+                &unit_gamma_db,
+                k_positions,
+                false,
+            )
+            .expect("k=2 hc_collapse");
 
         // K=1 reference for EVERY row (not just 0,1 — a per-row K-dependent
         // drift at row>=2 would otherwise hide).
         let mut ref_norms: Vec<DeferredBuf> = Vec::with_capacity(k_positions);
         for r in 0..k_positions {
-            let hr: Vec<f32> = prev_hc_k[r*hc_dim..(r+1)*hc_dim].to_vec();
+            let hr: Vec<f32> = prev_hc_k[r * hc_dim..(r + 1) * hc_dim].to_vec();
             let hr_db = scope.upload_f32(&hr);
-            let (_s, _c, n) = scope.hc_collapse_norm(
-                &hr_db, &hc_fn_db, &hc_scale_db, &hc_base_db, &hc_norm_gamma_db,
-                n_hc, n_embd, sinkhorn_iters, hc_eps, rms_eps, &unit_gamma_db, false,
-            ).expect("k=1 row");
+            let (_s, _c, n) = scope
+                .hc_collapse_norm(
+                    &hr_db,
+                    &hc_fn_db,
+                    &hc_scale_db,
+                    &hc_base_db,
+                    &hc_norm_gamma_db,
+                    n_hc,
+                    n_embd,
+                    sinkhorn_iters,
+                    hc_eps,
+                    rms_eps,
+                    &unit_gamma_db,
+                    false,
+                )
+                .expect("k=1 row");
             ref_norms.push(n);
         }
         let mut refs: Vec<&DeferredBuf> = vec![&normed_k];
@@ -11668,19 +20592,145 @@ mod tests {
         let nk = &outs[0];
         assert_eq!(nk.len(), k_positions * n_embd);
         let max_abs = |a: &[f32], b: &[f32]| -> f32 {
-            a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max)
         };
-        let mut worst = 0.0f32; let mut worst_row = 0usize;
+        let mut worst = 0.0f32;
+        let mut worst_row = 0usize;
         for r in 0..k_positions {
-            let m = max_abs(&nk[r*n_embd..(r+1)*n_embd], &outs[1+r]);
-            if m > worst { worst = m; worst_row = r; }
+            let m = max_abs(&nk[r * n_embd..(r + 1) * n_embd], &outs[1 + r]);
+            if m > worst {
+                worst = m;
+                worst_row = r;
+            }
         }
         eprintln!("hc_collapse_norm_k: K={k_positions} normed max-abs over ALL rows = {worst:.2e} (worst row {worst_row})");
-        let tol = std::env::var("DS4_TEST_TOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-3f32);
+        let tol = std::env::var("DS4_TEST_TOL")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1e-3f32);
         assert!(worst < tol, "normed mismatch row {worst_row}: {worst}");
     }
 
-    /// Phase 1 layer-attn-half encoder at K — the final composition. K=2
+    /// ★ B-DEPENDENT INTRA-KERNEL HAZARD PROBE for hc_collapse_norm_k (the test
+    /// no prior session ran — every other projection kernel got a guardrail, this
+    /// one only had the cross-impl-equivalence test above, never a run-to-run
+    /// DETERMINISM probe). Drives hc_collapse_norm_k ALONE at K=4 with the real
+    /// [K, n_hc*n_embd] shapes, MANY iterations to grow per-cb footprint, and
+    /// asserts every run is BIT-IDENTICAL to run 0. If max|Δ|>0 at K=4 (clean at
+    /// K=2) → the intra-kernel B hazard is reproduced model-free here → bisect the
+    /// threadgroup/index math directly. DS4_HCK_PROBE_K (default 4),
+    /// DS4_HCK_PROBE_RUNS (default 8), DS4_HCK_PROBE_DEEP (chained dispatches per
+    /// run, default 43 to mimic the 43-layer footprint).
+    #[test]
+    #[ignore]
+    fn hc_collapse_norm_k_determinism_probe() {
+        use crate::MetalDispatcher;
+        let disp = match MetalDispatcher::new() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
+        };
+        let n_hc: usize = 4;
+        let n_embd: usize = 4096;
+        let hc_dim = n_hc * n_embd;
+        let mix_hc = 2 * n_hc + n_hc * n_hc;
+        let sinkhorn_iters: i32 = 5;
+        let hc_eps: f32 = 1e-6;
+        let rms_eps: f32 = 1e-5;
+        let k: usize = std::env::var("DS4_HCK_PROBE_K")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4);
+        let nruns: usize = std::env::var("DS4_HCK_PROBE_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8);
+        let deep: usize = std::env::var("DS4_HCK_PROBE_DEEP")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(43);
+
+        let mut rng: u32 = 0xC0FFEE_42;
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
+        let prev_hc_k: Vec<f32> = (0..k * hc_dim)
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
+        let hc_fn: Vec<f32> = (0..hc_dim * mix_hc)
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
+        let hc_scale: Vec<f32> = vec![1.0, 0.5, 2.0];
+        let hc_base: Vec<f32> = (0..mix_hc).map(|i| 0.1 + i as f32 * 0.01).collect();
+        let hc_norm_gamma: Vec<f32> = (0..n_embd)
+            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
+            .collect();
+        let unit_gamma_hc: Vec<f32> = vec![1.0; hc_dim];
+
+        let mut baseline: Option<Vec<f32>> = None;
+        let mut worst_run = 0.0f32;
+        for run in 0..nruns {
+            let scope = disp.batch_scope();
+            let hc_fn_db = scope.weight_f32(&hc_fn);
+            let hc_scale_db = scope.weight_f32(&hc_scale);
+            let hc_base_db = scope.weight_f32(&hc_base);
+            let hc_norm_gamma_db = scope.weight_f32(&hc_norm_gamma);
+            let unit_gamma_db = scope.weight_f32(&unit_gamma_hc);
+            // Chain `deep` hc_collapse_norm_k dispatches into ONE cb to grow the
+            // per-cb footprint (mimics the 43-layer forward). Read only the last.
+            let mut last_normed: Option<DeferredBuf> = None;
+            for _d in 0..deep {
+                let prev_db = scope.upload_f32(&prev_hc_k);
+                let (_s, _c, n) = scope
+                    .hc_collapse_norm_k(
+                        &prev_db,
+                        &hc_fn_db,
+                        &hc_scale_db,
+                        &hc_base_db,
+                        &hc_norm_gamma_db,
+                        n_hc,
+                        n_embd,
+                        sinkhorn_iters,
+                        hc_eps,
+                        rms_eps,
+                        &unit_gamma_db,
+                        k,
+                        false,
+                    )
+                    .expect("hc_collapse_norm_k");
+                last_normed = Some(n);
+            }
+            let out = scope.flush_and_read(&last_normed.unwrap());
+            match &baseline {
+                None => baseline = Some(out),
+                Some(b0) => {
+                    let m = b0
+                        .iter()
+                        .zip(out.iter())
+                        .map(|(x, y)| (x - y).abs())
+                        .fold(0.0f32, f32::max);
+                    if m > worst_run {
+                        worst_run = m;
+                    }
+                    let nan = out.iter().filter(|v| v.is_nan()).count();
+                    eprintln!("  run {run}: max|Δ| vs run0 = {m:.3e}  NaN={nan}");
+                }
+            }
+        }
+        eprintln!("hc_collapse_norm_k_determinism_probe: K={k} DEEP={deep} NRUNS={nruns} worst max|Δ| = {worst_run:.3e}");
+        assert_eq!(
+            worst_run, 0.0,
+            "hc_collapse_norm_k NON-DETERMINISTIC at K={k}: max|Δ|={worst_run}"
+        );
+    }
+
+    /// half encoder at K — the final composition. K=2
     /// path through encode_layer_attn_half_k matches two K=1 paths through
     /// encode_layer_attn_half. Forces production-compatible n_hc=4
     /// n_embd=4096 (hardcoded in the sinkhorn kernel).
@@ -11690,7 +20740,10 @@ mod tests {
         use ds4_engine::attn_dispatch::LayerParams;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         // Production-compatible shapes (n_hc=4, n_embd=4096 forced).
         let n_hc: usize = 4;
@@ -11736,11 +20789,15 @@ mod tests {
             let row_bytes = nb * 34;
             let mut v = vec![0u8; d_out * row_bytes];
             let mut rng = seed;
-            let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
             for r in 0..d_out {
                 for b in 0..nb {
                     let off = r * row_bytes + b * 34;
-                    v[off] = 0x00; v[off+1] = 0x3C;
+                    v[off] = 0x00;
+                    v[off + 1] = 0x3C;
                     for i in 0..32 {
                         v[off + 2 + i] = (((next() & 0x3f) as i32 - 32) as i8) as u8;
                     }
@@ -11755,20 +20812,28 @@ mod tests {
         // Random K=2 prev_hc and shared inputs.
         let k_positions: usize = 2;
         let mut rng: u32 = 0xDEAD_BEEF;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         let prev_hc_k: Vec<f32> = (0..k_positions * hc_dim)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let hc_fn: Vec<f32> = (0..hc_dim * mix_hc)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let hc_scale: Vec<f32> = vec![1.0, 0.5, 2.0];
         let hc_base: Vec<f32> = (0..mix_hc).map(|i| 0.1 + i as f32 * 0.01).collect();
         let hc_norm_gamma: Vec<f32> = (0..n_embd)
-            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05).collect();
+            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
+            .collect();
         let unit_gamma_hc: Vec<f32> = vec![1.0; hc_dim];
         let gamma_q: Vec<f32> = (0..n_lora_q)
-            .map(|i| 1.0 + (i as f32 * 0.011).sin() * 0.04).collect();
+            .map(|i| 1.0 + (i as f32 * 0.011).sin() * 0.04)
+            .collect();
         let gamma_kv: Vec<f32> = (0..kv_row)
-            .map(|i| 1.0 + (i as f32 * 0.017).sin() * 0.04).collect();
+            .map(|i| 1.0 + (i as f32 * 0.017).sin() * 0.04)
+            .collect();
 
         let mut scope = disp.batch_scope();
         let hc_fn_db = scope.weight_f32(&hc_fn);
@@ -11784,71 +20849,149 @@ mod tests {
 
         // K=2 layer encoder.
         let prev_hc_k_db = scope.upload_f32(&prev_hc_k);
-        let outs_k = scope.encode_layer_attn_half_k(
-            &prev_hc_k_db, &hc_fn_db, &hc_scale_db, &hc_base_db, &hc_norm_gamma_db,
-            &unit_gamma_db,
-            &w_qa_db, &gamma_q_db, &w_qb_db, &w_kv_db,
-            &gamma_kv_db,
-            n_hc, n_embd, n_lora_q, n_head, head_dim, kv_row,
-            sinkhorn_iters, hc_eps, rms_eps,
-            &params, base_pos, k_positions, false,
-        ).expect("k=2 layer");
+        let outs_k = scope
+            .encode_layer_attn_half_k(
+                &prev_hc_k_db,
+                &hc_fn_db,
+                &hc_scale_db,
+                &hc_base_db,
+                &hc_norm_gamma_db,
+                &unit_gamma_db,
+                &w_qa_db,
+                &gamma_q_db,
+                &w_qb_db,
+                &w_kv_db,
+                &gamma_kv_db,
+                n_hc,
+                n_embd,
+                n_lora_q,
+                n_head,
+                head_dim,
+                kv_row,
+                sinkhorn_iters,
+                hc_eps,
+                rms_eps,
+                &params,
+                base_pos,
+                k_positions,
+                false,
+            )
+            .expect("k=2 layer");
 
         // Two K=1 references via the existing encode_layer_attn_half. Each
         // row uses its OWN pos (base_pos+k) — must match rope_tail in the K
         // path which iterates pos = base_pos+k per row.
         let h0: Vec<f32> = prev_hc_k[0..hc_dim].to_vec();
-        let h1: Vec<f32> = prev_hc_k[hc_dim..2*hc_dim].to_vec();
+        let h1: Vec<f32> = prev_hc_k[hc_dim..2 * hc_dim].to_vec();
         let h0_db = scope.upload_f32(&h0);
         let h1_db = scope.upload_f32(&h1);
         // Note: encode_layer_attn_half uses self.q8_proj.get() to pick q8 vs f32 matvec.
         // Set scope.q8_proj=true so the K=1 reference also uses q8 (matching the K=2 path).
         scope.set_q8_proj(true);
-        let outs_0 = scope.encode_layer_attn_half(
-            &h0_db, &hc_fn_db, &hc_scale_db, &hc_base_db, &hc_norm_gamma_db,
-            &unit_gamma_db,
-            false,
-            &w_qa_db, &gamma_q_db, &w_qb_db, &w_kv_db, &gamma_kv_db,
-            n_hc, n_embd, n_lora_q, n_head, head_dim, kv_row,
-            sinkhorn_iters, hc_eps, rms_eps, &params, base_pos,
-        ).expect("k=1 row0");
-        let outs_1 = scope.encode_layer_attn_half(
-            &h1_db, &hc_fn_db, &hc_scale_db, &hc_base_db, &hc_norm_gamma_db,
-            &unit_gamma_db,
-            false,
-            &w_qa_db, &gamma_q_db, &w_qb_db, &w_kv_db, &gamma_kv_db,
-            n_hc, n_embd, n_lora_q, n_head, head_dim, kv_row,
-            sinkhorn_iters, hc_eps, rms_eps, &params, base_pos + 1,
-        ).expect("k=1 row1");
+        let outs_0 = scope
+            .encode_layer_attn_half(
+                &h0_db,
+                &hc_fn_db,
+                &hc_scale_db,
+                &hc_base_db,
+                &hc_norm_gamma_db,
+                &unit_gamma_db,
+                false,
+                &w_qa_db,
+                &gamma_q_db,
+                &w_qb_db,
+                &w_kv_db,
+                &gamma_kv_db,
+                n_hc,
+                n_embd,
+                n_lora_q,
+                n_head,
+                head_dim,
+                kv_row,
+                sinkhorn_iters,
+                hc_eps,
+                rms_eps,
+                &params,
+                base_pos,
+            )
+            .expect("k=1 row0");
+        let outs_1 = scope
+            .encode_layer_attn_half(
+                &h1_db,
+                &hc_fn_db,
+                &hc_scale_db,
+                &hc_base_db,
+                &hc_norm_gamma_db,
+                &unit_gamma_db,
+                false,
+                &w_qa_db,
+                &gamma_q_db,
+                &w_qb_db,
+                &w_kv_db,
+                &gamma_kv_db,
+                n_hc,
+                n_embd,
+                n_lora_q,
+                n_head,
+                head_dim,
+                kv_row,
+                sinkhorn_iters,
+                hc_eps,
+                rms_eps,
+                &params,
+                base_pos + 1,
+            )
+            .expect("k=1 row1");
 
         let res = scope.flush_and_read_multi(&[
-            &outs_k.normed_k, &outs_k.split_k, &outs_k.qr_normed_k,
-            &outs_k.q_heads_k, &outs_k.kv_normed_rotated_k,
-            &outs_0.normed, &outs_0.split, &outs_0.qr_normed,
-            &outs_0.q_heads, &outs_0.kv_normed_rotated,
-            &outs_1.normed, &outs_1.split, &outs_1.qr_normed,
-            &outs_1.q_heads, &outs_1.kv_normed_rotated,
+            &outs_k.normed_k,
+            &outs_k.split_k,
+            &outs_k.qr_normed_k,
+            &outs_k.q_heads_k,
+            &outs_k.kv_normed_rotated_k,
+            &outs_0.normed,
+            &outs_0.split,
+            &outs_0.qr_normed,
+            &outs_0.q_heads,
+            &outs_0.kv_normed_rotated,
+            &outs_1.normed,
+            &outs_1.split,
+            &outs_1.qr_normed,
+            &outs_1.q_heads,
+            &outs_1.kv_normed_rotated,
         ]);
-        let nk = &res[0]; let sk = &res[1]; let qrnk = &res[2];
-        let qhk = &res[3]; let kvk = &res[4];
-        let n0 = &res[5]; let s0 = &res[6]; let qrn0 = &res[7];
-        let qh0 = &res[8]; let kv0 = &res[9];
-        let n1 = &res[10]; let s1 = &res[11]; let qrn1 = &res[12];
-        let qh1 = &res[13]; let kv1 = &res[14];
+        let nk = &res[0];
+        let sk = &res[1];
+        let qrnk = &res[2];
+        let qhk = &res[3];
+        let kvk = &res[4];
+        let n0 = &res[5];
+        let s0 = &res[6];
+        let qrn0 = &res[7];
+        let qh0 = &res[8];
+        let kv0 = &res[9];
+        let n1 = &res[10];
+        let s1 = &res[11];
+        let qrn1 = &res[12];
+        let qh1 = &res[13];
+        let kv1 = &res[14];
 
         let max_abs = |a: &[f32], b: &[f32]| -> f32 {
-            a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max)
         };
         let mn0 = max_abs(&nk[0..n_embd], n0);
-        let mn1 = max_abs(&nk[n_embd..2*n_embd], n1);
+        let mn1 = max_abs(&nk[n_embd..2 * n_embd], n1);
         let ms0 = max_abs(&sk[0..mix_hc], s0);
-        let ms1 = max_abs(&sk[mix_hc..2*mix_hc], s1);
+        let ms1 = max_abs(&sk[mix_hc..2 * mix_hc], s1);
         let mqrn0 = max_abs(&qrnk[0..n_lora_q], qrn0);
-        let mqrn1 = max_abs(&qrnk[n_lora_q..2*n_lora_q], qrn1);
+        let mqrn1 = max_abs(&qrnk[n_lora_q..2 * n_lora_q], qrn1);
         let mqh0 = max_abs(&qhk[0..q_dim], qh0);
-        let mqh1 = max_abs(&qhk[q_dim..2*q_dim], qh1);
+        let mqh1 = max_abs(&qhk[q_dim..2 * q_dim], qh1);
         let mkv0 = max_abs(&kvk[0..kv_row], kv0);
-        let mkv1 = max_abs(&kvk[kv_row..2*kv_row], kv1);
+        let mkv1 = max_abs(&kvk[kv_row..2 * kv_row], kv1);
         eprintln!(
             "encode_layer_attn_half_k:\n  normed[{:.2e},{:.2e}] split[{:.2e},{:.2e}]\n  qr_normed[{:.2e},{:.2e}] q_heads[{:.2e},{:.2e}]\n  kv_normed_rotated[{:.2e},{:.2e}]",
             mn0, mn1, ms0, ms1, mqrn0, mqrn1, mqh0, mqh1, mkv0, mkv1
@@ -11856,12 +20999,27 @@ mod tests {
         let tol = 1e-3f32;
         assert!(mn0 < tol && mn1 < tol, "normed mismatch: {} {}", mn0, mn1);
         assert!(ms0 < tol && ms1 < tol, "split mismatch: {} {}", ms0, ms1);
-        assert!(mqrn0 < tol && mqrn1 < tol, "qr_normed mismatch: {} {}", mqrn0, mqrn1);
-        assert!(mqh0 < tol && mqh1 < tol, "q_heads mismatch: {} {}", mqh0, mqh1);
-        assert!(mkv0 < tol && mkv1 < tol, "kv_normed_rotated mismatch: {} {}", mkv0, mkv1);
+        assert!(
+            mqrn0 < tol && mqrn1 < tol,
+            "qr_normed mismatch: {} {}",
+            mqrn0,
+            mqrn1
+        );
+        assert!(
+            mqh0 < tol && mqh1 < tol,
+            "q_heads mismatch: {} {}",
+            mqh0,
+            mqh1
+        );
+        assert!(
+            mkv0 < tol && mkv1 < tol,
+            "kv_normed_rotated mismatch: {} {}",
+            mkv0,
+            mkv1
+        );
     }
 
-    /// Phase 2 kv_fp8_store_persistent_k: K=2 cache writes (slots
+    /// K=2 cache writes (slots
     /// base_slot, base_slot+1) match two K=1 kv_fp8_store_persistent calls
     /// at the same slots, byte-identical in the persistent cache region.
     #[test]
@@ -11870,66 +21028,101 @@ mod tests {
         use ds4_engine::attn_dispatch::LayerParams;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         // Two distinct layer indices — fresh persistent KV cache per index.
         let layer_idx_k = 100u32;
         let layer_idx_ref = 101u32;
         let n_lora_kv: usize = 256;
-        let head_dim: usize = 320;  // n_nope = 320 - 64 = 256 = n_lora_kv. matches kv_fp8_store_persistent contract.
+        let head_dim: usize = 320; // n_nope = 320 - 64 = 256 = n_lora_kv. matches kv_fp8_store_persistent contract.
         let n_rot: usize = 64;
         let raw_cap: u32 = 16;
         let base_slot: u32 = 3;
         let k_positions: usize = 2;
 
         let params = LayerParams {
-            layer_idx: 0, d_embd: 4096, n_hc: 4, n_head: 4,
-            head_dim: head_dim as u32, n_rot: n_rot as u32,
-            n_lora_q: 64, n_lora_kv: n_lora_kv as u32,
-            hc_sinkhorn_iter: 5, hc_eps: 1e-6, rms_eps: 1e-5,
-            rope_orig_ctx: 4096, rope_freq_base: 10000.0, rope_freq_scale: 1.0,
-            rope_ext_factor: 0.0, rope_attn_factor: 1.0,
-            compress_ratio: 1, n_out_group: 2,
+            layer_idx: 0,
+            d_embd: 4096,
+            n_hc: 4,
+            n_head: 4,
+            head_dim: head_dim as u32,
+            n_rot: n_rot as u32,
+            n_lora_q: 64,
+            n_lora_kv: n_lora_kv as u32,
+            hc_sinkhorn_iter: 5,
+            hc_eps: 1e-6,
+            rms_eps: 1e-5,
+            rope_orig_ctx: 4096,
+            rope_freq_base: 10000.0,
+            rope_freq_scale: 1.0,
+            rope_ext_factor: 0.0,
+            rope_attn_factor: 1.0,
+            compress_ratio: 1,
+            n_out_group: 2,
         };
 
         let mut rng: u32 = 0x12345678;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         let kv_k: Vec<f32> = (0..k_positions * n_lora_kv)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
 
         let scope = disp.batch_scope();
         let kv_k_db = scope.upload_f32(&kv_k);
-        let cache_k = scope.kv_fp8_store_persistent_k(
-            layer_idx_k, &kv_k_db, &params, raw_cap, base_slot, k_positions,
-        ).expect("k=2 store");
+        let cache_k = scope
+            .kv_fp8_store_persistent_k(
+                layer_idx_k,
+                &kv_k_db,
+                &params,
+                raw_cap,
+                base_slot,
+                k_positions,
+            )
+            .expect("k=2 store");
 
         // K=1 references on a separate layer (fresh cache) — two consecutive slots.
         let kv_0: Vec<f32> = kv_k[0..n_lora_kv].to_vec();
-        let kv_1: Vec<f32> = kv_k[n_lora_kv..2*n_lora_kv].to_vec();
+        let kv_1: Vec<f32> = kv_k[n_lora_kv..2 * n_lora_kv].to_vec();
         let kv_0_db = scope.upload_f32(&kv_0);
         let kv_1_db = scope.upload_f32(&kv_1);
-        let _cache0 = scope.kv_fp8_store_persistent(
-            layer_idx_ref, &kv_0_db, &params, raw_cap, base_slot,
-        ).expect("k=1 row0");
-        let cache_ref = scope.kv_fp8_store_persistent(
-            layer_idx_ref, &kv_1_db, &params, raw_cap, base_slot + 1,
-        ).expect("k=1 row1");
+        let _cache0 = scope
+            .kv_fp8_store_persistent(layer_idx_ref, &kv_0_db, &params, raw_cap, base_slot)
+            .expect("k=1 row0");
+        let cache_ref = scope
+            .kv_fp8_store_persistent(layer_idx_ref, &kv_1_db, &params, raw_cap, base_slot + 1)
+            .expect("k=1 row1");
 
         let outs = scope.flush_and_read_multi(&[&cache_k, &cache_ref]);
-        let ck = &outs[0]; let cr = &outs[1];
+        let ck = &outs[0];
+        let cr = &outs[1];
         assert_eq!(ck.len(), cr.len());
         // Compare the [base_slot .. base_slot+K) slot region byte-for-byte
         // (treating the f32 buffer as the raw KV cache contents).
         let row_floats = n_lora_kv;
         let start = (base_slot as usize) * row_floats;
-        let end   = ((base_slot as usize) + k_positions) * row_floats;
-        let max_abs = ck[start..end].iter().zip(cr[start..end].iter())
-            .map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let end = ((base_slot as usize) + k_positions) * row_floats;
+        let max_abs = ck[start..end]
+            .iter()
+            .zip(cr[start..end].iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
         eprintln!(
             "kv_fp8_store_persistent_k: slots[{}..{}) max_abs = {:.2e}",
-            base_slot, base_slot + k_positions as u32, max_abs
+            base_slot,
+            base_slot + k_positions as u32,
+            max_abs
         );
-        assert!(max_abs == 0.0, "byte-identity expected; got max_abs = {}", max_abs);
+        assert!(
+            max_abs == 0.0,
+            "byte-identity expected; got max_abs = {}",
+            max_abs
+        );
     }
 
     /// Isolated micro-bench: kv_fp8_store_persistent_k at K=8, merged
@@ -11948,7 +21141,10 @@ mod tests {
         }
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let n_lora_kv: usize = 512;
         let head_dim: usize = 512;
@@ -11956,18 +21152,33 @@ mod tests {
         let base_slot: u32 = 0;
         let k_positions: usize = 8;
         let params = LayerParams {
-            layer_idx: 0, d_embd: 4096, n_hc: 4, n_head: 64,
-            head_dim: head_dim as u32, n_rot: 64,
-            n_lora_q: 1024, n_lora_kv: n_lora_kv as u32,
-            hc_sinkhorn_iter: 5, hc_eps: 1e-6, rms_eps: 1e-5,
-            rope_orig_ctx: 4096, rope_freq_base: 10000.0, rope_freq_scale: 1.0,
-            rope_ext_factor: 0.0, rope_attn_factor: 1.0,
-            compress_ratio: 1, n_out_group: 8,
+            layer_idx: 0,
+            d_embd: 4096,
+            n_hc: 4,
+            n_head: 64,
+            head_dim: head_dim as u32,
+            n_rot: 64,
+            n_lora_q: 1024,
+            n_lora_kv: n_lora_kv as u32,
+            hc_sinkhorn_iter: 5,
+            hc_eps: 1e-6,
+            rms_eps: 1e-5,
+            rope_orig_ctx: 4096,
+            rope_freq_base: 10000.0,
+            rope_freq_scale: 1.0,
+            rope_ext_factor: 0.0,
+            rope_attn_factor: 1.0,
+            compress_ratio: 1,
+            n_out_group: 8,
         };
         let mut rng: u32 = 0xC0FFEE;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         let kv: Vec<f32> = (0..k_positions * n_lora_kv)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
 
         // One timed call = batch_scope + store(K) + flush (commit+wait).
         // mode: "0"=K encoders, "enc"=1 encoder K dispatches, "1"=merged kernel.
@@ -11975,37 +21186,56 @@ mod tests {
             std::env::set_var("DS4_KV_STORE_MERGE", mode);
             let scope = disp.batch_scope();
             let kv_db = scope.upload_f32(&kv);
-            let cache = scope.kv_fp8_store_persistent_k(
-                layer_idx, &kv_db, &params, raw_cap, base_slot, k_positions,
-            ).expect("store");
+            let cache = scope
+                .kv_fp8_store_persistent_k(
+                    layer_idx,
+                    &kv_db,
+                    &params,
+                    raw_cap,
+                    base_slot,
+                    k_positions,
+                )
+                .expect("store");
             let t = Instant::now();
             let _ = scope.flush_and_read(&cache);
             t.elapsed().as_secs_f64() * 1e6 // µs (flush = commit+wait+read)
         };
 
-        let warmup = 10; let iters = 200;
-        for _ in 0..warmup { one_call("0", 201); one_call("enc", 202); one_call("1", 200); }
+        let warmup = 10;
+        let iters = 200;
+        for _ in 0..warmup {
+            one_call("0", 201);
+            one_call("enc", 202);
+            one_call("1", 200);
+        }
         let (mut s_kenc, mut s_1enc, mut s_merged) = (0.0f64, 0.0f64, 0.0f64);
         for _ in 0..iters {
             // Interleave all 3 modes per iteration so thermal drift cancels.
-            s_kenc   += one_call("0",   201);
-            s_1enc   += one_call("enc", 202);
-            s_merged += one_call("1",   200);
+            s_kenc += one_call("0", 201);
+            s_1enc += one_call("enc", 202);
+            s_merged += one_call("1", 200);
         }
         std::env::remove_var("DS4_KV_STORE_MERGE");
-        let (m_kenc, m_1enc, m_merged) =
-            (s_kenc / iters as f64, s_1enc / iters as f64, s_merged / iters as f64);
+        let (m_kenc, m_1enc, m_merged) = (
+            s_kenc / iters as f64,
+            s_1enc / iters as f64,
+            s_merged / iters as f64,
+        );
         eprintln!(
             "kv_fp8_store K={} micro-bench ({} iters, interleaved 3-way):\n  \
              K encoders, K dispatch = {:.1} µs/call  (baseline)\n  \
              1 encoder,  K dispatch = {:.1} µs/call  (−{:.1}, isolates encoder-boundary cost)\n  \
              1 encoder,  1 dispatch = {:.1} µs/call  (−{:.1} more, isolates dispatch cost)\n  \
              total merged saving = {:.1} µs/call ({:.1}%) → ×43 ≈ {:.0} µs/verify",
-            k_positions, iters,
+            k_positions,
+            iters,
             m_kenc,
-            m_1enc, m_kenc - m_1enc,
-            m_merged, m_1enc - m_merged,
-            m_kenc - m_merged, (m_kenc - m_merged) / m_kenc * 100.0,
+            m_1enc,
+            m_kenc - m_1enc,
+            m_merged,
+            m_1enc - m_merged,
+            m_kenc - m_merged,
+            (m_kenc - m_merged) / m_kenc * 100.0,
             (m_kenc - m_merged) * 43.0
         );
     }
@@ -12026,29 +21256,58 @@ mod tests {
         }
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
         };
         // Real DS4 dims: n_groups=8, n_lora_o=1024, group_dim=4096.
-        let n_groups = 8usize; let n_lora_o = 1024usize; let group_dim = 4096usize;
-        let out_low_dim = n_groups * n_lora_o; let d_embd = 4096usize; let k = 8usize;
+        let n_groups = 8usize;
+        let n_lora_o = 1024usize;
+        let group_dim = 4096usize;
+        let out_low_dim = n_groups * n_lora_o;
+        let d_embd = 4096usize;
+        let k = 8usize;
         let mut rng: u32 = 0xABCDEF;
-        let mut nb = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); (rng >> 24) as u8 };
+        let mut nb = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            (rng >> 24) as u8
+        };
         let heads: Vec<f32> = {
             let mut r: u32 = 0x1234;
-            (0..k*n_groups*group_dim).map(|_| { r = r.wrapping_mul(1664525).wrapping_add(1013904223); (r & 0xffff) as f32 / 65536.0 - 0.5 }).collect()
+            (0..k * n_groups * group_dim)
+                .map(|_| {
+                    r = r.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (r & 0xffff) as f32 / 65536.0 - 0.5
+                })
+                .collect()
         };
-        let woa_bytes: Vec<u8> = (0..out_low_dim*(group_dim/32)*34).map(|_| nb()).collect();
-        let wob_bytes: Vec<u8> = (0..d_embd*(out_low_dim/32)*34).map(|_| nb()).collect();
+        let woa_bytes: Vec<u8> = (0..out_low_dim * (group_dim / 32) * 34)
+            .map(|_| nb())
+            .collect();
+        let wob_bytes: Vec<u8> = (0..d_embd * (out_low_dim / 32) * 34)
+            .map(|_| nb())
+            .collect();
 
         let run = |merge: bool| -> (Vec<f32>, f64) {
             std::env::set_var("DS4_ATTN_OUT_MERGE", if merge { "1" } else { "0" });
             let scope = disp.batch_scope();
             let heads_db = scope.upload_f32(&heads);
-            let woa = scope.weight_q8_0_raw(&woa_bytes, out_low_dim*group_dim);
-            let wob = scope.weight_q8_0_raw(&wob_bytes, d_embd*out_low_dim);
-            let (low, _out) = scope.encode_attn_output_matmuls_q8_k(
-                &heads_db, &woa, &wob, n_groups, n_lora_o, group_dim, out_low_dim, d_embd, k,
-            ).expect("attn_out");
+            let woa = scope.weight_q8_0_raw(&woa_bytes, out_low_dim * group_dim);
+            let wob = scope.weight_q8_0_raw(&wob_bytes, d_embd * out_low_dim);
+            let (low, _out) = scope
+                .encode_attn_output_matmuls_q8_k(
+                    &heads_db,
+                    &woa,
+                    &wob,
+                    n_groups,
+                    n_lora_o,
+                    group_dim,
+                    out_low_dim,
+                    d_embd,
+                    k,
+                )
+                .expect("attn_out");
             let t = Instant::now();
             let v = scope.flush_and_read(&low);
             (v, t.elapsed().as_secs_f64() * 1e6)
@@ -12057,27 +21316,52 @@ mod tests {
         // Correctness: merged vs loop, bit-identical.
         let (low_m, _) = run(true);
         let (low_p, _) = run(false);
-        let max_abs = low_m.iter().zip(low_p.iter()).map(|(a,b)| (a-b).abs()).fold(0.0f32, f32::max);
-        eprintln!("attn_out_low_k merge vs loop: max_abs = {:.2e} (len {})", max_abs, low_m.len());
-        assert!(max_abs == 0.0, "merge must be bit-identical to loop; got {}", max_abs);
+        let max_abs = low_m
+            .iter()
+            .zip(low_p.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        eprintln!(
+            "attn_out_low_k merge vs loop: max_abs = {:.2e} (len {})",
+            max_abs,
+            low_m.len()
+        );
+        assert!(
+            max_abs == 0.0,
+            "merge must be bit-identical to loop; got {}",
+            max_abs
+        );
 
         // Perf: interleaved.
         let iters = 100;
-        for _ in 0..10 { run(true); run(false); }
+        for _ in 0..10 {
+            run(true);
+            run(false);
+        }
         let (mut sm, mut sp) = (0.0, 0.0);
-        for _ in 0..iters { sm += run(true).1; sp += run(false).1; }
+        for _ in 0..iters {
+            sm += run(true).1;
+            sp += run(false).1;
+        }
         std::env::remove_var("DS4_ATTN_OUT_MERGE");
-        let (mm, mp) = (sm/iters as f64, sp/iters as f64);
+        let (mm, mp) = (sm / iters as f64, sp / iters as f64);
         eprintln!(
             "attn_out_low stage1 K={} ({} iters, interleaved):\n  \
              per-K loop ({} dispatch) = {:.1} µs/call\n  \
              merged     (1 dispatch)  = {:.1} µs/call\n  \
              saving = {:.1} µs/call ({:.1}%) → ×43 ≈ {:.0} µs/verify",
-            k, iters, k, mp, mm, mp - mm, (mp-mm)/mp*100.0, (mp-mm)*43.0
+            k,
+            iters,
+            k,
+            mp,
+            mm,
+            mp - mm,
+            (mp - mm) / mp * 100.0,
+            (mp - mm) * 43.0
         );
     }
 
-    /// Phase 2 K-query flash attention: K=2 path matches two K=1 calls on
+    /// query flash attention: K=2 path matches two K=1 calls on
     /// the same KV cache + same per-K-row queries. Cache is FP8-snapped f32
     /// (the kernel casts to half losslessly). Validates that the
     /// simdgroup-matrix kernel produces consistent per-row output across K
@@ -12092,21 +21376,26 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
         };
         let n_head = 64usize;
         let dk = 512usize;
         let dv = 512usize;
-        let n_cache = 8usize;     // multiple of 8 (C=8); n_raw=7 via attn_base_pos=6
+        let n_cache = 8usize; // multiple of 8 (C=8); n_raw=7 via attn_base_pos=6
         let n_raw = 7usize;
         let attn_base_pos = (n_raw - 1) as u32; // K=1: window [0, base_pos+1) = [0,7)
         let scale = 1.0f32 / (dk as f32).sqrt();
 
         let mut rng: u32 = 0x5EED_1234;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-            (rng >> 16) as f32 / 65536.0 - 0.5 };
-        let q: Vec<f32> = (0..n_head * dk).map(|_| next()).collect();       // [1, n_head, DK]
-        let kv: Vec<f32> = (0..n_cache * dk).map(|_| next()).collect();     // [n_cache, DK]
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            (rng >> 16) as f32 / 65536.0 - 0.5
+        };
+        let q: Vec<f32> = (0..n_head * dk).map(|_| next()).collect(); // [1, n_head, DK]
+        let kv: Vec<f32> = (0..n_cache * dk).map(|_| next()).collect(); // [n_cache, DK]
 
         // GPU: flash_attn_k_mla (K=1), zero sinks.
         let scope = disp.batch_scope();
@@ -12115,9 +21404,20 @@ mod tests {
         // Disable the sink (large-negative logit → exp→0) so the GPU matches the
         // no-sink CPU reference — isolates the pure flash MLA math.
         let sinks_db = scope.weight_f32(&vec![-1e30f32; n_head]);
-        let o_db = scope.flash_attn_k_mla(
-            &q_db, &kv_db, n_head, dk, dv, n_cache, 1, scale, attn_base_pos, &sinks_db,
-        ).expect("flash_attn_k_mla");
+        let o_db = scope
+            .flash_attn_k_mla(
+                &q_db,
+                &kv_db,
+                n_head,
+                dk,
+                dv,
+                n_cache,
+                1,
+                scale,
+                attn_base_pos,
+                &sinks_db,
+            )
+            .expect("flash_attn_k_mla");
         let o_gpu = scope.flush_and_read(&o_db);
 
         // CPU MLA reference: per head, softmax(q_h·kv_c·scale) over c<n_raw, ·kv_c.
@@ -12130,30 +21430,47 @@ mod tests {
                 let kc = &kv[c * dk..c * dk + dk];
                 let dot: f32 = q_h.iter().zip(kc.iter()).map(|(a, b)| a * b).sum();
                 scores[c] = dot * scale;
-                if scores[c] > mx { mx = scores[c]; }
+                if scores[c] > mx {
+                    mx = scores[c];
+                }
             }
             let mut sum = 0.0f32;
-            for s in scores.iter_mut() { *s = (*s - mx).exp(); sum += *s; }
+            for s in scores.iter_mut() {
+                *s = (*s - mx).exp();
+                sum += *s;
+            }
             let inv = sum.recip();
             let out_h = &mut o_ref[h * dv..(h + 1) * dv];
             for c in 0..n_raw {
                 let w = scores[c] * inv;
                 let vc = &kv[c * dk..c * dk + dv];
-                for d in 0..dv { out_h[d] += w * vc[d]; }
+                for d in 0..dv {
+                    out_h[d] += w * vc[d];
+                }
             }
         }
 
-        let mut max_abs = 0.0f32; let mut rms = 0.0f64;
+        let mut max_abs = 0.0f32;
+        let mut rms = 0.0f64;
         for (g, r) in o_gpu.iter().zip(o_ref.iter()) {
             let d = (g - r).abs();
-            if d > max_abs { max_abs = d; }
+            if d > max_abs {
+                max_abs = d;
+            }
             rms += (*r as f64) * (*r as f64);
         }
         let rms = (rms / o_ref.len() as f64).sqrt();
         let rel = max_abs as f64 / rms.max(1e-9);
-        eprintln!("flash_attn_k_mla vs CPU MLA ref (n_head={} DK={} n_raw={}): \
-            max_abs={:.3e} rms_ref={:.3e} rel={:.3e}", n_head, dk, n_raw, max_abs, rms, rel);
-        assert!(rel < 0.05, "flash_attn_k_mla diverges from CPU MLA ref: rel={}", rel);
+        eprintln!(
+            "flash_attn_k_mla vs CPU MLA ref (n_head={} DK={} n_raw={}): \
+            max_abs={:.3e} rms_ref={:.3e} rel={:.3e}",
+            n_head, dk, n_raw, max_abs, rms, rel
+        );
+        assert!(
+            rel < 0.05,
+            "flash_attn_k_mla diverges from CPU MLA ref: rel={}",
+            rel
+        );
     }
 
     /// OUTPUT-PROJECTION correctness vs CPU at REAL dims. GPU
@@ -12165,14 +21482,21 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
         };
-        let n_groups = 8usize; let n_lora_o = 1024usize; let group_dim = 4096usize;
-        let out_low_dim = n_groups * n_lora_o;       // 8192
+        let n_groups = 8usize;
+        let n_lora_o = 1024usize;
+        let group_dim = 4096usize;
+        let out_low_dim = n_groups * n_lora_o; // 8192
         let d_embd = 4096usize;
         let mut rng: u32 = 0x0A7_F00D;
-        let mut nf = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-            (rng >> 16) as f32 / 65536.0 - 0.5 };
+        let mut nf = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            (rng >> 16) as f32 / 65536.0 - 0.5
+        };
         let heads: Vec<f32> = (0..n_groups * group_dim).map(|_| nf()).collect();
         let w_o_a: Vec<f32> = (0..out_low_dim * group_dim).map(|_| nf() * 0.05).collect();
         let w_o_b: Vec<f32> = (0..d_embd * out_low_dim).map(|_| nf() * 0.05).collect();
@@ -12183,9 +21507,19 @@ mod tests {
         let heads_db = scope.upload_f32(&heads);
         let woa = scope.weight_q8_0(&w_o_a);
         let wob = scope.weight_q8_0(&w_o_b);
-        let (_low, out_db) = scope.encode_attn_output_matmuls_q8_k(
-            &heads_db, &woa, &wob, n_groups, n_lora_o, group_dim, out_low_dim, d_embd, 1,
-        ).expect("attn_output_matmuls");
+        let (_low, out_db) = scope
+            .encode_attn_output_matmuls_q8_k(
+                &heads_db,
+                &woa,
+                &wob,
+                n_groups,
+                n_lora_o,
+                group_dim,
+                out_low_dim,
+                d_embd,
+                1,
+            )
+            .expect("attn_output_matmuls");
         let out_gpu = scope.flush_and_read(&out_db);
 
         // CPU reference (f32): grouped matvec → attn_low, then dense matvec.
@@ -12193,7 +21527,8 @@ mod tests {
         for g in 0..n_groups {
             let hg = &heads[g * group_dim..(g + 1) * group_dim];
             for l in 0..n_lora_o {
-                let row = &w_o_a[(g * n_lora_o + l) * group_dim..(g * n_lora_o + l + 1) * group_dim];
+                let row =
+                    &w_o_a[(g * n_lora_o + l) * group_dim..(g * n_lora_o + l + 1) * group_dim];
                 attn_low[g * n_lora_o + l] = row.iter().zip(hg.iter()).map(|(a, b)| a * b).sum();
             }
         }
@@ -12202,17 +21537,27 @@ mod tests {
             let row = &w_o_b[o * out_low_dim..(o + 1) * out_low_dim];
             out_ref[o] = row.iter().zip(attn_low.iter()).map(|(a, b)| a * b).sum();
         }
-        let mut max_abs = 0.0f32; let mut rms = 0.0f64;
+        let mut max_abs = 0.0f32;
+        let mut rms = 0.0f64;
         for (g, r) in out_gpu.iter().zip(out_ref.iter()) {
             let d = (g - r).abs();
-            if d > max_abs { max_abs = d; }
+            if d > max_abs {
+                max_abs = d;
+            }
             rms += (*r as f64) * (*r as f64);
         }
         let rms = (rms / out_ref.len() as f64).sqrt();
         let rel = max_abs as f64 / rms.max(1e-9);
-        eprintln!("attn_output_proj vs CPU (n_groups={} n_lora_o={} group_dim={}): \
-            max_abs={:.3e} rms_ref={:.3e} rel={:.3e}", n_groups, n_lora_o, group_dim, max_abs, rms, rel);
-        assert!(rel < 0.15, "output-proj diverges from CPU (>15%, beyond Q8 noise): rel={}", rel);
+        eprintln!(
+            "attn_output_proj vs CPU (n_groups={} n_lora_o={} group_dim={}): \
+            max_abs={:.3e} rms_ref={:.3e} rel={:.3e}",
+            n_groups, n_lora_o, group_dim, max_abs, rms, rel
+        );
+        assert!(
+            rel < 0.15,
+            "output-proj diverges from CPU (>15%, beyond Q8 noise): rel={}",
+            rel
+        );
     }
 
     /// hc_expand_attn_split vs CPU reference (decode_step's hc_post_one formula,
@@ -12223,27 +21568,41 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
         };
-        let n_hc = 4usize; let d_embd = 4096usize;
+        let n_hc = 4usize;
+        let d_embd = 4096usize;
         let mix_hc = 2 * n_hc + n_hc * n_hc;
         let mut rng: u32 = 0xE1A7_D00D;
-        let mut nf = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-            (rng >> 16) as f32 / 65536.0 - 0.5 };
+        let mut nf = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            (rng >> 16) as f32 / 65536.0 - 0.5
+        };
         let attn_out: Vec<f32> = (0..d_embd).map(|_| nf()).collect();
         let cur_hc: Vec<f32> = (0..n_hc * d_embd).map(|_| nf()).collect();
         // split = [pre(n_hc), post(n_hc), comb(n_hc²)]. Use a realistic comb
         // (row-stochastic-ish) + arbitrary pre/post.
         let mut split = vec![0.0f32; mix_hc];
-        for i in 0..n_hc { split[i] = 1.0; }                 // pre
-        for i in 0..n_hc { split[n_hc + i] = 0.1 + 0.2 * i as f32; } // post
-        for i in 0..n_hc * n_hc { split[2 * n_hc + i] = 0.1 + (i as f32 * 0.05).sin().abs(); } // comb
+        for i in 0..n_hc {
+            split[i] = 1.0;
+        } // pre
+        for i in 0..n_hc {
+            split[n_hc + i] = 0.1 + 0.2 * i as f32;
+        } // post
+        for i in 0..n_hc * n_hc {
+            split[2 * n_hc + i] = 0.1 + (i as f32 * 0.05).sin().abs();
+        } // comb
 
         let scope = disp.batch_scope();
         let ao = scope.upload_f32(&attn_out);
         let ch = scope.upload_f32(&cur_hc);
         let sp = scope.upload_f32(&split);
-        let out_db = scope.hc_expand_attn_split(&ao, &ch, &sp, n_hc, d_embd).expect("hc_expand");
+        let out_db = scope
+            .hc_expand_attn_split(&ao, &ch, &sp, n_hc, d_embd)
+            .expect("hc_expand");
         let out_gpu = scope.flush_and_read(&out_db);
 
         // CPU reference.
@@ -12259,18 +21618,32 @@ mod tests {
                 out_ref[dst * d_embd + e] = acc;
             }
         }
-        let mut max_abs = 0.0f32; let mut rms = 0.0f64; let mut fd: Option<usize> = None;
+        let mut max_abs = 0.0f32;
+        let mut rms = 0.0f64;
+        let mut fd: Option<usize> = None;
         for (i, (g, r)) in out_gpu.iter().zip(out_ref.iter()).enumerate() {
             let d = (g - r).abs();
-            if d > max_abs { max_abs = d; }
+            if d > max_abs {
+                max_abs = d;
+            }
             rms += (*r as f64) * (*r as f64);
-            if fd.is_none() && d > 1e-3 { fd = Some(i); }
+            if fd.is_none() && d > 1e-3 {
+                fd = Some(i);
+            }
         }
         let rms = (rms / out_ref.len() as f64).sqrt();
         let rel = max_abs as f64 / rms.max(1e-9);
-        eprintln!("hc_expand_attn_split vs CPU (n_hc={} d_embd={}): max_abs={:.3e} \
-            rms_ref={:.3e} rel={:.3e} first_div={:?}", n_hc, d_embd, max_abs, rms, rel, fd);
-        assert!(rel < 0.02, "hc_expand_attn_split diverges from CPU: rel={} first_div={:?}", rel, fd);
+        eprintln!(
+            "hc_expand_attn_split vs CPU (n_hc={} d_embd={}): max_abs={:.3e} \
+            rms_ref={:.3e} rel={:.3e} first_div={:?}",
+            n_hc, d_embd, max_abs, rms, rel, fd
+        );
+        assert!(
+            rel < 0.02,
+            "hc_expand_attn_split diverges from CPU: rel={} first_div={:?}",
+            rel,
+            fd
+        );
     }
 
     #[test]
@@ -12278,7 +21651,10 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let n_head: usize = 2;
         let dk: usize = 512;
@@ -12288,16 +21664,21 @@ mod tests {
         let scale: f32 = 1.0 / (dk as f32).sqrt();
 
         let mut rng: u32 = 0xFEED_F00D;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         // Q: [K, n_head, DK].
         let q_k: Vec<f32> = (0..k_positions * n_head * dk)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         // KV cache: [n_cache, DK]. Use small magnitudes so f32 values are
         // already within FP16-representable range — Metal's implicit f32→half
         // cast in the kernel is then lossless (mirrors the kv_fp8_store output
         // which is FP8-snapped then FP16-round-tripped).
         let kv: Vec<f32> = (0..n_cache * dk)
-            .map(|_| (next() & 0x7fff) as f32 / 32768.0 - 0.5).collect();
+            .map(|_| (next() & 0x7fff) as f32 / 32768.0 - 0.5)
+            .collect();
 
         let scope = disp.batch_scope();
         let q_k_db = scope.upload_f32(&q_k);
@@ -12311,38 +21692,82 @@ mod tests {
         // Zero sinks → no sink contribution (the K=2-vs-2×K=1 self-consistency
         // test compares the kernel against itself; sinks affect both equally).
         let sinks_db = scope.weight_f32(&vec![0.0f32; n_head]);
-        let o_k = scope.flash_attn_k_mla(
-            &q_k_db, &kv_db, n_head, dk, dv, n_cache, k_positions, scale,
-            attn_base_pos, &sinks_db,
-        ).expect("k=2 flash");
+        let o_k = scope
+            .flash_attn_k_mla(
+                &q_k_db,
+                &kv_db,
+                n_head,
+                dk,
+                dv,
+                n_cache,
+                k_positions,
+                scale,
+                attn_base_pos,
+                &sinks_db,
+            )
+            .expect("k=2 flash");
 
         // Two K=1 references (same kernel, K=1 specialization).
         let q_0: Vec<f32> = q_k[0..n_head * dk].to_vec();
-        let q_1: Vec<f32> = q_k[n_head * dk..2*n_head * dk].to_vec();
+        let q_1: Vec<f32> = q_k[n_head * dk..2 * n_head * dk].to_vec();
         let q0_db = scope.upload_f32(&q_0);
         let q1_db = scope.upload_f32(&q_1);
-        let o_0 = scope.flash_attn_k_mla(&q0_db, &kv_db, n_head, dk, dv, n_cache, 1, scale, attn_base_pos, &sinks_db).expect("k=1 row0");
-        let o_1 = scope.flash_attn_k_mla(&q1_db, &kv_db, n_head, dk, dv, n_cache, 1, scale, attn_base_pos, &sinks_db).expect("k=1 row1");
+        let o_0 = scope
+            .flash_attn_k_mla(
+                &q0_db,
+                &kv_db,
+                n_head,
+                dk,
+                dv,
+                n_cache,
+                1,
+                scale,
+                attn_base_pos,
+                &sinks_db,
+            )
+            .expect("k=1 row0");
+        let o_1 = scope
+            .flash_attn_k_mla(
+                &q1_db,
+                &kv_db,
+                n_head,
+                dk,
+                dv,
+                n_cache,
+                1,
+                scale,
+                attn_base_pos,
+                &sinks_db,
+            )
+            .expect("k=1 row1");
 
         let outs = scope.flush_and_read_multi(&[&o_k, &o_0, &o_1]);
-        let ok = &outs[0]; let o0 = &outs[1]; let o1 = &outs[2];
+        let ok = &outs[0];
+        let o0 = &outs[1];
+        let o1 = &outs[2];
         assert_eq!(ok.len(), 2 * n_head * dv);
         assert_eq!(o0.len(), n_head * dv);
         assert_eq!(o1.len(), n_head * dv);
 
         let max_abs = |a: &[f32], b: &[f32]| -> f32 {
-            a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max)
         };
         let m0 = max_abs(&ok[0..n_head * dv], o0);
-        let m1 = max_abs(&ok[n_head * dv..2*n_head * dv], o1);
-        eprintln!("flash_attn_k_mla: K=2 row0 vs K=1 max_abs = {:.2e}, row1 = {:.2e}", m0, m1);
+        let m1 = max_abs(&ok[n_head * dv..2 * n_head * dv], o1);
+        eprintln!(
+            "flash_attn_k_mla: K=2 row0 vs K=1 max_abs = {:.2e}, row1 = {:.2e}",
+            m0, m1
+        );
         // FP16-staged simdgroup matmul has ~few-element-ulp noise on K=2 vs K=1
         // even with same kernel (different padding zeros in the SQ tile). Tolerate
         // small drift.
         assert!(m0 < 1e-3 && m1 < 1e-3, "flash attn mismatch: {} {}", m0, m1);
     }
 
-    /// Phase 2 — END-TO-END K-position attention half composition.
+    /// END-TO-END K-position attention half composition.
     /// `encode_attn_chain_k` at K=2 chains every Phase-1 + Phase-2 K-position
     /// primitive (collapse_norm → qkv → kv-rope → kv-store → q-rope-fwd →
     /// flash_attn → q-rope-back → output_proj) into one cb. This smoke test
@@ -12360,7 +21785,10 @@ mod tests {
         use ds4_engine::attn_dispatch::LayerParams;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         // Production-compatible shapes — head_dim=512 is mandatory for
         // flash_attn_k_mla (NO=16 hardcoded). n_head=2 keeps runtime small;
@@ -12371,9 +21799,9 @@ mod tests {
         let n_lora_q: usize = 128;
         let n_head: usize = 2;
         let head_dim: usize = 512;
-        let q_dim: usize = n_head * head_dim;       // 1024
-        let kv_row: usize = 512;                    // = DK (MLA cache row)
-        let n_rot: usize = 64;                      // n_nope = head_dim - n_rot = 448
+        let q_dim: usize = n_head * head_dim; // 1024
+        let kv_row: usize = 512; // = DK (MLA cache row)
+        let n_rot: usize = 64; // n_nope = head_dim - n_rot = 448
         let hc_dim = n_hc * n_embd;
         let mix_hc = 2 * n_hc + n_hc * n_hc;
         let sinkhorn_iters: i32 = 5;
@@ -12381,11 +21809,11 @@ mod tests {
         let rms_eps: f32 = 1e-5;
         // Output-projection shapes: heads_k flat = q_dim = 1024 = n_groups*group_dim.
         let n_groups: usize = 8;
-        let group_dim: usize = 128;                 // %32 ✓ (Q8_0); 8*128 = 1024 ✓
-        let n_lora_o: usize = 4;                    // %2 ✓
-        let out_low_dim: usize = n_groups * n_lora_o;   // 32
+        let group_dim: usize = 128; // %32 ✓ (Q8_0); 8*128 = 1024 ✓
+        let n_lora_o: usize = 4; // %2 ✓
+        let out_low_dim: usize = n_groups * n_lora_o; // 32
 
-        let raw_cap: u32 = 16;                      // %8 ✓ (flash C=8)
+        let raw_cap: u32 = 16; // %8 ✓ (flash C=8)
         let base_slot: u32 = 4;
         let base_pos: u32 = 4;
         let k_positions: usize = 2;
@@ -12420,11 +21848,15 @@ mod tests {
             let row_bytes = nb * 34;
             let mut v = vec![0u8; d_out * row_bytes];
             let mut rng = seed;
-            let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
             for r in 0..d_out {
                 for b in 0..nb {
                     let off = r * row_bytes + b * 34;
-                    v[off] = 0x00; v[off+1] = 0x3C;  // half(1.0)
+                    v[off] = 0x00;
+                    v[off + 1] = 0x3C; // half(1.0)
                     for i in 0..32 {
                         v[off + 2 + i] = (((next() & 0x3f) as i32 - 32) as i8) as u8;
                     }
@@ -12435,24 +21867,32 @@ mod tests {
         let w_qa = rand_q8(n_lora_q, d_embd, 0xA1);
         let w_qb = rand_q8(q_dim, n_lora_q, 0xB2);
         let w_kv = rand_q8(kv_row, d_embd, 0xC3);
-        let w_o_a = rand_q8(out_low_dim, group_dim, 0xD4);  // per-group: [n_lora_o*n_groups, group_dim]
+        let w_o_a = rand_q8(out_low_dim, group_dim, 0xD4); // per-group: [n_lora_o*n_groups, group_dim]
         let w_o_b = rand_q8(d_embd, out_low_dim, 0xE5);
 
         let mut rng: u32 = 0xDEAD_BEEF;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         let prev_hc_k: Vec<f32> = (0..k_positions * hc_dim)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let hc_fn: Vec<f32> = (0..hc_dim * mix_hc)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let hc_scale: Vec<f32> = vec![1.0, 0.5, 2.0];
         let hc_base: Vec<f32> = (0..mix_hc).map(|i| 0.1 + i as f32 * 0.01).collect();
         let hc_norm_gamma: Vec<f32> = (0..n_embd)
-            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05).collect();
+            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
+            .collect();
         let unit_gamma_hc: Vec<f32> = vec![1.0; hc_dim];
         let gamma_q: Vec<f32> = (0..n_lora_q)
-            .map(|i| 1.0 + (i as f32 * 0.011).sin() * 0.04).collect();
+            .map(|i| 1.0 + (i as f32 * 0.011).sin() * 0.04)
+            .collect();
         let gamma_kv: Vec<f32> = (0..kv_row)
-            .map(|i| 1.0 + (i as f32 * 0.017).sin() * 0.04).collect();
+            .map(|i| 1.0 + (i as f32 * 0.017).sin() * 0.04)
+            .collect();
 
         let mut scope = disp.batch_scope();
         // q8_proj=true so encode_attn_qkv_chain_k uses the q8 matvec path
@@ -12493,34 +21933,75 @@ mod tests {
         // chain bug. Real-model weights have proper variance.
         let layer_idx = 200u32;
         let sinks_db = scope.weight_f32(&vec![0.0f32; n_head]);
-        let (_half, attn_out_k) = scope.encode_attn_chain_k(
-            &prev_hc_k_db,
-            &hc_fn_db, &hc_scale_db, &hc_base_db, &hc_norm_gamma_db, &unit_gamma_db,
-            &w_qa_db, &gamma_q_db, &w_qb_db, &w_kv_db, &gamma_kv_db,
-            &w_oa_db, &w_ob_db,
-            n_hc, n_embd, n_lora_q, n_head, head_dim, kv_row,
-            n_groups, n_lora_o, group_dim, out_low_dim,
-            sinkhorn_iters, hc_eps, rms_eps, flash_scale,
-            layer_idx, &params, raw_cap, base_slot, base_pos,
-            /*attn_base_pos=*/raw_cap - 1, &sinks_db, k_positions,
-            /*comp=*/None,
-        ).expect("encode_attn_chain_k K=2");
+        let (_half, attn_out_k) = scope
+            .encode_attn_chain_k(
+                &prev_hc_k_db,
+                &hc_fn_db,
+                &hc_scale_db,
+                &hc_base_db,
+                &hc_norm_gamma_db,
+                &unit_gamma_db,
+                &w_qa_db,
+                &gamma_q_db,
+                &w_qb_db,
+                &w_kv_db,
+                &gamma_kv_db,
+                &w_oa_db,
+                &w_ob_db,
+                n_hc,
+                n_embd,
+                n_lora_q,
+                n_head,
+                head_dim,
+                kv_row,
+                n_groups,
+                n_lora_o,
+                group_dim,
+                out_low_dim,
+                sinkhorn_iters,
+                hc_eps,
+                rms_eps,
+                flash_scale,
+                layer_idx,
+                &params,
+                raw_cap,
+                base_slot,
+                base_pos,
+                /*attn_base_pos=*/ raw_cap - 1,
+                &sinks_db,
+                k_positions,
+                /*comp=*/ None,
+            )
+            .expect("encode_attn_chain_k K=2");
 
         let outs = scope.flush_and_read_multi(&[&attn_out_k]);
         let out_k = &outs[0];
 
-        assert_eq!(out_k.len(), k_positions * d_embd,
-                    "attn_out_k shape: got {}, expected K*d_embd = {}*{}",
-                    out_k.len(), k_positions, d_embd);
+        assert_eq!(
+            out_k.len(),
+            k_positions * d_embd,
+            "attn_out_k shape: got {}, expected K*d_embd = {}*{}",
+            out_k.len(),
+            k_positions,
+            d_embd
+        );
 
         let mut max_abs: f32 = 0.0;
         let mut bad_idx: Option<usize> = None;
         for (i, &v) in out_k.iter().enumerate() {
-            if !v.is_finite() { bad_idx = Some(i); break; }
-            if v.abs() > max_abs { max_abs = v.abs(); }
+            if !v.is_finite() {
+                bad_idx = Some(i);
+                break;
+            }
+            if v.abs() > max_abs {
+                max_abs = v.abs();
+            }
         }
         if let Some(i) = bad_idx {
-            panic!("encode_attn_chain_k attn_out_k[{}] non-finite: {}", i, out_k[i]);
+            panic!(
+                "encode_attn_chain_k attn_out_k[{}] non-finite: {}",
+                i, out_k[i]
+            );
         }
         eprintln!(
             "encode_attn_chain_k K={} runs end-to-end. attn_out_k shape OK ({} elems), max_abs = {:.3e}",
@@ -12528,106 +22009,152 @@ mod tests {
         );
         // Sanity: bounded values (Q8_0 inputs in [-32, 31], RMS-normalized to
         // ~unit scale, then projected through bounded LoRA-style ops).
-        assert!(max_abs < 1e3, "encode_attn_chain_k output magnitudes too large: {}", max_abs);
+        assert!(
+            max_abs < 1e3,
+            "encode_attn_chain_k output magnitudes too large: {}",
+            max_abs
+        );
     }
 
-    /// Phase 2 FFN-half — `hc_expand_attn_split_k` at K=2 matches two K=1
+    /// `hc_expand_attn_split_k` at K=2 matches two K=1
     /// `hc_expand_attn_split` calls. Bit-identical per-row.
     #[test]
     fn hc_expand_attn_split_k_matches_two_k1_paths() {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let n_hc: usize = 4;
-        let d_embd: usize = 256;  // %4 ✓
+        let d_embd: usize = 256; // %4 ✓
         let mix_hc = 2 * n_hc + n_hc * n_hc;
         let hc_dim = n_hc * d_embd;
-        let k_positions: usize = std::env::var("DS4_TEST_K").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
+        let k_positions: usize = std::env::var("DS4_TEST_K")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(2);
 
         let mut rng: u32 = 0xACE0_1234;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         let attn_out_k: Vec<f32> = (0..k_positions * d_embd)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let cur_hc_k: Vec<f32> = (0..k_positions * hc_dim)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let split_k: Vec<f32> = (0..k_positions * mix_hc)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
 
         let scope = disp.batch_scope();
         let attn_db = scope.upload_f32(&attn_out_k);
         let hc_db = scope.upload_f32(&cur_hc_k);
         let split_db = scope.upload_f32(&split_k);
-        let out_k = scope.hc_expand_attn_split_k(
-            &attn_db, &hc_db, &split_db, n_hc, d_embd, k_positions,
-        ).expect("k=2");
+        let out_k = scope
+            .hc_expand_attn_split_k(&attn_db, &hc_db, &split_db, n_hc, d_embd, k_positions)
+            .expect("k=2");
 
         // Two K=1 reference calls.
         let a0: Vec<f32> = attn_out_k[0..d_embd].to_vec();
-        let a1: Vec<f32> = attn_out_k[d_embd..2*d_embd].to_vec();
+        let a1: Vec<f32> = attn_out_k[d_embd..2 * d_embd].to_vec();
         let h0: Vec<f32> = cur_hc_k[0..hc_dim].to_vec();
-        let h1: Vec<f32> = cur_hc_k[hc_dim..2*hc_dim].to_vec();
+        let h1: Vec<f32> = cur_hc_k[hc_dim..2 * hc_dim].to_vec();
         let s0: Vec<f32> = split_k[0..mix_hc].to_vec();
-        let s1: Vec<f32> = split_k[mix_hc..2*mix_hc].to_vec();
-        let a0_db = scope.upload_f32(&a0); let a1_db = scope.upload_f32(&a1);
-        let h0_db = scope.upload_f32(&h0); let h1_db = scope.upload_f32(&h1);
-        let s0_db = scope.upload_f32(&s0); let s1_db = scope.upload_f32(&s1);
-        let out_0 = scope.hc_expand_attn_split(&a0_db, &h0_db, &s0_db, n_hc, d_embd).expect("k=1 row0");
-        let out_1 = scope.hc_expand_attn_split(&a1_db, &h1_db, &s1_db, n_hc, d_embd).expect("k=1 row1");
+        let s1: Vec<f32> = split_k[mix_hc..2 * mix_hc].to_vec();
+        let a0_db = scope.upload_f32(&a0);
+        let a1_db = scope.upload_f32(&a1);
+        let h0_db = scope.upload_f32(&h0);
+        let h1_db = scope.upload_f32(&h1);
+        let s0_db = scope.upload_f32(&s0);
+        let s1_db = scope.upload_f32(&s1);
+        let out_0 = scope
+            .hc_expand_attn_split(&a0_db, &h0_db, &s0_db, n_hc, d_embd)
+            .expect("k=1 row0");
+        let out_1 = scope
+            .hc_expand_attn_split(&a1_db, &h1_db, &s1_db, n_hc, d_embd)
+            .expect("k=1 row1");
 
         let res = scope.flush_and_read_multi(&[&out_k, &out_0, &out_1]);
-        let vk = &res[0]; let v0 = &res[1]; let v1 = &res[2];
+        let vk = &res[0];
+        let v0 = &res[1];
+        let v1 = &res[2];
         assert_eq!(vk.len(), k_positions * hc_dim);
-        let mab = |a: &[f32], b: &[f32]| a.iter().zip(b.iter()).map(|(x,y)| (x-y).abs()).fold(0.0f32, f32::max);
+        let mab = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max)
+        };
         let m0 = mab(&vk[0..hc_dim], v0);
-        let m1 = mab(&vk[hc_dim..2*hc_dim], v1);
-        eprintln!("hc_expand_attn_split_k: K={k_positions} row0 vs K=1 max_abs = {:.2e}, row1 = {:.2e}", m0, m1);
+        let m1 = mab(&vk[hc_dim..2 * hc_dim], v1);
+        eprintln!(
+            "hc_expand_attn_split_k: K={k_positions} row0 vs K=1 max_abs = {:.2e}, row1 = {:.2e}",
+            m0, m1
+        );
         assert!(m0 == 0.0 && m1 == 0.0, "expected bit-id; got {} {}", m0, m1);
     }
 
-    /// Phase 2 FFN-half — `hc_expand_add_split_k` at K=2 matches two K=1
+    /// `hc_expand_add_split_k` at K=2 matches two K=1
     /// `hc_expand_add_split` calls. Bit-identical per-row.
     #[test]
     fn hc_expand_add_split_k_matches_two_k1_paths() {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let n_hc: usize = 4;
         let d_embd: usize = 256;
         let mix_hc = 2 * n_hc + n_hc * n_hc;
         let hc_dim = n_hc * d_embd;
-        let k_positions: usize = std::env::var("DS4_TEST_K").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
+        let k_positions: usize = std::env::var("DS4_TEST_K")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(2);
 
         let mut rng: u32 = 0xFACEFEED;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
         let shared_k: Vec<f32> = (0..k_positions * d_embd)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let routed_k: Vec<f32> = (0..k_positions * d_embd)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let after_attn_k: Vec<f32> = (0..k_positions * hc_dim)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let split_k: Vec<f32> = (0..k_positions * mix_hc)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
 
         let scope = disp.batch_scope();
         let sh_db = scope.upload_f32(&shared_k);
         let rt_db = scope.upload_f32(&routed_k);
         let aa_db = scope.upload_f32(&after_attn_k);
         let sp_db = scope.upload_f32(&split_k);
-        let out_k = scope.hc_expand_add_split_k(
-            &sh_db, &rt_db, &aa_db, &sp_db, n_hc, d_embd, k_positions,
-        ).expect("k=2");
+        let out_k = scope
+            .hc_expand_add_split_k(&sh_db, &rt_db, &aa_db, &sp_db, n_hc, d_embd, k_positions)
+            .expect("k=2");
 
         let mut k1_dbs = Vec::with_capacity(k_positions);
         let mut k1_outs = Vec::with_capacity(k_positions);
         for k in 0..k_positions {
-            let sh_row: Vec<f32> = shared_k[k*d_embd..(k+1)*d_embd].to_vec();
-            let rt_row: Vec<f32> = routed_k[k*d_embd..(k+1)*d_embd].to_vec();
-            let aa_row: Vec<f32> = after_attn_k[k*hc_dim..(k+1)*hc_dim].to_vec();
-            let sp_row: Vec<f32> = split_k[k*mix_hc..(k+1)*mix_hc].to_vec();
+            let sh_row: Vec<f32> = shared_k[k * d_embd..(k + 1) * d_embd].to_vec();
+            let rt_row: Vec<f32> = routed_k[k * d_embd..(k + 1) * d_embd].to_vec();
+            let aa_row: Vec<f32> = after_attn_k[k * hc_dim..(k + 1) * hc_dim].to_vec();
+            let sp_row: Vec<f32> = split_k[k * mix_hc..(k + 1) * mix_hc].to_vec();
             let sh = scope.upload_f32(&sh_row);
             let rt = scope.upload_f32(&rt_row);
             let aa = scope.upload_f32(&aa_row);
@@ -12635,16 +22162,30 @@ mod tests {
             k1_dbs.push((sh, rt, aa, sp));
         }
         for (sh, rt, aa, sp) in &k1_dbs {
-            k1_outs.push(scope.hc_expand_add_split(sh, rt, aa, sp, n_hc, d_embd).expect("k=1"));
+            k1_outs.push(
+                scope
+                    .hc_expand_add_split(sh, rt, aa, sp, n_hc, d_embd)
+                    .expect("k=1"),
+            );
         }
         let refs: Vec<&DeferredBuf> = std::iter::once(&out_k).chain(k1_outs.iter()).collect();
         let res = scope.flush_and_read_multi(&refs);
-        let vk = &res[0]; let v0 = &res[1]; let v1 = &res[2];
+        let vk = &res[0];
+        let v0 = &res[1];
+        let v1 = &res[2];
         assert_eq!(vk.len(), k_positions * hc_dim);
-        let mab = |a: &[f32], b: &[f32]| a.iter().zip(b.iter()).map(|(x,y)| (x-y).abs()).fold(0.0f32, f32::max);
+        let mab = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max)
+        };
         let m0 = mab(&vk[0..hc_dim], v0);
-        let m1 = mab(&vk[hc_dim..2*hc_dim], v1);
-        eprintln!("hc_expand_add_split_k: K={k_positions} row0 vs K=1 max_abs = {:.2e}, row1 = {:.2e}", m0, m1);
+        let m1 = mab(&vk[hc_dim..2 * hc_dim], v1);
+        eprintln!(
+            "hc_expand_add_split_k: K={k_positions} row0 vs K=1 max_abs = {:.2e}, row1 = {:.2e}",
+            m0, m1
+        );
         assert!(m0 == 0.0 && m1 == 0.0, "expected bit-id; got {} {}", m0, m1);
     }
 
@@ -12754,14 +22295,11 @@ mod tests {
         assert_eq!(got.len(), want.len());
         for (i, (&g, &w_)) in got.iter().zip(want.iter()).enumerate() {
             let abs = (g - w_).abs();
-            assert!(
-                abs < 1e-3,
-                "idx {i}: got {g}, want {w_}, |diff|={abs}"
-            );
+            assert!(abs < 1e-3, "idx {i}: got {g}, want {w_}, |diff|={abs}");
         }
     }
 
-    /// Phase 3 — MTP input-mix encoder synthetic smoke. Verifies steps 2-7
+    /// MTP input-mix encoder synthetic smoke. Verifies steps 2-7
     /// of the MTP draft forward pass compose end-to-end at production-like
     /// dims (n_embd=4096, n_hc=4). Synthetic Q8_0 weights produce
     /// uninteresting numerical content but the dispatch path is fully
@@ -12772,7 +22310,10 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let n_embd: usize = 4096;
         let n_hc: usize = 4;
@@ -12784,11 +22325,15 @@ mod tests {
             let row_bytes = nb * 34;
             let mut v = vec![0u8; d_out * row_bytes];
             let mut rng = seed;
-            let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
             for r in 0..d_out {
                 for b in 0..nb {
                     let off = r * row_bytes + b * 34;
-                    v[off] = 0x00; v[off + 1] = 0x3C;
+                    v[off] = 0x00;
+                    v[off + 1] = 0x3C;
                     for i in 0..32 {
                         v[off + 2 + i] = (((next() & 0x3f) as i32 - 32) as i8) as u8;
                     }
@@ -12798,16 +22343,23 @@ mod tests {
         }
 
         let mut rng: u32 = 0xCAFE_BABE;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
 
         let token_embed: Vec<f32> = (0..n_embd)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let prev_hc: Vec<f32> = (0..n_hc * n_embd)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let enorm_gamma: Vec<f32> = (0..n_embd)
-            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05).collect();
+            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
+            .collect();
         let hnorm_gamma: Vec<f32> = (0..n_embd)
-            .map(|i| 1.0 + (i as f32 * 0.011).sin() * 0.04).collect();
+            .map(|i| 1.0 + (i as f32 * 0.011).sin() * 0.04)
+            .collect();
         let w_e_proj = rand_q8(n_embd, n_embd, 0xE1);
         let w_h_proj = rand_q8(n_embd, n_embd, 0xE2);
 
@@ -12819,12 +22371,19 @@ mod tests {
         let e_proj_db = scope.weight_q8_0_raw(&w_e_proj, n_embd * n_embd);
         let h_proj_db = scope.weight_q8_0_raw(&w_h_proj, n_embd * n_embd);
 
-        let out = scope.encode_mtp_input_mix(
-            &token_embed_db, &prev_hc_db,
-            &enorm_db, &e_proj_db,
-            &hnorm_db, &h_proj_db,
-            n_embd, n_hc, rms_eps,
-        ).expect("encode_mtp_input_mix");
+        let out = scope
+            .encode_mtp_input_mix(
+                &token_embed_db,
+                &prev_hc_db,
+                &enorm_db,
+                &e_proj_db,
+                &hnorm_db,
+                &h_proj_db,
+                n_embd,
+                n_hc,
+                rms_eps,
+            )
+            .expect("encode_mtp_input_mix");
         let result = scope.flush_and_read(&out);
 
         assert_eq!(result.len(), n_hc * n_embd, "mtp_input_hc shape");
@@ -12835,18 +22394,19 @@ mod tests {
         // moderate magnitudes (synthetic int weights yield compound outputs).
         eprintln!(
             "encode_mtp_input_mix synthetic smoke OK: shape {} elems, max_abs = {:.3e}",
-            result.len(), max_abs
+            result.len(),
+            max_abs
         );
 
         // Broadcast property: with prev_hc shared activations enorm_gamma
         // and hnorm_gamma similar, mtp_input_hc rows should be close.
         // (Not strictly identical because hnorm_rows differs per row.)
         let row0_sum: f32 = result[0..n_embd].iter().sum();
-        let row1_sum: f32 = result[n_embd..2*n_embd].iter().sum();
+        let row1_sum: f32 = result[n_embd..2 * n_embd].iter().sum();
         eprintln!("  row0 sum={:.3e}, row1 sum={:.3e}", row0_sum, row1_sum);
     }
 
-    /// Phase 3 — MTP output-head encoder synthetic smoke. Verifies the
+    /// MTP output-head encoder synthetic smoke. Verifies the
     /// 6-stage output head dispatch composes end-to-end at production
     /// dims (hc_dim=16384, n_embd=4096, n_hc=4, vocab=129280). Tests:
     ///   (1) rms_norm_plain via unit gamma
@@ -12861,12 +22421,15 @@ mod tests {
         use crate::MetalDispatcher;
         let disp = match MetalDispatcher::new() {
             Ok(d) => d,
-            Err(e) => { eprintln!("skip: MetalDispatcher::new failed: {}", e); return; }
+            Err(e) => {
+                eprintln!("skip: MetalDispatcher::new failed: {}", e);
+                return;
+            }
         };
         let n_embd: usize = 4096;
         let n_hc: usize = 4;
         let hc_dim = n_hc * n_embd;
-        let vocab: usize = 1024;     // small vocab for bench speed
+        let vocab: usize = 1024; // small vocab for bench speed
         let rms_eps: f32 = 1e-5;
         let hc_eps: f32 = 1e-3;
 
@@ -12876,11 +22439,15 @@ mod tests {
             let row_bytes = nb * 34;
             let mut v = vec![0u8; d_out * row_bytes];
             let mut rng = seed;
-            let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
             for r in 0..d_out {
                 for b in 0..nb {
                     let off = r * row_bytes + b * 34;
-                    v[off] = 0x00; v[off + 1] = 0x3C;
+                    v[off] = 0x00;
+                    v[off + 1] = 0x3C;
                     for i in 0..32 {
                         v[off + 2 + i] = (((next() & 0x3f) as i32 - 32) as i8) as u8;
                     }
@@ -12890,33 +22457,40 @@ mod tests {
         }
 
         let mut rng: u32 = 0xBEEF_0042;
-        let mut next = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng };
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
 
         let cur_hc: Vec<f32> = (0..hc_dim)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let unit_gamma_hc_vec: Vec<f32> = vec![1.0; hc_dim];
         let hc_head_fn_vec: Vec<f32> = (0..hc_dim * n_hc)
-            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5).collect();
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
         let hc_head_scale: Vec<f32> = vec![0.5];
-        let hc_head_base: Vec<f32> = (0..n_hc)
-            .map(|i| 0.1 + i as f32 * 0.01).collect();
+        let hc_head_base: Vec<f32> = (0..n_hc).map(|i| 0.1 + i as f32 * 0.01).collect();
         let mtp_norm_gamma: Vec<f32> = (0..n_embd)
-            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05).collect();
+            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
+            .collect();
         let base_lm_head_q8 = rand_q8(vocab, n_embd, 0x77);
 
         let scope = disp.batch_scope();
         let cur_hc_db = scope.upload_f32(&cur_hc);
-        let unit_db   = scope.weight_f32(&unit_gamma_hc_vec);
-        let hcfn_db   = scope.weight_f32(&hc_head_fn_vec);
-        let scale_db  = scope.weight_f32(&hc_head_scale);
-        let base_db   = scope.weight_f32(&hc_head_base);
-        let mnorm_db  = scope.weight_f32(&mtp_norm_gamma);
-        let lm_db     = scope.weight_q8_0_raw(&base_lm_head_q8, vocab * n_embd);
+        let unit_db = scope.weight_f32(&unit_gamma_hc_vec);
+        let hcfn_db = scope.weight_f32(&hc_head_fn_vec);
+        let scale_db = scope.weight_f32(&hc_head_scale);
+        let base_db = scope.weight_f32(&hc_head_base);
+        let mnorm_db = scope.weight_f32(&mtp_norm_gamma);
+        let lm_db = scope.weight_q8_0_raw(&base_lm_head_q8, vocab * n_embd);
 
-        let logits = scope.encode_mtp_output_head(
-            &cur_hc_db, &unit_db, &hcfn_db, &scale_db, &base_db, &mnorm_db, &lm_db,
-            n_embd, n_hc, vocab, rms_eps, hc_eps,
-        ).expect("encode_mtp_output_head");
+        let logits = scope
+            .encode_mtp_output_head(
+                &cur_hc_db, &unit_db, &hcfn_db, &scale_db, &base_db, &mnorm_db, &lm_db, n_embd,
+                n_hc, vocab, rms_eps, hc_eps,
+            )
+            .expect("encode_mtp_output_head");
         let result = scope.flush_and_read(&logits);
 
         assert_eq!(result.len(), vocab, "logits shape");
@@ -12935,5 +22509,1530 @@ mod tests {
         // output_weights vector. Real model weights are properly scaled
         // and don't suffer this. Smoke only validates shape + finiteness.
         let _ = (min_v, max_v);
+    }
+
+    /// SYNTHETIC GUARDRAIL (no model) for the B>=4 batched-decode race.
+    ///
+    /// Reproduces the EXACT per-seq concurrency the batched attention loop
+    /// creates: B independent `flash_attn_k_mla` (K=1) dispatches issued into
+    /// ONE command buffer (one per sequence), each with its own q / out and a
+    /// distinct seq-keyed KV ring (DS4 real shape n_head=64, DK=DV=512,
+    /// raw_cap=128). The whole batch is flushed once, then repeated `RUNS`
+    /// times — checking run-to-run bit-identity and NaN. The model-level
+    /// `batched_bn_forward_determinism_probe` localized the race to layer 2's
+    /// attention output and proved NO host serialization fixes it; this isolates
+    /// whether the racing kernel is `flash_attn_k_mla` under B-way concurrency.
+    ///
+    /// DS4_GUARD_B (default 4), DS4_GUARD_RUNS (default 50), DS4_GUARD_POS
+    /// (default 0 = only KV slot 0 valid, the M1 step-0 case → exercises the
+    /// masked uninitialized-tail path).
+    #[test]
+    fn flash_b_concurrency_determinism_guardrail() {
+        use crate::MetalDispatcher;
+        let disp = match MetalDispatcher::new() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
+        };
+        let n_head = 64usize;
+        let dk = 512usize;
+        let dv = 512usize;
+        let raw_cap = 128usize; // DS4 M1 raw_cap; multiple of 8
+        let b: usize = std::env::var("DS4_GUARD_B")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4);
+        let runs: usize = std::env::var("DS4_GUARD_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(50);
+        let pos: u32 = std::env::var("DS4_GUARD_POS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let scale = 1.0f32 / (dk as f32).sqrt();
+
+        // Distinct fixed q per seq; KV rings start zeroed (only slot 0 written),
+        // so flash reads the masked uninitialized-then-zeroed tail [1, raw_cap).
+        let mk_q = |seed: u32| -> Vec<f32> {
+            let mut rng = seed;
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                (rng >> 16) as f32 / 65536.0 - 0.5
+            };
+            (0..n_head * dk).map(|_| next()).collect::<Vec<f32>>()
+        };
+        let qs: Vec<Vec<f32>> = (0..b)
+            .map(|i| mk_q(0x1000_0001 + i as u32 * 0x777))
+            .collect();
+        // KV slot 0 content per seq (distinct), rest zero.
+        let kv0s: Vec<Vec<f32>> = (0..b)
+            .map(|i| {
+                let mut rng = 0x2000_0002u32 + i as u32 * 0x999;
+                let mut next = || {
+                    rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (rng >> 16) as f32 / 65536.0 - 0.5
+                };
+                (0..dk).map(|_| next()).collect::<Vec<f32>>()
+            })
+            .collect();
+
+        // DS4_GUARD_DEEP (default 1): how many B-flash waves to chain into ONE cb
+        // before draining — emulates the 43-layer cb depth of the real forward
+        // (the race localized to layer 2 = deep in a single un-split cb).
+        let deep: usize = std::env::var("DS4_GUARD_DEEP")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
+        let mut prev: Option<Vec<Vec<f32>>> = None;
+        let mut worst = 0.0f32;
+        let mut nan_runs = 0usize;
+        for r in 0..runs {
+            let scope = disp.batch_scope();
+            let sinks_db = scope.weight_f32(&vec![-1e30f32; n_head]); // sink off
+                                                                      // Reset + seed B seq-keyed rings once per run.
+            let mut rings = Vec::with_capacity(b);
+            for bi in 0..b {
+                let cache_byte = raw_cap * dk * std::mem::size_of::<f32>();
+                disp.reset_decode_state_pools_seq(bi as u32);
+                let ring = disp.kv_buffer_or_alloc_seq(bi as u32, 0, cache_byte);
+                unsafe {
+                    let p = ring.contents() as *mut f32;
+                    for d in 0..dk {
+                        *p.add(d) = kv0s[bi][d];
+                    }
+                }
+                rings.push(ring);
+            }
+            // Optional: route the KV through the REAL GPU fp8-store kernel per
+            // seq (DS4_GUARD_STORE=1), matching the model's per-seq store→flash
+            // chain (instead of the CPU-written slot 0 above). Uses a minimal
+            // LayerParams (n_rot=0 → no rope) so this isolates store+flash.
+            let use_store = std::env::var("DS4_GUARD_STORE").ok().as_deref() == Some("1");
+            let lp = ds4_engine::attn_dispatch::LayerParams {
+                layer_idx: 0,
+                d_embd: 4096,
+                n_hc: 4,
+                n_head: n_head as u32,
+                head_dim: dk as u32,
+                n_rot: 0,
+                n_lora_q: 64,
+                n_lora_kv: dk as u32,
+                hc_sinkhorn_iter: 5,
+                hc_eps: 1e-6,
+                rms_eps: 1e-5,
+                rope_orig_ctx: 4096,
+                rope_freq_base: 10000.0,
+                rope_freq_scale: 1.0,
+                rope_ext_factor: 0.0,
+                rope_attn_factor: 1.0,
+                compress_ratio: 1,
+                n_out_group: 8,
+            };
+            // Chain `deep` waves of B flashes into ONE cb (no drain between).
+            let mut outs = Vec::with_capacity(b);
+            for _w in 0..deep {
+                outs.clear();
+                for bi in 0..b {
+                    let kv_db = if use_store {
+                        // Per-seq GPU store: write slot `pos` from kv0s[bi].
+                        scope.set_seq_idx(bi as u32);
+                        let kv_row_db = scope.upload_f32(&kv0s[bi]);
+                        scope
+                            .kv_fp8_store_persistent_k(0, &kv_row_db, &lp, raw_cap as u32, pos, 1)
+                            .expect("kv store")
+                    } else {
+                        DeferredBuf {
+                            buf: rings[bi].clone(),
+                            n_elements: raw_cap * dk,
+                        }
+                    };
+                    let q_db = scope.upload_f32(&qs[bi]);
+                    let o = scope
+                        .flash_attn_k_mla(
+                            &q_db, &kv_db, n_head, dk, dv, raw_cap, 1, scale, pos, &sinks_db,
+                        )
+                        .expect("flash");
+                    outs.push(o);
+                }
+            }
+            let refs: Vec<&DeferredBuf> = outs.iter().collect();
+            let flat = scope.flush_and_read_multi(&refs);
+            // NaN check.
+            let nan = flat.iter().flatten().filter(|v| !v.is_finite()).count();
+            if nan > 0 {
+                nan_runs += 1;
+            }
+            if let Some(pv) = &prev {
+                for bi in 0..b {
+                    let d = pv[bi]
+                        .iter()
+                        .zip(flat[bi].iter())
+                        .map(|(x, y)| (x - y).abs())
+                        .fold(0.0f32, f32::max);
+                    worst = worst.max(d);
+                }
+            }
+            prev = Some(flat);
+            let _ = r;
+        }
+        eprintln!("[GUARD] B={b} runs={runs} pos={pos}: worst run-to-run max|Δ|={worst:.3e} nan_runs={nan_runs}/{runs}");
+        assert!(
+            worst == 0.0 && nan_runs == 0,
+            "flash B-concurrency NOT deterministic: worst max|Δ|={worst:.3e} nan_runs={nan_runs}"
+        );
+    }
+
+    /// SYNTHETIC GUARDRAIL — K-batched ATTENTION PROJECTIONS determinism.
+    /// Runs `encode_attn_qkv_chain_k` at K=B (default 4) at DS4 real shape in a
+    /// fresh scope `RUNS` times, checking run-to-run bit-identity + NaN of the
+    /// q_heads / kv_raw outputs. Isolates whether the K=4 projection chain
+    /// (q_a→rms→q_b grouped + kv) has a row-count-dependent race. No model.
+    /// DS4_GUARD_B (default 4), DS4_GUARD_RUNS (default 50).
+    #[test]
+    fn proj_k_concurrency_determinism_guardrail() {
+        use crate::MetalDispatcher;
+        let disp = match MetalDispatcher::new() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
+        };
+        // DS4 real attention-projection shape.
+        let d_embd: usize = 7168; // %32 (Q8_0)
+        let n_lora_q: usize = 1536; // q_a out / q_b in
+        let n_head: usize = 64;
+        let head_dim: usize = 192; // %32; q_b grouped out
+        let q_dim: usize = n_head * head_dim;
+        let kv_row: usize = 512;
+        let eps: f32 = 1e-5;
+        let b: usize = std::env::var("DS4_GUARD_B")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4);
+        let runs: usize = std::env::var("DS4_GUARD_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(50);
+
+        fn rand_q8(d_out: usize, d_in: usize, seed0: u32) -> Vec<u8> {
+            let nb = d_in / 32;
+            let row_bytes = nb * 34;
+            let mut v = vec![0u8; d_out * row_bytes];
+            let mut rng = seed0;
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
+            for r in 0..d_out {
+                for bb in 0..nb {
+                    let off = r * row_bytes + bb * 34;
+                    // Small f16 block scale (0x1C00 ≈ 2^-4) so 43-deep re-projection
+                    // stays finite — the determinism signal needs non-NaN output.
+                    v[off] = 0x00;
+                    v[off + 1] = 0x1C;
+                    for i in 0..32 {
+                        v[off + 2 + i] = (((next() & 0x0f) as i32 - 8) as i8) as u8;
+                    }
+                }
+            }
+            v
+        }
+        let w_qa = rand_q8(n_lora_q, d_embd, 0x1111_1111);
+        let w_qb = rand_q8(q_dim, n_lora_q, 0x2222_2222);
+        let w_kv = rand_q8(kv_row, d_embd, 0x3333_3333);
+        let mut rng: u32 = 0xBEEFCAFE;
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
+        let normed_k: Vec<f32> = (0..b * d_embd)
+            .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+            .collect();
+        let gamma_q: Vec<f32> = (0..n_lora_q)
+            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
+            .collect();
+
+        let mut prev: Option<Vec<Vec<f32>>> = None;
+        let mut worst = 0.0f32;
+        let mut nan_runs = 0usize;
+        for _ in 0..runs {
+            let scope = disp.batch_scope();
+            let w_qa_db = scope.weight_q8_0_raw(&w_qa, n_lora_q * d_embd);
+            let w_qb_db = scope.weight_q8_0_raw(&w_qb, q_dim * n_lora_q);
+            let w_kv_db = scope.weight_q8_0_raw(&w_kv, kv_row * d_embd);
+            let gamma_q_db = scope.weight_f32(&gamma_q);
+            let normed_db = scope.upload_f32(&normed_k);
+            let (qrn, qh, kvr) = scope
+                .encode_attn_qkv_chain_k(
+                    &normed_db,
+                    &w_qa_db,
+                    &gamma_q_db,
+                    &w_qb_db,
+                    &w_kv_db,
+                    n_lora_q,
+                    n_head,
+                    head_dim,
+                    eps,
+                    kv_row,
+                    d_embd,
+                    b,
+                )
+                .expect("qkv chain");
+            let flat = scope.flush_and_read_multi(&[&qrn, &qh, &kvr]);
+            let nan = flat.iter().flatten().filter(|v| !v.is_finite()).count();
+            if nan > 0 {
+                nan_runs += 1;
+            }
+            if let Some(pv) = &prev {
+                for i in 0..3 {
+                    let d = pv[i]
+                        .iter()
+                        .zip(flat[i].iter())
+                        .map(|(x, y)| (x - y).abs())
+                        .fold(0.0f32, f32::max);
+                    worst = worst.max(d);
+                }
+            }
+            prev = Some(flat);
+        }
+        eprintln!("[GUARD-PROJ] B={b} runs={runs}: worst run-to-run max|Δ|={worst:.3e} nan_runs={nan_runs}/{runs}");
+        assert!(
+            worst == 0.0 && nan_runs == 0,
+            "qkv K=B projection NOT deterministic: worst max|Δ|={worst:.3e} nan_runs={nan_runs}"
+        );
+    }
+
+    /// REAL-MAGNITUDE qkv-chain guardrail — uses the captured real L2 `normed_b`
+    /// (the actual attention-norm input) AND the REAL production model shapes
+    /// from meta.txt (d_embd=4096, n_lora_q=1024, head_dim=512). The synthetic
+    /// `proj_k_concurrency_determinism_guardrail` above used DIFFERENT shapes
+    /// (d_embd=7168, n_lora_q=1536, head_dim=192) and uniform [-0.5,0.5] data, so
+    /// it tested the WRONG threadgroup geometry on synthetic data. Q8 weights are
+    /// synthetic but byte-identical across runs (cannot affect determinism). Run:
+    /// `... real_kin_qkv_chain_k_determinism_guardrail --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_kin_qkv_chain_k_determinism_guardrail() {
+        use crate::MetalDispatcher;
+        let disp = match MetalDispatcher::new() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
+        };
+        let Some(normed) = load_kin("normed_b") else {
+            eprintln!("skip: /tmp/ds4_kin/normed_b.f32 missing — capture first");
+            return;
+        };
+        let b: usize = kin_meta("b").and_then(|s| s.parse().ok()).unwrap_or(4);
+        let d_embd: usize = kin_meta("n_embd")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4096);
+        let n_lora_q: usize = kin_meta("n_lora_q")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1024);
+        let n_head: usize = kin_meta("n_head")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(64);
+        let head_dim: usize = kin_meta("head_dim")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(512);
+        let kv_row: usize = kin_meta("kv_row")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(512);
+        let rms_eps: f32 = kin_meta("rms_eps")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1e-6);
+        let q_dim = n_head * head_dim;
+        assert_eq!(
+            normed.len(),
+            b * d_embd,
+            "normed_b len mismatch (need K*d_embd)"
+        );
+        let nruns: usize = std::env::var("DS4_KIN_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8);
+        let deep: usize = std::env::var("DS4_KIN_DEEP")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(43);
+        // Synthetic but deterministic (run-invariant) q8 weights at REAL shapes.
+        fn rand_q8(d_out: usize, d_in: usize, seed0: u32) -> Vec<u8> {
+            let nb = d_in / 32;
+            let row_bytes = nb * 34;
+            let mut v = vec![0u8; d_out * row_bytes];
+            let mut rng = seed0;
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
+            for r in 0..d_out {
+                for bb in 0..nb {
+                    let off = r * row_bytes + bb * 34;
+                    v[off] = 0x00;
+                    v[off + 1] = 0x1C;
+                    for i in 0..32 {
+                        v[off + 2 + i] = (((next() & 0x0f) as i32 - 8) as i8) as u8;
+                    }
+                }
+            }
+            v
+        }
+        let w_qa = rand_q8(n_lora_q, d_embd, 0x1111_1111);
+        let w_qb = rand_q8(q_dim, n_lora_q, 0x2222_2222);
+        let w_kv = rand_q8(kv_row, d_embd, 0x3333_3333);
+        let gamma_q: Vec<f32> = (0..n_lora_q)
+            .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
+            .collect();
+        let mut baseline: Option<Vec<Vec<f32>>> = None;
+        let mut worst = 0.0f32;
+        let mut nan_runs = 0usize;
+        for run in 0..nruns {
+            let scope = disp.batch_scope();
+            let w_qa_db = scope.weight_q8_0_raw(&w_qa, n_lora_q * d_embd);
+            let w_qb_db = scope.weight_q8_0_raw(&w_qb, q_dim * n_lora_q);
+            let w_kv_db = scope.weight_q8_0_raw(&w_kv, kv_row * d_embd);
+            let gamma_q_db = scope.weight_f32(&gamma_q);
+            let mut last: Option<(DeferredBuf, DeferredBuf, DeferredBuf)> = None;
+            for _ in 0..deep {
+                let normed_db = scope.upload_f32(&normed);
+                last = Some(
+                    scope
+                        .encode_attn_qkv_chain_k(
+                            &normed_db,
+                            &w_qa_db,
+                            &gamma_q_db,
+                            &w_qb_db,
+                            &w_kv_db,
+                            n_lora_q,
+                            n_head,
+                            head_dim,
+                            rms_eps,
+                            kv_row,
+                            d_embd,
+                            b,
+                        )
+                        .expect("qkv chain"),
+                );
+            }
+            let (qrn, qh, kvr) = last.unwrap();
+            let flat = scope.flush_and_read_multi(&[&qrn, &qh, &kvr]);
+            let nan = flat.iter().flatten().filter(|v| !v.is_finite()).count();
+            if nan > 0 {
+                nan_runs += 1;
+            }
+            match &baseline {
+                None => baseline = Some(flat),
+                Some(b0) => {
+                    let mut m = 0.0f32;
+                    for i in 0..3 {
+                        m = m.max(
+                            b0[i]
+                                .iter()
+                                .zip(flat[i].iter())
+                                .map(|(x, y)| (x - y).abs())
+                                .fold(0.0, f32::max),
+                        );
+                    }
+                    worst = worst.max(m);
+                    eprintln!("  run {run}: max|Δ| vs run0 = {m:.3e} NaN={nan}");
+                }
+            }
+        }
+        eprintln!("[REAL-KIN qkv_chain_k] B={b} d_embd={d_embd} n_lora_q={n_lora_q} head_dim={head_dim} DEEP={deep} NRUNS={nruns} worst max|Δ|={worst:.3e} nan_runs={nan_runs}");
+        assert!(
+            worst == 0.0 && nan_runs == 0,
+            "qkv_chain_k NON-DETERMINISTIC on REAL normed_b at K={b}: worst max|Δ|={worst:.3e}"
+        );
+    }
+
+    /// Synthetic, model-free guardrail for `encode_verify_output_head_K` at
+    /// K=B (=4) on fixed random input. The output head is the ONE K-batched
+    /// stage that none of the per-seq attn/FFN bisection probes ever
+    /// serialized — so this isolates whether its K-loop has a row-count-
+    /// dependent concurrent-write / uninit-read hazard, model-free (seconds).
+    /// 50 run-to-run repeats; asserts bit-identity. (kernel-correctness-debug §1.)
+    #[test]
+    #[ignore] // run explicitly: `cargo test -p ds4_metal --lib output_head_k_concurrency_determinism_guardrail -- --ignored --nocapture`
+    fn output_head_k_concurrency_determinism_guardrail() {
+        use crate::MetalDispatcher;
+        let disp = match MetalDispatcher::new() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
+        };
+        // DS4-V4-Flash output-head shape (vocab shrunk: the race is concurrency-
+        // count dependent, not vocab-size dependent — keep the matvec cheap).
+        let n_embd: usize = 7168; // %32 (Q8_0)
+        let n_hc: usize = 4;
+        let hc_dim: usize = n_hc * n_embd; // 28672
+        let vocab: usize = 2048; // %32
+        let rms_eps: f32 = 1e-5;
+        let hc_eps: f32 = 1e-5;
+        let b: usize = std::env::var("DS4_GUARD_B")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4);
+        let runs: usize = std::env::var("DS4_GUARD_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(50);
+
+        fn rand_q8(d_out: usize, d_in: usize, seed0: u32) -> Vec<u8> {
+            let nb = d_in / 32;
+            let row_bytes = nb * 34;
+            let mut v = vec![0u8; d_out * row_bytes];
+            let mut rng = seed0;
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
+            for r in 0..d_out {
+                for bb in 0..nb {
+                    let off = r * row_bytes + bb * 34;
+                    v[off] = 0x00;
+                    v[off + 1] = 0x3C; // f16 scale = 1.0
+                    for i in 0..32 {
+                        v[off + 2 + i] = (((next() & 0x3f) as i32 - 32) as i8) as u8;
+                    }
+                }
+            }
+            v
+        }
+        let mut rng: u32 = 0x0DD_BA11;
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
+        let mut rf = |scale: f32| (next() & 0xffff) as f32 / 65536.0 * scale - scale * 0.5;
+
+        // Fixed inputs (identical every run → any run-to-run delta = a race).
+        let cur_hc_k: Vec<f32> = (0..b * hc_dim).map(|_| rf(1.0)).collect();
+        let unit_gamma: Vec<f32> = vec![1.0f32; hc_dim];
+        let hc_head_fn: Vec<f32> = (0..hc_dim * n_hc).map(|_| rf(0.1)).collect();
+        let hc_head_scale: Vec<f32> = vec![1.0f32];
+        let hc_head_base: Vec<f32> = (0..n_hc).map(|_| rf(0.1)).collect();
+        let final_norm: Vec<f32> = (0..n_embd)
+            .map(|i| 1.0 + (i as f32 * 0.011).sin() * 0.05)
+            .collect();
+        let lm_head_q8 = rand_q8(vocab, n_embd, 0x5151_5151);
+
+        let mut prev: Option<Vec<f32>> = None;
+        let mut worst = 0.0f32;
+        let mut nan_runs = 0usize;
+        for _ in 0..runs {
+            let scope = disp.batch_scope();
+            let cur_hc_db = scope.upload_f32(&cur_hc_k);
+            let unit_db = scope.weight_f32(&unit_gamma);
+            let hc_head_fn_db = scope.weight_f32(&hc_head_fn);
+            let hc_head_scale_db = scope.weight_f32(&hc_head_scale);
+            let hc_head_base_db = scope.weight_f32(&hc_head_base);
+            let final_norm_db = scope.weight_f32(&final_norm);
+            let lm_head_db = scope.weight_q8_0_raw(&lm_head_q8, vocab * n_embd);
+            let logits = scope
+                .encode_verify_output_head_K(
+                    &cur_hc_db,
+                    &unit_db,
+                    &hc_head_fn_db,
+                    &hc_head_scale_db,
+                    &hc_head_base_db,
+                    &final_norm_db,
+                    &lm_head_db,
+                    n_embd,
+                    n_hc,
+                    vocab,
+                    b,
+                    rms_eps,
+                    hc_eps,
+                )
+                .expect("output head K");
+            let flat = scope.flush_and_read(&logits); // [b, vocab]
+            let nan = flat.iter().filter(|v| !v.is_finite()).count();
+            if nan > 0 {
+                nan_runs += 1;
+            }
+            if let Some(pv) = &prev {
+                let d = pv
+                    .iter()
+                    .zip(flat.iter())
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f32, f32::max);
+                worst = worst.max(d);
+            }
+            prev = Some(flat);
+        }
+        eprintln!("[GUARD-OHEAD] B={b} runs={runs}: worst run-to-run max|Δ|={worst:.3e} nan_runs={nan_runs}/{runs}");
+        assert!(
+            worst == 0.0 && nan_runs == 0,
+            "output_head_K NOT deterministic: worst max|Δ|={worst:.3e} nan_runs={nan_runs}"
+        );
+    }
+
+    /// ── REAL-MAGNITUDE-DATA determinism guardrails for the K=4 seq-INDEPENDENT
+    /// dense projection kernels. Loads the ACTUAL L2 inputs captured from a real
+    /// B=4 batched forward (DS4_BATCH_DUMP_KIN=2 → /tmp/ds4_kin/*.f32) and runs
+    /// each kernel ALONE at K=4, deep-chained, gating run-to-run max|Δ|. The
+    /// EXISTING guardrails all used synthetic uniform [-0.5,0.5] data which does
+    /// NOT trigger a data-dependent reduction; these feed the real tensors (e.g.
+    /// prev_hc_b max~10.7, wide dynamic range). Set DS4_KIN_DIR to override dir.
+    /// Run: `... real_kin_rms_norm_mul_k_determinism_guardrail --ignored --nocapture`.
+    fn load_kin(name: &str) -> Option<Vec<f32>> {
+        let dir = std::env::var("DS4_KIN_DIR").unwrap_or_else(|_| "/tmp/ds4_kin".into());
+        let path = format!("{dir}/{name}.f32");
+        let bytes = std::fs::read(&path).ok()?;
+        Some(
+            bytes
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect(),
+        )
+    }
+    fn kin_meta(key: &str) -> Option<String> {
+        let dir = std::env::var("DS4_KIN_DIR").unwrap_or_else(|_| "/tmp/ds4_kin".into());
+        let s = std::fs::read_to_string(format!("{dir}/meta.txt")).ok()?;
+        for line in s.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                if k == key {
+                    return Some(v.trim().to_string());
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    #[ignore]
+    fn real_kin_rms_norm_mul_k_determinism_guardrail() {
+        use crate::MetalDispatcher;
+        let disp = match MetalDispatcher::new() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
+        };
+        let (Some(kv_raw), Some(gamma)) = (load_kin("kv_raw_b"), load_kin("qkv_gamma_kv")) else {
+            eprintln!("skip: /tmp/ds4_kin/{{kv_raw_b,qkv_gamma_kv}}.f32 missing — capture first with DS4_BATCH_DUMP_KIN=2");
+            return;
+        };
+        let b: usize = kin_meta("b").and_then(|s| s.parse().ok()).unwrap_or(4);
+        let kv_row: usize = kin_meta("kv_row")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(512);
+        let rms_eps: f32 = kin_meta("rms_eps")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1e-6);
+        assert_eq!(kv_raw.len(), b * kv_row, "kv_raw_b len mismatch");
+        assert_eq!(gamma.len(), kv_row, "qkv_gamma_kv len mismatch");
+        let nruns: usize = std::env::var("DS4_KIN_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8);
+        let deep: usize = std::env::var("DS4_KIN_DEEP")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(43);
+        let mut baseline: Option<Vec<f32>> = None;
+        let mut worst = 0.0f32;
+        let mut nan_runs = 0usize;
+        for run in 0..nruns {
+            let scope = disp.batch_scope();
+            let gamma_db = scope.weight_f32(&gamma);
+            let mut last: Option<DeferredBuf> = None;
+            for _ in 0..deep {
+                let kv_db = scope.upload_f32(&kv_raw);
+                last = Some(
+                    scope
+                        .rms_norm_mul_k(&kv_db, &gamma_db, kv_row, b, rms_eps)
+                        .expect("rms_norm_mul_k"),
+                );
+            }
+            let out = scope.flush_and_read(&last.unwrap());
+            let nan = out.iter().filter(|v| !v.is_finite()).count();
+            if nan > 0 {
+                nan_runs += 1;
+            }
+            match &baseline {
+                None => baseline = Some(out),
+                Some(b0) => {
+                    let m = b0
+                        .iter()
+                        .zip(out.iter())
+                        .map(|(x, y)| (x - y).abs())
+                        .fold(0.0f32, f32::max);
+                    worst = worst.max(m);
+                    eprintln!("  run {run}: max|Δ| vs run0 = {m:.3e} NaN={nan}");
+                }
+            }
+        }
+        eprintln!("[REAL-KIN rms_norm_mul_k] B={b} kv_row={kv_row} DEEP={deep} NRUNS={nruns} worst max|Δ|={worst:.3e} nan_runs={nan_runs}");
+        assert!(
+            worst == 0.0 && nan_runs == 0,
+            "rms_norm_mul_k NON-DETERMINISTIC on REAL L2 data at K={b}: worst max|Δ|={worst:.3e}"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn real_kin_hc_collapse_norm_k_determinism_guardrail() {
+        use crate::MetalDispatcher;
+        let disp = match MetalDispatcher::new() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
+        };
+        // REQUIRE only the real wide-magnitude carrier prev_hc_b (max~10.7); the
+        // weights couldn't be dumped (lean f16 placeholders) so synthesize them —
+        // the data-dependent trigger lives in the INPUT residual magnitude, not the
+        // weights, which are byte-identical across runs regardless.
+        let mut tens = std::collections::HashMap::new();
+        let Some(prev) = load_kin("prev_hc_b") else {
+            eprintln!("skip: /tmp/ds4_kin/prev_hc_b.f32 missing — capture first");
+            return;
+        };
+        tens.insert("prev_hc_b", prev);
+        let b: usize = kin_meta("b").and_then(|s| s.parse().ok()).unwrap_or(4);
+        let n_hc: usize = kin_meta("n_hc").and_then(|s| s.parse().ok()).unwrap_or(4);
+        let n_embd: usize = kin_meta("n_embd")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4096);
+        let rms_eps: f32 = kin_meta("rms_eps")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1e-6);
+        let hc_eps: f32 = kin_meta("hc_eps")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1e-6);
+        let sinkhorn_iters: i32 = kin_meta("sinkhorn_iters")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(5);
+        let hc_dim = n_hc * n_embd;
+        let mix_hc = 2 * n_hc + n_hc * n_hc;
+        if load_kin("hc_attn_fn").is_none() {
+            let mut rng: u32 = 0xABCD_1234;
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
+            tens.insert(
+                "hc_attn_fn",
+                (0..hc_dim * mix_hc)
+                    .map(|_| (next() & 0xffff) as f32 / 65536.0 - 0.5)
+                    .collect(),
+            );
+            tens.insert(
+                "hc_attn_scale",
+                (0..mix_hc).map(|i| 0.5 + (i as f32 * 0.1)).collect(),
+            );
+            tens.insert(
+                "hc_attn_base",
+                (0..mix_hc).map(|i| 0.1 + i as f32 * 0.01).collect(),
+            );
+            tens.insert(
+                "hc_attn_norm_gamma",
+                (0..n_embd)
+                    .map(|i| 1.0 + (i as f32 * 0.013).sin() * 0.05)
+                    .collect(),
+            );
+            tens.insert("unit_gamma_hc", vec![1.0; hc_dim]);
+            eprintln!("[REAL-KIN hc_collapse] weights SYNTHETIC (lean placeholders); INPUT prev_hc_b is REAL.");
+        } else {
+            for n in [
+                "hc_attn_fn",
+                "hc_attn_scale",
+                "hc_attn_base",
+                "hc_attn_norm_gamma",
+                "unit_gamma_hc",
+            ] {
+                tens.insert(n, load_kin(n).unwrap());
+            }
+        }
+        let nruns: usize = std::env::var("DS4_KIN_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8);
+        let deep: usize = std::env::var("DS4_KIN_DEEP")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(43);
+        let mut baseline: Option<Vec<f32>> = None;
+        let mut worst = 0.0f32;
+        let mut nan_runs = 0usize;
+        for run in 0..nruns {
+            let scope = disp.batch_scope();
+            let hc_fn_db = scope.weight_f32(&tens["hc_attn_fn"]);
+            let hc_scale_db = scope.weight_f32(&tens["hc_attn_scale"]);
+            let hc_base_db = scope.weight_f32(&tens["hc_attn_base"]);
+            let hc_gamma_db = scope.weight_f32(&tens["hc_attn_norm_gamma"]);
+            let unit_db = scope.weight_f32(&tens["unit_gamma_hc"]);
+            let mut last: Option<DeferredBuf> = None;
+            for _ in 0..deep {
+                let prev_db = scope.upload_f32(&tens["prev_hc_b"]);
+                let (_s, _c, n) = scope
+                    .hc_collapse_norm_k(
+                        &prev_db,
+                        &hc_fn_db,
+                        &hc_scale_db,
+                        &hc_base_db,
+                        &hc_gamma_db,
+                        n_hc,
+                        n_embd,
+                        sinkhorn_iters,
+                        hc_eps,
+                        rms_eps,
+                        &unit_db,
+                        b,
+                        false,
+                    )
+                    .expect("hc_collapse_norm_k");
+                last = Some(n);
+            }
+            let out = scope.flush_and_read(&last.unwrap());
+            let nan = out.iter().filter(|v| !v.is_finite()).count();
+            if nan > 0 {
+                nan_runs += 1;
+            }
+            match &baseline {
+                None => baseline = Some(out),
+                Some(b0) => {
+                    let m = b0
+                        .iter()
+                        .zip(out.iter())
+                        .map(|(x, y)| (x - y).abs())
+                        .fold(0.0f32, f32::max);
+                    worst = worst.max(m);
+                    eprintln!("  run {run}: max|Δ| vs run0 = {m:.3e} NaN={nan}");
+                }
+            }
+        }
+        eprintln!("[REAL-KIN hc_collapse_norm_k] B={b} DEEP={deep} NRUNS={nruns} worst max|Δ|={worst:.3e} nan_runs={nan_runs}");
+        assert!(worst == 0.0 && nan_runs == 0,
+            "hc_collapse_norm_k NON-DETERMINISTIC on REAL L2 data at K={b}: worst max|Δ|={worst:.3e}");
+    }
+
+    /// ★★★ THE CHAINED PER-SEQ FLASH GUARDRAIL — replays the EXACT per-seq chain
+    /// the B>=4 race localizes to (FLASHOUT divergence, per the memory), on the
+    /// REAL captured L2 projection outputs (q_heads_b / kv_normed_b) at the real
+    /// per-seq positions, B times in ONE cb against a REAL per-(seq,L) raw_cap
+    /// ring. This is what `flash_b_concurrency_determinism_guardrail` lacked
+    /// (it used synthetic Q/K, zeroed rings, n_rot=0, independent flashes).
+    ///
+    /// Per seq bi (in ONE scope/cb):
+    ///   slice kv_normed_b[bi] → rope_tail(kv, tail) → kv_fp8_store_persistent_k
+    ///   (per-(seq,L) ring) → slice q_heads_b[bi] → rope_tail_q(fwd) →
+    ///   flash_attn_k_mla(ring) → rope_tail_q(reverse) → pack into [B,q_dim].
+    /// Gate run-to-run max|Δ| of the packed flash output + NaN, ≥3 LAUNCHES.
+    ///
+    /// BISECTION KNOBS (each over the SAME real chain):
+    ///   DS4_KIN_CHAIN_NO_FP8=1   (a) bypass kv_fp8_store: write kv row straight
+    ///                                into the ring slot as f32 (no fp8 quant) →
+    ///                                does the race vanish? (fp8-store source test)
+    ///   DS4_KIN_CHAIN_SYNC_SEQ=1 (b) commit_wait drain BETWEEN the B sub-chains →
+    ///                                if it STILL races = B-footprint ring layout
+    ///                                bug, NOT cross-seq concurrency.
+    ///   DS4_KIN_CHAIN_ROPE_OOP=1 (d) rope q/kv OUT-OF-PLACE (fresh buffers) →
+    ///                                tests a WAR on shared rope scratch.
+    ///   DS4_KIN_CHAIN_SINGLE_RING=1 (c) all B seqs share ONE ring (seq_idx=0) at
+    ///                                DISTINCT base_slots → forces ring-index
+    ///                                overlap audit.
+    /// DS4_KIN_RUNS (8), DS4_KIN_CHAIN_B (override B), DS4_KIN_CHAIN_RAWCAP.
+    #[test]
+    #[ignore] // run explicitly: `... real_kin_perseq_flash_chain_guardrail -- --ignored --nocapture`
+    fn real_kin_perseq_flash_chain_guardrail() {
+        use crate::MetalDispatcher;
+        let disp = match MetalDispatcher::new() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
+        };
+        let (Some(q_heads), Some(kv_normed)) = (load_kin("q_heads_b"), load_kin("kv_normed_b"))
+        else {
+            eprintln!("skip: q_heads_b/kv_normed_b missing — capture with DS4_BATCH_DUMP_KIN=2 (re-dump needed for chain inputs)");
+            return;
+        };
+        // chain_meta parser
+        let cm = |key: &str, dflt: &str| -> String {
+            let dir = std::env::var("DS4_KIN_DIR").unwrap_or_else(|_| "/tmp/ds4_kin".into());
+            std::fs::read_to_string(format!("{dir}/chain_meta.txt"))
+                .ok()
+                .and_then(|s| {
+                    s.lines().find_map(|l| {
+                        l.split_once('=')
+                            .filter(|(k, _)| *k == key)
+                            .map(|(_, v)| v.trim().to_string())
+                    })
+                })
+                .unwrap_or_else(|| dflt.to_string())
+        };
+        let b: usize = std::env::var("DS4_KIN_CHAIN_B")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .or_else(|| kin_meta("b").and_then(|s| s.parse().ok()))
+            .unwrap_or(4);
+        let n_head: usize = kin_meta("n_head")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(64);
+        let head_dim: usize = kin_meta("head_dim")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(512);
+        let kv_row: usize = kin_meta("kv_row")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(512);
+        let q_dim: usize = n_head * head_dim;
+        let raw_cap: u32 = std::env::var("DS4_KIN_CHAIN_RAWCAP")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .or_else(|| cm("raw_cap", "128").parse().ok())
+            .unwrap_or(128);
+        let n_rot: u32 = cm("n_rot", "64").parse().unwrap_or(64);
+        let n_lora_kv: u32 = cm("n_lora_kv", "512").parse().unwrap_or(512);
+        let flash_scale: f32 = cm(
+            "flash_scale",
+            &format!("{:e}", 1.0f32 / (head_dim as f32).sqrt()),
+        )
+        .parse()
+        .unwrap_or(1.0 / (head_dim as f32).sqrt());
+        let parse_csv = |s: String| -> Vec<u32> {
+            s.split(',').filter_map(|x| x.trim().parse().ok()).collect()
+        };
+        let mut base_pos_b = parse_csv(cm("base_pos_b", ""));
+        let mut base_slot_b = parse_csv(cm("base_slot_b", ""));
+        // Fallbacks if chain_meta absent: positions 0..b, slots = positions.
+        if base_pos_b.len() != b {
+            base_pos_b = (0..b as u32).collect();
+        }
+        if base_slot_b.len() != b {
+            base_slot_b = base_pos_b.clone();
+        }
+        assert_eq!(q_heads.len(), b * q_dim, "q_heads_b len");
+        assert_eq!(kv_normed.len(), b * kv_row, "kv_normed_b len");
+        assert_eq!(kv_row, n_lora_kv as usize, "kv_row != n_lora_kv");
+
+        let no_fp8 = std::env::var("DS4_KIN_CHAIN_NO_FP8").ok().as_deref() == Some("1");
+        let sync_seq = std::env::var("DS4_KIN_CHAIN_SYNC_SEQ").ok().as_deref() == Some("1");
+        let rope_oop = std::env::var("DS4_KIN_CHAIN_ROPE_OOP").ok().as_deref() == Some("1");
+        let single_ring = std::env::var("DS4_KIN_CHAIN_SINGLE_RING").ok().as_deref() == Some("1");
+        let nruns: usize = std::env::var("DS4_KIN_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8);
+
+        let lp = ds4_engine::attn_dispatch::LayerParams {
+            layer_idx: 2,
+            d_embd: 4096,
+            n_hc: 4,
+            n_head: n_head as u32,
+            head_dim: head_dim as u32,
+            n_rot,
+            n_lora_q: 1024,
+            n_lora_kv,
+            hc_sinkhorn_iter: 20,
+            hc_eps: 1e-6,
+            rms_eps: 1e-6,
+            rope_orig_ctx: cm("rope_orig_ctx", "4096").parse().unwrap_or(4096),
+            rope_freq_base: cm("rope_freq_base", "10000").parse().unwrap_or(10000.0),
+            rope_freq_scale: cm("rope_freq_scale", "1").parse().unwrap_or(1.0),
+            rope_ext_factor: cm("rope_ext_factor", "0").parse().unwrap_or(0.0),
+            rope_attn_factor: cm("rope_attn_factor", "1").parse().unwrap_or(1.0),
+            compress_ratio: 1,
+            n_out_group: 8,
+        };
+        eprintln!("[CHAIN-GUARD] B={b} raw_cap={raw_cap} n_rot={n_rot} q_dim={q_dim} kv_row={kv_row} \
+            base_pos={base_pos_b:?} base_slot={base_slot_b:?} flags: no_fp8={no_fp8} sync_seq={sync_seq} \
+            rope_oop={rope_oop} single_ring={single_ring} nruns={nruns} freq_base={}", lp.rope_freq_base);
+
+        let f32_b = std::mem::size_of::<f32>() as u64;
+        let mut baseline: Option<Vec<f32>> = None;
+        let mut worst = 0.0f32;
+        let mut nan_runs = 0usize;
+        for run in 0..nruns {
+            let mut scope = disp.batch_scope();
+            let sinks_db = scope.weight_f32(&vec![-1e30f32; n_head]); // sink off
+                                                                      // REAL per-(seq,L) rings, lazily zeroed on alloc (matches the model's
+                                                                      // kv_buffer_or_alloc zero-on-first-alloc fix). Reset keys per run.
+            let cache_byte = raw_cap as usize * kv_row * std::mem::size_of::<f32>();
+            for bi in 0..b {
+                let rkey = if single_ring { 0u32 } else { bi as u32 };
+                disp.reset_decode_state_pools_seq(rkey);
+                let _ = disp.kv_buffer_or_alloc_seq(rkey, lp.layer_idx, cache_byte);
+            }
+            // DS4_KIN_CHAIN_DEEP (default 1): chain N waves of the B-chain into ONE
+            // cb (no drain between) to emulate the 43-layer cb DEPTH/occupancy of
+            // the real forward — the model-level race localized to L2 of an
+            // un-split cb, so depth/occupancy may be the missing trigger.
+            let deep: usize = std::env::var("DS4_KIN_CHAIN_DEEP")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1);
+            let mut flash_rows: Vec<DeferredBuf> = Vec::with_capacity(b);
+            for _wave in 0..deep {
+                let q_db_all = scope.upload_f32(&q_heads);
+                let kv_db_all = scope.upload_f32(&kv_normed);
+                flash_rows = Vec::with_capacity(b);
+                for bi in 0..b {
+                    let rkey = if single_ring { 0u32 } else { bi as u32 };
+                    scope.set_seq_idx(rkey);
+                    let pos = base_pos_b[bi];
+                    // ── kv: slice → rope_tail ──
+                    let kv_row_seq = if rope_oop {
+                        let s = scope.slice_out_f32(&kv_db_all, bi * kv_row, kv_row);
+                        let dst = scope.alloc_f32(kv_row);
+                        scope.copy_buf_into(&s, &dst.buf, 0);
+                        dst
+                    } else {
+                        scope.slice_out_f32(&kv_db_all, bi * kv_row, kv_row)
+                    };
+                    if n_rot > 0 {
+                        let tail_off = ((kv_row - n_rot as usize) as u64) * f32_b;
+                        scope
+                            .rope_tail_in_place(&kv_row_seq, tail_off, 1, &lp, pos, false)
+                            .expect("rope kv");
+                    }
+                    // ── kv store into ring (fp8 OR plain-f32 bypass) ──
+                    let kv_cache = if no_fp8 {
+                        // (a) bypass fp8 quant: write the kv row straight into the
+                        // ring slot as f32 via copy_buf_into; flash reads full ring.
+                        let ring = disp.kv_buffer_or_alloc_seq(rkey, lp.layer_idx, cache_byte);
+                        let ring_buf = DeferredBuf {
+                            buf: ring,
+                            n_elements: raw_cap as usize * kv_row,
+                        };
+                        scope.copy_buf_into(
+                            &kv_row_seq,
+                            &ring_buf.buf,
+                            base_slot_b[bi] as usize * kv_row,
+                        );
+                        ring_buf
+                    } else {
+                        scope
+                            .kv_fp8_store_persistent_k(
+                                lp.layer_idx,
+                                &kv_row_seq,
+                                &lp,
+                                raw_cap,
+                                base_slot_b[bi],
+                                1,
+                            )
+                            .expect("kv store")
+                    };
+                    // ── q: slice → rope_tail_q(fwd) ──
+                    let q_seq = scope.slice_out_f32(&q_db_all, bi * q_dim, q_dim);
+                    scope
+                        .rope_tail_q_heads_in_place_k(&q_seq, n_head, head_dim, &lp, pos, 1, false)
+                        .expect("rope q fwd");
+                    // ── flash ──
+                    let flash_row = scope
+                        .flash_attn_k_mla(
+                            &q_seq,
+                            &kv_cache,
+                            n_head,
+                            head_dim,
+                            head_dim,
+                            raw_cap as usize,
+                            1,
+                            flash_scale,
+                            pos,
+                            &sinks_db,
+                        )
+                        .expect("flash");
+                    // ── rope-reverse ──
+                    scope
+                        .rope_tail_q_heads_in_place_k(
+                            &flash_row, n_head, head_dim, &lp, pos, 1, true,
+                        )
+                        .expect("rope rev");
+                    flash_rows.push(flash_row);
+                    scope.barrier_buffers();
+                    if sync_seq {
+                        scope.commit_wait_stage("chain_perseq");
+                    }
+                }
+            } // end deep-wave loop
+              // Pack into [B,q_dim] (post-loop, sole producer — matches model).
+            let flash_out_b = scope.alloc_f32(b * q_dim);
+            scope.zero_fill_safe(&flash_out_b);
+            for (bi, fr) in flash_rows.iter().enumerate() {
+                scope.copy_buf_into(fr, &flash_out_b.buf, bi * q_dim);
+            }
+            scope.barrier_buffers();
+            let out = scope.flush_and_read(&flash_out_b);
+            let nan = out.iter().filter(|v| !v.is_finite()).count();
+            if nan > 0 {
+                nan_runs += 1;
+            }
+            let mut s = 0.0f64;
+            for &x in &out {
+                if x.is_finite() {
+                    s += (x as f64) * (x as f64);
+                }
+            }
+            match &baseline {
+                None => {
+                    baseline = Some(out);
+                    eprintln!("  run {run}: BASELINE sumsq={s:.6e} NaN={nan}");
+                }
+                Some(b0) => {
+                    let m = b0
+                        .iter()
+                        .zip(out.iter())
+                        .map(|(x, y)| {
+                            if x.is_finite() && y.is_finite() {
+                                (x - y).abs()
+                            } else {
+                                f32::INFINITY
+                            }
+                        })
+                        .fold(0.0f32, f32::max);
+                    worst = worst.max(m);
+                    eprintln!("  run {run}: max|Δ| vs run0 = {m:.3e} sumsq={s:.6e} NaN={nan}");
+                }
+            }
+        }
+        eprintln!("[CHAIN-GUARD RESULT] B={b} NRUNS={nruns} no_fp8={no_fp8} sync_seq={sync_seq} \
+            rope_oop={rope_oop} single_ring={single_ring}: worst run-to-run max|Δ|={worst:.3e} nan_runs={nan_runs}/{nruns}");
+        assert!(worst == 0.0 && nan_runs == 0,
+            "per-seq flash chain NON-DETERMINISTIC on REAL L2 data at B={b}: worst max|Δ|={worst:.3e} nan_runs={nan_runs}");
+    }
+
+    /// OCCUPANCY PROBE — the full per-seq attention CHAIN feeding a K-batched
+    /// W_o consumer, deep-chained, model-free. Unlike
+    /// `flash_b_concurrency_determinism_guardrail` (independent flashes only),
+    /// this replicates the exact full-forward attention-half STRUCTURE that the
+    /// B>=4 race localizes to (first-divergence = L2 attn-out, post-W_o):
+    ///   per wave: B× [ kv_fp8_store → flash → rope-reverse → pack into a
+    ///             SHARED [B,q_dim] buffer ] ; then ONE K-batched W_o over [B,q_dim].
+    /// Chained `DS4_GUARD_DEEP` waves into ONE cb (emulate the 43-layer depth),
+    /// `DS4_GUARD_RUNS` run-to-run repeats, asserts bit-identity. If THIS races
+    /// at B=4 where it is clean at B=2, the hazard is the B-concurrent attn-chain
+    /// → shared-pack → K-batched-W_o interleave (candidate (2)/(3)), isolated
+    /// model-free. DS4_GUARD_B (4), DS4_GUARD_RUNS (30), DS4_GUARD_DEEP (43).
+    #[test]
+    #[ignore] // run explicitly: `... attn_chain_wo_occupancy_probe -- --ignored --nocapture`
+    fn attn_chain_wo_occupancy_probe() {
+        use crate::MetalDispatcher;
+        let disp = match MetalDispatcher::new() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
+        };
+        // DS4-V4-Flash attention-half shape.
+        let n_head: usize = 64;
+        let head_dim: usize = 512; // DK=DV=512 (MLA)
+        let q_dim: usize = n_head * head_dim; // 32768
+        let kv_row: usize = 512;
+        let raw_cap: usize = 128;
+        // W_o grouped projection: heads [K, n_groups, group_dim] with
+        // n_groups*group_dim == q_dim.
+        let n_groups: usize = 64;
+        let group_dim: usize = 512; // %32; n_groups*group_dim = q_dim ✓
+        let n_lora_o: usize = 16; // %2 (NR0)
+        let out_low_dim: usize = n_groups * n_lora_o; // 1024
+        let d_embd: usize = 7168; // %32
+        let scale: f32 = 1.0 / (head_dim as f32).sqrt();
+
+        let b: usize = std::env::var("DS4_GUARD_B")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4);
+        let runs: usize = std::env::var("DS4_GUARD_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(30);
+        let deep: usize = std::env::var("DS4_GUARD_DEEP")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(43);
+
+        fn rand_q8(d_out: usize, d_in: usize, seed0: u32) -> Vec<u8> {
+            let nb = d_in / 32;
+            let row_bytes = nb * 34;
+            let mut v = vec![0u8; d_out * row_bytes];
+            let mut rng = seed0;
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
+            for r in 0..d_out {
+                for bb in 0..nb {
+                    let off = r * row_bytes + bb * 34;
+                    // Small f16 block scale (0x1C00 ≈ 2^-4) so 43-deep re-projection
+                    // stays finite — the determinism signal needs non-NaN output.
+                    v[off] = 0x00;
+                    v[off + 1] = 0x1C;
+                    for i in 0..32 {
+                        v[off + 2 + i] = (((next() & 0x0f) as i32 - 8) as i8) as u8;
+                    }
+                }
+            }
+            v
+        }
+        let w_o_a = rand_q8(out_low_dim, group_dim, 0x6161_6161);
+        let w_o_b = rand_q8(d_embd, out_low_dim, 0x7272_7272);
+        // Distinct fixed q + KV slot-0 per seq.
+        let mk = |seed: u32, n: usize| -> Vec<f32> {
+            let mut rng = seed;
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                (rng >> 16) as f32 / 65536.0 - 0.5
+            };
+            (0..n).map(|_| next()).collect()
+        };
+        let qs: Vec<Vec<f32>> = (0..b)
+            .map(|i| mk(0x1A00_0001 + i as u32 * 0x777, q_dim))
+            .collect();
+        let kv0s: Vec<Vec<f32>> = (0..b)
+            .map(|i| mk(0x2B00_0002 + i as u32 * 0x999, kv_row))
+            .collect();
+        // n_rot=0 minimal LayerParams (rope is not the race; isolate the
+        // store→flash→pack→W_o concurrency).
+        let lp = ds4_engine::attn_dispatch::LayerParams {
+            layer_idx: 0,
+            d_embd: d_embd as u32,
+            n_hc: 4,
+            n_head: n_head as u32,
+            head_dim: head_dim as u32,
+            n_rot: 0,
+            n_lora_q: 64,
+            n_lora_kv: kv_row as u32,
+            hc_sinkhorn_iter: 5,
+            hc_eps: 1e-6,
+            rms_eps: 1e-5,
+            rope_orig_ctx: 4096,
+            rope_freq_base: 10000.0,
+            rope_freq_scale: 1.0,
+            rope_ext_factor: 0.0,
+            rope_attn_factor: 1.0,
+            compress_ratio: 1,
+            n_out_group: 8,
+        };
+
+        let mut prev: Option<Vec<f32>> = None;
+        let mut worst = 0.0f32;
+        let mut nan_runs = 0usize;
+        for _ in 0..runs {
+            for bi in 0..b {
+                disp.reset_decode_state_pools_seq(bi as u32);
+            }
+            let scope = disp.batch_scope();
+            let sinks_db = scope.weight_f32(&vec![-1e30f32; n_head]);
+            let w_o_a_db = scope.weight_q8_0_raw(&w_o_a, out_low_dim * group_dim);
+            let w_o_b_db = scope.weight_q8_0_raw(&w_o_b, d_embd * out_low_dim);
+
+            let mut last_out: Option<DeferredBuf> = None;
+            for _w in 0..deep {
+                // SHARED packed flash output [B, q_dim] — zeroed (matches the
+                // real path's flash_out_b).
+                let flash_out_b = scope.alloc_f32(b * q_dim);
+                unsafe {
+                    std::ptr::write_bytes(
+                        flash_out_b.buf.contents() as *mut u8,
+                        0,
+                        b * q_dim * std::mem::size_of::<f32>(),
+                    );
+                }
+                let mut flash_rows: Vec<DeferredBuf> = Vec::with_capacity(b);
+                for bi in 0..b {
+                    scope.set_seq_idx(bi as u32);
+                    let kv_row_db = scope.upload_f32(&kv0s[bi]);
+                    let kv_cache = scope
+                        .kv_fp8_store_persistent_k(0, &kv_row_db, &lp, raw_cap as u32, 0, 1)
+                        .expect("kv store");
+                    let q_db = scope.upload_f32(&qs[bi]);
+                    let flash_row = scope
+                        .flash_attn_k_mla(
+                            &q_db, &kv_cache, n_head, head_dim, head_dim, raw_cap, 1, scale, 0,
+                            &sinks_db,
+                        )
+                        .expect("flash");
+                    flash_rows.push(flash_row);
+                    scope.barrier_buffers();
+                }
+                // Post-loop pack into the shared [B,q_dim] (sole producer).
+                for (bi, fr) in flash_rows.iter().enumerate() {
+                    scope.copy_buf_into(fr, &flash_out_b.buf, bi * q_dim);
+                }
+                scope.barrier_buffers();
+                // K-batched W_o consumer over the B packed rows.
+                scope.set_seq_idx(0);
+                let (_low, out_b) = scope
+                    .encode_attn_output_matmuls_q8_k(
+                        &flash_out_b,
+                        &w_o_a_db,
+                        &w_o_b_db,
+                        n_groups,
+                        n_lora_o,
+                        group_dim,
+                        out_low_dim,
+                        d_embd,
+                        b,
+                    )
+                    .expect("W_o");
+                scope.barrier_buffers();
+                last_out = Some(out_b);
+            }
+            let out_b = last_out.expect("deep>=1");
+            let flat = scope.flush_and_read(&out_b); // [B, d_embd]
+            let nan = flat.iter().filter(|v| !v.is_finite()).count();
+            if nan > 0 {
+                nan_runs += 1;
+            }
+            if let Some(pv) = &prev {
+                let d = pv
+                    .iter()
+                    .zip(flat.iter())
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f32, f32::max);
+                worst = worst.max(d);
+            }
+            prev = Some(flat);
+        }
+        eprintln!("[GUARD-OCCUPANCY] B={b} runs={runs} deep={deep}: worst run-to-run max|Δ|={worst:.3e} nan_runs={nan_runs}/{runs}");
+        assert!(worst == 0.0 && nan_runs == 0,
+            "attn-chain→W_o occupancy NOT deterministic: worst max|Δ|={worst:.3e} nan_runs={nan_runs}");
+    }
+
+    /// THE INTERLEAVED CONFIRMATION PROBE (kernel-correctness-debug §1 synthetic
+    /// guardrail). The attn-half alone is byte-identical (occupancy probe above);
+    /// the FFN-half K=4 is byte-identical (M1). The one structure never isolated
+    /// is BOTH a per-seq attention B-loop AND a K-batched weight-heavy dense
+    /// consumer INTERLEAVED per wave in one cb at B≥4. This probe builds exactly
+    /// that: per wave (1) the B per-seq kv-store→flash→pack chain, (2) a K-batched
+    /// W_o over the B packed rows, (3) a SECOND K-batched dense consumer
+    /// (`encode_attn_output_matmuls_q8_k` re-applied — stands in for the FFN's
+    /// K-batched down/gate/up matmuls reading [B,d] and writing [B,d]), feeding
+    /// the next wave. 43-deep, B=4. Two arms via DS4_BATCH_GPU_ZERO_FILL.
+    /// If this RACES model-free → the interleave itself is the hazard (audit the
+    /// shared shape-keyed pool both consumers bind). If it stays CLEAN → the race
+    /// needs the REAL MoE/router (shared 80GB expert weights), not just a dense
+    /// K-batched consumer → frame-capture the model at L2.
+    #[test]
+    #[ignore]
+    fn interleave_attn_ffn_determinism_probe() {
+        use crate::MetalDispatcher;
+        let disp = match MetalDispatcher::new() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("skip: {}", e);
+                return;
+            }
+        };
+        let n_head: usize = 64;
+        let head_dim: usize = 512;
+        let q_dim: usize = n_head * head_dim; // 32768
+        let kv_row: usize = 512;
+        let raw_cap: usize = 128;
+        let n_groups: usize = 64;
+        let group_dim: usize = 512;
+        let n_lora_o: usize = 16;
+        let out_low_dim: usize = n_groups * n_lora_o; // 1024
+        let d_embd: usize = 7168;
+        let scale: f32 = 1.0 / (head_dim as f32).sqrt();
+
+        let b: usize = std::env::var("DS4_GUARD_B")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(4);
+        let runs: usize = std::env::var("DS4_GUARD_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(30);
+        let deep: usize = std::env::var("DS4_GUARD_DEEP")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(43);
+        let gpu_fill = std::env::var("DS4_BATCH_GPU_ZERO_FILL").ok().as_deref() != Some("0");
+
+        fn rand_q8(d_out: usize, d_in: usize, seed0: u32) -> Vec<u8> {
+            let nb = d_in / 32;
+            let row_bytes = nb * 34;
+            let mut v = vec![0u8; d_out * row_bytes];
+            let mut rng = seed0;
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng
+            };
+            for r in 0..d_out {
+                for bb in 0..nb {
+                    let off = r * row_bytes + bb * 34;
+                    // Small f16 block scale (0x1C00 ≈ 2^-4) so 43-deep re-projection
+                    // stays finite — the determinism signal needs non-NaN output.
+                    v[off] = 0x00;
+                    v[off + 1] = 0x1C;
+                    for i in 0..32 {
+                        v[off + 2 + i] = (((next() & 0x0f) as i32 - 8) as i8) as u8;
+                    }
+                }
+            }
+            v
+        }
+        let w_o_a = rand_q8(out_low_dim, group_dim, 0x6161_6161);
+        let w_o_b = rand_q8(d_embd, out_low_dim, 0x7272_7272);
+        // Second K-batched consumer (the "FFN" stand-in): consumes [B,d_embd] and
+        // re-projects to [B,d_embd] via the same grouped-q8 W_o kernel. Reads the
+        // prior wave's W_o output (so the two K-batched consumers + the per-seq
+        // attn loop all share the cb, interleaving).
+        let f_groups: usize = 64;
+        let f_group_dim: usize = d_embd / f_groups; // 112 — but must be %32. Use 448 groups? keep simple:
+                                                    // Re-use the same q_dim→d_embd shape: feed the W_o output ([B,d_embd]) into
+                                                    // a [d_embd → d_embd] grouped projection. group_dim must be %32 and
+                                                    // n_groups*group_dim==d_embd: 7168 = 224*32, pick 56 groups × 128.
+        let _ = (f_groups, f_group_dim);
+        let f2_groups: usize = 56;
+        let f2_group_dim: usize = 128; // 56*128 = 7168 = d_embd ✓, %32 ✓
+        let f2_low: usize = f2_groups * n_lora_o; // 896
+        let w_f_a = rand_q8(f2_low, f2_group_dim, 0x5151_5151);
+        let w_f_b = rand_q8(d_embd, f2_low, 0x3131_3131);
+
+        let mk = |seed: u32, n: usize| -> Vec<f32> {
+            let mut rng = seed;
+            let mut next = || {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                (rng >> 16) as f32 / 65536.0 - 0.5
+            };
+            (0..n).map(|_| next()).collect()
+        };
+        let qs: Vec<Vec<f32>> = (0..b)
+            .map(|i| mk(0x1A00_0001 + i as u32 * 0x777, q_dim))
+            .collect();
+        let kv0s: Vec<Vec<f32>> = (0..b)
+            .map(|i| mk(0x2B00_0002 + i as u32 * 0x999, kv_row))
+            .collect();
+        let lp = ds4_engine::attn_dispatch::LayerParams {
+            layer_idx: 0,
+            d_embd: d_embd as u32,
+            n_hc: 4,
+            n_head: n_head as u32,
+            head_dim: head_dim as u32,
+            n_rot: 0,
+            n_lora_q: 64,
+            n_lora_kv: kv_row as u32,
+            hc_sinkhorn_iter: 5,
+            hc_eps: 1e-6,
+            rms_eps: 1e-5,
+            rope_orig_ctx: 4096,
+            rope_freq_base: 10000.0,
+            rope_freq_scale: 1.0,
+            rope_ext_factor: 0.0,
+            rope_attn_factor: 1.0,
+            compress_ratio: 1,
+            n_out_group: 8,
+        };
+
+        let mut prev: Option<Vec<f32>> = None;
+        let mut worst = 0.0f32;
+        let mut nan_runs = 0usize;
+        for _ in 0..runs {
+            for bi in 0..b {
+                disp.reset_decode_state_pools_seq(bi as u32);
+            }
+            let scope = disp.batch_scope();
+            let sinks_db = scope.weight_f32(&vec![-1e30f32; n_head]);
+            let w_o_a_db = scope.weight_q8_0_raw(&w_o_a, out_low_dim * group_dim);
+            let w_o_b_db = scope.weight_q8_0_raw(&w_o_b, d_embd * out_low_dim);
+            let w_f_a_db = scope.weight_q8_0_raw(&w_f_a, f2_low * f2_group_dim);
+            let w_f_b_db = scope.weight_q8_0_raw(&w_f_b, d_embd * f2_low);
+
+            let mut carry: Option<DeferredBuf> = None; // [B,d_embd] FFN output carried across waves
+            for _w in 0..deep {
+                // ── attn half: B per-seq flash → packed [B,q_dim] ──
+                let flash_out_b = scope.alloc_f32(b * q_dim);
+                if gpu_fill {
+                    scope.gpu_zero_fill(&flash_out_b);
+                } else {
+                    unsafe {
+                        std::ptr::write_bytes(
+                            flash_out_b.buf.contents() as *mut u8,
+                            0,
+                            b * q_dim * std::mem::size_of::<f32>(),
+                        );
+                    }
+                }
+                let mut flash_rows: Vec<DeferredBuf> = Vec::with_capacity(b);
+                for bi in 0..b {
+                    scope.set_seq_idx(bi as u32);
+                    let kv_row_db = scope.upload_f32(&kv0s[bi]);
+                    let kv_cache = scope
+                        .kv_fp8_store_persistent_k(0, &kv_row_db, &lp, raw_cap as u32, 0, 1)
+                        .expect("kv store");
+                    let q_db = scope.upload_f32(&qs[bi]);
+                    let flash_row = scope
+                        .flash_attn_k_mla(
+                            &q_db, &kv_cache, n_head, head_dim, head_dim, raw_cap, 1, scale, 0,
+                            &sinks_db,
+                        )
+                        .expect("flash");
+                    flash_rows.push(flash_row);
+                    scope.barrier_buffers();
+                }
+                for (bi, fr) in flash_rows.iter().enumerate() {
+                    scope.copy_buf_into(fr, &flash_out_b.buf, bi * q_dim);
+                }
+                scope.barrier_buffers();
+                // K-batched W_o → [B,d_embd]
+                scope.set_seq_idx(0);
+                let (_low, attn_out) = scope
+                    .encode_attn_output_matmuls_q8_k(
+                        &flash_out_b,
+                        &w_o_a_db,
+                        &w_o_b_db,
+                        n_groups,
+                        n_lora_o,
+                        group_dim,
+                        out_low_dim,
+                        d_embd,
+                        b,
+                    )
+                    .expect("W_o");
+                scope.barrier_buffers();
+                // ── "FFN" half: SECOND K-batched dense consumer over [B,d_embd] ──
+                // Interleaves with the next wave's per-seq attn loop in the SAME cb.
+                let ffn_in = carry.as_ref().unwrap_or(&attn_out);
+                let (_l2, ffn_out) = scope
+                    .encode_attn_output_matmuls_q8_k(
+                        ffn_in,
+                        &w_f_a_db,
+                        &w_f_b_db,
+                        f2_groups,
+                        n_lora_o,
+                        f2_group_dim,
+                        f2_low,
+                        d_embd,
+                        b,
+                    )
+                    .expect("FFN-stand-in");
+                scope.barrier_buffers();
+                carry = Some(ffn_out);
+            }
+            let out_b = carry.expect("deep>=1");
+            let flat = scope.flush_and_read(&out_b);
+            let nan = flat.iter().filter(|v| !v.is_finite()).count();
+            if nan > 0 {
+                nan_runs += 1;
+            }
+            if let Some(pv) = &prev {
+                let d = pv
+                    .iter()
+                    .zip(flat.iter())
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f32, f32::max);
+                worst = worst.max(d);
+            }
+            prev = Some(flat);
+        }
+        let arm = if gpu_fill { "GPU-fill" } else { "CPU-fill" };
+        eprintln!("[GUARD-INTERLEAVE {arm}] B={b} runs={runs} deep={deep}: worst run-to-run max|Δ|={worst:.3e} nan_runs={nan_runs}/{runs}");
     }
 }

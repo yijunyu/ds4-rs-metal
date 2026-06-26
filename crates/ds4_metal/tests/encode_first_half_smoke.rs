@@ -1,4 +1,4 @@
-//! Phase E M5.4.5.3 — `SingleBufferEncoder::encode_first_half` smoke test.
+//! `SingleBufferEncoder::encode_first_half` smoke test.
 //!
 //! Drives a synthetic 1-layer dense `ComposedModelWeights` through both:
 //!   - `SingleBufferEncoder::encode_first_half(l_split=1)` (the new
@@ -34,8 +34,8 @@
 #![cfg(target_os = "macos")]
 
 use ds4_engine::attn_dispatch::{
-    apply_rope_tail_with_table, precompute_rope_tail_table, AttentionDispatcher,
-    AttnLayerWeights, KvCacheView, LayerParams,
+    apply_rope_tail_with_table, precompute_rope_tail_table, AttentionDispatcher, AttnLayerWeights,
+    KvCacheView, LayerParams,
 };
 use ds4_engine::decode_step::{
     AttnStepState, ComposedLayerWeights, ComposedModelWeights, LayerWeights,
@@ -460,7 +460,7 @@ fn encode_first_half_after_attn_hc_matches_inline_reference() {
     );
 }
 
-// M5.4.5.6: removed `encode_first_half_bails_on_compressor_layer` — both
+// removed `encode_first_half_bails_on_compressor_layer` — both
 // hash-routing and compressor/indexer layers are now supported, no
 // happy-path bail remains for the synthetic smoke to exercise. The
 // remaining bail (`l_split > n_layers`) is structurally improbable

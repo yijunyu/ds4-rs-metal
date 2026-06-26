@@ -2,7 +2,7 @@
 //!
 //! Validates the 3 fully-encoded helpers landed under #214 against
 //! their CPU references over a small synthetic input. These are
-//! correctness gates only — perf is task #218's second pass.
+//! correctness gates only — perf is a later pass.
 //!
 //! - `qkv_rms_norm_rows`: compared against `CpuDispatcher::rms_norm`
 //!   applied row-wise.
@@ -432,7 +432,7 @@ fn flash_attn_decode_metal_path_matches_cpu_oracle() {
 
 #[test]
 fn flash_attn_decode_metal_compressor_matches_cpu_oracle() {
-    // M5 task #97 — GPU compressor/indexer path. Preconditions:
+    // GPU compressor/indexer path. Preconditions:
     //   head_dim=512, raw_start=0, kv_comp.is_some(), comp_selected.is_some(),
     //   (n_raw + n_selected) % 32 == 0. Builds extended KV (raw rows + indexer-
     //   selected comp rows) via `build_extended_kv` and routes through
@@ -506,7 +506,7 @@ fn flash_attn_decode_metal_compressor_matches_cpu_oracle() {
 
 #[test]
 fn flash_attn_decode_metal_compressor_unaligned_matches_cpu_oracle() {
-    // M5 task #97 step 3 — non-32-aligned `n_raw + n_selected` exercises
+    // step 3 — non-32-aligned `n_raw + n_selected` exercises
     // the mask-based padding path. The gather kernel zero-fills the
     // padded rows; the flash_attn mask buffer carries f16 -inf at
     // padded positions so they drop out of the softmax.

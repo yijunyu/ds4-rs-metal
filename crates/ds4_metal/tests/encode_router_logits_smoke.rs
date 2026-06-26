@@ -1,4 +1,4 @@
-//! Phase E M5.4.4 — composable `encode_router_logits` smoke test.
+//! composable `encode_router_logits` smoke test.
 //!
 //! Bit-identical to the inherent `router_logits_batched` when fed
 //! the same inputs — same matvec + softplus_sqrt kernels.

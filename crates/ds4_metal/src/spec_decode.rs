@@ -74,7 +74,22 @@ pub fn accept_longest_prefix_greedy(
         verify_logits.len(),
         k * vocab,
         "verify_logits len {} != K*vocab = {}*{}",
-        verify_logits.len(), k, vocab
+        verify_logits.len(),
+        k,
+        vocab
+    );
+    // All-zero verify logits = a silently-faulted verifier command buffer (Metal
+    // zeros a faulted cb's output with status=Complete, invisible to assert_cb_ok).
+    // A real verifier forward is never exactly all-zero; without this, `accept`
+    // would argmax garbage (token 0) and silently corrupt the spec-decode stream.
+    // Panic to match this fn's assert_eq style; DS4_NO_ZERO_HIDDEN_GUARD to disable.
+    assert!(
+        ds4_engine::env_flags::flag_enabled("DS4_NO_ZERO_HIDDEN_GUARD", false)
+            || verify_logits.is_empty()
+            || verify_logits.iter().any(|&x| x != 0.0),
+        "spec-decode verify_logits all-zero — the verifier command buffer silently \
+         faulted (status!=Error); accept would compare drafts against garbage. On a \
+         heavily-run box this is the documented GPU-perturbation cb-fault — reboot."
     );
 
     let mut accept_len: usize = 0;
@@ -100,7 +115,12 @@ pub fn accept_longest_prefix_greedy(
 
     let advance_count = emitted.len();
     let _ = bonus;
-    AcceptResult { accept_len, emitted, advance_count, next_seed_token: next_seed }
+    AcceptResult {
+        accept_len,
+        emitted,
+        advance_count,
+        next_seed_token: next_seed,
+    }
 }
 
 /// argmax over an f32 slice (NaN-safe: returns 0 if all NaN).
@@ -108,7 +128,10 @@ pub fn argmax_f32(xs: &[f32]) -> usize {
     let mut best_i: usize = 0;
     let mut best_v: f32 = f32::NEG_INFINITY;
     for (i, &v) in xs.iter().enumerate() {
-        if v > best_v { best_v = v; best_i = i; }
+        if v > best_v {
+            best_v = v;
+            best_i = i;
+        }
     }
     best_i
 }
@@ -128,7 +151,12 @@ pub fn argmax_f32(xs: &[f32]) -> usize {
 ///
 /// Returns up to `k` proposed tokens (caller pads to `K` for the K-batched
 /// verifier; padded slots are rejected at no correctness cost).
-pub fn prompt_lookup_draft(history: &[i32], k: usize, max_ngram: usize, min_ngram: usize) -> Vec<i32> {
+pub fn prompt_lookup_draft(
+    history: &[i32],
+    k: usize,
+    max_ngram: usize,
+    min_ngram: usize,
+) -> Vec<i32> {
     let n = history.len();
     if n == 0 || k == 0 {
         return Vec::new();
@@ -186,14 +214,16 @@ pub fn prefill_to_residual(
     raw_cap: u32,
 ) -> anyhow::Result<(Vec<f32>, ds4_engine::decode_step::AttnStepState)> {
     use anyhow::bail;
-    use ds4_engine::decode_step::{AttnStepState, DecodeConfig, decode_step_with_attn_to_residual};
+    use ds4_engine::decode_step::{decode_step_with_attn_to_residual, AttnStepState, DecodeConfig};
 
     let d_model = model.d_model;
     let vocab = model.vocab_size;
     if token_embd_table.len() != vocab * d_model {
         bail!(
             "prefill_to_residual: token_embd_table {} != vocab*d_model = {}*{}",
-            token_embd_table.len(), vocab, d_model
+            token_embd_table.len(),
+            vocab,
+            d_model
         );
     }
     if prompt_tokens.is_empty() {
@@ -203,7 +233,7 @@ pub fn prefill_to_residual(
     let mut state = AttnStepState::new(model, raw_cap);
     let cfg = DecodeConfig::default();
 
-    let prof = std::env::var("DS4_PREFILL_PROFILE").is_ok();
+    let prof = ds4_engine::env_flags::flag_enabled("DS4_PREFILL_PROFILE", false);
     // Prefill decoder: the FUSED single-cb path (decode_token_unified,
     // ~85ms/token) by DEFAULT vs the unfused per-op decode_step (~5.3s/token,
     // DS4_PREFILL_UNIFIED=0 for the legacy reference). The fused path writes raw
@@ -216,7 +246,9 @@ pub fn prefill_to_residual(
         if token < 0 || (token as usize) >= vocab {
             bail!(
                 "prefill_to_residual: prompt_tokens[{}]={} out of vocab range [0,{})",
-                i, token, vocab
+                i,
+                token,
+                vocab
             );
         }
         let start = (token as usize) * d_model;
@@ -230,8 +262,12 @@ pub fn prefill_to_residual(
             )?;
         }
         if prof {
-            eprintln!("  [prefill] token {:2} (pos {}) = {:.0} ms",
-                i, state.pos, t0.elapsed().as_secs_f64() * 1000.0);
+            eprintln!(
+                "  [prefill] token {:2} (pos {}) = {:.0} ms",
+                i,
+                state.pos,
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
         }
         // state.pos advanced internally per token.
     }
@@ -248,7 +284,12 @@ pub fn prefill_to_residual(
         for li in 0..n_layers {
             let row = model.layers[li].attn.params.n_lora_kv as usize;
             disp.read_persistent_kv_slots(
-                li as u32, raw_cap, row, 0, upto, &mut state.kv_storage[li],
+                li as u32,
+                raw_cap,
+                row,
+                0,
+                upto,
+                &mut state.kv_storage[li],
             );
         }
     }

@@ -57,7 +57,7 @@ fn matvec_f32_64_32() {
     run_case(64, 32, 1e-4);
 }
 
-/// M4 #330 — Weight-cache hit path: call matvec_f32 twice with the same
+/// Weight-cache hit path: call matvec_f32 twice with the same
 /// stable weight slice (same `(ptr, len)`) and a different `x` each time.
 /// The cache should serve the second call's weight buffer from `MetalState`
 /// without re-uploading, and the numerical result must match a fresh
@@ -87,7 +87,7 @@ fn matvec_f32_weight_cache_reused_across_calls() {
     );
 }
 
-/// M4 #330 — DS4_WEIGHT_CACHE=0 disables the cache; per-call upload
+/// DS4_WEIGHT_CACHE=0 disables the cache; per-call upload
 /// remains numerically correct.
 #[test]
 fn matvec_f32_weight_cache_disabled() {

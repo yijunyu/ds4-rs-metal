@@ -1,7 +1,7 @@
-//! Phase F task #87 — fast-path vs slow-path equivalence at the
+//! fast-path vs slow-path equivalence at the
 //! attn-half boundary inside `encode_first_half_inner`.
 //!
-//! The wiring change in task #87 branches on fast-path conditions
+//! The wiring change branches on fast-path conditions
 //! (head_dim==512, n_raw 32-aligned + nonzero, no compressor/indexer
 //! outputs). When all hold, flash_attn + rope_q backward +
 //! attn_output_proj fuse into ONE BatchScope (was 2 cbs).
@@ -97,9 +97,14 @@ fn attn_fusion_fast_path_matches_slow_path() {
         let mut v = q_heads.clone();
         if n_rot > 0 {
             let table = precompute_rope_tail_table(
-                n_rot, pos, false,
-                p.rope_freq_base, p.rope_freq_scale,
-                p.rope_ext_factor, p.rope_attn_factor, p.rope_orig_ctx,
+                n_rot,
+                pos,
+                false,
+                p.rope_freq_base,
+                p.rope_freq_scale,
+                p.rope_ext_factor,
+                p.rope_attn_factor,
+                p.rope_orig_ctx,
             );
             for head in v.chunks_mut(head_dim) {
                 let tail = &mut head[head_dim - n_rot..];
@@ -126,14 +131,27 @@ fn attn_fusion_fast_path_matches_slow_path() {
     //   + trait attn_output_proj (with CPU hc_expand).
     let slow_layer_idx: u32 = 33;
     let mut heads_back_slow = disp.flash_attn_decode_metal_persistent(
-        slow_layer_idx, &p, &q_heads_rot, n_raw, raw_cap,
-        None, 0, None, 0, &attn_sinks,
+        slow_layer_idx,
+        &p,
+        &q_heads_rot,
+        n_raw,
+        raw_cap,
+        None,
+        0,
+        None,
+        0,
+        &attn_sinks,
     );
     if n_rot > 0 {
         let table = precompute_rope_tail_table(
-            n_rot, pos, true,
-            p.rope_freq_base, p.rope_freq_scale,
-            p.rope_ext_factor, p.rope_attn_factor, p.rope_orig_ctx,
+            n_rot,
+            pos,
+            true,
+            p.rope_freq_base,
+            p.rope_freq_scale,
+            p.rope_ext_factor,
+            p.rope_attn_factor,
+            p.rope_orig_ctx,
         );
         for head in heads_back_slow.chunks_mut(head_dim) {
             let tail = &mut head[head_dim - n_rot..];
@@ -141,8 +159,14 @@ fn attn_fusion_fast_path_matches_slow_path() {
         }
     }
     let after_slow = AttentionDispatcher::attn_output_proj(
-        &disp, &p, &heads_back_slow, &w_o_a, &w_o_b,
-        &cur_hc, &hc_split_post, &hc_split_comb,
+        &disp,
+        &p,
+        &heads_back_slow,
+        &w_o_a,
+        &w_o_b,
+        &cur_hc,
+        &hc_split_post,
+        &hc_split_comb,
     );
 
     // ── Fast path: ONE BatchScope. flash_attn → rope_q backward (GPU) →
@@ -151,11 +175,17 @@ fn attn_fusion_fast_path_matches_slow_path() {
     let scope = disp.batch_scope();
     let heads_b = scope
         .flash_attn_decode_persistent(
-            fast_layer_idx, &p, &q_heads_rot, n_raw, raw_cap, &attn_sinks,
+            fast_layer_idx,
+            &p,
+            &q_heads_rot,
+            n_raw,
+            raw_cap,
+            &attn_sinks,
         )
         .expect("flash_attn_decode_persistent");
     if n_rot > 0 {
-        scope.rope_tail_q_heads_in_place(&heads_b, n_head, head_dim, &p, pos, true)
+        scope
+            .rope_tail_q_heads_in_place(&heads_b, n_head, head_dim, &p, pos, true)
             .expect("rope_tail_q_heads_in_place backward");
     }
     let w_o_a_b = scope.upload_f32(&w_o_a);
@@ -165,9 +195,20 @@ fn attn_fusion_fast_path_matches_slow_path() {
     let comb_b = scope.upload_f32(&hc_split_comb);
     let after_db = scope
         .encode_attn_output_proj(
-            &heads_b, &w_o_a_b, &w_o_b_b,
-            &[], &[], &cur_hc_b, &post_b, &comb_b,
-            n_groups, n_lora_o, group_dim, out_low_dim, n_hc, d_embd,
+            &heads_b,
+            &w_o_a_b,
+            &w_o_b_b,
+            &[],
+            &[],
+            &cur_hc_b,
+            &post_b,
+            &comb_b,
+            n_groups,
+            n_lora_o,
+            group_dim,
+            out_low_dim,
+            n_hc,
+            d_embd,
         )
         .expect("encode_attn_output_proj");
     let after_fast = scope.flush_and_read(&after_db);
@@ -182,10 +223,7 @@ fn attn_fusion_fast_path_matches_slow_path() {
         if d > max_abs {
             max_abs = d;
         }
-        assert!(
-            d < 1e-4,
-            "after_attn_hc[{i}]: slow={s} fast={f} |diff|={d}"
-        );
+        assert!(d < 1e-4, "after_attn_hc[{i}]: slow={s} fast={f} |diff|={d}");
     }
     eprintln!("fast vs slow path max_abs = {max_abs}");
 }

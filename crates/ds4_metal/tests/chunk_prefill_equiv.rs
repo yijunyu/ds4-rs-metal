@@ -74,7 +74,9 @@ fn chunk_prefill_matches_per_token() {
     // raw_cap above the prompt so the raw ring holds everything (no SWA wrap) UNLESS
     // DS4_TEST_RAW_CAP forces a small ring (< prompt) to exercise the LONG-CONTEXT
     // WRAP regime where the @3000 chunk-vs-per-token content divergence lives.
-    let raw_cap = std::env::var("DS4_TEST_RAW_CAP").ok().and_then(|v| v.parse().ok())
+    let raw_cap = std::env::var("DS4_TEST_RAW_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| (prompt.len() as u32 + n_decode + 8).max(256));
     // chunk size for the chunked run (1 validates the K=1 path of every core).
     let chunk_k = std::env::var("DS4_TEST_CHUNK")
@@ -144,22 +146,37 @@ fn chunk_prefill_matches_per_token() {
 #[test]
 fn chunk_batched_idx_logit_closeness() {
     if std::env::var("DS4_BATCHED_IDX_QUALITY").is_err() {
-        eprintln!("DS4_BATCHED_IDX_QUALITY unset — skipping."); return;
+        eprintln!("DS4_BATCHED_IDX_QUALITY unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
     // Default = the TIGHT no-selection wiring gate (24 tok ⇒ n_comp=6 <= top_k).
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(24);
-    let chunk: usize = std::env::var("DS4_TEST_CHUNK").ok().and_then(|v| v.parse().ok()).unwrap_or(24);
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(24);
+    let chunk: usize = std::env::var("DS4_TEST_CHUNK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(24);
     // Override the indexer top_k so the selection threshold is the short-prompt one.
     if std::env::var("DS4_N_INDEXER_TOP_K_OVERRIDE").is_err() {
         std::env::set_var("DS4_N_INDEXER_TOP_K_OVERRIDE", "8");
     }
     // Detect whether selection engages in this config: ratio==4, selection at
     // n_comp > top_k. n_comp over the chunk = prompt_len/ratio.
-    let top_k_ov: u32 = std::env::var("DS4_N_INDEXER_TOP_K_OVERRIDE").ok()
-        .and_then(|v| v.parse().ok()).unwrap_or(8);
+    let top_k_ov: u32 = std::env::var("DS4_N_INDEXER_TOP_K_OVERRIDE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8);
     let selection_engages = (n_prompt as u32 / 4) > top_k_ov;
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     // raw_cap >= prompt so the SWA window covers all causal positions (no ring wrap):
@@ -170,8 +187,11 @@ fn chunk_batched_idx_logit_closeness() {
 
     let prefill_logits = |batched: bool| -> Vec<f32> {
         std::env::set_var("DS4_PREFILL_CHUNK", chunk.to_string());
-        if batched { std::env::set_var("DS4_CHUNK_BATCHED_IDX", "1"); }
-        else { std::env::remove_var("DS4_CHUNK_BATCHED_IDX"); }
+        if batched {
+            std::env::set_var("DS4_CHUNK_BATCHED_IDX", "1");
+        } else {
+            std::env::remove_var("DS4_CHUNK_BATCHED_IDX");
+        }
         let mut s = DecodeSession::new(&runner);
         s.prefill(&prompt).expect("prefill");
         s.logits().to_vec()
@@ -179,10 +199,16 @@ fn chunk_batched_idx_logit_closeness() {
     let cmp = |a: &[f32], b: &[f32]| -> (f64, f64) {
         let (mut dot, mut na, mut nb, mut sd, mut sa) = (0f64, 0f64, 0f64, 0f64, 0f64);
         for (&x, &y) in a.iter().zip(b.iter()) {
-            dot += x as f64 * y as f64; na += (x as f64).powi(2); nb += (y as f64).powi(2);
-            sd += ((x - y) as f64).powi(2); sa += (x as f64).powi(2);
+            dot += x as f64 * y as f64;
+            na += (x as f64).powi(2);
+            nb += (y as f64).powi(2);
+            sd += ((x - y) as f64).powi(2);
+            sa += (x as f64).powi(2);
         }
-        (dot / (na.sqrt() * nb.sqrt()).max(1e-30), (sd / sa.max(1e-30)).sqrt())
+        (
+            dot / (na.sqrt() * nb.sqrt()).max(1e-30),
+            (sd / sa.max(1e-30)).sqrt(),
+        )
     };
 
     // OFF/OFF-BASELINED DIFFERENTIAL ORACLE (the handoff-prescribed gate). The chunk
@@ -197,13 +223,20 @@ fn chunk_batched_idx_logit_closeness() {
     let off1 = prefill_logits(false);
     let off2 = prefill_logits(false);
     std::env::remove_var("DS4_PREFILL_CHUNK");
-    let pt = { let mut s = DecodeSession::new(&runner); s.prefill(&prompt).expect("prefill"); s.logits().to_vec() };
-    std::env::remove_var("DS4_PREFILL_CHUNK"); std::env::remove_var("DS4_CHUNK_BATCHED_IDX");
+    let pt = {
+        let mut s = DecodeSession::new(&runner);
+        s.prefill(&prompt).expect("prefill");
+        s.logits().to_vec()
+    };
+    std::env::remove_var("DS4_PREFILL_CHUNK");
+    std::env::remove_var("DS4_CHUNK_BATCHED_IDX");
     std::env::remove_var("DS4_LEAN_WEIGHTS");
 
-    let (cos_onon, rl2_onon) = cmp(&on, &on_b);         // ON/ON determinism check
-    eprintln!("  ON/ON determinism:   cos={cos_onon:.6} rel_L2={rl2_onon:.4e}  (<1.0 ⇒ Phase-B RACE)");
-    let (cos_floor, rl2_floor) = cmp(&off1, &off2);     // OFF/OFF noise floor
+    let (cos_onon, rl2_onon) = cmp(&on, &on_b); // ON/ON determinism check
+    eprintln!(
+        "  ON/ON determinism:   cos={cos_onon:.6} rel_L2={rl2_onon:.4e}  (<1.0 ⇒ Phase-B RACE)"
+    );
+    let (cos_floor, rl2_floor) = cmp(&off1, &off2); // OFF/OFF noise floor
     let (cos_on1, rl2_on1) = cmp(&on, &off1);
     let (cos_on2, rl2_on2) = cmp(&on, &off2);
     let (cos_on, rl2_on) = (cos_on1.min(cos_on2), rl2_on1.max(rl2_on2)); // worst vs either OFF
@@ -214,8 +247,15 @@ fn chunk_batched_idx_logit_closeness() {
     eprintln!("  OFF/OFF noise floor: cos={cos_floor:.6} rel_L2={rl2_floor:.4e}");
     eprintln!("  ON vs OFF (worst):   cos={cos_on:.6} rel_L2={rl2_on:.4e}");
     eprintln!("  OFF vs per-token:    cos={cos_offpt:.6}  (INFO: chunk@K>1 diverges from per-token regardless)");
-    eprintln!("  argmax pt={} off1={} off2={} on={}  (logit max pt={:.3} on={:.3})",
-        argmax(&pt), argmax(&off1), argmax(&off2), argmax(&on), amax(&pt), amax(&on));
+    eprintln!(
+        "  argmax pt={} off1={} off2={} on={}  (logit max pt={:.3} on={:.3})",
+        argmax(&pt),
+        argmax(&off1),
+        argmax(&off2),
+        argmax(&on),
+        amax(&pt),
+        amax(&on)
+    );
     let _ = (cos_floor, rl2_floor, cos_on, rl2_on, cos_offpt);
 
     // RELIABLE assertions only. The per-position CHUNK path (OFF) is itself CROSS-
@@ -229,16 +269,22 @@ fn chunk_batched_idx_logit_closeness() {
     //   (1) ON is finite (no NaN/Inf from the batched kernels), and
     //   (2) ON is WITHIN-PROCESS deterministic (ON/ON == 1.0) — a within-process race
     //       in Phase-B (the documented async hazard class) would surface as ON/ON<1.0.
-    assert!(on.iter().all(|x| x.is_finite()) && on_b.iter().all(|x| x.is_finite()),
-        "BATCHED_IDX produced non-finite logits");
-    assert!(cos_onon > 0.999999 && rl2_onon < 1e-4,
+    assert!(
+        on.iter().all(|x| x.is_finite()) && on_b.iter().all(|x| x.is_finite()),
+        "BATCHED_IDX produced non-finite logits"
+    );
+    assert!(
+        cos_onon > 0.999999 && rl2_onon < 1e-4,
         "BATCHED_IDX is WITHIN-PROCESS nondeterministic (ON/ON cos={cos_onon:.6} \
          rel_L2={rl2_onon:.3e}) — a Phase-B data race (shared/pooled GPU scratch or a \
-         read-before-write the per-position commit_wait used to mask)");
-    eprintln!("[batched_idx_quality] PASS: Phase-B finite + within-process deterministic \
+         read-before-write the per-position commit_wait used to mask)"
+    );
+    eprintln!(
+        "[batched_idx_quality] PASS: Phase-B finite + within-process deterministic \
         ({}selection). ON-vs-OFF is INFO (chunk fp32 chaos on synthetic prompts); \
         coherence = @3000 real-prompt lean-server gate.",
-        if selection_engages { "" } else { "no-" });
+        if selection_engages { "" } else { "no-" }
+    );
 }
 
 /// Phase-A (DS4_CHUNK_PHASE_A_BATCH) QUALITY gate: compare the POST-PREFILL LOGITS
@@ -251,13 +297,26 @@ fn chunk_batched_idx_logit_closeness() {
 #[test]
 fn phase_a_logit_closeness() {
     if std::env::var("DS4_PHASE_A_QUALITY").is_err() {
-        eprintln!("DS4_PHASE_A_QUALITY unset — skipping."); return;
+        eprintln!("DS4_PHASE_A_QUALITY unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(160);
-    let chunk: usize = std::env::var("DS4_TEST_CHUNK").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(160);
+    let chunk: usize = std::env::var("DS4_TEST_CHUNK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8);
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     let raw_cap = (prompt.len() as u32 + 32).max(256);
     std::env::set_var("DS4_LEAN_WEIGHTS", "0");
@@ -265,10 +324,15 @@ fn phase_a_logit_closeness() {
     let runner = DecodeRunner::open(&path, raw_cap).expect("DecodeRunner::open");
 
     let prefill_logits = |chunk: Option<usize>, phase_a: bool| -> Vec<f32> {
-        match chunk { Some(k) => std::env::set_var("DS4_PREFILL_CHUNK", k.to_string()),
-                      None => std::env::remove_var("DS4_PREFILL_CHUNK") }
-        if phase_a { std::env::set_var("DS4_CHUNK_PHASE_A_BATCH", "1"); }
-        else { std::env::remove_var("DS4_CHUNK_PHASE_A_BATCH"); }
+        match chunk {
+            Some(k) => std::env::set_var("DS4_PREFILL_CHUNK", k.to_string()),
+            None => std::env::remove_var("DS4_PREFILL_CHUNK"),
+        }
+        if phase_a {
+            std::env::set_var("DS4_CHUNK_PHASE_A_BATCH", "1");
+        } else {
+            std::env::remove_var("DS4_CHUNK_PHASE_A_BATCH");
+        }
         let mut s = DecodeSession::new(&runner);
         s.prefill(&prompt).expect("prefill");
         s.logits().to_vec()
@@ -276,16 +340,23 @@ fn phase_a_logit_closeness() {
     let cmp = |a: &[f32], b: &[f32]| -> (f64, f64) {
         let (mut dot, mut na, mut nb, mut sd, mut sa) = (0f64, 0f64, 0f64, 0f64, 0f64);
         for (&x, &y) in a.iter().zip(b.iter()) {
-            dot += x as f64 * y as f64; na += (x as f64).powi(2); nb += (y as f64).powi(2);
-            sd += ((x - y) as f64).powi(2); sa += (x as f64).powi(2);
+            dot += x as f64 * y as f64;
+            na += (x as f64).powi(2);
+            nb += (y as f64).powi(2);
+            sd += ((x - y) as f64).powi(2);
+            sa += (x as f64).powi(2);
         }
-        (dot / (na.sqrt() * nb.sqrt()).max(1e-30), (sd / sa.max(1e-30)).sqrt())
+        (
+            dot / (na.sqrt() * nb.sqrt()).max(1e-30),
+            (sd / sa.max(1e-30)).sqrt(),
+        )
     };
 
-    let pt = prefill_logits(None, false);             // per-token (ground truth)
-    let off = prefill_logits(Some(chunk), false);     // merged chunk path (Phase-A OFF)
-    let on = prefill_logits(Some(chunk), true);       // Phase-A ON
-    std::env::remove_var("DS4_PREFILL_CHUNK"); std::env::remove_var("DS4_CHUNK_PHASE_A_BATCH");
+    let pt = prefill_logits(None, false); // per-token (ground truth)
+    let off = prefill_logits(Some(chunk), false); // merged chunk path (Phase-A OFF)
+    let on = prefill_logits(Some(chunk), true); // Phase-A ON
+    std::env::remove_var("DS4_PREFILL_CHUNK");
+    std::env::remove_var("DS4_CHUNK_PHASE_A_BATCH");
     std::env::remove_var("DS4_LEAN_WEIGHTS");
 
     let (cos_off, rl2_off) = cmp(&off, &pt);
@@ -296,9 +367,14 @@ fn phase_a_logit_closeness() {
     eprintln!("  ON  vs per-token: cos={cos_on:.6} rel_L2={rl2_on:.4e}");
     eprintln!("  ON  vs OFF:       cos={cos_oo:.6} rel_L2={rl2_oo:.4e}");
     // Phase-A must not be materially less faithful than the merged chunk path.
-    assert!(cos_on > 0.99, "Phase-A logits diverge from per-token (cos={cos_on:.4}) — likely a bug, not fp32");
-    assert!(rl2_on < rl2_off * 3.0 + 0.05,
-        "Phase-A rel_L2 {rl2_on:.3e} >> chunk-path rel_L2 {rl2_off:.3e} — Phase-A adds real error");
+    assert!(
+        cos_on > 0.99,
+        "Phase-A logits diverge from per-token (cos={cos_on:.4}) — likely a bug, not fp32"
+    );
+    assert!(
+        rl2_on < rl2_off * 3.0 + 0.05,
+        "Phase-A rel_L2 {rl2_on:.3e} >> chunk-path rel_L2 {rl2_off:.3e} — Phase-A adds real error"
+    );
     eprintln!("[phase_a_quality] PASS: Phase-A logits as faithful as the merged chunk path");
 }
 
@@ -312,13 +388,26 @@ fn phase_a_logit_closeness() {
 #[test]
 fn chunk_kflash_logit_closeness() {
     if std::env::var("DS4_KFLASH_QUALITY").is_err() {
-        eprintln!("DS4_KFLASH_QUALITY unset — skipping."); return;
+        eprintln!("DS4_KFLASH_QUALITY unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(160);
-    let chunk: usize = std::env::var("DS4_TEST_CHUNK").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(160);
+    let chunk: usize = std::env::var("DS4_TEST_CHUNK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8);
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     let raw_cap = (prompt.len() as u32 + 32).max(256);
     std::env::set_var("DS4_LEAN_WEIGHTS", "0");
@@ -326,8 +415,11 @@ fn chunk_kflash_logit_closeness() {
 
     let prefill_logits = |kflash: bool| -> Vec<f32> {
         std::env::set_var("DS4_PREFILL_CHUNK", chunk.to_string());
-        if kflash { std::env::set_var("DS4_CHUNK_KFLASH", "1"); }
-        else { std::env::remove_var("DS4_CHUNK_KFLASH"); }
+        if kflash {
+            std::env::set_var("DS4_CHUNK_KFLASH", "1");
+        } else {
+            std::env::remove_var("DS4_CHUNK_KFLASH");
+        }
         let mut s = DecodeSession::new(&runner);
         s.prefill(&prompt).expect("prefill");
         s.logits().to_vec()
@@ -335,17 +427,28 @@ fn chunk_kflash_logit_closeness() {
     let cmp = |a: &[f32], b: &[f32]| -> (f64, f64) {
         let (mut dot, mut na, mut nb, mut sd, mut sa) = (0f64, 0f64, 0f64, 0f64, 0f64);
         for (&x, &y) in a.iter().zip(b.iter()) {
-            dot += x as f64 * y as f64; na += (x as f64).powi(2); nb += (y as f64).powi(2);
-            sd += ((x - y) as f64).powi(2); sa += (x as f64).powi(2);
+            dot += x as f64 * y as f64;
+            na += (x as f64).powi(2);
+            nb += (y as f64).powi(2);
+            sd += ((x - y) as f64).powi(2);
+            sa += (x as f64).powi(2);
         }
-        (dot / (na.sqrt() * nb.sqrt()).max(1e-30), (sd / sa.max(1e-30)).sqrt())
+        (
+            dot / (na.sqrt() * nb.sqrt()).max(1e-30),
+            (sd / sa.max(1e-30)).sqrt(),
+        )
     };
 
     std::env::remove_var("DS4_PREFILL_CHUNK");
-    let pt = { let mut s = DecodeSession::new(&runner); s.prefill(&prompt).expect("prefill"); s.logits().to_vec() };
-    let off = prefill_logits(false);  // merged chunk path (KFLASH OFF)
-    let on = prefill_logits(true);    // Lever A (KFLASH ON)
-    std::env::remove_var("DS4_PREFILL_CHUNK"); std::env::remove_var("DS4_CHUNK_KFLASH");
+    let pt = {
+        let mut s = DecodeSession::new(&runner);
+        s.prefill(&prompt).expect("prefill");
+        s.logits().to_vec()
+    };
+    let off = prefill_logits(false); // merged chunk path (KFLASH OFF)
+    let on = prefill_logits(true); // Lever A (KFLASH ON)
+    std::env::remove_var("DS4_PREFILL_CHUNK");
+    std::env::remove_var("DS4_CHUNK_KFLASH");
     std::env::remove_var("DS4_LEAN_WEIGHTS");
 
     let (cos_off, rl2_off) = cmp(&off, &pt);
@@ -355,9 +458,14 @@ fn chunk_kflash_logit_closeness() {
     eprintln!("  OFF vs per-token: cos={cos_off:.6} rel_L2={rl2_off:.4e}");
     eprintln!("  ON  vs per-token: cos={cos_on:.6} rel_L2={rl2_on:.4e}");
     eprintln!("  ON  vs OFF:       cos={cos_oo:.6} rel_L2={rl2_oo:.4e}");
-    assert!(cos_on > 0.99, "KFLASH logits diverge from per-token (cos={cos_on:.4}) — likely a bug, not fp32");
-    assert!(rl2_on < rl2_off * 3.0 + 0.05,
-        "KFLASH rel_L2 {rl2_on:.3e} >> chunk-path rel_L2 {rl2_off:.3e} — Lever A adds real error");
+    assert!(
+        cos_on > 0.99,
+        "KFLASH logits diverge from per-token (cos={cos_on:.4}) — likely a bug, not fp32"
+    );
+    assert!(
+        rl2_on < rl2_off * 3.0 + 0.05,
+        "KFLASH rel_L2 {rl2_on:.3e} >> chunk-path rel_L2 {rl2_off:.3e} — Lever A adds real error"
+    );
     eprintln!("[kflash_quality] PASS: Lever A logits as faithful as the merged chunk path");
 }
 
@@ -373,20 +481,36 @@ fn chunk_kflash_logit_closeness() {
 #[test]
 fn chunk_swa_kflash_logit_closeness() {
     if std::env::var("DS4_SWA_KFLASH_QUALITY").is_err() {
-        eprintln!("DS4_SWA_KFLASH_QUALITY unset — skipping."); return;
+        eprintln!("DS4_SWA_KFLASH_QUALITY unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
     // Default = heavy-wrap, FAITHFUL-chunk config: chunk=8 stays in the small-K regime
     // (so OFF tracks per-token at cos~0.985; large K=64/160 drops OFF itself to ~0.6-0.78
     // from fp32 non-associativity, masking any SWA signal), while raw_cap=4 < chunk forces
     // the ring to wrap ~10× across the 40-token prompt — exercising the pre-window gather +
     // SWA mask. In PRODUCTION ratio==raw_cap==DS4_N_SWA (128) so a noidx tile is exactly
     // raw_cap wide (tk==raw_cap); the raw_cap=4 default makes tk wrap many times per chunk.
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
-    let chunk: usize = std::env::var("DS4_TEST_CHUNK").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
-    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let chunk: usize = std::env::var("DS4_TEST_CHUNK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8);
+    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4);
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     // (Isolation configs may set raw_cap>=prompt to test the tiling path without the
     // ring wrap; the default 400/256/128 exercises both.)
@@ -395,8 +519,11 @@ fn chunk_swa_kflash_logit_closeness() {
 
     let prefill_logits = |swa: bool| -> Vec<f32> {
         std::env::set_var("DS4_PREFILL_CHUNK", chunk.to_string());
-        if swa { std::env::set_var("DS4_CHUNK_SWA_KFLASH", "1"); }
-        else { std::env::remove_var("DS4_CHUNK_SWA_KFLASH"); }
+        if swa {
+            std::env::set_var("DS4_CHUNK_SWA_KFLASH", "1");
+        } else {
+            std::env::remove_var("DS4_CHUNK_SWA_KFLASH");
+        }
         let mut s = DecodeSession::new(&runner);
         s.prefill(&prompt).expect("prefill");
         s.logits().to_vec()
@@ -404,17 +531,29 @@ fn chunk_swa_kflash_logit_closeness() {
     let cmp = |a: &[f32], b: &[f32]| -> (f64, f64) {
         let (mut dot, mut na, mut nb, mut sd, mut sa) = (0f64, 0f64, 0f64, 0f64, 0f64);
         for (&x, &y) in a.iter().zip(b.iter()) {
-            dot += x as f64 * y as f64; na += (x as f64).powi(2); nb += (y as f64).powi(2);
-            sd += ((x - y) as f64).powi(2); sa += (x as f64).powi(2);
+            dot += x as f64 * y as f64;
+            na += (x as f64).powi(2);
+            nb += (y as f64).powi(2);
+            sd += ((x - y) as f64).powi(2);
+            sa += (x as f64).powi(2);
         }
-        (dot / (na.sqrt() * nb.sqrt()).max(1e-30), (sd / sa.max(1e-30)).sqrt())
+        (
+            dot / (na.sqrt() * nb.sqrt()).max(1e-30),
+            (sd / sa.max(1e-30)).sqrt(),
+        )
     };
 
-    std::env::remove_var("DS4_PREFILL_CHUNK"); std::env::remove_var("DS4_CHUNK_SWA_KFLASH");
-    let pt = { let mut s = DecodeSession::new(&runner); s.prefill(&prompt).expect("prefill"); s.logits().to_vec() };
-    let off = prefill_logits(false);  // chunk path, SWA off (per-token core, wraps via ring)
-    let on = prefill_logits(true);    // SWA tiled K-flash
-    std::env::remove_var("DS4_PREFILL_CHUNK"); std::env::remove_var("DS4_CHUNK_SWA_KFLASH");
+    std::env::remove_var("DS4_PREFILL_CHUNK");
+    std::env::remove_var("DS4_CHUNK_SWA_KFLASH");
+    let pt = {
+        let mut s = DecodeSession::new(&runner);
+        s.prefill(&prompt).expect("prefill");
+        s.logits().to_vec()
+    };
+    let off = prefill_logits(false); // chunk path, SWA off (per-token core, wraps via ring)
+    let on = prefill_logits(true); // SWA tiled K-flash
+    std::env::remove_var("DS4_PREFILL_CHUNK");
+    std::env::remove_var("DS4_CHUNK_SWA_KFLASH");
     std::env::remove_var("DS4_LEAN_WEIGHTS");
 
     let (cos_off, rl2_off) = cmp(&off, &pt);
@@ -432,8 +571,10 @@ fn chunk_swa_kflash_logit_closeness() {
     // ON tracks the OFF chunk path AND adds no more per-token error than OFF does.
     assert!(cos_oo > 0.97,
         "SWA-KFLASH diverges from the OFF chunk path (cos={cos_oo:.4}) — a real SWA-window bug, not chunk fp32");
-    assert!(rl2_on < rl2_off * 1.5 + 0.05,
-        "SWA-KFLASH rel_L2 {rl2_on:.3e} >> chunk-path rel_L2 {rl2_off:.3e} — SWA adds real error");
+    assert!(
+        rl2_on < rl2_off * 1.5 + 0.05,
+        "SWA-KFLASH rel_L2 {rl2_on:.3e} >> chunk-path rel_L2 {rl2_off:.3e} — SWA adds real error"
+    );
     eprintln!("[swa_kflash_quality] PASS: SWA tiled K-flash tracks the chunk path under ring wrap");
 }
 
@@ -448,48 +589,81 @@ fn chunk_swa_kflash_logit_closeness() {
 fn swa_kmask_comp_finite() {
     use ds4_metal::MetalDispatcher;
     let disp = MetalDispatcher::new().expect("disp");
-    let n_head = 4usize; let dk = 512usize; let dv = 512usize;
-    let gk = 8usize;                 // a full K=8 group
+    let n_head = 4usize;
+    let dk = 512usize;
+    let dv = 512usize;
+    let gk = 8usize; // a full K=8 group
     for &n_raw8 in &[8usize, 16, 24, 32, 64] {
-    let n_comp = 1u32;               // one emit row present
-    let mask_row = n_raw8 + n_comp as usize;
-    // raw window: finite values; comp ring: finite.
-    let raw: Vec<f32> = (0..n_raw8 * dk).map(|i| ((i % 97) as f32 * 0.013).sin() * 0.2).collect();
-    let comp: Vec<f32> = (0..(n_comp as usize) * dk).map(|i| ((i % 53) as f32 * 0.017).cos() * 0.2).collect();
-    let q: Vec<f32> = (0..gk * n_head * dk).map(|i| ((i % 61) as f32 * 0.011).sin() * 0.1).collect();
-    let sinks = vec![0.0f32; n_head];
-    // SWA mask: query r attends raw rows [r .. r+16) (a sliding window of 16 inside the
-    // 32-row buffer) — so EARLY blocks are fully masked for late queries and vice-versa;
-    // only the LAST query (r=gk-1) opens the comp col.
-    const NEG: u16 = 0xFC00;
-    let win = (n_raw8.saturating_sub(gk)).max(1).min(16);
-    let mut mask = vec![NEG; gk * mask_row];
-    for r in 0..gk {
-        let base = r * mask_row;
-        for s in r..(r + win).min(n_raw8) { mask[base + s] = 0; }
-        if r == gk - 1 { mask[base + n_raw8] = 0; } // emit col open only for emitter
-    }
-    let comp_buf = disp.comp_ring_or_alloc(0, comp.len() * 4);
-    unsafe { std::ptr::copy_nonoverlapping(comp.as_ptr(), comp_buf.contents() as *mut f32, comp.len()); }
-    let scope = disp.batch_scope();
-    let q_db = scope.upload_f32(&q);
-    let raw_db = scope.upload_f32(&raw);
-    let sinks_db = scope.upload_f32(&sinks);
-    let scale = 1.0f32 / (dk as f32).sqrt();
-    let out_db = scope.flash_attn_k_mla_comp_masked(
-        &q_db, &raw_db, &comp_buf, n_comp, &mask,
-        n_head, dk, dv, n_raw8, gk, scale, &sinks_db,
-    ).expect("masked flash");
-    let out = scope.flush_and_read(&out_db);
-    let mut nan = 0; let mut inf = 0;
-    for r in 0..gk { for h in 0..n_head {
-        let v = out[r * n_head * dv + h * dv];
-        if v.is_nan() { nan += 1; if nan <= 8 { eprintln!("[kmask_finite] NaN at q={r} h={h}"); } }
-        if v.is_infinite() { inf += 1; }
-    }}
-    eprintln!("[kmask_finite] n_raw8={n_raw8} nan={nan} inf={inf} of {} rows", gk * n_head);
-    assert_eq!(nan, 0, "comp-masked kernel produced NaN at n_raw8={n_raw8}");
-    assert_eq!(inf, 0, "comp-masked kernel produced Inf at n_raw8={n_raw8}");
+        let n_comp = 1u32; // one emit row present
+        let mask_row = n_raw8 + n_comp as usize;
+        // raw window: finite values; comp ring: finite.
+        let raw: Vec<f32> = (0..n_raw8 * dk)
+            .map(|i| ((i % 97) as f32 * 0.013).sin() * 0.2)
+            .collect();
+        let comp: Vec<f32> = (0..(n_comp as usize) * dk)
+            .map(|i| ((i % 53) as f32 * 0.017).cos() * 0.2)
+            .collect();
+        let q: Vec<f32> = (0..gk * n_head * dk)
+            .map(|i| ((i % 61) as f32 * 0.011).sin() * 0.1)
+            .collect();
+        let sinks = vec![0.0f32; n_head];
+        // SWA mask: query r attends raw rows [r .. r+16) (a sliding window of 16 inside the
+        // 32-row buffer) — so EARLY blocks are fully masked for late queries and vice-versa;
+        // only the LAST query (r=gk-1) opens the comp col.
+        const NEG: u16 = 0xFC00;
+        let win = (n_raw8.saturating_sub(gk)).max(1).min(16);
+        let mut mask = vec![NEG; gk * mask_row];
+        for r in 0..gk {
+            let base = r * mask_row;
+            for s in r..(r + win).min(n_raw8) {
+                mask[base + s] = 0;
+            }
+            if r == gk - 1 {
+                mask[base + n_raw8] = 0;
+            } // emit col open only for emitter
+        }
+        let comp_buf = disp.comp_ring_or_alloc(0, comp.len() * 4);
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                comp.as_ptr(),
+                comp_buf.contents() as *mut f32,
+                comp.len(),
+            );
+        }
+        let scope = disp.batch_scope();
+        let q_db = scope.upload_f32(&q);
+        let raw_db = scope.upload_f32(&raw);
+        let sinks_db = scope.upload_f32(&sinks);
+        let scale = 1.0f32 / (dk as f32).sqrt();
+        let out_db = scope
+            .flash_attn_k_mla_comp_masked(
+                &q_db, &raw_db, &comp_buf, n_comp, &mask, n_head, dk, dv, n_raw8, gk, scale,
+                &sinks_db,
+            )
+            .expect("masked flash");
+        let out = scope.flush_and_read(&out_db);
+        let mut nan = 0;
+        let mut inf = 0;
+        for r in 0..gk {
+            for h in 0..n_head {
+                let v = out[r * n_head * dv + h * dv];
+                if v.is_nan() {
+                    nan += 1;
+                    if nan <= 8 {
+                        eprintln!("[kmask_finite] NaN at q={r} h={h}");
+                    }
+                }
+                if v.is_infinite() {
+                    inf += 1;
+                }
+            }
+        }
+        eprintln!(
+            "[kmask_finite] n_raw8={n_raw8} nan={nan} inf={inf} of {} rows",
+            gk * n_head
+        );
+        assert_eq!(nan, 0, "comp-masked kernel produced NaN at n_raw8={n_raw8}");
+        assert_eq!(inf, 0, "comp-masked kernel produced Inf at n_raw8={n_raw8}");
     }
 }
 
@@ -505,13 +679,26 @@ fn swa_kmask_comp_finite() {
 #[test]
 fn chunk_async_logit_closeness() {
     if std::env::var("DS4_ASYNC_QUALITY").is_err() {
-        eprintln!("DS4_ASYNC_QUALITY unset — skipping."); return;
+        eprintln!("DS4_ASYNC_QUALITY unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(160);
-    let chunk: usize = std::env::var("DS4_TEST_CHUNK").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(160);
+    let chunk: usize = std::env::var("DS4_TEST_CHUNK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8);
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     let raw_cap = (prompt.len() as u32 + 32).max(256);
     std::env::set_var("DS4_LEAN_WEIGHTS", "0");
@@ -519,8 +706,11 @@ fn chunk_async_logit_closeness() {
 
     let prefill_logits = |async_commit: bool| -> Vec<f32> {
         std::env::set_var("DS4_PREFILL_CHUNK", chunk.to_string());
-        if async_commit { std::env::set_var("DS4_CHUNK_COMMIT_ASYNC", "1"); }
-        else { std::env::remove_var("DS4_CHUNK_COMMIT_ASYNC"); }
+        if async_commit {
+            std::env::set_var("DS4_CHUNK_COMMIT_ASYNC", "1");
+        } else {
+            std::env::remove_var("DS4_CHUNK_COMMIT_ASYNC");
+        }
         let mut s = DecodeSession::new(&runner);
         s.prefill(&prompt).expect("prefill");
         s.logits().to_vec()
@@ -528,10 +718,16 @@ fn chunk_async_logit_closeness() {
     let cmp = |a: &[f32], b: &[f32]| -> (f64, f64) {
         let (mut dot, mut na, mut nb, mut sd, mut sa) = (0f64, 0f64, 0f64, 0f64, 0f64);
         for (&x, &y) in a.iter().zip(b.iter()) {
-            dot += x as f64 * y as f64; na += (x as f64).powi(2); nb += (y as f64).powi(2);
-            sd += ((x - y) as f64).powi(2); sa += (x as f64).powi(2);
+            dot += x as f64 * y as f64;
+            na += (x as f64).powi(2);
+            nb += (y as f64).powi(2);
+            sd += ((x - y) as f64).powi(2);
+            sa += (x as f64).powi(2);
         }
-        (dot / (na.sqrt() * nb.sqrt()).max(1e-30), (sd / sa.max(1e-30)).sqrt())
+        (
+            dot / (na.sqrt() * nb.sqrt()).max(1e-30),
+            (sd / sa.max(1e-30)).sqrt(),
+        )
     };
 
     // ASYNC FIRST (before any reuse-on reference run) — the per-token/sync reference
@@ -550,8 +746,13 @@ fn chunk_async_logit_closeness() {
     let async2 = prefill_logits(true);
     let sync = prefill_logits(false);
     std::env::remove_var("DS4_PREFILL_CHUNK");
-    let pt = { let mut s = DecodeSession::new(&runner); s.prefill(&prompt).expect("prefill"); s.logits().to_vec() };
-    std::env::remove_var("DS4_PREFILL_CHUNK"); std::env::remove_var("DS4_CHUNK_COMMIT_ASYNC");
+    let pt = {
+        let mut s = DecodeSession::new(&runner);
+        s.prefill(&prompt).expect("prefill");
+        s.logits().to_vec()
+    };
+    std::env::remove_var("DS4_PREFILL_CHUNK");
+    std::env::remove_var("DS4_CHUNK_COMMIT_ASYNC");
     std::env::remove_var("DS4_LEAN_WEIGHTS");
 
     let (cos_s, rl2_s) = cmp(&sync, &pt);
@@ -567,9 +768,17 @@ fn chunk_async_logit_closeness() {
     // the SYNC chunk path. Faithfulness is async-vs-SYNC (same kernels), NOT async-vs-per-
     // token — the latter carries the known OOD synthetic-prompt fp32 divergence at long ctx
     // (sync has it too: cos_s drops to ~0.978 at 512), which is not a race.
-    assert!(cos_aa > 0.99999, "ASYNC is NONDETERMINISTIC (run1 vs run2 cos={cos_aa:.6}) — a real data race");
-    assert!(cos_as > 0.999, "ASYNC diverges from the SYNC chunk path (cos={cos_as:.6}) — async corrupts compute");
-    eprintln!("[async_quality] PASS: async chaining is deterministic AND matches the sync chunk path");
+    assert!(
+        cos_aa > 0.99999,
+        "ASYNC is NONDETERMINISTIC (run1 vs run2 cos={cos_aa:.6}) — a real data race"
+    );
+    assert!(
+        cos_as > 0.999,
+        "ASYNC diverges from the SYNC chunk path (cos={cos_as:.6}) — async corrupts compute"
+    );
+    eprintln!(
+        "[async_quality] PASS: async chaining is deterministic AND matches the sync chunk path"
+    );
 }
 
 /// TTFT payoff sweep: time DecodeSession::prefill for per-token vs chunk sizes,
@@ -580,14 +789,25 @@ fn chunk_async_logit_closeness() {
 #[test]
 fn chunk_prefill_ttft() {
     if std::env::var("DS4_PREFILL_TTFT").is_err() {
-        eprintln!("DS4_PREFILL_TTFT unset — skipping."); return;
+        eprintln!("DS4_PREFILL_TTFT unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(512);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(512);
     let prompt: Vec<i32> = (1..=n_prompt).collect();
-    let chunks: Vec<usize> = std::env::var("DS4_TTFT_CHUNKS").ok()
+    let chunks: Vec<usize> = std::env::var("DS4_TTFT_CHUNKS")
+        .ok()
         .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
         .unwrap_or_else(|| vec![8, 16, 32, 64, 128]);
     let raw_cap = (prompt.len() as u32 + 8).max(256);
@@ -595,8 +815,11 @@ fn chunk_prefill_ttft() {
     let runner = DecodeRunner::open(&path, raw_cap).expect("DecodeRunner::open");
     let moe = std::env::var("DS4_MOE_K_PATH").unwrap_or_else(|_| "(default blit)".into());
     let time = |chunk: Option<usize>| -> f64 {
-        if let Some(k) = chunk { std::env::set_var("DS4_PREFILL_CHUNK", k.to_string()); }
-        else { std::env::remove_var("DS4_PREFILL_CHUNK"); }
+        if let Some(k) = chunk {
+            std::env::set_var("DS4_PREFILL_CHUNK", k.to_string());
+        } else {
+            std::env::remove_var("DS4_PREFILL_CHUNK");
+        }
         let mut s = DecodeSession::new(&runner);
         let t = std::time::Instant::now();
         s.prefill(&prompt).expect("prefill");
@@ -604,10 +827,17 @@ fn chunk_prefill_ttft() {
     };
     let _ = time(None);
     let pt = time(None).min(time(None));
-    eprintln!(">>> TTFT {n_prompt}-tok MoE={moe}: per-token={pt:.3}s ({:.1} ms/tok)", pt/n_prompt as f64*1000.0);
+    eprintln!(
+        ">>> TTFT {n_prompt}-tok MoE={moe}: per-token={pt:.3}s ({:.1} ms/tok)",
+        pt / n_prompt as f64 * 1000.0
+    );
     for &k in &chunks {
         let ck = time(Some(k)).min(time(Some(k)));
-        eprintln!(">>>   chunk{k}={ck:.3}s ({:.1} ms/tok) speedup={:.2}x", ck/n_prompt as f64*1000.0, pt/ck);
+        eprintln!(
+            ">>>   chunk{k}={ck:.3}s ({:.1} ms/tok) speedup={:.2}x",
+            ck / n_prompt as f64 * 1000.0,
+            pt / ck
+        );
     }
     std::env::remove_var("DS4_PREFILL_CHUNK");
     std::env::remove_var("DS4_LEAN_WEIGHTS");
@@ -636,19 +866,34 @@ fn chunk_prefill_ttft() {
 #[ignore]
 fn chunk_rawcap_logit_identity() {
     if std::env::var("DS4_RAWCAP_IDENTITY").is_err() {
-        eprintln!("DS4_RAWCAP_IDENTITY unset — skipping."); return;
+        eprintln!("DS4_RAWCAP_IDENTITY unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(3000);
-    let hi: u32 = std::env::var("DS4_RAWCAP_HI").ok().and_then(|v| v.parse().ok()).unwrap_or(256);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3000);
+    let hi: u32 = std::env::var("DS4_RAWCAP_HI")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
     // Pseudo-random VALID tokens (not the ascending 1..N, which yields non-finite
     // logits at long lengths and makes the finite-diff check inconclusive).
-    let prompt: Vec<i32> = (0..n_prompt).map(|i| {
-        let r = (i as u64).wrapping_mul(2654435761).wrapping_add(12345);
-        ((r >> 8) % 90000 + 100) as i32
-    }).collect();
+    let prompt: Vec<i32> = (0..n_prompt)
+        .map(|i| {
+            let r = (i as u64).wrapping_mul(2654435761).wrapping_add(12345);
+            ((r >> 8) % 90000 + 100) as i32
+        })
+        .collect();
     std::env::set_var("DS4_LEAN_WEIGHTS", "1");
     std::env::set_var("DS4_PREFILL_CHUNK", (n_prompt as usize + 8).to_string());
     let logits_at = |raw_cap: u32| -> Vec<f32> {
@@ -661,7 +906,9 @@ fn chunk_rawcap_logit_identity() {
     let lo_hi = logits_at(hi);
     let (mut dp, mut na, mut nb, mut maxd) = (0f64, 0f64, 0f64, 0f32);
     for (&a, &b) in lo128.iter().zip(lo_hi.iter()) {
-        dp += a as f64 * b as f64; na += (a as f64).powi(2); nb += (b as f64).powi(2);
+        dp += a as f64 * b as f64;
+        na += (a as f64).powi(2);
+        nb += (b as f64).powi(2);
         maxd = maxd.max((a - b).abs());
     }
     let cos = dp / (na.sqrt() * nb.sqrt()).max(1e-30);
@@ -675,19 +922,35 @@ fn chunk_rawcap_logit_identity() {
 #[ignore]
 fn chunk_prefill_single_time() {
     if std::env::var("DS4_PREFILL_TIME").is_err() {
-        eprintln!("DS4_PREFILL_TIME unset — skipping."); return;
+        eprintln!("DS4_PREFILL_TIME unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(3000);
-    let reps: usize = std::env::var("DS4_PREFILL_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3000);
+    let reps: usize = std::env::var("DS4_PREFILL_REPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     // raw_cap small (256) forces the single-chunk COMPRESSED path (compress+index+
     // mixed-attn over the >raw_cap tail). Set DS4_TEST_RAW_CAP >= n_prompt to keep
     // all tokens RAW (no compression/indexer) — the apples-to-apples match for
     // antirez's bench (raw_kv_rows=3072 at ctx 3000 → all-raw flash, no compressor).
-    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(256);
+    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
     // Honor a pre-set lean flag (default 0 = the historical f32-HC baseline). Set
     // DS4_LEAN_WEIGHTS=1 to time the PRODUCTION lean build (f16 HC; q8/iq2 heavy
     // matmuls are already quantized in both). lean changes model LOAD, so it can't
@@ -728,13 +991,19 @@ fn chunk_prefill_single_time() {
             std::env::set_var("DS4_CHUNK_SHARED_ENC", "1");
             let on = time_one();
             best_on = best_on.min(on);
-            eprintln!(">>>   run{r}: off {off:.3}s ({:.1} t/s) | on {on:.3}s ({:.1} t/s)",
-                toks(off), toks(on));
+            eprintln!(
+                ">>>   run{r}: off {off:.3}s ({:.1} t/s) | on {on:.3}s ({:.1} t/s)",
+                toks(off),
+                toks(on)
+            );
         }
         std::env::remove_var("DS4_CHUNK_SHARED_ENC");
         let d = (toks(best_on) / toks(best_off) - 1.0) * 100.0;
-        eprintln!(">>> SHARED_ENC best-of-{reps}: off {:.1} tok/s | on {:.1} tok/s | delta {d:+.1}%",
-            toks(best_off), toks(best_on));
+        eprintln!(
+            ">>> SHARED_ENC best-of-{reps}: off {:.1} tok/s | on {:.1} tok/s | delta {d:+.1}%",
+            toks(best_off),
+            toks(best_on)
+        );
         std::env::remove_var("DS4_PREFILL_CHUNK");
         std::env::remove_var("DS4_LEAN_WEIGHTS");
         return;
@@ -751,13 +1020,19 @@ fn chunk_prefill_single_time() {
             std::env::set_var("DS4_MOE_FUSED_MMID", "1");
             let on = time_one();
             best_on = best_on.min(on);
-            eprintln!(">>>   run{r}: off {off:.3}s ({:.1} t/s) | on {on:.3}s ({:.1} t/s)",
-                toks(off), toks(on));
+            eprintln!(
+                ">>>   run{r}: off {off:.3}s ({:.1} t/s) | on {on:.3}s ({:.1} t/s)",
+                toks(off),
+                toks(on)
+            );
         }
         std::env::remove_var("DS4_MOE_FUSED_MMID");
         let d = (toks(best_on) / toks(best_off) - 1.0) * 100.0;
-        eprintln!(">>> MOE_FUSED_MMID best-of-{reps}: off {:.1} tok/s | on {:.1} tok/s | delta {d:+.1}%",
-            toks(best_off), toks(best_on));
+        eprintln!(
+            ">>> MOE_FUSED_MMID best-of-{reps}: off {:.1} tok/s | on {:.1} tok/s | delta {d:+.1}%",
+            toks(best_off),
+            toks(best_on)
+        );
         std::env::remove_var("DS4_PREFILL_CHUNK");
         std::env::remove_var("DS4_LEAN_WEIGHTS");
         return;
@@ -774,13 +1049,19 @@ fn chunk_prefill_single_time() {
             std::env::set_var("DS4_INDEXER_F16", "1");
             let on = time_one();
             best_on = best_on.min(on);
-            eprintln!(">>>   run{r}: off {off:.3}s ({:.1} t/s) | on {on:.3}s ({:.1} t/s)",
-                toks(off), toks(on));
+            eprintln!(
+                ">>>   run{r}: off {off:.3}s ({:.1} t/s) | on {on:.3}s ({:.1} t/s)",
+                toks(off),
+                toks(on)
+            );
         }
         std::env::remove_var("DS4_INDEXER_F16");
         let d = (toks(best_on) / toks(best_off) - 1.0) * 100.0;
-        eprintln!(">>> INDEXER_F16 best-of-{reps}: off {:.1} tok/s | on {:.1} tok/s | delta {d:+.1}%",
-            toks(best_off), toks(best_on));
+        eprintln!(
+            ">>> INDEXER_F16 best-of-{reps}: off {:.1} tok/s | on {:.1} tok/s | delta {d:+.1}%",
+            toks(best_off),
+            toks(best_on)
+        );
         std::env::remove_var("DS4_PREFILL_CHUNK");
         std::env::remove_var("DS4_LEAN_WEIGHTS");
         return;
@@ -788,7 +1069,7 @@ fn chunk_prefill_single_time() {
     // A/B mode: interleave DS4_ATTN_GEMM_F16 off/on (f16 src1 activation in the q8_0
     // attention GEMMs). f16 is a PRECISION change (not byte-identical) → also reports
     // the final-logits cosine vs the off run as a coherence proxy (expect ~0.999+ if
-    // faithful, like indexer-f16 / f16-mid). See docs/ATTN_GEMM_F16_SCOPE.md.
+    // faithful, like indexer-f16 / f16-mid). See the design notes.
     if std::env::var("DS4_PREFILL_GEMM_F16_AB").as_deref() == Ok("1") {
         let run = |on: bool| -> (f64, Vec<f32>) {
             std::env::set_var("DS4_ATTN_GEMM_F16", if on { "1" } else { "0" });
@@ -803,23 +1084,34 @@ fn chunk_prefill_single_time() {
         for r in 0..reps {
             let (off, lo) = run(false);
             best_off = best_off.min(off);
-            if r == 0 { ref_off = lo; }
+            if r == 0 {
+                ref_off = lo;
+            }
             let (on, ln) = run(true);
             best_on = best_on.min(on);
             last_on = ln;
-            eprintln!(">>>   run{r}: off {off:.3}s ({:.1} t/s) | on {on:.3}s ({:.1} t/s)",
-                toks(off), toks(on));
+            eprintln!(
+                ">>>   run{r}: off {off:.3}s ({:.1} t/s) | on {on:.3}s ({:.1} t/s)",
+                toks(off),
+                toks(on)
+            );
         }
         std::env::remove_var("DS4_ATTN_GEMM_F16");
         let (mut dp, mut na, mut nb) = (0f64, 0f64, 0f64);
         for (&x, &y) in ref_off.iter().zip(last_on.iter()) {
-            dp += x as f64 * y as f64; na += (x as f64).powi(2); nb += (y as f64).powi(2);
+            dp += x as f64 * y as f64;
+            na += (x as f64).powi(2);
+            nb += (y as f64).powi(2);
         }
         let cos = dp / (na.sqrt() * nb.sqrt()).max(1e-30);
         let finite = last_on.iter().all(|x| x.is_finite());
         let d = (toks(best_on) / toks(best_off) - 1.0) * 100.0;
-        eprintln!(">>> GEMM_F16 best-of-{reps}: off {:.1} tok/s | on {:.1} tok/s | delta {d:+.1}% \
-            | cos_vs_off {cos:.6} finite={finite}", toks(best_off), toks(best_on));
+        eprintln!(
+            ">>> GEMM_F16 best-of-{reps}: off {:.1} tok/s | on {:.1} tok/s | delta {d:+.1}% \
+            | cos_vs_off {cos:.6} finite={finite}",
+            toks(best_off),
+            toks(best_on)
+        );
         std::env::remove_var("DS4_PREFILL_CHUNK");
         std::env::remove_var("DS4_LEAN_WEIGHTS");
         return;
@@ -832,7 +1124,10 @@ fn chunk_prefill_single_time() {
     // logits; cos≈1.0 ⇒ truly identical). DS4_EVENT_AB_WINDOW (default 1) sets the
     // in-flight bound. Honors the ambient DS4_CHUNK_POOL_SCRATCH.
     if std::env::var("DS4_PREFILL_EVENT_AB").as_deref() == Ok("1") {
-        let win: usize = std::env::var("DS4_EVENT_AB_WINDOW").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let win: usize = std::env::var("DS4_EVENT_AB_WINDOW")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
         std::env::set_var("DS4_CHUNK_EVENT_WINDOW", win.to_string());
         let run = |on: bool| -> (f64, Vec<f32>) {
             std::env::set_var("DS4_CHUNK_COMMIT_EVENT", if on { "1" } else { "0" });
@@ -847,25 +1142,40 @@ fn chunk_prefill_single_time() {
         for r in 0..reps {
             let (off, lo) = run(false);
             best_off = best_off.min(off);
-            if r == 0 { ref_off = lo; }
+            if r == 0 {
+                ref_off = lo;
+            }
             let (on, ln) = run(true);
             best_on = best_on.min(on);
             last_on = ln;
-            eprintln!(">>>   run{r}: off {off:.3}s ({:.1} t/s) | on {on:.3}s ({:.1} t/s)",
-                toks(off), toks(on));
+            eprintln!(
+                ">>>   run{r}: off {off:.3}s ({:.1} t/s) | on {on:.3}s ({:.1} t/s)",
+                toks(off),
+                toks(on)
+            );
         }
         std::env::remove_var("DS4_CHUNK_COMMIT_EVENT");
         std::env::remove_var("DS4_CHUNK_EVENT_WINDOW");
         let (mut dp, mut na, mut nb) = (0f64, 0f64, 0f64);
         for (&x, &y) in ref_off.iter().zip(last_on.iter()) {
-            dp += x as f64 * y as f64; na += (x as f64).powi(2); nb += (y as f64).powi(2);
+            dp += x as f64 * y as f64;
+            na += (x as f64).powi(2);
+            nb += (y as f64).powi(2);
         }
         let cos = dp / (na.sqrt() * nb.sqrt()).max(1e-30);
         let finite = last_on.iter().all(|x| x.is_finite());
-        let maxdiff = ref_off.iter().zip(last_on.iter()).map(|(&a, &b)| (a - b).abs()).fold(0f32, f32::max);
+        let maxdiff = ref_off
+            .iter()
+            .zip(last_on.iter())
+            .map(|(&a, &b)| (a - b).abs())
+            .fold(0f32, f32::max);
         let d = (toks(best_on) / toks(best_off) - 1.0) * 100.0;
-        eprintln!(">>> COMMIT_EVENT best-of-{reps}: off {:.1} tok/s | on {:.1} tok/s | delta {d:+.1}% \
-            | cos_vs_off {cos:.8} maxdiff {maxdiff:.4e} finite={finite}", toks(best_off), toks(best_on));
+        eprintln!(
+            ">>> COMMIT_EVENT best-of-{reps}: off {:.1} tok/s | on {:.1} tok/s | delta {d:+.1}% \
+            | cos_vs_off {cos:.8} maxdiff {maxdiff:.4e} finite={finite}",
+            toks(best_off),
+            toks(best_on)
+        );
         std::env::remove_var("DS4_PREFILL_CHUNK");
         std::env::remove_var("DS4_LEAN_WEIGHTS");
         return;
@@ -874,7 +1184,10 @@ fn chunk_prefill_single_time() {
     // (default 4) — layers/cb packing for bubble recovery. Throttle-controlled
     // (rep-interleaved). EVENT_ORDER=0 set for both (matches the production ce>1 path).
     if std::env::var("DS4_PREFILL_CE_AB").as_deref() == Ok("1") {
-        let hi: usize = std::env::var("DS4_CE_AB_HI").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+        let hi: usize = std::env::var("DS4_CE_AB_HI")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4);
         std::env::set_var("DS4_CHUNK_EVENT_ORDER", "0");
         let run = |ce: usize| -> f64 {
             std::env::set_var("DS4_CHUNK_COMMIT_EVERY", ce.to_string());
@@ -890,8 +1203,11 @@ fn chunk_prefill_single_time() {
             best_lo = best_lo.min(lo);
             let h = run(hi);
             best_hi = best_hi.min(h);
-            eprintln!(">>>   run{r}: ce2 {lo:.3}s ({:.1} t/s) | ce{hi} {h:.3}s ({:.1} t/s)",
-                toks(lo), toks(h));
+            eprintln!(
+                ">>>   run{r}: ce2 {lo:.3}s ({:.1} t/s) | ce{hi} {h:.3}s ({:.1} t/s)",
+                toks(lo),
+                toks(h)
+            );
         }
         std::env::remove_var("DS4_CHUNK_COMMIT_EVERY");
         std::env::remove_var("DS4_CHUNK_EVENT_ORDER");
@@ -909,12 +1225,15 @@ fn chunk_prefill_single_time() {
         best = best.min(dt);
         eprintln!(">>>   run{r}: {dt:.3}s = {:.1} tok/s", toks(dt));
     }
-    eprintln!(">>> PREFILL {n_prompt}-tok single-chunk best-of-{reps}: {best:.3}s = {:.1} tok/s", toks(best));
+    eprintln!(
+        ">>> PREFILL {n_prompt}-tok single-chunk best-of-{reps}: {best:.3}s = {:.1} tok/s",
+        toks(best)
+    );
     std::env::remove_var("DS4_PREFILL_CHUNK");
     std::env::remove_var("DS4_LEAN_WEIGHTS");
 }
 
-/// P0a probe (single-cb prefill plan, docs/PREFILL_SINGLE_CB_PLAN.md): does packing N
+/// P0a probe (single-cb prefill plan, the design notes): does packing N
 /// layers into ONE command buffer hit a command-count limit (the documented "~8 heavy
 /// mm_id layers/cb → deterministic all-zeros") or, at large K, the GPU watchdog?
 /// Sweeps DS4_CHUNK_COMMIT_EVERY (N layers per cb, then a SYNC drain — so this tests cb
@@ -927,13 +1246,24 @@ fn chunk_prefill_single_time() {
 #[ignore]
 fn chunk_commit_every_probe() {
     if std::env::var("DS4_COMMIT_EVERY_PROBE").is_err() {
-        eprintln!("DS4_COMMIT_EVERY_PROBE unset — skipping."); return;
+        eprintln!("DS4_COMMIT_EVERY_PROBE unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(512);
-    let evs: Vec<usize> = std::env::var("DS4_COMMIT_EVERY_LIST").ok()
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(512);
+    let evs: Vec<usize> = std::env::var("DS4_COMMIT_EVERY_LIST")
+        .ok()
         .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
         .unwrap_or_else(|| vec![1, 2, 4, 7, 8, 16, 43]);
     let prompt: Vec<i32> = (1..=n_prompt).collect();
@@ -950,18 +1280,31 @@ fn chunk_commit_every_probe() {
     };
     let cos = |a: &[f32], b: &[f32]| -> f64 {
         let (mut d, mut na, mut nb) = (0f64, 0f64, 0f64);
-        for (&x, &y) in a.iter().zip(b.iter()) { d += x as f64*y as f64; na += (x as f64).powi(2); nb += (y as f64).powi(2); }
-        d / (na.sqrt()*nb.sqrt()).max(1e-30)
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            d += x as f64 * y as f64;
+            na += (x as f64).powi(2);
+            nb += (y as f64).powi(2);
+        }
+        d / (na.sqrt() * nb.sqrt()).max(1e-30)
     };
     let (reference, _) = prefill(1);
-    eprintln!(">>> COMMIT_EVERY probe: n_prompt={n_prompt}, single chunk, N layers/cb then sync drain");
+    eprintln!(
+        ">>> COMMIT_EVERY probe: n_prompt={n_prompt}, single chunk, N layers/cb then sync drain"
+    );
     for &ce in &evs {
         let (lg, dt) = prefill(ce);
         let finite = lg.iter().all(|x| x.is_finite());
         let maxabs = lg.iter().fold(0f32, |a, &x| a.max(x.abs()));
         let c = cos(&lg, &reference);
-        let verdict = if !finite { "NON-FINITE" } else if maxabs < 1e-6 { "ALL-ZEROS" }
-            else if c > 0.999 { "OK" } else { "DIVERGED" };
+        let verdict = if !finite {
+            "NON-FINITE"
+        } else if maxabs < 1e-6 {
+            "ALL-ZEROS"
+        } else if c > 0.999 {
+            "OK"
+        } else {
+            "DIVERGED"
+        };
         eprintln!(">>>   commit_every={ce:>3}: {verdict:<10} finite={finite} maxabs={maxabs:>10.4} cos_vs_1={c:.6} {dt:.2}s");
     }
     std::env::remove_var("DS4_CHUNK_COMMIT_EVERY");
@@ -969,7 +1312,7 @@ fn chunk_commit_every_probe() {
     std::env::remove_var("DS4_LEAN_WEIGHTS");
 }
 
-/// PHASE 2 robust few-cb test (docs/PREFILL_SINGLE_CB_PLAN.md): does packing N layers
+/// PHASE 2 robust few-cb test (the design notes): does packing N layers
 /// per command buffer (DS4_CHUNK_COMMIT_EVERY=N, with DEFER=1 removing the in-layer
 /// drains) decode BYTE-IDENTICALLY to N=1? Uses argmax DECODE identity (insensitive to
 /// GPU-state logit jitter, unlike the logit-cosine probe) + decode_via_session (resets
@@ -982,14 +1325,28 @@ fn chunk_commit_every_probe() {
 #[ignore]
 fn chunk_commit_every_identity() {
     if std::env::var("DS4_COMMIT_EVERY_IDENTITY").is_err() {
-        eprintln!("DS4_COMMIT_EVERY_IDENTITY unset — skipping."); return;
+        eprintln!("DS4_COMMIT_EVERY_IDENTITY unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
-    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(256);
-    let evs: Vec<usize> = std::env::var("DS4_COMMIT_EVERY_LIST").ok()
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
+    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
+    let evs: Vec<usize> = std::env::var("DS4_COMMIT_EVERY_LIST")
+        .ok()
         .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
         .unwrap_or_else(|| vec![2, 4, 8, 43]);
     let n_decode: u32 = 24;
@@ -1008,11 +1365,17 @@ fn chunk_commit_every_identity() {
     let mut all_ok = true;
     for &ce in &evs {
         let toks = decode_at(ce);
-        let nmatch = toks.iter().zip(base.iter()).take_while(|(a, b)| a == b).count();
+        let nmatch = toks
+            .iter()
+            .zip(base.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
         let ok = toks == base;
         all_ok &= ok;
-        eprintln!(">>>   commit_every={ce:>3}: {} ({nmatch}/{n_decode} prefix match)",
-            if ok { "IDENTICAL" } else { "DIVERGED" });
+        eprintln!(
+            ">>>   commit_every={ce:>3}: {} ({nmatch}/{n_decode} prefix match)",
+            if ok { "IDENTICAL" } else { "DIVERGED" }
+        );
         if !ok {
             eprintln!(">>>     base ={base:?}");
             eprintln!(">>>     ce{ce} ={toks:?}");
@@ -1022,10 +1385,17 @@ fn chunk_commit_every_identity() {
     std::env::remove_var("DS4_CHUNK_DEFER_RESYNC");
     std::env::remove_var("DS4_PREFILL_CHUNK");
     std::env::remove_var("DS4_LEAN_WEIGHTS");
-    eprintln!(">>> COMMIT_EVERY identity verdict: {}", if all_ok { "all few-cb coherent" } else { "SOME DIVERGED — real bug" });
+    eprintln!(
+        ">>> COMMIT_EVERY identity verdict: {}",
+        if all_ok {
+            "all few-cb coherent"
+        } else {
+            "SOME DIVERGED — real bug"
+        }
+    );
 }
 
-/// PHASE 1 validation (docs/PREFILL_SINGLE_CB_PLAN.md): DS4_CHUNK_DEFER_RESYNC=1 must
+/// PHASE 1 validation (the design notes): DS4_CHUNK_DEFER_RESYNC=1 must
 /// produce BYTE-IDENTICAL decode to =0. The deferred compressor CPU-mirror resync only
 /// moves WHEN the per-layer pools/rings are read back to CPU (mid-chunk → post-terminal);
 /// the GPU prefill math is unchanged, so decode-after-prefill (which reads those mirrors)
@@ -1040,7 +1410,7 @@ fn chunk_defer_resync_identity() {
     chunk_defer_resync_identity_inner();
 }
 
-/// Phase 2c validation: DS4_CHUNK_SHARED_ENC=1 (antirez single-encoder, scoped to
+/// DS4_CHUNK_SHARED_ENC=1 (antirez single-encoder, scoped to
 /// the chunk prefill, with per-dispatch buffer-scope barriers) must produce
 /// BYTE-IDENTICAL decode to =0. The shared encoder only changes WHEN the encoder
 /// is created/ended (one serial encoder + explicit barriers vs ~72 per-op
@@ -1056,13 +1426,26 @@ fn chunk_defer_resync_identity() {
 #[ignore]
 fn chunk_shared_enc_identity() {
     if std::env::var("DS4_SHARED_IDENTITY").is_err() {
-        eprintln!("DS4_SHARED_IDENTITY unset — skipping."); return;
+        eprintln!("DS4_SHARED_IDENTITY unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
-    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(256);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
+    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
     let n_decode: u32 = 32;
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     std::env::set_var("DS4_LEAN_WEIGHTS", "0");
@@ -1084,8 +1467,10 @@ fn chunk_shared_enc_identity() {
         "SHARED_ENC=1 diverged from =0 over {n_decode} decode tokens (raw_cap={raw_cap}, \
          prompt={n_prompt}):\n  off={off:?}\n  on ={on:?}",
     );
-    eprintln!(">>> shared_enc_identity PASS: {n_decode} decode tokens byte-identical \
-               (SHARED_ENC=1 == SHARED_ENC=0), prompt={n_prompt} raw_cap={raw_cap}");
+    eprintln!(
+        ">>> shared_enc_identity PASS: {n_decode} decode tokens byte-identical \
+               (SHARED_ENC=1 == SHARED_ENC=0), prompt={n_prompt} raw_cap={raw_cap}"
+    );
 }
 
 /// MoE-fused-mm_id coherence: DS4_MOE_FUSED_MMID=1 fuses gate+up+SwiGLU into
@@ -1103,13 +1488,26 @@ fn chunk_shared_enc_identity() {
 #[ignore]
 fn chunk_moe_fused_identity() {
     if std::env::var("DS4_MOE_FUSED_IDENTITY").is_err() {
-        eprintln!("DS4_MOE_FUSED_IDENTITY unset — skipping."); return;
+        eprintln!("DS4_MOE_FUSED_IDENTITY unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
-    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(700);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
+    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(700);
     let n_decode: u32 = 32;
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     std::env::set_var("DS4_LEAN_WEIGHTS", "1"); // production lean (iq2 experts)
@@ -1127,7 +1525,11 @@ fn chunk_moe_fused_identity() {
     std::env::remove_var("DS4_CHUNK_DEFER_RESYNC");
     std::env::remove_var("DS4_PREFILL_CHUNK");
     std::env::remove_var("DS4_LEAN_WEIGHTS");
-    let nmatch = on.iter().zip(off.iter()).take_while(|(a, b)| a == b).count();
+    let nmatch = on
+        .iter()
+        .zip(off.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
     let identical = on == off;
     eprintln!(">>> moe_fused_identity: {} ({nmatch}/{n_decode} prefix match), prompt={n_prompt} raw_cap={raw_cap}",
         if identical { "BYTE-IDENTICAL" } else { "near (fp reassoc)" });
@@ -1153,13 +1555,26 @@ fn chunk_moe_fused_identity() {
 #[ignore]
 fn chunk_indexer_f16_identity() {
     if std::env::var("DS4_INDEXER_F16_IDENTITY").is_err() {
-        eprintln!("DS4_INDEXER_F16_IDENTITY unset — skipping."); return;
+        eprintln!("DS4_INDEXER_F16_IDENTITY unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
-    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(256);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
+    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
     let n_decode: u32 = 32;
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     std::env::set_var("DS4_LEAN_WEIGHTS", "1");
@@ -1178,7 +1593,11 @@ fn chunk_indexer_f16_identity() {
     std::env::remove_var("DS4_CHUNK_DEFER_RESYNC");
     std::env::remove_var("DS4_PREFILL_CHUNK");
     std::env::remove_var("DS4_LEAN_WEIGHTS");
-    let nmatch = on.iter().zip(off.iter()).take_while(|(a, b)| a == b).count();
+    let nmatch = on
+        .iter()
+        .zip(off.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
     let identical = on == off;
     // The synthetic 1..N prompt gives near-tied indexer scores → f16 rounding flips
     // top-k selections → a legitimately different (but coherent) trajectory. So
@@ -1191,11 +1610,13 @@ fn chunk_indexer_f16_identity() {
         if identical { "BYTE-IDENTICAL" } else { "near (f16 score rounding — expected on synthetic prompt)" });
     eprintln!(">>>   off={off:?}");
     eprintln!(">>>   on ={on:?}");
-    assert!(distinct >= 2 && on[0] != 0,
-        "INDEXER_F16=1 produced GARBAGE (collapsed/zeros) — real kernel bug:\n  on ={on:?}");
+    assert!(
+        distinct >= 2 && on[0] != 0,
+        "INDEXER_F16=1 produced GARBAGE (collapsed/zeros) — real kernel bug:\n  on ={on:?}"
+    );
 }
 
-/// Task 0 probe (docs/PREFILL_GPU_RESIDENT_PLAN.md): root-cause the event_split
+/// Task 0 probe (the design notes): root-cause the event_split
 /// all-zeros. The caller sets DS4_CHUNK_COMMIT_EVENT=1 (all boundaries) or
 /// DS4_CHUNK_EVENT_ONLY=K (single split after relative layer K); this runs a SYNC
 /// baseline (both flags cleared) then the event run (flags restored) IN ONE PROCESS
@@ -1209,21 +1630,38 @@ fn chunk_indexer_f16_identity() {
 #[ignore]
 fn chunk_event_probe() {
     if std::env::var("DS4_EVENT_PROBE").is_err() {
-        eprintln!("DS4_EVENT_PROBE unset — skipping."); return;
+        eprintln!("DS4_EVENT_PROBE unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
-    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(256);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
+    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
     let n_decode: u32 = 32;
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     // capture the caller's event config
     let cfg_event = std::env::var("DS4_CHUNK_COMMIT_EVENT").ok();
     let cfg_only = std::env::var("DS4_CHUNK_EVENT_ONLY").ok();
-    let mode = if cfg_event.as_deref() == Some("1") { "ALL boundaries".to_string() }
-        else if let Some(k) = &cfg_only { format!("single split after rel layer {k}") }
-        else { "NONE (set DS4_CHUNK_COMMIT_EVENT or DS4_CHUNK_EVENT_ONLY)".to_string() };
+    let mode = if cfg_event.as_deref() == Some("1") {
+        "ALL boundaries".to_string()
+    } else if let Some(k) = &cfg_only {
+        format!("single split after rel layer {k}")
+    } else {
+        "NONE (set DS4_CHUNK_COMMIT_EVENT or DS4_CHUNK_EVENT_ONLY)".to_string()
+    };
     std::env::set_var("DS4_LEAN_WEIGHTS", "1");
     std::env::set_var("DS4_CHUNK_DEFER_RESYNC", "1");
     std::env::set_var("DS4_CHUNK_BATCHED_IDX", "1");
@@ -1234,8 +1672,12 @@ fn chunk_event_probe() {
     std::env::remove_var("DS4_CHUNK_EVENT_ONLY");
     let off = decode_via_session(&runner, &prompt, n_decode);
     // event run: restore
-    if let Some(v) = &cfg_event { std::env::set_var("DS4_CHUNK_COMMIT_EVENT", v); }
-    if let Some(v) = &cfg_only { std::env::set_var("DS4_CHUNK_EVENT_ONLY", v); }
+    if let Some(v) = &cfg_event {
+        std::env::set_var("DS4_CHUNK_COMMIT_EVENT", v);
+    }
+    if let Some(v) = &cfg_only {
+        std::env::set_var("DS4_CHUNK_EVENT_ONLY", v);
+    }
     let on = decode_via_session(&runner, &prompt, n_decode);
     std::env::remove_var("DS4_CHUNK_COMMIT_EVENT");
     std::env::remove_var("DS4_CHUNK_EVENT_ONLY");
@@ -1243,13 +1685,23 @@ fn chunk_event_probe() {
     std::env::remove_var("DS4_CHUNK_DEFER_RESYNC");
     std::env::remove_var("DS4_PREFILL_CHUNK");
     std::env::remove_var("DS4_LEAN_WEIGHTS");
-    let nmatch = on.iter().zip(off.iter()).take_while(|(a, b)| a == b).count();
+    let nmatch = on
+        .iter()
+        .zip(off.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
     let distinct = on.iter().collect::<std::collections::BTreeSet<_>>().len();
     let all_zero = on.iter().all(|&t| t == 0);
-    let verdict = if all_zero { "COLLAPSED to all-zeros (FAULT)" }
-        else if on == off { "byte-identical (coherent, no fault)" }
-        else { "coherent but diverged (fp/selection, no fault)" };
-    eprintln!(">>> EVENT_PROBE [{mode}]: {verdict} — {nmatch}/{n_decode} prefix, {distinct} distinct");
+    let verdict = if all_zero {
+        "COLLAPSED to all-zeros (FAULT)"
+    } else if on == off {
+        "byte-identical (coherent, no fault)"
+    } else {
+        "coherent but diverged (fp/selection, no fault)"
+    };
+    eprintln!(
+        ">>> EVENT_PROBE [{mode}]: {verdict} — {nmatch}/{n_decode} prefix, {distinct} distinct"
+    );
     eprintln!(">>>   off={off:?}");
     eprintln!(">>>   on ={on:?}");
 }
@@ -1265,15 +1717,30 @@ fn chunk_event_probe() {
 #[ignore]
 fn chunk_flag_identity() {
     if std::env::var("DS4_FLAG_IDENTITY").is_err() {
-        eprintln!("DS4_FLAG_IDENTITY unset — skipping."); return;
+        eprintln!("DS4_FLAG_IDENTITY unset — skipping.");
+        return;
     }
     let Ok(flag) = std::env::var("DS4_IDENTITY_FLAG") else {
-        eprintln!("DS4_IDENTITY_FLAG unset — skipping."); return; };
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+        eprintln!("DS4_IDENTITY_FLAG unset — skipping.");
+        return;
+    };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
-    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(256);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
+    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
     let n_decode: u32 = 32;
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     std::env::set_var("DS4_LEAN_WEIGHTS", "1");
@@ -1300,13 +1767,26 @@ fn chunk_flag_identity() {
 
 fn chunk_defer_resync_identity_inner() {
     if std::env::var("DS4_DEFER_IDENTITY").is_err() {
-        eprintln!("DS4_DEFER_IDENTITY unset — skipping."); return;
+        eprintln!("DS4_DEFER_IDENTITY unset — skipping.");
+        return;
     }
-    let Ok(p) = std::env::var("DS4_GGUF") else { eprintln!("DS4_GGUF unset — skipping."); return; };
+    let Ok(p) = std::env::var("DS4_GGUF") else {
+        eprintln!("DS4_GGUF unset — skipping.");
+        return;
+    };
     let path = PathBuf::from(&p);
-    if !path.is_file() { eprintln!("DS4_GGUF not a file — skipping."); return; }
-    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
-    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(256);
+    if !path.is_file() {
+        eprintln!("DS4_GGUF not a file — skipping.");
+        return;
+    }
+    let n_prompt: i32 = std::env::var("DS4_TEST_PROMPT_LEN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
+    let raw_cap: u32 = std::env::var("DS4_TEST_RAW_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
     let n_decode: u32 = 32;
     let prompt: Vec<i32> = (1..=n_prompt).collect();
     std::env::set_var("DS4_LEAN_WEIGHTS", "0");
@@ -1330,6 +1810,8 @@ fn chunk_defer_resync_identity_inner() {
         "DEFER_RESYNC=1 diverged from =0 over {n_decode} decode tokens (raw_cap={raw_cap}, \
          prompt={n_prompt}):\n  off={off:?}\n  on ={on:?}",
     );
-    eprintln!(">>> defer_resync_identity PASS: {n_decode} decode tokens byte-identical \
-               (DEFER=1 == DEFER=0), prompt={n_prompt} raw_cap={raw_cap}");
+    eprintln!(
+        ">>> defer_resync_identity PASS: {n_decode} decode tokens byte-identical \
+               (DEFER=1 == DEFER=0), prompt={n_prompt} raw_cap={raw_cap}"
+    );
 }

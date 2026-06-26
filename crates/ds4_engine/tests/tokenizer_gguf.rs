@@ -29,13 +29,22 @@ fn from_gguf_special_tokens_present() {
         st.bos, st.eos, st.user, st.assistant, st.think_start, st.think_end, st.dsml
     );
     assert!(st.bos >= 0 && st.eos >= 0 && st.user >= 0 && st.assistant >= 0 && st.think_end >= 0);
-    assert!(v.n_vocab() > 100_000, "expected ~129k vocab, got {}", v.n_vocab());
+    assert!(
+        v.n_vocab() > 100_000,
+        "expected ~129k vocab, got {}",
+        v.n_vocab()
+    );
 }
 
 #[test]
 fn encode_decode_roundtrip() {
     let Some(v) = open() else { return };
-    for text in ["Hello, world!", "fn main() { println!(\"hi\"); }", "你好，世界 🌍", "café — naïve"] {
+    for text in [
+        "Hello, world!",
+        "fn main() { println!(\"hi\"); }",
+        "你好，世界 🌍",
+        "café — naïve",
+    ] {
         let ids = v.encode(text);
         let dec = v.decode(&ids).expect("decode");
         assert_eq!(dec, text, "round-trip mismatch for {text:?}");
@@ -55,7 +64,10 @@ fn streaming_decode_matches_whole() {
         streamed.push_str(&sd.push(id));
     }
     streamed.push_str(&sd.flush());
-    assert_eq!(streamed, whole, "streaming decode must equal whole-sequence decode");
+    assert_eq!(
+        streamed, whole,
+        "streaming decode must equal whole-sequence decode"
+    );
 }
 
 #[test]
@@ -63,15 +75,29 @@ fn chat_prompt_structure() {
     let Some(v) = open() else { return };
     let st = v.special_tokens().unwrap();
     let msgs = [
-        ChatMessage { role: "system", content: "You are helpful." },
-        ChatMessage { role: "user", content: "Hi there" },
+        ChatMessage {
+            role: "system",
+            content: "You are helpful.",
+        },
+        ChatMessage {
+            role: "user",
+            content: "Hi there",
+        },
     ];
     let think = v.build_chat_prompt(&st, &msgs, ThinkMode::High, None);
     assert_eq!(think[0], st.bos, "prompt starts with bos");
     assert!(think.contains(&st.user), "has user marker");
     assert!(think.contains(&st.assistant), "has assistant marker");
-    assert_eq!(*think.last().unwrap(), st.think_start, "thinking opens <think>");
+    assert_eq!(
+        *think.last().unwrap(),
+        st.think_start,
+        "thinking opens <think>"
+    );
 
     let nothink = v.build_chat_prompt(&st, &msgs, ThinkMode::None, None);
-    assert_eq!(*nothink.last().unwrap(), st.think_end, "non-thinking closes </think>");
+    assert_eq!(
+        *nothink.last().unwrap(),
+        st.think_end,
+        "non-thinking closes </think>"
+    );
 }

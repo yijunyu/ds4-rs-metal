@@ -1,4 +1,4 @@
-//! Per-layer quantized weight handles (M4 Option 3, task #213).
+//! Per-layer quantized weight handles.
 //!
 //! `ModelManifest` validates the GGUF layout but doesn't expose per-tensor
 //! handles. `LayerView` does: one struct per layer index, holding a
@@ -369,6 +369,26 @@ impl LayerViews {
                 }
                 Ok(out)
             }
+            // BF16 is F32's top 16 bits, so the widen is a shift — no table, no
+            // rounding. The MXFP4 DS4-Flash release stores its MoE router
+            // (`ffn_gate_inp`) as BF16 where the Q2 release used F16; without
+            // this arm the router is the first tensor the loader cannot read.
+            GgmlType::BF16 => {
+                let n = h.n_elems() as usize;
+                if raw.len() != n * 2 {
+                    bail!(
+                        "tensor {:?}: BF16 byte size {} != 2×{}",
+                        h.name,
+                        raw.len(),
+                        n
+                    );
+                }
+                let mut out = vec![0.0f32; n];
+                for (i, c) in raw.chunks_exact(2).enumerate() {
+                    out[i] = f32::from_bits((u16::from_le_bytes([c[0], c[1]]) as u32) << 16);
+                }
+                Ok(out)
+            }
             GgmlType::Q8_0 => {
                 // 34 B per block: half d (off 0..2), int8 qs[32] (off 2..34); 32 weights per block.
                 let n = h.n_elems() as usize;
@@ -451,7 +471,11 @@ fn f32_to_f16_bits(f: f32) -> u16 {
     let exp = ((bits >> 23) & 0xff) as i32;
     let mant = bits & 0x7fffff;
     if exp == 0xff {
-        let m16 = if mant != 0 { 0x200 | (mant >> 13) as u16 } else { 0 };
+        let m16 = if mant != 0 {
+            0x200 | (mant >> 13) as u16
+        } else {
+            0
+        };
         return sign | 0x7c00 | m16;
     }
     let new_exp = exp - 127 + 15;
@@ -486,7 +510,10 @@ fn f32_to_f16_bits(f: f32) -> u16 {
 /// `ds4_kernel_mul_mv_q4_0_f32` (bridge_shims/dsv4_mul_mv_q4_0_f32.metal) reads.
 pub fn requant_q8_0_to_q4_0(q8_bytes: &[u8]) -> Result<Vec<u8>> {
     if q8_bytes.len() % 34 != 0 {
-        bail!("requant_q8_0_to_q4_0: byte len {} not a multiple of 34", q8_bytes.len());
+        bail!(
+            "requant_q8_0_to_q4_0: byte len {} not a multiple of 34",
+            q8_bytes.len()
+        );
     }
     let n_blocks = q8_bytes.len() / 34;
     let mut out = Vec::with_capacity(n_blocks * 18);
@@ -549,7 +576,7 @@ pub fn q4_precision_in_q8_container(q8_bytes: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(n_blocks * 34);
     for ib in 0..n_blocks {
         let f = dequant_q4_0_block(&q4[ib * 18..(ib + 1) * 18]); // q4 values → f32
-        // re-pack as block_q8_0 (f16 d = amax/127 + 32×i8) — q8 container, q4 values
+                                                                 // re-pack as block_q8_0 (f16 d = amax/127 + 32×i8) — q8 container, q4 values
         let amax = f.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         let d = amax / 127.0;
         let id = if d != 0.0 { 1.0 / d } else { 0.0 };
@@ -826,7 +853,9 @@ mod tests {
     #[test]
     fn requant_q8_0_to_q4_0_rejects_misaligned_len() {
         // 34 is one valid q8_0 block; 35 is not a multiple of 34.
-        let err = requant_q8_0_to_q4_0(&vec![0u8; 35]).unwrap_err().to_string();
+        let err = requant_q8_0_to_q4_0(&vec![0u8; 35])
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("multiple of 34"), "err = {err}");
         // empty input is a clean zero-block result, not an error.
         assert!(requant_q8_0_to_q4_0(&[]).unwrap().is_empty());
@@ -879,7 +908,9 @@ mod tests {
         // must round-trip near-exactly: q8_0 (step amax/127 ≈ 0.0157) then q4_0
         // both represent them, so the error is bounded by the q8 pre-step only.
         let step = 0.25f32;
-        let w: Vec<f32> = (0..32).map(|k| ((k % 16) as i32 - 8) as f32 * step).collect();
+        let w: Vec<f32> = (0..32)
+            .map(|k| ((k % 16) as i32 - 8) as f32 * step)
+            .collect();
         let q8 = quantize_q8_0(&w);
         let q4 = requant_q8_0_to_q4_0(&q8).unwrap();
         let deq = dequant_q4_0_block(&q4);

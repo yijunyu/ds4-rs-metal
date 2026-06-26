@@ -1,14 +1,14 @@
-// M4 #330e — head_rms_norm: per-head RMS over q_heads.
+// head_rms_norm: per-head RMS over q_heads.
 //
 // Mirrors decode_step.rs:656-663:
-//   for h in 0..n_head {
-//       chunk = q_heads[h*head_dim..(h+1)*head_dim];
-//       ss = chunk.iter().map(|v| (v as f64)*(v as f64)).sum();
-//       scale = 1.0 / ((ss / head_dim as f64) as f32 + eps).sqrt();
-//       chunk *= scale;
-//   }
+// for h in 0..n_head {
+// chunk = q_heads[h*head_dim..(h+1)*head_dim];
+// ss = chunk.iter().map(|v| (v as f64)*(v as f64)).sum();
+// scale = 1.0 / ((ss / head_dim as f64) as f32 + eps).sqrt();
+// chunk *= scale;
+// }
 //
-// Fidelity gate: M4 #314 DS4_HEAD_RMS_F64_FIDELITY toggles f64 accumulator.
+// Fidelity gate: DS4_HEAD_RMS_F64_FIDELITY toggles f64 accumulator.
 // The Metal kernel uses f32 throughout (matches default OFF gate);
 // when the env is ON the CPU fallback runs instead via dispatcher dispatch.
 //
@@ -68,7 +68,7 @@ kernel void ds4_head_rms_norm_f32(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // Match the CPU oracle in decode_step.rs:659 exactly:
-    //   scale = 1.0 / ((ss / head_dim) + eps).sqrt()
+    // scale = 1.0 / ((ss / head_dim) + eps).sqrt()
     // i.e. eps is added AFTER the per-head mean, before sqrt.
     float scale = rsqrt(rms_shared[0] / float(head_dim) + eps);
 

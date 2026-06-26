@@ -1,4 +1,4 @@
-//! Phase E M5.4.5-prep — `BatchScope::hc_expand_attn` (has_add=0) smoke test.
+//! `BatchScope::hc_expand_attn` (has_add=0) smoke test.
 //!
 //! Computes the attention-half HC expand:
 //!   out[dst, e] = post[dst] * attn_out[e]
@@ -52,7 +52,14 @@ fn hc_expand_attn_matches_cpu() {
         .map(|i| 0.25 + (i as f32 * 0.05) - ((i % 3) as f32) * 0.1)
         .collect();
 
-    let want = cpu_hc_expand_attn(&attn_out, &cur_hc, &hc_split_post, &hc_split_comb, n_hc, d_embd);
+    let want = cpu_hc_expand_attn(
+        &attn_out,
+        &cur_hc,
+        &hc_split_post,
+        &hc_split_comb,
+        n_hc,
+        d_embd,
+    );
 
     let scope = disp.batch_scope();
     let a_b = scope.upload_f32(&attn_out);

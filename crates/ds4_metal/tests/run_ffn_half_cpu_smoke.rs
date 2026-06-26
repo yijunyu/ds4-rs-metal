@@ -1,4 +1,4 @@
-//! Phase E M5.4.5.4 — `run_ffn_half` correctness smoke (CPU backend).
+//! `run_ffn_half` correctness smoke (CPU backend).
 //!
 //! `run_ffn_half` is generic over `KernelDispatcher + AttentionDispatcher`
 //! so it can be unit-tested with `CpuDispatcher` + `CpuAttentionDispatcher`
@@ -159,7 +159,9 @@ fn run_ffn_half_matches_inline_cpu_pipeline() {
     let hc_split_attn: Vec<f32> = (0..2 * n_hc + n_hc * n_hc)
         .map(|i| 0.1 + (i as f32) * 0.05)
         .collect();
-    let normed: Vec<f32> = (0..d_embd).map(|i| (i as f32 * 0.031).cos() * 0.5).collect();
+    let normed: Vec<f32> = (0..d_embd)
+        .map(|i| (i as f32 * 0.031).cos() * 0.5)
+        .collect();
     let prefix = AttnPrefixOut {
         after_attn_hc,
         hc_split_attn,
@@ -177,11 +179,8 @@ fn run_ffn_half_matches_inline_cpu_pipeline() {
     let ffn_pre = decode_attn_ffn_pre_with(&a, &layer.attn, &prefix);
     let h_norm = &ffn_pre.ffn_normed;
     let probs = k.router_logits_batched(&layer.moe.w_router, h_norm, layer.moe.n_experts);
-    let (selected, weights) = k.router_finalize(
-        &probs,
-        &layer.moe.router_bias,
-        layer.moe.n_experts_used,
-    );
+    let (selected, weights) =
+        k.router_finalize(&probs, &layer.moe.router_bias, layer.moe.n_experts_used);
     let silu_fidelity = std::env::var("DS4_SILU_FIDELITY").ok().as_deref() == Some("1");
     let want_q80 = std::env::var("DS4_Q8_0_ACT").ok().as_deref() == Some("1");
     let (routed_out, precomputed_shared): (Vec<f32>, Option<Vec<f32>>) = if silu_fidelity {

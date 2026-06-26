@@ -114,7 +114,10 @@ pub fn rel_l2(a: &[f32], b: &[f32]) -> f64 {
 }
 
 pub fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b.iter()).map(|(&x, &y)| (x - y).abs()).fold(0.0, f32::max)
+    a.iter()
+        .zip(b.iter())
+        .map(|(&x, &y)| (x - y).abs())
+        .fold(0.0, f32::max)
 }
 
 /// Per-ROW divergence signature: treat a/b as `[n_rows, row_dim]`. Returns
@@ -128,10 +131,19 @@ pub fn row_divergence(a: &[f32], b: &[f32], row_dim: usize) -> (f64, f64, f64) {
     let n = a.len() / row_dim;
     let (mut flip, mut pert, mut min_c) = (0usize, 0usize, 1.0f64);
     for r in 0..n {
-        let c = cosine(&a[r * row_dim..(r + 1) * row_dim], &b[r * row_dim..(r + 1) * row_dim]);
-        if c < 0.5 { flip += 1; }
-        if c < 0.99 { pert += 1; }
-        if c < min_c { min_c = c; }
+        let c = cosine(
+            &a[r * row_dim..(r + 1) * row_dim],
+            &b[r * row_dim..(r + 1) * row_dim],
+        );
+        if c < 0.5 {
+            flip += 1;
+        }
+        if c < 0.99 {
+            pert += 1;
+        }
+        if c < min_c {
+            min_c = c;
+        }
     }
     (flip as f64 / n as f64, pert as f64 / n as f64, min_c)
 }
@@ -175,11 +187,16 @@ pub fn f16_round(x: f32) -> f32 {
     let e = ((half >> 10) & 0x1f) as u32;
     let m = (half & 0x3ff) as u32;
     let f = if e == 0 {
-        if m == 0 { s } else {
+        if m == 0 {
+            s
+        } else {
             // subnormal half → normalized f32
             let mut e2 = -1i32;
             let mut m2 = m;
-            while m2 & 0x400 == 0 { m2 <<= 1; e2 -= 1; }
+            while m2 & 0x400 == 0 {
+                m2 <<= 1;
+                e2 -= 1;
+            }
             m2 &= 0x3ff;
             s | (((e2 + 127 - 15) as u32) << 23) | (m2 << 13)
         }
@@ -194,7 +211,9 @@ pub fn f16_round(x: f32) -> f32 {
 /// FP8 E4M3-ish snap: matches the magnitude of `ds4_dsv4_kv_fp8_store`'s ~6%
 /// quantization. (Approximate — use for sensitivity bounds, not bit-exact refs.)
 pub fn fp8_snap(x: f32) -> f32 {
-    if x == 0.0 { return 0.0; }
+    if x == 0.0 {
+        return 0.0;
+    }
     let bits = x.to_bits();
     let sign = bits & 0x8000_0000;
     let mant = bits & 0x007f_ffff;
@@ -209,7 +228,10 @@ pub fn fp8_snap(x: f32) -> f32 {
 /// Catches races / uninitialized scratch / cb-ordering nondeterminism.
 pub fn assert_deterministic<F: FnMut() -> Vec<f32>>(label: &str, runs: usize, mut f: F) {
     let base = f();
-    assert!(base.iter().all(|v| v.is_finite()), "{label}: run 0 has non-finite values");
+    assert!(
+        base.iter().all(|v| v.is_finite()),
+        "{label}: run 0 has non-finite values"
+    );
     for i in 1..runs {
         let r = f();
         assert_eq!(r.len(), base.len(), "{label}: run {i} length differs");
@@ -218,7 +240,9 @@ pub fn assert_deterministic<F: FnMut() -> Vec<f32>>(label: &str, runs: usize, mu
             panic!(
                 "{label}: NON-DETERMINISTIC across runs (run {i} ≠ run 0): {} \
                  [pert%={:.1} minCos={:.4}] — a race / uninitialized scratch / cb-order dep.",
-                signature(&base, &r, base.len().max(1)), pert * 100.0, minc,
+                signature(&base, &r, base.len().max(1)),
+                pert * 100.0,
+                minc,
             );
         }
     }
@@ -236,14 +260,22 @@ pub enum Equiv {
 /// kernel run on row `r` alone. `batched` returns `[k*row_dim]`; `per_row(r)`
 /// returns `[row_dim]`. Samples a spread of rows (or all, if k small).
 pub fn assert_k_batch_equiv<B, P>(
-    label: &str, k: usize, row_dim: usize, mode: Equiv, batched: B, per_row: P,
+    label: &str,
+    k: usize,
+    row_dim: usize,
+    mode: Equiv,
+    batched: B,
+    per_row: P,
 ) where
     B: FnOnce() -> Vec<f32>,
     P: Fn(usize) -> Vec<f32>,
 {
     let out = batched();
     assert_eq!(out.len(), k * row_dim, "{label}: batched output shape");
-    assert!(out.iter().all(|v| v.is_finite()), "{label}: batched output has non-finite");
+    assert!(
+        out.iter().all(|v| v.is_finite()),
+        "{label}: batched output has non-finite"
+    );
     let rows: Vec<usize> = if k <= 8 {
         (0..k).collect()
     } else {
@@ -282,7 +314,10 @@ pub fn assert_k_batch_equiv<B, P>(
 /// see `f16_round`/`fp8_snap`). Reports the divergence signature on failure.
 pub fn assert_close_to_oracle(label: &str, gpu: &[f32], oracle: &[f32], rel_tol: f64) {
     assert_eq!(gpu.len(), oracle.len(), "{label}: oracle shape mismatch");
-    assert!(gpu.iter().all(|v| v.is_finite()), "{label}: gpu output has non-finite");
+    assert!(
+        gpu.iter().all(|v| v.is_finite()),
+        "{label}: gpu output has non-finite"
+    );
     let rl = rel_l2(gpu, oracle);
     assert!(
         rl < rel_tol,
@@ -301,7 +336,10 @@ pub fn assert_selection_matches(label: &str, got: &[i32], want: &[i32]) {
          A selection kernel must match CPU exactly; a mismatch here flips a downstream \
          expert/token and amplifies discontinuously."
     );
-    eprintln!("[guardrail] {label}: selection matches reference OK ({} ids)", got.len());
+    eprintln!(
+        "[guardrail] {label}: selection matches reference OK ({} ids)",
+        got.len()
+    );
 }
 
 /// (4b) Selection sensitivity DIAGNOSTIC (not an assertion): how many of `base`
@@ -319,7 +357,10 @@ pub fn selection_sensitivity(base: &[i32], perturbed: &[i32]) -> f64 {
 /// (5) Microbench: median GB/s of `f` over `runs` (1 warm-up dropped).
 /// `bytes_moved` = the kernel's dominant traffic (weights + activations read).
 pub fn bench_bandwidth<F: FnMut() -> Vec<f32>>(
-    label: &str, bytes_moved: usize, runs: usize, mut f: F,
+    label: &str,
+    bytes_moved: usize,
+    runs: usize,
+    mut f: F,
 ) -> f64 {
     let _ = f(); // warm-up (pipeline compile / residency)
     let mut times = Vec::with_capacity(runs);
@@ -332,7 +373,10 @@ pub fn bench_bandwidth<F: FnMut() -> Vec<f32>>(
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let med = times[times.len() / 2];
     let gbps = (bytes_moved as f64) / med / 1e9;
-    eprintln!("[guardrail] {label}: {gbps:.1} GB/s (median over {runs}, {:.3} ms)", med * 1e3);
+    eprintln!(
+        "[guardrail] {label}: {gbps:.1} GB/s (median over {runs}, {:.3} ms)",
+        med * 1e3
+    );
     gbps
 }
 
@@ -351,9 +395,13 @@ pub fn assert_bandwidth_frac(label: &str, gbps: f64, peak_gbps: f64, min_frac: f
         frac >= min_frac,
         "{label}: {gbps:.1} GB/s = {:.0}% of {peak_gbps:.0} GB/s peak < {:.0}% floor — \
          likely a bad dispatch geometry (nsg/nr0/tg size).",
-        frac * 100.0, min_frac * 100.0,
+        frac * 100.0,
+        min_frac * 100.0,
     );
-    eprintln!("[guardrail] {label}: bandwidth OK ({:.0}% of peak)", frac * 100.0);
+    eprintln!(
+        "[guardrail] {label}: bandwidth OK ({:.0}% of peak)",
+        frac * 100.0
+    );
 }
 
 // ── shared RNG for synthetic inputs ──────────────────────────────────────────

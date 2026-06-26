@@ -1,4 +1,4 @@
-//! M4 #225 Phase A — attention-half driver harness.
+//! attention-half driver harness.
 //!
 //! Stitches the AttentionDispatcher methods through one decode position via
 //! `decode_attn_layer_with`. Two independent `CpuAttentionDispatcher`

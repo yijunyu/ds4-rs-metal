@@ -30,18 +30,20 @@ pub const ANTIREZ_ROUTER_SUM_FLOOR: f32 = 6.103515625e-5;
 ///
 /// Softplus(x) = log(1 + exp(x)); for large x falls back to x (fast path at x>20).
 ///
-/// M4 #308: antirez `softplus_stable` (ds4.c:4867) is f32-only piecewise:
+/// antirez `softplus_stable` (ds4.c:4867) is f32-only piecewise:
 ///   `if (x > 20) return x; if (x < -20) return expf(x); else return log1pf(expf(x));`
 /// Our oracle uses f64 `(1.0 + (x as f64).exp()).ln()` plus f64 sqrt. These are
 /// algebraically equivalent but f32-ULP different and they feed `weights_scaled`
 /// (Σ=1.5) which multiplies INTO every expert's down output. `DS4_MOE_ROUTER_FIDELITY=1`
-/// switches to the antirez f32 path bit-equal. Default OFF, opt-in (same M4 #285
+/// switches to the antirez f32 path bit-equal. Default OFF, opt-in (same 
 /// caution as the other antirez-fidelity gates).
 pub fn softplus_sqrt(logits: &[f32]) -> Vec<f32> {
-    let antirez_fidelity =
-        std::env::var("DS4_MOE_ROUTER_FIDELITY").ok().as_deref() == Some("1");
+    let antirez_fidelity = std::env::var("DS4_MOE_ROUTER_FIDELITY").ok().as_deref() == Some("1");
     if antirez_fidelity {
-        return logits.iter().map(|&x| softplus_sqrt_antirez_one(x)).collect();
+        return logits
+            .iter()
+            .map(|&x| softplus_sqrt_antirez_one(x))
+            .collect();
     }
     logits
         .iter()
@@ -89,7 +91,7 @@ pub fn topk_desc(x: &[f32], k: usize) -> (Vec<usize>, Vec<f32>) {
 ///
 /// Reference for `dsv4_router_finalize_one` (registry entry).
 pub fn router_finalize(probs: &[f32], bias: &[f32], k: usize) -> (Vec<usize>, Vec<f32>) {
-    // M4 #300: antirez clamps `sum < 6.103515625e-5f` (f16 min subnormal) up
+    // antirez clamps `sum < 6.103515625e-5f` (f16 min subnormal) up
     // to that minimum before dividing (ds4.c:5119). Same bug class as
     // `hash_router_weights_from_probs`.
     assert_eq!(probs.len(), bias.len());
@@ -123,17 +125,41 @@ pub fn router_finalize_math_reference(
     (selected, weights)
 }
 
-/// DS4 router expert-weight rescale, set once at model load from GGUF
-/// `deepseek4.expert_weights_scale` (Flash: 1.5, PRO: 2.5). Defaults to 1.5
-/// (Flash) when unset — every pre-PRO call path keeps its old behavior.
-static ROUTER_SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+/// DS4 router expert-weight rescale, set at EVERY model load from GGUF
+/// `deepseek4.expert_weights_scale` (Flash: 1.5, PRO: 2.5). Defaults to 1.5 (Flash) when the
+/// metadata is absent — every pre-PRO call path keeps its old behavior.
+///
+/// Was a `OnceLock<f32>` with `set_router_scale` doing `let _ = ROUTER_SCALE.set(v)`.
+/// `OnceLock::set` returns `Err` once initialised and that `let _` DISCARDED it, so the value
+/// was pinned to whichever model loaded FIRST in the process. The app can load a second model
+/// in one process (`ds4app_server_stop` then `ds4app_server_start` with a different path), so:
+/// load Flash (1.5) → load PRO (2.5) → PRO silently routes with 1.5. And this is not merely a
+/// wrong constant in the weight math — `router_scale() != 1.5` is a KERNEL SELECTOR
+/// (macos.rs:4653, deferred.rs:10930), so the second model also takes the wrong specialised
+/// path. Silent wrong output, no error. Mirror case: a model with no `expert_weights_scale`
+/// inherited the previous model's value instead of the documented 1.5 default.
+///
+/// An atomic is settable per load and keeps the same free-function API. Relaxed is right: this
+/// is written once per model load (long before any decode) and read on the compute path; there
+/// is no ordering relationship to establish with other data.
+static ROUTER_SCALE_BITS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(DEFAULT_ROUTER_SCALE.to_bits());
+
+/// Flash default, used when the GGUF omits `deepseek4.expert_weights_scale`.
+const DEFAULT_ROUTER_SCALE: f32 = 1.5;
 
 pub fn set_router_scale(v: f32) {
-    let _ = ROUTER_SCALE.set(v);
+    ROUTER_SCALE_BITS.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
 pub fn router_scale() -> f32 {
-    *ROUTER_SCALE.get().unwrap_or(&1.5)
+    f32::from_bits(ROUTER_SCALE_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Restore the Flash default. Call when a model WITHOUT `expert_weights_scale` loads, so it
+/// cannot inherit the previous model's scale.
+pub fn reset_router_scale() {
+    set_router_scale(DEFAULT_ROUTER_SCALE);
 }
 
 /// Pure selected-probability normalization for a positive selected sum.
@@ -150,14 +176,14 @@ pub fn router_weights_from_selected_math_reference(probs: &[f32], selected: &[us
 /// Antirez-compatible selected-probability normalization. This preserves the
 /// f16-min denominator floor used in ds4.c for both top-k and hash routing.
 ///
-/// M4 #320: antirez (ds4.c:5046, 5121) evaluates `weights[i] / sum * 1.5`
+/// antirez (ds4.c:5046, 5121) evaluates `weights[i] / sum * 1.5`
 /// left-to-right — two f32 ops with intermediate rounding *after* the divide.
 /// Our default precomputes `scale = 1.5 / sum` then `probs[i] * scale` — two
 /// f32 ops with intermediate rounding after a *different* divide.
 /// Algebraically equal, f32-ULP different per-element. Same fidelity-gate
-/// conceptual class as M4 #308 (softplus_sqrt), so reuse the existing
+/// conceptual class as (softplus_sqrt), so reuse the existing
 /// `DS4_MOE_ROUTER_FIDELITY=1` env. Default OFF — high-fanout flip needs Mac
-/// evidence (same caution as M4 #307..#309).
+/// evidence (same caution as ..#309).
 pub fn router_weights_from_selected_antirez(probs: &[f32], selected: &[usize]) -> Vec<f32> {
     let sum_p: f32 = selected.iter().map(|&i| probs[i]).sum();
     let sum_clamped = if sum_p < ANTIREZ_ROUTER_SUM_FLOOR {
@@ -165,8 +191,7 @@ pub fn router_weights_from_selected_antirez(probs: &[f32], selected: &[usize]) -
     } else {
         sum_p
     };
-    let antirez_fidelity =
-        std::env::var("DS4_MOE_ROUTER_FIDELITY").ok().as_deref() == Some("1");
+    let antirez_fidelity = std::env::var("DS4_MOE_ROUTER_FIDELITY").ok().as_deref() == Some("1");
     if antirez_fidelity {
         // Antirez ds4.c:5046, 5121: `weights[i] / sum * 1.5f` left-to-right.
         selected
@@ -179,14 +204,14 @@ pub fn router_weights_from_selected_antirez(probs: &[f32], selected: &[usize]) -
     }
 }
 
-/// M4 #289 — hash-mode router finalize (antirez ds4.c:5033-5048).
+/// hash-mode router finalize (antirez ds4.c:5033-5048).
 ///
 /// Layers 0/1/2 of DS4 V4 Flash use a deterministic token-id → expert lookup
 /// table (`ffn_gate_tid2eid`, shape [n_experts_used, vocab]) instead of top-k
 /// routing. `selected` comes from that table; weights are derived from probs
 /// only (NO bias term) and rescaled to Σ = 1.5.
 pub fn hash_router_weights_from_probs(probs: &[f32], selected: &[usize], _k: usize) -> Vec<f32> {
-    // M4 #300: antirez clamps `sum < 6.103515625e-5f` (f16 min subnormal) up
+    // antirez clamps `sum < 6.103515625e-5f` (f16 min subnormal) up
     // to that minimum before dividing (ds4.c:5044). Tiny-but-positive sums
     // would otherwise blow up `scale = 1.5/sum_p` to ~1e10 and amplify input
     // prob noise into the residual stream.
@@ -258,7 +283,7 @@ pub fn moe_routed_step(
         let w_down = &experts_w_down[e * stride_down..(e + 1) * stride_down];
         let gate = matvec_f32(w_gate, x, d_ffn);
         let up = matvec_f32(w_up, x, d_ffn);
-        // M4 #302: antirez `matvec_iq2_xxs_mid_worker` (ds4.c:3690) folds
+        // antirez `matvec_iq2_xxs_mid_worker` (ds4.c:3690) folds
         // `expert_weight[slot]` INTO `mid[j]` before the down matvec. We must
         // match this — applying the weight after the down matvec is f32-ULP
         // off and breaks bit-equality with the cpu_via_dequant path.
@@ -292,12 +317,18 @@ mod tests {
     /// Serializes tests that mutate or read process-global env vars consumed by
     /// the antirez-fidelity gates (currently `DS4_MOE_ROUTER_FIDELITY`).
     /// Without this, cargo's parallel test runner can interleave env writes
-    /// and produce flaky gate=ON/OFF reads. Same pattern as the M4 #303-#306
-    /// ENV_LOCK in attn_dispatch.rs and the M4 #307 lock in forward.rs.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    /// and produce flaky gate=ON/OFF reads. Same pattern as the #306
+    /// ENV_LOCK in attn_dispatch.rs and the lock in forward.rs.
+    /// The ONE crate-wide env lock (see `crate::ENV_LOCK`) -- a per-file mutex protects
+    /// nothing when the state it guards is process-global.
+    use crate::ENV_LOCK;
 
     #[test]
     fn softplus_sqrt_is_zero_at_minus_infinity() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // softplus(-large) → 0, sqrt(0) = 0
         let y = softplus_sqrt(&[-40.0]);
         assert!(y[0] < 1e-15, "got {}", y[0]);
@@ -305,6 +336,10 @@ mod tests {
 
     #[test]
     fn softplus_sqrt_fast_path_matches_slow_path_far_from_threshold() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // At x = 30 (above the x>20 fast-path), output should still be ~sqrt(30).
         let y = softplus_sqrt(&[30.0]);
         let want = (30.0f64).sqrt() as f32;
@@ -330,6 +365,10 @@ mod tests {
 
     #[test]
     fn router_finalize_weights_sum_to_1_5() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Per DS4 spec the scale produces Σ weights = 1.5.
         let probs = vec![0.1f32, 0.2, 0.3, 0.4];
         let bias = vec![0.0f32; 4];
@@ -341,6 +380,10 @@ mod tests {
 
     #[test]
     fn router_finalize_bias_can_reorder_selection() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // probs = uniform, but bias makes index 0 win.
         let probs = vec![0.25f32; 4];
         let bias = vec![10.0f32, 0.0, 0.0, 0.0];
@@ -350,6 +393,10 @@ mod tests {
 
     #[test]
     fn expert_forward_identity_weights_produces_silu_mul_input() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // d_in=2, d_ffn=2. W_gate = W_up = identity → gate=up=x.
         // mid = silu(x)*x. W_down = identity → out = silu(x)*x.
         let x = vec![1.0f32, -0.5];
@@ -363,6 +410,10 @@ mod tests {
 
     #[test]
     fn moe_routed_step_single_expert_matches_expert_forward() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // With 1 selected expert at weight=1.0 the sum should equal the expert's output.
         let x = vec![0.7f32, -0.3];
         let w_gate = vec![1.0f32, 0.0, 0.0, 1.0];
@@ -377,6 +428,10 @@ mod tests {
 
     #[test]
     fn moe_routed_step_zero_weight_excludes_expert() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let x = vec![0.5f32, 0.2];
         let w = vec![1.0f32, 0.0, 0.0, 1.0];
         // Two experts, weight=0 on both → output zero.
@@ -398,10 +453,14 @@ mod tests {
 
     // ---- AGGRESSIVE TESTS (M4 bisect hardening) ----
 
-    /// M4 #289 — hash router MUST IGNORE bias (antirez ds4.c:5048 hash path has no `+ bias`).
+    /// hash router MUST IGNORE bias (antirez ds4.c:5048 hash path has no `+ bias`).
     /// A buggy port that adds bias would produce different weights when bias ≠ 0.
     #[test]
     fn hash_router_weights_ignore_bias_field() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let probs = vec![0.1f32, 0.4, 0.3, 0.2];
         let selected = vec![1, 2]; // not derived from bias
         let w = hash_router_weights_from_probs(&probs, &selected, 2);
@@ -412,11 +471,15 @@ mod tests {
         }
     }
 
-    /// M4 #289 — hash router uses pre-selected indices, NOT top-k.
+    /// hash router uses pre-selected indices, NOT top-k.
     /// If a buggy impl re-ran top-k internally, picking [1,2] (small probs)
     /// would be overridden to [0,3] (or whatever has largest probs).
     #[test]
     fn hash_router_respects_caller_selection_over_topk() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // probs say indices 0 and 3 are largest, but caller selected 1 and 2.
         let probs = vec![0.99f32, 0.01, 0.005, 0.98];
         let selected = vec![1, 2]; // hash table dictated this
@@ -429,11 +492,15 @@ mod tests {
         // off these much larger probs — quite different result.
     }
 
-    /// M4 #289 — hash router weights MUST sum to 1.5 (antirez router rescale).
+    /// hash router weights MUST sum to 1.5 (antirez router rescale).
     /// Trivial-shape test (sum == 1.5) is fine here because we already test
     /// independence of bias and respecting caller selection.
     #[test]
     fn hash_router_weights_sum_to_1_5() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let probs = vec![0.2f32, 0.3, 0.4, 0.1, 0.05];
         let selected = vec![0, 2, 4];
         let w = hash_router_weights_from_probs(&probs, &selected, 3);
@@ -441,9 +508,13 @@ mod tests {
         assert!((s - 1.5).abs() < 1e-5, "Σ = {s}");
     }
 
-    /// M4 #289 — hash router with all-zero probs MUST NOT NaN (division guard).
+    /// hash router with all-zero probs MUST NOT NaN (division guard).
     #[test]
     fn hash_router_zero_probs_returns_zeros_not_nan() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let probs = vec![0.0f32; 4];
         let selected = vec![0, 1];
         let w = hash_router_weights_from_probs(&probs, &selected, 2);
@@ -453,7 +524,7 @@ mod tests {
         }
     }
 
-    /// M4 #300 — hash router MUST clamp sum at f16 min (6.103515625e-5) before
+    /// hash router MUST clamp sum at f16 min (6.103515625e-5) before
     /// dividing (antirez ds4.c:5044). With sum_p tiny but positive (e.g.
     /// 1e-10), unclamped `1.5/sum_p` blows up to ~1.5e10, and weights inherit
     /// that magnitude. Antirez clamps `sum := max(sum, 6.1e-5)` → bounded
@@ -472,6 +543,10 @@ mod tests {
     /// summing to ~4.9e-6 (antirez), but our code rescales to 1.5.
     #[test]
     fn hash_router_clamps_tiny_sum_at_f16_min_per_antirez() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let mut probs = vec![0.0f32; 4];
         probs[0] = 1e-10;
         probs[1] = 1e-10;
@@ -493,12 +568,16 @@ mod tests {
         );
     }
 
-    /// M4 #257 — routed MoE: gate uses UPPER-ONLY clamp at +10.0.
+    /// routed MoE: gate uses UPPER-ONLY clamp at +10.0.
     /// A symmetric clamp would saturate large NEGATIVE gates to -10 → silu(-10) ≈ 0;
     /// asymmetric leaves negatives untouched → silu(-100) ≈ 0 (same magnitude here,
     /// but only because silu saturates). The discriminator: gate = +20 vs gate = -20.
     #[test]
     fn moe_routed_step_clamps_gate_upper_only_not_symmetric() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // 1 expert, d_in=1, d_ffn=1. Identity-ish weights so we can predict mid.
         // gate = +20.0 with clamp at +10 → silu(10) ≈ 10
         // up = +1.0 (symmetric clamp at ±10 leaves alone)
@@ -546,10 +625,14 @@ mod tests {
         // BUGGY symmetric clamp would produce y ≈ -0.000454, failing this assert.
     }
 
-    /// M4 #257 — routed MoE: up uses SYMMETRIC clamp at ±10.0.
+    /// routed MoE: up uses SYMMETRIC clamp at ±10.0.
     /// A buggy upper-only-up (or no-up-clamp) would let up=+50 through.
     #[test]
     fn moe_routed_step_clamps_up_symmetrically() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // gate = 1.0 (silu(1)≈0.731), up = +50.0
         // correct (up symmetric clamp ±10): mid = silu(1) * 10 ≈ 7.31
         // buggy (no up clamp): mid = silu(1) * 50 ≈ 36.57
@@ -568,9 +651,13 @@ mod tests {
         // BUGGY no-clamp would give ~36.57, failing.
     }
 
-    /// M4 #257 — routed MoE: up clamp catches large NEGATIVE up too.
+    /// routed MoE: up clamp catches large NEGATIVE up too.
     #[test]
     fn moe_routed_step_clamps_up_negative_too() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let x = vec![1.0f32];
         let w_gate = vec![1.0f32];
         let w_up = vec![-50.0f32]; // up = -50
@@ -584,12 +671,16 @@ mod tests {
         );
     }
 
-    /// M4 #289 — hash router differentiates from top-k router (regression
+    /// hash router differentiates from top-k router (regression
     /// guard against accidentally routing through router_finalize when
     /// tid2eid is present). Same probs+selected fed to both: top-k would
     /// add bias and re-select; hash uses selected as-is.
     #[test]
     fn router_finalize_and_hash_diverge_when_bias_reorders() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let probs = vec![0.1f32, 0.4, 0.3, 0.2];
         let bias = vec![10.0f32, 0.0, 0.0, 0.0];
         let hash_sel = vec![1, 2]; // hash table picked these (NOT influenced by bias)
@@ -612,11 +703,15 @@ mod tests {
         assert!((hash_w[0] - 0.4 * 1.5 / 0.7).abs() < 1e-5);
     }
 
-    /// M4 #300 — router_finalize MUST clamp sum at f16 min (antirez ds4.c:5119).
+    /// router_finalize MUST clamp sum at f16 min (antirez ds4.c:5119).
     /// Same bug class as hash router. Construct probs where the bias-driven
     /// top-k selects indices whose unbiased prob sum is tiny (< 6.1e-5).
     #[test]
     fn router_finalize_clamps_tiny_sum_at_f16_min_per_antirez() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // 4 experts. Bias forces top-k to pick indices [2, 3]. probs at those
         // indices are tiny → sum_p ≈ 2e-10. Without clamp, scale blows up.
         let probs = vec![0.5f32, 0.4, 1e-10, 1e-10];
@@ -647,6 +742,10 @@ mod tests {
     /// (Sanity-check: the two paths agree on the trivial common case.)
     #[test]
     fn router_finalize_zero_bias_agrees_with_hash_on_topk_selection() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let probs = vec![0.1f32, 0.4, 0.3, 0.2];
         let bias = vec![0.0f32; 4];
         let (selected, w_topk) = router_finalize(&probs, &bias, 2);
@@ -661,6 +760,10 @@ mod tests {
     /// unless they intentionally enter a tiny-sum compatibility corner.
     #[test]
     fn router_math_reference_matches_antirez_above_sum_floor() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let probs = vec![0.1f32, 0.4, 0.3, 0.2];
         let bias = vec![0.0f32, 0.01, 0.0, 0.0];
         let (sel_a, w_a) = router_finalize(&probs, &bias, 3);
@@ -676,6 +779,10 @@ mod tests {
     /// pure positive-sum normalization.
     #[test]
     fn router_tiny_sum_exposes_antirez_vs_math_contract() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let probs = vec![0.5f32, 0.4, 1e-10, 1e-10];
         let bias = vec![0.0f32, 0.0, 100.0, 100.0];
         let (sel_a, w_a) = router_finalize(&probs, &bias, 2);
@@ -700,6 +807,10 @@ mod tests {
     /// reference exactly. This distinguishes it from approximation tricks.
     #[test]
     fn hash_lookup_weights_match_math_reference_above_sum_floor() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let probs = vec![0.99f32, 0.01, 0.005, 0.98];
         let selected = vec![1, 2];
         let w_fast = hash_router_weights_from_probs(&probs, &selected, 2);
@@ -713,6 +824,10 @@ mod tests {
     /// the selected probability sum falls under antirez's f16 floor.
     #[test]
     fn hash_tiny_sum_exposes_antirez_vs_math_contract() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let mut probs = vec![0.0f32; 4];
         probs[0] = 1e-10;
         probs[1] = 1e-10;
@@ -748,6 +863,10 @@ mod tests {
     /// Trivial smoke (x>20 fast path) won't catch a slow-path log/exp swap.
     #[test]
     fn softplus_sqrt_at_zero_is_sqrt_ln_2() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let y = softplus_sqrt(&[0.0]);
         let want = (2.0f64).ln().sqrt() as f32;
         assert!((y[0] - want).abs() < 1e-5, "got {}, want {want}", y[0]);
@@ -757,6 +876,10 @@ mod tests {
     /// (e.g., dropping it) would still pass simple value tests but break monotonicity.
     #[test]
     fn softplus_sqrt_is_monotone_increasing() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let xs: Vec<f32> = (-5..25).map(|i| i as f32 * 0.5).collect();
         let ys = softplus_sqrt(&xs);
         for i in 1..ys.len() {
@@ -769,7 +892,7 @@ mod tests {
         }
     }
 
-    /// M4 #308 — failing-first discrimination test for the antirez f32 softplus
+    /// failing-first discrimination test for the antirez f32 softplus
     /// fidelity gate. Antirez `softplus_stable` (ds4.c:4867) is f32 piecewise
     /// (`expf`/`log1pf`) plus an `x < -20` fast path; ours uses f64 `exp().ln()`
     /// without that fast path. The two paths produce algebraically-equivalent
@@ -777,7 +900,7 @@ mod tests {
     /// paths and assert the gate switches between them bit-exactly.
     #[test]
     fn softplus_sqrt_antirez_fidelity_gate_switches_reducer() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.write().unwrap();
         // Adversarial logits exercising every leg of the antirez piecewise:
         //   - x in mid-range where log1pf(expf(x)) f32-rounds differently from
         //     f64 log1p of f64 exp;
@@ -872,20 +995,25 @@ mod tests {
         std::env::remove_var("DS4_MOE_ROUTER_FIDELITY");
     }
 
-    /// M4 #320 — router-weight normalize reassociation: antirez evaluates
+    /// router-weight normalize reassociation: antirez evaluates
     /// `weights[i] / sum * 1.5` left-to-right (ds4.c:5046, 5121); our default
     /// precomputes `scale = 1.5 / sum` then `probs[i] * scale`. Algebraically
     /// equal, f32-ULP different.
     #[test]
     fn router_weights_from_selected_antirez_reassoc_gate_switches() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.write().unwrap();
         std::env::remove_var("DS4_MOE_ROUTER_FIDELITY");
 
         // Construct probs/selected so the two evaluation orders pick up a
         // bit-distinct ULP cascade. Mix of magnitudes around the order of
         // sum_p ~ 0.3-0.5 (typical DS4 selected-sum range pre-clamp).
         let probs: Vec<f32> = vec![
-            0.12345_f32, 0.07_f32, 0.04_f32, 0.03_f32, 0.02_f32, 0.01_f32,
+            0.12345_f32,
+            0.07_f32,
+            0.04_f32,
+            0.03_f32,
+            0.02_f32,
+            0.01_f32,
         ];
         let selected: Vec<usize> = (0..6).collect();
 
@@ -937,5 +1065,47 @@ mod tests {
                 want
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod router_scale_tests {
+    use super::{reset_router_scale, router_scale, set_router_scale, DEFAULT_ROUTER_SCALE};
+
+    /// The bug: `set_router_scale` was `let _ = OnceLock.set(v)`, so the FIRST model to load
+    /// pinned the value for the process and every later model silently inherited it. The app
+    /// can load a second model in one process (ds4app_server_stop -> _start), so this shipped
+    /// as: load Flash (1.5), load PRO (2.5), PRO routes with 1.5 AND takes the wrong
+    /// specialised kernel (router_scale() != 1.5 is a kernel selector).
+    ///
+    /// These run in one process and share the global, so they are ordered inside one #[test].
+    #[test]
+    fn a_second_model_load_actually_changes_the_scale() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
+        set_router_scale(1.5);
+        assert_eq!(router_scale(), 1.5, "first load (Flash)");
+
+        // Second model, different scale. With the OnceLock this was silently dropped.
+        set_router_scale(2.5);
+        assert_eq!(
+            router_scale(),
+            2.5,
+            "a second model load must take effect — with OnceLock::set the Err was discarded \
+             and PRO silently routed with Flash's 1.5"
+        );
+
+        // Third model with NO expert_weights_scale metadata must fall back to the documented
+        // default, NOT inherit 2.5 from the previous model.
+        reset_router_scale();
+        assert_eq!(
+            router_scale(),
+            DEFAULT_ROUTER_SCALE,
+            "a model without expert_weights_scale must reset to the Flash default, not inherit"
+        );
+
+        set_router_scale(DEFAULT_ROUTER_SCALE); // leave the global as found
     }
 }

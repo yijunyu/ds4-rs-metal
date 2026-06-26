@@ -41,10 +41,14 @@ fn indexed_mixed_attention_matches_cpu_oracle() {
 
     let mut seed = 0xBEEFu64;
     let mut rnd = || {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
     };
-    let q = (0..n_tokens * n_head * head_dim).map(|_| rnd()).collect::<Vec<f32>>();
+    let q = (0..n_tokens * n_head * head_dim)
+        .map(|_| rnd())
+        .collect::<Vec<f32>>();
     let raw = (0..raw_cap * head_dim).map(|_| rnd()).collect::<Vec<f32>>();
     let comp = (0..n_comp * head_dim).map(|_| rnd()).collect::<Vec<f32>>();
     let sinks = (0..n_head).map(|_| rnd()).collect::<Vec<f32>>();
@@ -60,8 +64,23 @@ fn indexed_mixed_attention_matches_cpu_oracle() {
         let sink_db = scope.upload_f32(&sinks);
         let o = scope
             .encode_indexed_mixed_attention(
-                &q_db, &raw_db, &comp_db, &sel_db, &sink_db, n_tokens, n_head, head_dim,
-                n_raw, n_comp, top_k, ratio, window, pos0, raw_start, raw_cap as u32, scale,
+                &q_db,
+                &raw_db,
+                &comp_db,
+                &sel_db,
+                &sink_db,
+                n_tokens,
+                n_head,
+                head_dim,
+                n_raw,
+                n_comp,
+                top_k,
+                ratio,
+                window,
+                pos0,
+                raw_start,
+                raw_cap as u32,
+                scale,
             )
             .expect("encode_indexed_mixed_attention");
         scope.flush_and_read(&o)
@@ -74,13 +93,20 @@ fn indexed_mixed_attention_matches_cpu_oracle() {
         let last_pos = pos0 as usize + n_tokens - 1;
         let first_raw_pos = last_pos + 1 - n_raw;
         let raw_last_pos = first_raw_pos + n_raw - 1;
-        let window_first = if window != 0 && qpos + 1 > window as usize { qpos + 1 - window as usize } else { 0 };
+        let window_first = if window != 0 && qpos + 1 > window as usize {
+            qpos + 1 - window as usize
+        } else {
+            0
+        };
         let first = first_raw_pos.max(window_first);
         let last = qpos.min(raw_last_pos);
         let visible = ((qpos + 1) / ratio as usize).min(n_comp);
         for hd in 0..n_head {
-            let qh: Vec<f32> = q[(t * n_head + hd) * head_dim..(t * n_head + hd) * head_dim + head_dim]
-                .iter().map(|&x| h(x)).collect();
+            let qh: Vec<f32> = q
+                [(t * n_head + hd) * head_dim..(t * n_head + hd) * head_dim + head_dim]
+                .iter()
+                .map(|&x| h(x))
+                .collect();
             let mut m = f32::MIN / 2.0;
             let mut s = 0.0f32;
             let mut o = vec![0.0f32; head_dim];
@@ -100,15 +126,29 @@ fn indexed_mixed_attention_matches_cpu_oracle() {
                 for pos in first..=last {
                     let logical = pos - first_raw_pos;
                     let row = (raw_start as usize + logical) % raw_cap;
-                    attend(&raw[row * head_dim..row * head_dim + head_dim], &mut m, &mut s, &mut o);
+                    attend(
+                        &raw[row * head_dim..row * head_dim + head_dim],
+                        &mut m,
+                        &mut s,
+                        &mut o,
+                    );
                 }
             }
             for i in 0..top_k {
                 let idx = topk[t * top_k + i];
-                if idx < 0 { continue; }
-                if idx as usize >= visible { break; }
+                if idx < 0 {
+                    continue;
+                }
+                if idx as usize >= visible {
+                    break;
+                }
                 let c = idx as usize;
-                attend(&comp[c * head_dim..c * head_dim + head_dim], &mut m, &mut s, &mut o);
+                attend(
+                    &comp[c * head_dim..c * head_dim + head_dim],
+                    &mut m,
+                    &mut s,
+                    &mut o,
+                );
             }
             // sink (no value).
             {
@@ -116,7 +156,9 @@ fn indexed_mixed_attention_matches_cpu_oracle() {
                 let os = (m - nm).exp();
                 let rs = (sinks[hd] - nm).exp();
                 s = s * os + rs;
-                for oi in o.iter_mut() { *oi *= os; }
+                for oi in o.iter_mut() {
+                    *oi *= os;
+                }
                 m = nm;
             }
             let inv = if s == 0.0 { 0.0 } else { 1.0 / s };
@@ -129,5 +171,8 @@ fn indexed_mixed_attention_matches_cpu_oracle() {
         }
     }
     eprintln!("[indexed_mixed_attention] worst_rel={worst:.3e}");
-    assert!(worst < 3e-2, "mixed attention diverges from CPU oracle: worst_rel={worst:.3e}");
+    assert!(
+        worst < 3e-2,
+        "mixed attention diverges from CPU oracle: worst_rel={worst:.3e}"
+    );
 }

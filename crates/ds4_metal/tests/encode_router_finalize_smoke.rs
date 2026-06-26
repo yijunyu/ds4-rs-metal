@@ -1,4 +1,4 @@
-//! Phase E M5.4.4-followup — composable `encode_router_finalize` smoke test.
+//! composable `encode_router_finalize` smoke test.
 //!
 //! Reads (selected, weights) from the GPU buffers directly via
 //! `contents()` after flushing the scope; asserts they match the
@@ -16,20 +16,14 @@ fn build_inputs() -> (Vec<f32>, Vec<f32>) {
     let probs: Vec<f32> = (0..n)
         .map(|i| ((i as f32 * 0.0271).sin() * 0.4 + 0.5).max(0.01))
         .collect();
-    let bias: Vec<f32> = (0..n)
-        .map(|i| ((i as f32 * 0.011).cos() * 0.3))
-        .collect();
+    let bias: Vec<f32> = (0..n).map(|i| ((i as f32 * 0.011).cos() * 0.3)).collect();
     (probs, bias)
 }
 
 fn read_i32(buf: &metal::Buffer, n: usize) -> Vec<i32> {
     let mut out = vec![0i32; n];
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            buf.contents() as *const i32,
-            out.as_mut_ptr(),
-            n,
-        );
+        std::ptr::copy_nonoverlapping(buf.contents() as *const i32, out.as_mut_ptr(), n);
     }
     out
 }
@@ -37,11 +31,7 @@ fn read_i32(buf: &metal::Buffer, n: usize) -> Vec<i32> {
 fn read_f32(buf: &metal::Buffer, n: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; n];
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            buf.contents() as *const f32,
-            out.as_mut_ptr(),
-            n,
-        );
+        std::ptr::copy_nonoverlapping(buf.contents() as *const f32, out.as_mut_ptr(), n);
     }
     out
 }
@@ -55,7 +45,9 @@ fn encode_router_finalize_matches_inherent() {
     let (sel_inherent, w_inherent) = disp.router_finalize(&probs, &bias, 6);
 
     // Composable path.
-    let scope = disp.batch_scope();
+    // `encode_router_finalize` takes &mut self (it opens/commits command buffers on the
+    // scope), so the binding must be mutable.
+    let mut scope = disp.batch_scope();
     let probs_b = scope.upload_f32(&probs);
     let bias_b = scope.upload_f32(&bias);
     let (sel_buf, w_buf) = scope

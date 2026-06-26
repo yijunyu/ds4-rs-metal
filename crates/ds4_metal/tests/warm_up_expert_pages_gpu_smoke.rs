@@ -1,4 +1,4 @@
-//! Phase F task #90 — GPU `kernel_touch_u8_stride` warm-up smoke.
+//! GPU `kernel_touch_u8_stride` warm-up smoke.
 //!
 //! Verifies that `warm_up_buffers_gpu` compiles the inline shader,
 //! dispatches it, and writes the expected first-touch bytes into the
@@ -36,7 +36,9 @@ fn warm_up_buffers_gpu_touches_expected_bytes() {
         (&buf_a, bytes_a.len() as u64),
         (&buf_b, bytes_b.len() as u64),
     ];
-    let touched = disp.warm_up_buffers_gpu(&views, 8).expect("warm_up_buffers_gpu");
+    let touched = disp
+        .warm_up_buffers_gpu(&views, 8)
+        .expect("warm_up_buffers_gpu");
     assert_eq!(touched, (24 + 32) as u64);
 
     // Run it twice — the OnceLock cache must allow re-dispatch without
@@ -50,6 +52,8 @@ fn warm_up_buffers_gpu_touches_expected_bytes() {
 #[test]
 fn warm_up_buffers_gpu_empty_views_no_op() {
     let disp = MetalDispatcher::new().expect("MetalDispatcher::new");
-    let touched = disp.warm_up_buffers_gpu(&[], 8).expect("warm_up_buffers_gpu empty");
+    let touched = disp
+        .warm_up_buffers_gpu(&[], 8)
+        .expect("warm_up_buffers_gpu empty");
     assert_eq!(touched, 0);
 }

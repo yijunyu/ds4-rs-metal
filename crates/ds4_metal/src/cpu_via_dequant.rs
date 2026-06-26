@@ -82,7 +82,7 @@ impl<'a> KernelDispatcher for CpuViaDequantDispatcher<'a> {
         _experts_w_down: &[f32],
         d_ffn: usize,
     ) -> Vec<f32> {
-        if std::env::var("DS4_ZERO_ROUTED_MOE").is_ok() {
+        if ds4_engine::env_flags::flag_enabled("DS4_ZERO_ROUTED_MOE", false) {
             return vec![0.0_f32; x.len()];
         }
         let qew = self

@@ -24,13 +24,18 @@ use ds4_metal::MetalDispatcher;
 fn mtp_expert_loader_smoke() {
     let base_path = match std::env::var("DS4_GGUF") {
         Ok(p) => PathBuf::from(p),
-        Err(_) => { eprintln!("DS4_GGUF unset — skipping"); return; }
+        Err(_) => {
+            eprintln!("DS4_GGUF unset — skipping");
+            return;
+        }
     };
     let mtp_path = match std::env::var("DS4_MTP_GGUF") {
         Ok(p) => PathBuf::from(p),
         Err(_) => {
-            eprintln!("DS4_MTP_GGUF unset — skipping. Download via:\n  \
-                 cd benchmarks/ds4_msl/upstream/ds4 && ./download_model.sh mtp");
+            eprintln!(
+                "DS4_MTP_GGUF unset — skipping. Download via:\n  \
+                 cd benchmarks/ds4_msl/upstream/ds4 && ./download_model.sh mtp"
+            );
             return;
         }
     };
@@ -72,8 +77,7 @@ fn mtp_expert_loader_smoke() {
         .expect("expert_weight_bufs(mtp_idx)");
     eprintln!(
         "MTP slot: n_experts={} d_in={} d_ffn={}  quants: gate={:?} up={:?} down={:?}",
-        info.n_experts, info.d_in, info.d_ffn,
-        info.gate_ttype, info.up_ttype, info.down_ttype
+        info.n_experts, info.d_in, info.d_ffn, info.gate_ttype, info.up_ttype, info.down_ttype
     );
 
     // Cross-check with MtpWeights::from_gguf — same expert tensors via
@@ -86,7 +90,7 @@ fn mtp_expert_loader_smoke() {
     assert_eq!(info.n_experts as u64, mtp.n_experts);
     assert_eq!(info.d_ffn as u64, mtp.d_ffn);
     assert_eq!(info.gate_ttype, mtp.ffn_gate_exps.info.ttype);
-    assert_eq!(info.up_ttype,   mtp.ffn_up_exps.info.ttype);
+    assert_eq!(info.up_ttype, mtp.ffn_up_exps.info.ttype);
     assert_eq!(info.down_ttype, mtp.ffn_down_exps.info.ttype);
     eprintln!("MTP expert loader smoke OK.");
 }

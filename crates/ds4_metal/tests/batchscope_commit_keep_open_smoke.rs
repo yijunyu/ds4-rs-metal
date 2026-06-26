@@ -1,4 +1,4 @@
-//! Phase F task #86 — `BatchScope::commit_keep_open` smoke.
+//! `BatchScope::commit_keep_open` smoke.
 //!
 //! Phase F's central insight (per [[m5-antirez-decode-loop]]):
 //! antirez encodes ~all per-token GPU work into a single shared
@@ -49,8 +49,7 @@ fn commit_keep_open_chains_ops_under_one_scope() {
     let t_a = std::time::Instant::now();
     let mut scope = disp.batch_scope();
     let mut a_outputs: Vec<ds4_metal::deferred::DeferredBuf> = Vec::with_capacity(N_OPS);
-    let use_commit_keep_open =
-        std::env::var("DS4_SMOKE_NO_KEEP_OPEN").ok().as_deref() != Some("1");
+    let use_commit_keep_open = std::env::var("DS4_SMOKE_NO_KEEP_OPEN").ok().as_deref() != Some("1");
     // Pre-build all per-iteration data and KEEP it alive for the
     // entire scope (`upload_f32` reads the slice at encode-time but
     // doesn't hold a reference to the host Vec — once the BatchScope

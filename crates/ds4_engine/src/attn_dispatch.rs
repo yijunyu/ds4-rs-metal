@@ -44,7 +44,7 @@ use std::cell::Cell;
 use std::f32::consts::PI;
 
 thread_local! {
-    /// M4 #282: per-step position hint, set by `decode_step_with_attn` and
+    /// per-step position hint, set by `decode_step_with_attn` and
     /// read by env-gated diagnostic dumps inside the CPU oracle. NOT part of
     /// the dispatcher contract — it's a debug-only side channel. Default 0.
     pub static CURRENT_POS_HINT: Cell<u32> = const { Cell::new(0) };
@@ -67,7 +67,7 @@ thread_local! {
     pub static ATTN_OUT_CAPTURE: std::cell::RefCell<(usize, Vec<f32>)> =
         const { std::cell::RefCell::new((usize::MAX, Vec::new())) };
 
-    /// M4 #289: per-step input token id. Set by the M4 driver before each
+    /// per-step input token id. Set by the M4 driver before each
     /// `decode_step_with_attn` call; consumed by hash-routed MoE selection
     /// for layers with `ffn_gate_tid2eid` (antirez ds4.c:5155-5157). Default 0.
     pub static CURRENT_TOKEN_HINT: Cell<i32> = const { Cell::new(0) };
@@ -154,7 +154,7 @@ impl LayerParams {
         self.n_hc as usize * self.d_embd as usize
     }
 
-    /// Build per-layer `LayerParams` from GGUF metadata (M4 #225 Phase B3a).
+    /// Build per-layer `LayerParams` from GGUF metadata ( Phase B3a).
     ///
     /// Reads the `deepseek4.*` shape keys (with `deepseek2.*` / `llama.*`
     /// fallbacks where they exist). Each key tried in `meta_u32` order. The
@@ -281,9 +281,16 @@ impl DefaultsDs4 {
             hc_sinkhorn_iter: 20,
             hc_eps: 1e-6,
             rms_eps: 1e-6,
-            rope_orig_ctx: 4096,
+            // DS4-V4-Flash is a YaRN model: the DS4 GGUFs that carry RoPE
+            // metadata declare `rope.scaling.factor = 16` and
+            // `original_context_length = 65536`. These are the fallback for a
+            // file that OMITS those keys — as the MXFP4 release does — so they
+            // must state what DS4-Flash actually is rather than a generic
+            // unscaled RoPE. A file that genuinely wants no scaling says so in
+            // its metadata and overrides this.
+            rope_orig_ctx: 65536,
             rope_freq_base: 10000.0,
-            rope_freq_scale: 1.0,
+            rope_freq_scale: 1.0 / 16.0,
             rope_ext_factor: 0.0,
             rope_attn_factor: 1.0,
             n_out_group: 8,
@@ -377,7 +384,7 @@ pub trait AttentionDispatcher {
         gamma_kv: &[f32],
     ) -> (Vec<f32>, Vec<f32>);
 
-    /// Block B3 (kv-only, M4 #330o Phase C.3a.3). The qr arm of
+    /// Block B3 (kv-only Phase C.3a.3). The qr arm of
     /// `qkv_rms_norm_rows` is dead in the decode hot path (the caller
     /// supplies qr_normed directly via `KernelDispatcher::layer_qa_rms_batched`
     /// and discards the qkv arm's qr_normed output). This method normalises
@@ -385,12 +392,7 @@ pub trait AttentionDispatcher {
     /// the Metal path. Default impl delegates to `qkv_rms_norm_rows` with a
     /// throwaway qr so existing impls (CpuAttentionDispatcher, MetalDispatcher)
     /// keep working until they choose to override.
-    fn kv_rms_norm_row(
-        &self,
-        params: &LayerParams,
-        kv_raw: &[f32],
-        gamma_kv: &[f32],
-    ) -> Vec<f32> {
+    fn kv_rms_norm_row(&self, params: &LayerParams, kv_raw: &[f32], gamma_kv: &[f32]) -> Vec<f32> {
         let n = kv_raw.len();
         debug_assert_eq!(gamma_kv.len(), n);
         let ss: f64 = kv_raw.iter().map(|&v| v as f64 * v as f64).sum();
@@ -409,7 +411,7 @@ pub trait AttentionDispatcher {
     /// (antirez `compressed ? ORIG_CTX : 0`).
     fn rope_tail(&self, params: &LayerParams, x: &mut [f32], pos: u32, backward: bool);
 
-    /// Phase C-B Slice 4 (M4 #330p). Fuse `kv_rms_norm_row` and
+    /// B Slice 4. Fuse `kv_rms_norm_row` and
     /// `rope_tail(KV tail)` into one dispatcher call. Returns the
     /// `[n_lora_kv]` row with the trailing `n_rot` floats rotated.
     /// Default impl runs the two trait methods sequentially so semantics
@@ -426,7 +428,12 @@ pub trait AttentionDispatcher {
         let n_lora_kv = params.n_lora_kv as usize;
         let n_rot = params.n_rot as usize;
         let mut kv_normed = self.kv_rms_norm_row(params, kv_raw_row, qkv_gamma_kv);
-        self.rope_tail(params, &mut kv_normed[n_lora_kv - n_rot..n_lora_kv], pos, false);
+        self.rope_tail(
+            params,
+            &mut kv_normed[n_lora_kv - n_rot..n_lora_kv],
+            pos,
+            false,
+        );
         kv_normed
     }
 
@@ -521,7 +528,7 @@ pub trait AttentionDispatcher {
         hc_split_comb: &[f32],
     ) -> Vec<f32>;
 
-    /// M4 #365 Phase D Slice 1 — batched form of Span A (the 6-op attention
+    /// batched form of Span A (the 6-op attention
     /// prefix: `hc_collapse_norm(Attn) → kv_rms_norm_row → rope_tail(kv) →
     /// kv_fp8_store → rope_tail(q) [CPU, precomputed table] →
     /// flash_attn_decode → rope_tail(q back) → attn_output_proj`).
@@ -580,8 +587,7 @@ pub trait AttentionDispatcher {
             Some(hc_norm_gamma),
         );
         let hc_split_post_attn = hc_split_attn[n_hc..2 * n_hc].to_vec();
-        let hc_split_comb_attn =
-            hc_split_attn[2 * n_hc..2 * n_hc + n_hc * n_hc].to_vec();
+        let hc_split_comb_attn = hc_split_attn[2 * n_hc..2 * n_hc + n_hc * n_hc].to_vec();
 
         // 2. kv_rms_norm_row
         // NOTE: this stays the trait's default impl (CPU f64 reduction)
@@ -601,7 +607,7 @@ pub trait AttentionDispatcher {
         // 4. kv_fp8_store
         self.kv_fp8_store(p, &kv_normed, kv_view);
 
-        // 5. rope_tail on Q heads (CPU precomputed table — M4 #356).
+        // 5. rope_tail on Q heads (CPU precomputed table — ).
         let mut q_heads_rot = q_heads.to_vec();
         if n_rot > 0 {
             let head_dim = p.head_dim as usize;
@@ -679,7 +685,7 @@ pub trait AttentionDispatcher {
     }
 }
 
-/// Output of `AttentionDispatcher::attn_prefix_batched` (M4 #365 Phase D
+/// Output of `AttentionDispatcher::attn_prefix_batched` ( Phase D
 /// Slice 1). Carries all intermediates the caller needs to feed the MoE
 /// router half + the suffix path. `q_heads_rot` / `heads_back` /
 /// `kv_normed` are included so dump-gated diagnostics in
@@ -899,7 +905,7 @@ pub struct CpuAttentionDispatcher;
 
 impl CpuAttentionDispatcher {
     fn rms_norm_inplace(eps: f32, x: &mut [f32], gamma: Option<&[f32]>) {
-        // M4 #301: antirez `rms_norm_no_weight` / `rms_norm_weight` (ds4.c:2551-2566)
+        // antirez `rms_norm_no_weight` / `rms_norm_weight` (ds4.c:2551-2566)
         // uses an f64 accumulator for the sum-of-squares, then casts to f32 BEFORE
         // adding eps and taking sqrtf. Match this exactly for byte-identical output
         // — f32 accumulator was losing ~10 bits of precision at d_embd=4096.
@@ -961,8 +967,8 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
         let mut flat = prev_hc.to_vec();
         Self::rms_norm_inplace(params.rms_eps, &mut flat, None);
 
-        // M4 #280: dump per-slot prev_hc and flat RMS to compare with antirez.
-        // M4 #282: gate by pos when DS4_DUMP_HC_AT_POS is set, to avoid mixing
+        // dump per-slot prev_hc and flat RMS to compare with antirez.
+        // gate by pos when DS4_DUMP_HC_AT_POS is set, to avoid mixing
         // prefill positions into the decode-time comparison. `CURRENT_POS_HINT`
         // is set by `decode_step_with_attn` before each step.
         let current_pos = CURRENT_POS_HINT.with(|c| c.get());
@@ -1007,10 +1013,10 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
         }
 
         // b. mix[r] = Σ_i hc_fn[r*hc_dim + i] · flat[i]  for r in 0..mix_hc.
-        // M4 #316: antirez `matvec_f16` (ds4.c:2620) → `dot_f16_row`
+        // antirez `matvec_f16` (ds4.c:2620) → `dot_f16_row`
         // (ds4.c:2587) uses 2×4-lane FMA partials + pairwise add via
         // `vaddvq_f32(vaddq_f32(...))`. Our left-fold sum is the same
-        // reduction-tree class as M4 #307 / #312 — gate behind the
+        // reduction-tree class as gate behind the
         // existing `DS4_MATVEC_F32_FIDELITY=1` env (no new toggle).
         let antirez_dot_fidelity =
             std::env::var("DS4_MATVEC_F32_FIDELITY").ok().as_deref() == Some("1");
@@ -1042,7 +1048,7 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
             split[n_hc + i] = 2.0 / (1.0 + (-z).exp());
         }
 
-        // M4 #280: dump per-slot mix/base/z for post when env-gated. Compares against
+        // dump per-slot mix/base/z for post when env-gated. Compares against
         // antirez sinkhorn input (ds4.c:4054-4058) to localise why post=[0,0,0,0].
         if std::env::var("DS4_DUMP_HC_INTERNALS").is_ok() && params.layer_idx <= 1 && pos_gate_ok {
             let flat_rms: f32 =
@@ -1280,7 +1286,7 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
         // The fp8 NOPE step was previously skipped because it didn't move
         // pos=0 argmax (only 1 KV row → softmax-identity). But at pos≥15 with
         // many accumulated KV rows, the per-block fp8 precision matters, so
-        // we now apply both steps end-to-end (M4 #284).
+        // we now apply both steps end-to-end.
         let dest = &mut view.raw[off..off + row];
         for (d, &v) in dest.iter_mut().zip(kv_row_f32.iter()) {
             *d = v;
@@ -1290,7 +1296,7 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
         // The NOPE prefix is `head_dim - n_rot` floats at the start of the row.
         // Only quantize when head_dim >= n_rot (else nothing to do).
         //
-        // M4 #285: gated. The M4 #251 "silent at pos=0" argument assumed Q=K
+        // gated. The "silent at pos=0" argument assumed Q=K
         // in the dot product (so quant noise cancels). DS4 MLA builds Q from
         // a separate q_a/q_b LoRA path, so K-side FP8 noise perturbs the
         // single-row softmax weight at pos=0 and regresses the gate (saw
@@ -1301,7 +1307,7 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
         if head_dim_u > n_rot_u && want_fp8 {
             ds4_fp8_kv_quantize_row_inplace(dest, head_dim_u, n_rot_u);
         }
-        // M4 #295: DS4_F32_KV=1 skips the f16 round-trip on the KV row. This
+        // DS4_F32_KV=1 skips the f16 round-trip on the KV row. This
         // eliminates per-write half-precision rounding noise — used to test
         // whether pos=15 argmax drift is dominated by f16 KV quantization.
         let want_f32_kv = std::env::var("DS4_F32_KV").ok().as_deref() == Some("1");
@@ -1382,10 +1388,10 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
             }
         }
 
-        // M4 #312: gate Q·K dot on DS4_MATVEC_F32_FIDELITY=1 to switch from
+        // gate Q·K dot on DS4_MATVEC_F32_FIDELITY=1 to switch from
         // Iterator::sum (left-fold f32) to antirez `dot_f32` (NEON-style FMA
         // pair-reduce). Reduction-tree topology divergence — algebraically
-        // equal, f32-ULP different. Reuses the M4 #307 env (same divergence
+        // equal, f32-ULP different. Reuses the env (same divergence
         // class, different callsite).
         let antirez_dot_fidelity =
             std::env::var("DS4_MATVEC_F32_FIDELITY").ok().as_deref() == Some("1");
@@ -1426,7 +1432,7 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
                 sum += *s;
             }
 
-            // M4 #305: antirez `layer_attention_rows_one` (ds4.c:4748-4786)
+            // antirez `layer_attention_rows_one` (ds4.c:4748-4786)
             // accumulates UN-NORMALIZED `weight * kv` via axpy_f32, then
             // applies `scale_f32(oh, 1/denom)` ONCE at end. Pre-dividing
             // each weight by sum (normalize-EARLY) is algebraically
@@ -1506,9 +1512,9 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
         // Stage 1: grouped matvec. For each (g, l), dot row of w_o_a
         // with the g-th chunk of heads.
         //
-        // M4 #317: antirez `matvec_q8_0_grouped_rows` (ds4.c:3396) uses
+        // antirez `matvec_q8_0_grouped_rows` (ds4.c:3396) uses
         // 2×4-lane FMA pair-reduce. Same reduction-tree class as
-        // M4 #307/#312/#313/#316. Gate behind DS4_MATVEC_F32_FIDELITY=1.
+        // Gate behind DS4_MATVEC_F32_FIDELITY=1.
         let antirez_dot_fidelity =
             std::env::var("DS4_MATVEC_F32_FIDELITY").ok().as_deref() == Some("1");
         let mut attn_low = vec![0.0f32; out_low_dim];
@@ -1526,7 +1532,7 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
         }
 
         // Stage 2: dense matvec w_o_b · attn_low ⇒ [d_embd]
-        // M4 #304: antirez `matvec_q8_0(out, attn_output_b, low)` (ds4.c:4813)
+        // antirez `matvec_q8_0(out, attn_output_b, low)` (ds4.c:4813)
         // internally `quantize_q8_0_activation`s `low` before the int8 dot.
         let attn_low_owned;
         let attn_low_in: &[f32] = if want_q80 {
@@ -1553,7 +1559,7 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
             }
         });
 
-        // M4 #287: env-gated dump for `attn_out` (post-stage-2, pre-HC-expand)
+        // env-gated dump for `attn_out` (post-stage-2, pre-HC-expand)
         // to localise whether L0 slot-3 divergence comes from output_proj or
         // upstream. DS4_DUMP_ATTN_OUT=POS fires only at incoming state.pos == POS.
         {
@@ -1615,11 +1621,18 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
         w_gate: &[f32],
         w_up: &[f32],
         shared_dim: u32,
-        _clamp: f32,
+        clamp: f32,
     ) -> Vec<f32> {
-        // Antirez `layer_shared_ffn_one` (ds4.c:4880-4912) → `swiglu` (ds4.c:4873-4877):
-        // pure `silu(gate) * up`, NO clamping. The `DS4_SWIGLU_CLAMP_EXP` constant
-        // is only applied in `layer_routed_moe_one` (ds4.c:5197-5202).
+        // Antirez `layer_shared_ffn_one` (ds4.c:4880-4912) is pure
+        // `silu(gate) * up` with NO clamping, and that stays the behaviour
+        // whenever the model declares no clamp: `clamp <= 1e-6` degenerates to
+        // exactly that expression, so pre-MXFP4 models are bit-identical.
+        //
+        // The DS4-Flash MXFP4 release DOES declare one, per layer, via
+        // `deepseek4.swiglu_clamp_shexp` (= 10.0). Dropping the parameter — as
+        // this impl used to — silently disagreed with `kernel_swiglu_f32` and
+        // with antirez's own comment in glu.metal: "DS4 clamps the shared expert
+        // with the same swiglu_limit used by routed experts".
         let want_q80 = std::env::var("DS4_Q8_0_ACT").ok().as_deref() == Some("1");
         let ffn_owned;
         let ffn_norm: &[f32] = if want_q80 {
@@ -1633,10 +1646,10 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
         debug_assert_eq!(w_gate.len(), sd * d_embd);
         debug_assert_eq!(w_up.len(), sd * d_embd);
 
-        // M4 #313: gate left-fold dots (same reduction-tree class as
-        // M4 #312, different callsite — reuse DS4_MATVEC_F32_FIDELITY)
+        // gate left-fold dots (same reduction-tree class as
+        // callsite — reuse DS4_MATVEC_F32_FIDELITY)
         // and replace inline silu with `crate::forward::silu` so the
-        // M4 #311 DS4_SILU_FIDELITY=1 toggle reaches the shared expert.
+        // DS4_SILU_FIDELITY=1 toggle reaches the shared expert.
         let antirez_dot_fidelity =
             std::env::var("DS4_MATVEC_F32_FIDELITY").ok().as_deref() == Some("1");
 
@@ -1654,6 +1667,13 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
                     row_g.iter().zip(ffn_norm.iter()).map(|(a, b)| a * b).sum(),
                     row_u.iter().zip(ffn_norm.iter()).map(|(a, b)| a * b).sum(),
                 )
+            };
+            // `clamp <= 1e-6` is the disabled case and reduces to `silu(g) * u`,
+            // so unclamped models stay bit-identical to the previous code.
+            let (g, u) = if clamp > 1e-6 {
+                (g.min(clamp), u.clamp(-clamp, clamp))
+            } else {
+                (g, u)
             };
             out[i] = crate::forward::silu(g) * u;
         }
@@ -1677,7 +1697,7 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
         debug_assert_eq!(w_down.len(), d_embd * sd);
         debug_assert_eq!(routed_out.len(), d_embd);
 
-        // M4 #303: antirez `layer_shared_ffn_one` (ds4.c:4905) calls
+        // antirez `layer_shared_ffn_one` (ds4.c:4905) calls
         // `matvec_q8_0(out, ffn_down_shexp, mid)`, which internally invokes
         // `matvec_q8_0_rows` (ds4.c:3337) that `quantize_q8_0_activation`s
         // `mid` BEFORE the int8 dot. We were dotting f32-direct, retaining
@@ -1692,8 +1712,8 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
         } else {
             shared_mid
         };
-        // M4 #317: antirez `matvec_q8_0` (ds4.c:3337) uses 2×4-lane FMA
-        // pair-reduce. Same reduction-tree class as M4 #307/#312/#313/#316.
+        // antirez `matvec_q8_0` (ds4.c:3337) uses 2×4-lane FMA
+        // pair-reduce. Same reduction-tree class as 
         let antirez_dot_fidelity =
             std::env::var("DS4_MATVEC_F32_FIDELITY").ok().as_deref() == Some("1");
         let mut shared_out = vec![0.0f32; d_embd];
@@ -1702,7 +1722,10 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
             shared_out[e] = if antirez_dot_fidelity {
                 crate::forward::dot_f32_antirez(row, shared_mid_in)
             } else {
-                row.iter().zip(shared_mid_in.iter()).map(|(a, b)| a * b).sum()
+                row.iter()
+                    .zip(shared_mid_in.iter())
+                    .map(|(a, b)| a * b)
+                    .sum()
             };
         }
 
@@ -1739,7 +1762,7 @@ impl AttentionDispatcher for CpuAttentionDispatcher {
 // trait so that swapping `CpuAttentionDispatcher` for `MetalDispatcher` is a
 // type substitution; the call sequence is the contract.
 //
-// Phase A scope: drive every method once, produce post-attention HC residual.
+// drive every method once, produce post-attention HC residual.
 // Phase B will plumb it into `decode_step_with` alongside the MoE half via
 // per-layer `LayerView`.
 // ---------------------------------------------------------------------------
@@ -1826,7 +1849,7 @@ pub struct AttnLayerWeights {
     /// Shared-expert intermediate width and silu/clamp value.
     pub shared_dim: u32,
     pub shared_clamp: f32,
-    /// Compressor weights for ratio>1 layers (M4 #266). Empty for dense.
+    /// Compressor weights for ratio>1 layers. Empty for dense.
     /// Antirez `attn_compressor_{kv,gate,ape,norm}` (ds4.c:6208-6301).
     /// Shapes:
     ///   `attn_compressor_kv`:   `[d_embd, width]` where `width = coff * head_dim`
@@ -1848,7 +1871,7 @@ pub struct AttnLayerWeights {
     /// mode (then the f32 path runs). See `compressor::matvec_f16`.
     pub attn_compressor_kv_f16: Cow<'static, [u8]>,
     pub attn_compressor_gate_f16: Cow<'static, [u8]>,
-    /// Indexer compressor (ratio==4 only; M4 #267). Empty for ratio!=4.
+    /// Indexer compressor (ratio==4 only). Empty for ratio!=4.
     /// Same role names with `indexer_` prefix; `indexer_compressor_kv` has
     /// width `coff * DS4_N_INDEXER_HEAD_DIM` (= 256) instead of head_dim.
     pub indexer_compressor_kv: Vec<f32>,
@@ -1860,7 +1883,7 @@ pub struct AttnLayerWeights {
     /// otherwise (f32 path runs).
     pub indexer_compressor_kv_f16: Cow<'static, [u8]>,
     pub indexer_compressor_gate_f16: Cow<'static, [u8]>,
-    /// Indexer projection weights (ratio==4 only; M4 #267). Empty for ratio!=4.
+    /// Indexer projection weights (ratio==4 only). Empty for ratio!=4.
     /// Antirez `tensor_expect_layout` (ds4.c:2177-2178):
     ///   `indexer.attn_q_b`: F16 `[DS4_N_LORA_Q, n_indexer_head * indexer_head_dim]`
     ///   `indexer.proj`:     F16 `[DS4_N_EMBD,  n_indexer_head]`
@@ -1878,7 +1901,7 @@ pub struct AttnLayerWeights {
 
 impl AttnLayerWeights {
     /// Build an `AttnLayerWeights` by dequantizing the per-layer tensors out
-    /// of a `LayerViews` (M4 #225 Phase B2). All DS4 attention weights are
+    /// of a `LayerViews` ( Phase B2). All DS4 attention weights are
     /// F16/F32 in the antirez Q2-imatrix layout (see `DS4_Q2_LAYOUT` in
     /// `gguf.rs`), so `LayerViews::dequant_f32_simple` is sufficient — no
     /// `ds4_metal::cpu_via_dequant` callback needed for the attention half.
@@ -1922,7 +1945,9 @@ impl AttnLayerWeights {
             && params.compress_ratio != 0
             && params.compress_ratio != 4;
         let comp_f16_on = !force_f32
-            && std::env::var("DS4_COMPRESSOR_F16").map(|v| v != "0").unwrap_or(true);
+            && std::env::var("DS4_COMPRESSOR_F16")
+                .map(|v| v != "0")
+                .unwrap_or(true);
         let raw_f16 = |role: &str| -> anyhow::Result<Cow<'static, [u8]>> {
             if comp_f16_on {
                 if let Some(h) = view.handles.get(role) {
@@ -1947,10 +1972,18 @@ impl AttnLayerWeights {
         let hc_attn_fn_f16 = raw_f16("hc_attn_fn")?;
         let hc_ffn_fn_f16 = raw_f16("hc_ffn_fn")?;
         let skip_hc = lean && !hc_attn_fn_f16.is_empty() && !hc_ffn_fn_f16.is_empty();
-        let hc_attn_fn = if skip_hc { Vec::new() } else { deq("hc_attn_fn")? };
+        let hc_attn_fn = if skip_hc {
+            Vec::new()
+        } else {
+            deq("hc_attn_fn")?
+        };
         let hc_attn_scale = deq("hc_attn_scale")?;
         let hc_attn_base = deq("hc_attn_base")?;
-        let hc_ffn_fn = if skip_hc { Vec::new() } else { deq("hc_ffn_fn")? };
+        let hc_ffn_fn = if skip_hc {
+            Vec::new()
+        } else {
+            deq("hc_ffn_fn")?
+        };
         let hc_ffn_scale = deq("hc_ffn_scale")?;
         let hc_ffn_base = deq("hc_ffn_base")?;
         debug_assert_eq!(hc_attn_scale.len(), 3);
@@ -1989,7 +2022,9 @@ impl AttnLayerWeights {
                     // @600 and @3000 despite ~78% of attention bytes changing → q8→q4 on
                     // the attention projections preserves argmax. The native K-batched q4
                     // kernel (the speed win) is the follow-up; this proves it's worth it.
-                    return Ok(Cow::Owned(crate::layer_view::q4_precision_in_q8_container(s)?));
+                    return Ok(Cow::Owned(crate::layer_view::q4_precision_in_q8_container(
+                        s,
+                    )?));
                 }
                 Ok(Cow::Borrowed(s))
             } else {
@@ -2007,7 +2042,9 @@ impl AttnLayerWeights {
         // Lean: skip the f32 dequant of the q8-backed projections the encoder
         // reads via q8 — matches free_dead_f32_weights' conditions exactly, so
         // the f32 is never allocated (no malloc free-cache → real footprint).
-        let q8_proj = std::env::var("DS4_Q8_PROJ").map(|v| v != "0").unwrap_or(true);
+        let q8_proj = std::env::var("DS4_Q8_PROJ")
+            .map(|v| v != "0")
+            .unwrap_or(true);
         let skip_qkv = lean
             && q8_proj
             && !attn_q_a_q8.is_empty()
@@ -2028,17 +2065,45 @@ impl AttnLayerWeights {
             && !w_shared_gate_q8.is_empty()
             && !w_shared_up_q8.is_empty()
             && !w_shared_down_q8.is_empty();
-        let attn_q_a = if skip_qkv { Vec::new() } else { deq("mla_q_a")? };
-        let attn_q_b = if skip_qkv { Vec::new() } else { deq("mla_q_b")? };
+        let attn_q_a = if skip_qkv {
+            Vec::new()
+        } else {
+            deq("mla_q_a")?
+        };
+        let attn_q_b = if skip_qkv {
+            Vec::new()
+        } else {
+            deq("mla_q_b")?
+        };
         let attn_kv = if skip_qkv { Vec::new() } else { deq("mla_kv")? };
-        let w_o_a = if skip_o { Vec::new() } else { deq("attn_output_a")? };
-        let w_o_b = if skip_o { Vec::new() } else { deq("attn_output_b")? };
+        let w_o_a = if skip_o {
+            Vec::new()
+        } else {
+            deq("attn_output_a")?
+        };
+        let w_o_b = if skip_o {
+            Vec::new()
+        } else {
+            deq("attn_output_b")?
+        };
         let attn_sinks = deq("attn_sinks")?;
-        let w_shared_gate = if skip_shared { Vec::new() } else { deq("moe_gate_shared")? };
-        let w_shared_up = if skip_shared { Vec::new() } else { deq("moe_up_shared")? };
-        let w_shared_down = if skip_shared { Vec::new() } else { deq("moe_down_shared")? };
+        let w_shared_gate = if skip_shared {
+            Vec::new()
+        } else {
+            deq("moe_gate_shared")?
+        };
+        let w_shared_up = if skip_shared {
+            Vec::new()
+        } else {
+            deq("moe_up_shared")?
+        };
+        let w_shared_down = if skip_shared {
+            Vec::new()
+        } else {
+            deq("moe_down_shared")?
+        };
 
-        // Compressor weights (M4 #266). Compressed layers (ratio > 1) have
+        // Compressor weights. Compressed layers (ratio > 1) have
         // four tensors per layer; dense layers (0, 1) have none. The classifier
         // emits `attn_compressor_{kv,gate,ape,norm}` role names; absent on dense.
         let try_deq = |role: &str| -> anyhow::Result<Vec<f32>> {
@@ -2061,20 +2126,33 @@ impl AttnLayerWeights {
         // matvec_f16). `has_attn/indexer_compressor()` treats f16-OR-f32 as
         // "present", so every compressor gate still fires. The ape/norm f32
         // stay (tiny; ape used on CPU, norm is the pooled-rms gamma).
-        let skip_attn_comp = lean && !attn_compressor_kv_f16.is_empty()
-            && !attn_compressor_gate_f16.is_empty();
-        let skip_idx_comp = lean && !indexer_compressor_kv_f16.is_empty()
+        let skip_attn_comp =
+            lean && !attn_compressor_kv_f16.is_empty() && !attn_compressor_gate_f16.is_empty();
+        let skip_idx_comp = lean
+            && !indexer_compressor_kv_f16.is_empty()
             && !indexer_compressor_gate_f16.is_empty();
-        let attn_compressor_kv =
-            if skip_attn_comp { Vec::new() } else { try_deq("attn_compressor_kv")? };
-        let attn_compressor_gate =
-            if skip_attn_comp { Vec::new() } else { try_deq("attn_compressor_gate")? };
+        let attn_compressor_kv = if skip_attn_comp {
+            Vec::new()
+        } else {
+            try_deq("attn_compressor_kv")?
+        };
+        let attn_compressor_gate = if skip_attn_comp {
+            Vec::new()
+        } else {
+            try_deq("attn_compressor_gate")?
+        };
         let attn_compressor_ape = try_deq("attn_compressor_ape")?;
         let attn_compressor_norm = try_deq("attn_compressor_norm")?;
-        let indexer_compressor_kv =
-            if skip_idx_comp { Vec::new() } else { try_deq("indexer_compressor_kv")? };
-        let indexer_compressor_gate =
-            if skip_idx_comp { Vec::new() } else { try_deq("indexer_compressor_gate")? };
+        let indexer_compressor_kv = if skip_idx_comp {
+            Vec::new()
+        } else {
+            try_deq("indexer_compressor_kv")?
+        };
+        let indexer_compressor_gate = if skip_idx_comp {
+            Vec::new()
+        } else {
+            try_deq("indexer_compressor_gate")?
+        };
         let indexer_compressor_ape = try_deq("indexer_compressor_ape")?;
         let indexer_compressor_norm = try_deq("indexer_compressor_norm")?;
         // Indexer SCORING projections: borrow F16 no-copy for the GPU
@@ -2084,20 +2162,23 @@ impl AttnLayerWeights {
         // `indexer_allowed_decode_one` early-returns all-allowed at n_comp<=top_k).
         let indexer_attn_q_b_f16 = raw_f16("indexer_attn_q_b")?;
         let indexer_proj_f16 = raw_f16("indexer_proj")?;
-        // DEFAULT OFF (was default-on): keep the f32 indexer-scoring weights so the
-        // CPU long-context indexer (the antirez oracle) runs by default. The GPU
-        // long-context indexer is the suspected cause of the "long generations go
-        // random" report and is now opt-in via DS4_GPU_INDEXER=1 (must match the
-        // single_buffer_encoder gate).
-        let gpu_indexer_on =
-            std::env::var("DS4_GPU_INDEXER").map(|v| v == "1").unwrap_or(false);
+        let gpu_indexer_on = std::env::var("DS4_GPU_INDEXER")
+            .map(|v| v != "0")
+            .unwrap_or(true);
         let skip_idx_score = lean
             && gpu_indexer_on
             && !indexer_attn_q_b_f16.is_empty()
             && !indexer_proj_f16.is_empty();
-        let indexer_attn_q_b =
-            if skip_idx_score { Vec::new() } else { try_deq("indexer_attn_q_b")? };
-        let indexer_proj = if skip_idx_score { Vec::new() } else { try_deq("indexer_proj")? };
+        let indexer_attn_q_b = if skip_idx_score {
+            Vec::new()
+        } else {
+            try_deq("indexer_attn_q_b")?
+        };
+        let indexer_proj = if skip_idx_score {
+            Vec::new()
+        } else {
+            try_deq("indexer_proj")?
+        };
 
         Ok(Self {
             params,
@@ -2282,13 +2363,13 @@ pub struct AttnStepInputs<'a> {
     /// from `KernelDispatcher::moe_routed_step`). For Phase A it is supplied
     /// by the caller (zero vector is a valid attention-only test).
     pub routed_out: &'a [f32],
-    /// Compressed KV rows for this layer (M4 #266). `None` or `Some(&[])`
+    /// Compressed KV rows for this layer. `None` or `Some(&[])`
     /// when there are no comp rows yet (e.g., pos < compress_ratio−1, or
     /// dense layer). Layout matches raw_kv: `[n_comp, n_lora_kv]` row-major.
     pub kv_comp_rows: Option<&'a [f32]>,
     /// Number of valid rows in `kv_comp_rows`.
     pub n_comp: u32,
-    /// Indexer-selected subset (M4 #267, ratio=4 only). `None` means
+    /// Indexer-selected subset ( =4 only). `None` means
     /// attend over all `n_comp` rows; `Some(sel)` means only rows in `sel`.
     pub comp_selected: Option<&'a [u32]>,
     /// Number of valid entries in `comp_selected`.
@@ -2320,7 +2401,7 @@ pub struct AttnPrefixOut {
     pub normed: Vec<f32>,
 }
 
-/// Inputs to `compressor_decode_one` (M4 #266).
+/// Inputs to `compressor_decode_one`.
 ///
 /// `wkv` / `wgate` / `ape` are dequantized matrices already loaded into
 /// `AttnLayerWeights`. `norm` is the per-`head_dim` gamma for the post-pool
@@ -2443,7 +2524,7 @@ pub fn compressor_decode_one<A: AttentionDispatcher>(
     let should_compress = ((pos + 1) % ratio) == 0;
 
     // 1. Project x onto kv_cur and sc_cur: kv_cur = x @ w_kv, sc_cur = x @ w_gate.
-    // M4 #306: antirez `compressor_decode_one` (ds4.c:6240) calls
+    // antirez `compressor_decode_one` (ds4.c:6240) calls
     // `quantize_q8_0_activation(x, ...)` then `matvec_q8_0_pair_prequant` —
     // i.e. x is q8_0-round-tripped before the int8 dot. Mirror with the same
     // DS4_Q8_0_ACT toggle that gates the attn LoRA / lm_head / shared_expert
@@ -2459,12 +2540,12 @@ pub fn compressor_decode_one<A: AttentionDispatcher>(
     } else {
         x
     };
-    // M4 #321 — paired dot reduction tree. Antirez `matvec_q8_0_pair_prequant`
+    // paired dot reduction tree. Antirez `matvec_q8_0_pair_prequant`
     // (ds4.c:6241) → `matvec_q8_0_pair_worker` (ds4.c:3035) → `dot_q8_0_row_pair`
     // (ds4.c:2876) uses 4× float32x4_t FMA accumulators reduced via NEON pair-add.
     // Our default scalar left-fold is f32-ULP-different. Gate the dot via
     // `dot_f32_antirez` under the existing DS4_MATVEC_F32_FIDELITY env (same
-    // class as M4 #307/#312/#316/#317/#318); paired loop becomes two
+    // class as ); paired loop becomes two
     // independent dots — semantically identical, reduction tree matches antirez.
     let antirez_dot_fidelity =
         std::env::var("DS4_MATVEC_F32_FIDELITY").ok().as_deref() == Some("1");
@@ -2533,7 +2614,7 @@ pub fn compressor_decode_one<A: AttentionDispatcher>(
     }
     // 6b. fp8-NOPE quantization when head_dim == DS4_N_HEAD_DIM (=512).
     // Antirez ds4.c:6276-6278: `dsv4_fp8_kv_quantize_row_inplace_cpu(out_comp,
-    // head_dim, DS4_N_ROT)`. M4 #285: gated together with kv_fp8_store so we
+    // head_dim, DS4_N_ROT)`. gated together with kv_fp8_store so we
     // can A/B both KV-write quant sites under one flag (DS4_FP8_KV_QUANT=1).
     let want_fp8_comp = std::env::var("DS4_FP8_KV_QUANT").ok().as_deref() == Some("1");
     if hd == 512 && n_rot > 0 && want_fp8_comp {
@@ -2583,7 +2664,7 @@ pub fn ds4_n_indexer_top_k() -> u32 {
         .unwrap_or(DS4_N_INDEXER_TOP_K)
 }
 
-/// Inputs to `indexer_allowed_decode_one` (M4 #267).
+/// Inputs to `indexer_allowed_decode_one`.
 ///
 /// All slices are owned upstream; the function returns an `allowed` bitmap
 /// of length `n_comp`. The 3 weight matrices below are the indexer-specific
@@ -2659,7 +2740,7 @@ pub fn indexer_allowed_decode_one<A: AttentionDispatcher>(
 
     // 1. q = w_q_b · qr_norm — shape `[n_head*head_dim]` col-major matvec.
     //    Antirez `matvec_any` (ds4.c:6657) routes through dot_f32 internally;
-    //    use the same reduction-tree fidelity env (M4 #307/#312/...) so the
+    //    use the same reduction-tree fidelity env so the
     //    indexer matvec switches in lockstep with the rest of attn-dispatch.
     let q_dim = n_head * head_dim;
     let antirez_dot_fidelity =
@@ -2751,7 +2832,7 @@ pub fn indexer_allowed_decode_one<A: AttentionDispatcher>(
 
 /// Run step 1 of the attention half in isolation: `hc_collapse_norm(Attn)`.
 /// Exposed so the composed driver can compute `normed` once and feed it to
-/// the compressor (M4 #266) before re-entering `decode_attn_prefix_with`,
+/// the compressor before re-entering `decode_attn_prefix_with`,
 /// which will independently recompute `normed`. The duplication is bit-exact
 /// and cheap (one HC norm per compressed layer).
 pub fn attn_collapse_norm_only<A: AttentionDispatcher>(
@@ -2781,7 +2862,7 @@ pub fn attn_collapse_norm_only<A: AttentionDispatcher>(
 /// Lifecycle: build ONCE per decode token (cos/sin depend only on `pos` and
 /// the rope params, both constant across the 43 layers in one step) and reuse
 /// for the Q-side forward (step 5) and Q-side backward (step 7) rotations. The
-/// per-call cost of `rope_tail` (M4 #355) is 15ms/layer × 43 = 645ms/token of
+/// per-call cost of `rope_tail` is 15ms/layer × 43 = 645ms/token of
 /// pure trig work; this collapses it to ~16ms/token (one table build per
 /// direction + 43 layers of f32 mul-add).
 pub fn precompute_rope_tail_table(
@@ -2806,8 +2887,7 @@ pub fn precompute_rope_tail_table(
     let mut corr_hi = 0.0f32;
     if ext_factor != 0.0 {
         let corr_dim = |b: f32| -> f32 {
-            (n_rot as f32) * ((n_ctx_orig as f32) / (b * 2.0 * PI)).ln()
-                / (2.0 * freq_base.ln())
+            (n_rot as f32) * ((n_ctx_orig as f32) / (b * 2.0 * PI)).ln() / (2.0 * freq_base.ln())
         };
         let start = corr_dim(beta_fast).floor();
         let end = corr_dim(beta_slow).ceil();
@@ -2871,7 +2951,7 @@ pub fn apply_rope_tail_with_table(x: &mut [f32], table: &[f32], n_rot: usize) {
 
 /// Run steps 1–8 of the attention half (through `attn_output_proj`).
 ///
-/// Phase B1: this is the seam between attention and MoE/router. After this
+/// this is the seam between attention and MoE/router. After this
 /// returns, the caller runs the `KernelDispatcher` MoE half on `normed`,
 /// produces a `routed_out`, then calls `decode_attn_suffix_with` to fold
 /// the shared expert and HC-expand into the next-layer residual.
@@ -2885,7 +2965,7 @@ pub fn decode_attn_prefix_with<A: AttentionDispatcher>(
     let n_lora_kv = p.n_lora_kv as usize;
     let _ds4_attn_trace = std::env::var("DS4_ATTN_TRACE").is_ok();
 
-    // M4 #365 Phase D Slice 1 — env-gated batched-prefix path. Default OFF
+    // env-gated batched-prefix path. Default OFF
     // preserves the existing 6-trait-call sequential body below; ON routes
     // through `attn_prefix_batched` so backends that override it can fuse
     // the GPU dispatches. Default impl is bit-identical to the sequential
@@ -2937,12 +3017,11 @@ pub fn decode_attn_prefix_with<A: AttentionDispatcher>(
     let hc_split_comb_attn = &hc_split_attn[2 * n_hc..2 * n_hc + n_hc * n_hc];
 
     let t_kvrms = std::time::Instant::now();
-    // 2. KV RMS norm (NOPE part only on KV). M4 #330o Phase C.3a.3:
+    // 2. KV RMS norm (NOPE part only on KV). Phase C.3a.3:
     //    qr arm is dead in the decode hot path (qr_normed is produced
     //    upstream by `KernelDispatcher::layer_qa_rms_batched`), so we
     //    call the kv-only variant.
-    let mut kv_normed =
-        dispatch.kv_rms_norm_row(p, step.kv_raw_row, &layer.qkv_gamma_kv);
+    let mut kv_normed = dispatch.kv_rms_norm_row(p, step.kv_raw_row, &layer.qkv_gamma_kv);
     let kvrms_us = t_kvrms.elapsed().as_micros();
 
     let t_rope_kv = std::time::Instant::now();
@@ -2962,7 +3041,7 @@ pub fn decode_attn_prefix_with<A: AttentionDispatcher>(
     let kvstore_us = t_kvstore.elapsed().as_micros();
 
     let t_rope_q = std::time::Instant::now();
-    // 5. RoPE-tail on Q heads. M4 #356: precompute (c, s) ONCE — cos/sin
+    // 5. RoPE-tail on Q heads. precompute (c, s) ONCE — cos/sin
     //    depend only on `pos` + rope params (constant across layers in a
     //    decode step), so collapse 43 × (128 heads × 32 trig pairs) trig
     //    calls into one table build + 43 × f32 mul-add layer-applies.
@@ -3022,7 +3101,7 @@ pub fn decode_attn_prefix_with<A: AttentionDispatcher>(
         );
     }
 
-    // 7. RoPE-tail backward on output heads. M4 #356: reuse precompute
+    // 7. RoPE-tail backward on output heads. reuse precompute
     //    pattern with backward=true (sign of s flipped at table build time).
     let mut heads_back = heads;
     if n_rot > 0 {
@@ -3078,7 +3157,7 @@ pub fn decode_attn_prefix_with<A: AttentionDispatcher>(
         );
     }
 
-    // M4 #280 — dump per-slot values of hc_split_post_attn and per-slot RMS of
+    // dump per-slot values of hc_split_post_attn and per-slot RMS of
     // after_attn_hc, gated on DS4_DUMP_HC_SPLIT_AT_POS=<pos> (e.g. 27 for the
     // first decode step after a 27-token prompt). Layer index printed so a
     // single run produces an L0…L42 fingerprint at the target position.
@@ -3205,7 +3284,7 @@ pub fn decode_attn_suffix_with<A: AttentionDispatcher>(
     let hc_split_post = &hc_split_ffn[n_hc..2 * n_hc];
     let hc_split_comb_ffn = &hc_split_ffn[2 * n_hc..2 * n_hc + n_hc * n_hc];
 
-    // M4 #282: dump ffn_normed + hc_split_ffn at pos=DS4_DUMP_FFN_NORMED_AT_POS for L0/L1.
+    // dump ffn_normed + hc_split_ffn at pos=DS4_DUMP_FFN_NORMED_AT_POS for L0/L1.
     // Compare element-wise against antirez `_ffn_norm-<L>_pos<P>.bin` to localize
     // the FFN-half direction divergence (input prefix.after_attn_hc matches antirez,
     // output ffn_normed direction does not).
@@ -3280,7 +3359,7 @@ pub fn decode_attn_suffix_with<A: AttentionDispatcher>(
         hc_split_comb_ffn,
     );
 
-    // M4 #280 — FFN-half dump, gated on DS4_DUMP_HC_SPLIT_AT_POS=<pos>.
+    // FFN-half dump, gated on DS4_DUMP_HC_SPLIT_AT_POS=<pos>.
     // Prints layer index alongside slot fingerprint for cross-layer comparison.
     if let Ok(target) = std::env::var("DS4_DUMP_HC_SPLIT_AT_POS") {
         if let Ok(target_pos) = target.parse::<u32>() {
@@ -3362,12 +3441,12 @@ pub fn hc_expand_add_only(
 /// MoE/router `routed_out`. The driver uses this to feed the MoE the correct
 /// `ffn_normed` (not the attention-half `prefix.normed`).
 ///
-/// M4 #330o Phase C.3b.3: under `DS4_SILU_FIDELITY=0` (default-branch silu),
+/// under `DS4_SILU_FIDELITY=0` (default-branch silu),
 /// routes the shared-expert FFN body (gate matvec + up matvec + SwiGLU +
 /// optional q8_0 + down matvec) through `K::shared_chain_batched`, which the
 /// Metal backend overrides to pack into a single MTLCommandBuffer (saves up to
 /// 3 cwr per layer when `DS4_Q8_0_ACT=1`). The HC-expand-add post-amble runs
-/// separately via `hc_expand_add_only`. Under `DS4_SILU_FIDELITY=1` (M4 #311)
+/// separately via `hc_expand_add_only`. Under `DS4_SILU_FIDELITY=1`
 /// the batched primitive is unsafe (Metal swiglu kernel uses default-branch
 /// silu only), so we fall back to the sequential `A::shared_expert` +
 /// `A::shared_down_hc_expand_add` trait calls — same behaviour as before
@@ -3380,7 +3459,7 @@ pub fn decode_attn_ffn_post_with<K: crate::dispatch::KernelDispatcher, A: Attent
     ffn_pre: &FfnPreOut,
     routed_out: &[f32],
     pos: u32,
-    // Phase C-B Slice 5-redo: if `Some(s)`, use `s` as `shared_out`
+    // B Slice 5-redo: if `Some(s)`, use `s` as `shared_out`
     // instead of computing it via `k.shared_chain_batched`. The fused
     // `moe_and_shared_chain_batched` produces this; callers under the
     // fidelity branch (`DS4_SILU_FIDELITY=1`) pass `None`. The caller
@@ -3526,9 +3605,14 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    /// Serializes tests that mutate process-global env vars
-    /// (DS4_Q8_0_ACT etc.) so parallel cargo-test runners don't race.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    /// The ONE crate-wide env lock (see `crate::ENV_LOCK`).
+    ///
+    /// This was a second, file-local mutex. Two mutexes guarding one piece of process-global
+    /// state is the same as no mutex: this file's tests excluded each other while a test in
+    /// another module set the same variable freely -- which is exactly how the SiLU gate test
+    /// in forward.rs failed intermittently. Aliased rather than deleted so all 14 existing
+    /// call sites keep working and cannot drift back apart.
+    use crate::ENV_LOCK;
 
     fn dummy_params() -> LayerParams {
         LayerParams {
@@ -3562,7 +3646,7 @@ mod tests {
         assert_eq!(p.hc_dim(), 8);
     }
 
-    /// M4 #303 — antirez `layer_shared_ffn_one` (ds4.c:4880-4912) calls
+    /// antirez `layer_shared_ffn_one` (ds4.c:4880-4912) calls
     /// `matvec_q8_0(out, ffn_down_shexp, mid)` which `quantize_q8_0_activation`s
     /// `mid` BEFORE the int8 dot (ds4.c:3337). Our `shared_down_hc_expand_add`
     /// previously dotted f32-direct against `shared_mid`, retaining precision
@@ -3577,26 +3661,32 @@ mod tests {
         // 64-element mid: 2 q8_0 blocks of 32 each. Adversarial values that
         // straddle half-quanta so lrintf rounding effectively differs from
         // a no-op identity.
-        let mut shared_mid: Vec<f32> = (0..64).map(|i| {
-            // block 0: amax≈10.0 with half-quanta at ~0.039
-            // block 1: amax≈100.0 with half-quanta at ~0.394
-            if i < 32 {
-                let frac = (i as f32 - 16.0) * 0.625; // -10.0..+9.375
-                frac + 0.0193 // sit between two integer quanta
-            } else {
-                let frac = (i as f32 - 48.0) * 6.25; // -100.0..+93.75
-                frac - 0.1969
-            }
-        }).collect();
-        shared_mid[0] = 10.0;   // pin block-0 amax
+        let mut shared_mid: Vec<f32> = (0..64)
+            .map(|i| {
+                // block 0: amax≈10.0 with half-quanta at ~0.039
+                // block 1: amax≈100.0 with half-quanta at ~0.394
+                if i < 32 {
+                    let frac = (i as f32 - 16.0) * 0.625; // -10.0..+9.375
+                    frac + 0.0193 // sit between two integer quanta
+                } else {
+                    let frac = (i as f32 - 48.0) * 6.25; // -100.0..+93.75
+                    frac - 0.1969
+                }
+            })
+            .collect();
+        shared_mid[0] = 10.0; // pin block-0 amax
         shared_mid[32] = 100.0; // pin block-1 amax
 
         // Discriminator: confirm q8_0 round-trip actually perturbs mid.
         let mid_q80 = crate::forward::q8_0_round_trip(&shared_mid);
-        let any_diff = shared_mid.iter().zip(mid_q80.iter())
+        let any_diff = shared_mid
+            .iter()
+            .zip(mid_q80.iter())
             .any(|(a, b)| a.to_bits() != b.to_bits());
-        assert!(any_diff,
-            "q8_0 round-trip identity on adversarial mid — test is trivial");
+        assert!(
+            any_diff,
+            "q8_0 round-trip identity on adversarial mid — test is trivial"
+        );
 
         // d_embd=8, sd=64. Hand-roll w_down with bit patterns that propagate
         // any change in `mid` to a different `shared_out` value.
@@ -3608,7 +3698,9 @@ mod tests {
         let n_hc = p.n_hc as usize;
         let mut seed = 0xDEADBEEF1234CAFEu64;
         let lcg = |s: &mut u64| -> f32 {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((*s >> 33) as u32) as f32) / (u32::MAX as f32) * 2.0 - 1.0
         };
         let w_down: Vec<f32> = (0..d_embd * sd).map(|_| lcg(&mut seed)).collect();
@@ -3619,38 +3711,59 @@ mod tests {
 
         let d = CpuAttentionDispatcher;
         // Snapshot env, mutate carefully (under shared ENV_LOCK).
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
         let prev = std::env::var("DS4_Q8_0_ACT").ok();
 
         std::env::remove_var("DS4_Q8_0_ACT");
         let ungated = d.shared_down_hc_expand_add(
-            &p, &shared_mid, &w_down, &routed_out, &after_attn_hc,
-            &hc_split_post, &hc_split_comb);
+            &p,
+            &shared_mid,
+            &w_down,
+            &routed_out,
+            &after_attn_hc,
+            &hc_split_post,
+            &hc_split_comb,
+        );
 
         std::env::set_var("DS4_Q8_0_ACT", "1");
         let gated = d.shared_down_hc_expand_add(
-            &p, &shared_mid, &w_down, &routed_out, &after_attn_hc,
-            &hc_split_post, &hc_split_comb);
+            &p,
+            &shared_mid,
+            &w_down,
+            &routed_out,
+            &after_attn_hc,
+            &hc_split_post,
+            &hc_split_comb,
+        );
 
         // Restore env.
         match prev {
             Some(v) => std::env::set_var("DS4_Q8_0_ACT", v),
-            None    => std::env::remove_var("DS4_Q8_0_ACT"),
+            None => std::env::remove_var("DS4_Q8_0_ACT"),
         }
 
         // The two paths MUST differ at bit level — otherwise the gate is
         // a no-op and we have not actually applied the antirez-fidelity fix.
-        let any_bit_diff = ungated.iter().zip(gated.iter())
+        let any_bit_diff = ungated
+            .iter()
+            .zip(gated.iter())
             .any(|(a, b)| a.to_bits() != b.to_bits());
-        assert!(any_bit_diff,
-            "DS4_Q8_0_ACT gate did not change shared_down output — round-trip is a no-op");
+        assert!(
+            any_bit_diff,
+            "DS4_Q8_0_ACT gate did not change shared_down output — round-trip is a no-op"
+        );
 
         // Sanity: gated output must match a hand-stamped antirez-spec
         // reference computed by manually round-tripping mid through q8_0.
-        let want_shared_out: Vec<f32> = (0..d_embd).map(|e| {
-            let row = &w_down[e * sd..(e + 1) * sd];
-            row.iter().zip(mid_q80.iter()).map(|(a, b)| a * b).sum::<f32>()
-        }).collect();
+        let want_shared_out: Vec<f32> = (0..d_embd)
+            .map(|e| {
+                let row = &w_down[e * sd..(e + 1) * sd];
+                row.iter()
+                    .zip(mid_q80.iter())
+                    .map(|(a, b)| a * b)
+                    .sum::<f32>()
+            })
+            .collect();
         // hc_split_post = 1.0, hc_split_comb = 0 → after[dst, e] = shared_out[e]
         // (since routed_out=0, after_attn_hc=0). So `gated[dst*d_embd+e]` must
         // equal `want_shared_out[e]` for each dst.
@@ -3658,13 +3771,16 @@ mod tests {
             for e in 0..d_embd {
                 let g = gated[dst * d_embd + e];
                 let w = want_shared_out[e];
-                assert_eq!(g.to_bits(), w.to_bits(),
-                    "dst={dst} e={e}: gated={g} antirez-ref={w}");
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "dst={dst} e={e}: gated={g} antirez-ref={w}"
+                );
             }
         }
     }
 
-    /// M4 #304 — antirez `hc_post_one` (ds4.c:4813) calls
+    /// antirez `hc_post_one` (ds4.c:4813) calls
     /// `matvec_q8_0(out, attn_output_b, low)` which `quantize_q8_0_activation`s
     /// `low` (the grouped-matvec output) BEFORE the int8 dot (ds4.c:3337).
     /// Our `attn_output_proj` stage-2 previously dotted `attn_low` f32-direct
@@ -3699,7 +3815,9 @@ mod tests {
 
         let mut seed = 0xDECAFBADBADC0FFEu64;
         let lcg = |s: &mut u64| -> f32 {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((*s >> 33) as u32) as f32) / (u32::MAX as f32) * 2.0 - 1.0
         };
 
@@ -3708,8 +3826,9 @@ mod tests {
         // then attn_low = sum of row entries; just let LCG generate dense
         // inputs and verify post-hoc that q8_0 round-trip changes attn_low.
         let heads: Vec<f32> = (0..q_dim).map(|_| lcg(&mut seed)).collect();
-        let w_o_a: Vec<f32> =
-            (0..n_groups as usize * n_lora_o * group_dim as usize).map(|_| lcg(&mut seed)).collect();
+        let w_o_a: Vec<f32> = (0..n_groups as usize * n_lora_o * group_dim as usize)
+            .map(|_| lcg(&mut seed))
+            .collect();
         let w_o_b: Vec<f32> = (0..d_embd * out_low_dim).map(|_| lcg(&mut seed)).collect();
         let cur_hc = vec![0.0f32; n_hc as usize * d_embd];
         let hc_split_post = vec![1.0f32; n_hc as usize];
@@ -3725,8 +3844,7 @@ mod tests {
                 for l in 0..n_lora_o {
                     let row = &w_o_a[(g * n_lora_o + l) * group_dim as usize
                         ..(g * n_lora_o + l + 1) * group_dim as usize];
-                    al[g * n_lora_o + l] =
-                        row.iter().zip(heads_g.iter()).map(|(a, b)| a * b).sum();
+                    al[g * n_lora_o + l] = row.iter().zip(heads_g.iter()).map(|(a, b)| a * b).sum();
                 }
             }
             al
@@ -3744,7 +3862,7 @@ mod tests {
         );
 
         // Snapshot env, mutate carefully (under shared ENV_LOCK).
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
         let prev = std::env::var("DS4_Q8_0_ACT").ok();
 
         std::env::remove_var("DS4_Q8_0_ACT");
@@ -3796,7 +3914,10 @@ mod tests {
         let attn_out_ref: Vec<f32> = (0..d_embd)
             .map(|e| {
                 let row = &w_o_b[e * out_low_dim..(e + 1) * out_low_dim];
-                row.iter().zip(attn_low_q80.iter()).map(|(a, b)| a * b).sum::<f32>()
+                row.iter()
+                    .zip(attn_low_q80.iter())
+                    .map(|(a, b)| a * b)
+                    .sum::<f32>()
             })
             .collect();
         for dst in 0..n_hc as usize {
@@ -3884,7 +4005,7 @@ mod tests {
         );
     }
 
-    /// M4 #356: assert `precompute_rope_tail_table` + `apply_rope_tail_with_table`
+    /// assert `precompute_rope_tail_table` + `apply_rope_tail_with_table`
     /// is BIT-IDENTICAL to the trait `rope_tail` across n_heads × n_rot input
     /// shapes, both directions (forward + backward), with YaRN scaling enabled
     /// — the precompute path is the optimization replacing per-head trig with
@@ -3941,7 +4062,7 @@ mod tests {
         }
     }
 
-    /// M4 #267 — `indexer_allowed_decode_one` aggressive top-k discriminator.
+    /// `indexer_allowed_decode_one` aggressive top-k discriminator.
     ///
     /// Build a fixture where each comp row has a hand-chosen, distinct score
     /// rank, then assert that the returned `allowed[]` bitmap contains EXACTLY
@@ -3957,6 +4078,10 @@ mod tests {
     /// it's a no-op — rope itself is exercised by the rope_tail_* tests.
     #[test]
     fn indexer_allowed_decode_one_picks_top_k_by_score() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Params: indexer ignores most p.* fields; we set n_rot=0 to disable
         // rope (tested separately), and pick n_head/head_dim small for the
         // fixture.
@@ -3996,11 +4121,11 @@ mod tests {
         // Top-3 by score = {0, 2, 4}.
         let index_comp_kv: Vec<f32> = vec![
             10.0, 0.0, // c=0
-             1.0, 0.0, // c=1
-             7.0, 0.0, // c=2
+            1.0, 0.0, // c=1
+            7.0, 0.0, // c=2
             -3.0, 0.0, // c=3 — negative → ReLU clamps score to 0
-             4.0, 0.0, // c=4
-             0.5, 0.0, // c=5
+            4.0, 0.0, // c=4
+            0.5, 0.0, // c=5
         ];
 
         let inputs = IndexerInputs {
@@ -4013,8 +4138,7 @@ mod tests {
             top_k,
         };
         let d = CpuAttentionDispatcher;
-        let (allowed, n_sel) =
-            indexer_allowed_decode_one(&d, &p, &inputs, &cur, &qr_norm, 0);
+        let (allowed, n_sel) = indexer_allowed_decode_one(&d, &p, &inputs, &cur, &qr_norm, 0);
 
         assert_eq!(n_sel, 3, "n_selected must equal top_k");
         assert_eq!(allowed.len(), n_comp as usize);
@@ -4028,7 +4152,10 @@ mod tests {
         // Aggressive cross-checks against common bugs:
         //   - bottom-k bug would select {3, 5, 1} (lowest scores).
         let bottom_k = [false, true, false, true, false, true];
-        assert_ne!(allowed, bottom_k, "indexer picked bottom-k instead of top-k");
+        assert_ne!(
+            allowed, bottom_k,
+            "indexer picked bottom-k instead of top-k"
+        );
         //   - all-true bug (e.g., top_k clamp missing).
         assert!(allowed.iter().any(|&a| !a), "indexer returned all-true");
         //   - missing ReLU on negative dot: if dot<0 was kept, c=3 score=-2.12
@@ -4047,6 +4174,10 @@ mod tests {
     /// only the correct ReLU implementation excludes it from the top-3.
     #[test]
     fn indexer_allowed_decode_one_relu_clamps_negative_dot() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let mut p = dummy_params();
         p.n_rot = 0;
         let n_head = 1u32;
@@ -4071,11 +4202,11 @@ mod tests {
         // Top-3 under correct max(0,·) ReLU: {4, 0, 1} (scores 4, 3, 2).
         // Top-3 under buggy abs():            {3, 4, 0} (scores 8, 4, 3).
         let index_comp_kv: Vec<f32> = vec![
-             3.0, 0.0, // c=0
-             2.0, 0.0, // c=1
-             1.0, 0.0, // c=2
+            3.0, 0.0, // c=0
+            2.0, 0.0, // c=1
+            1.0, 0.0, // c=2
             -8.0, 0.0, // c=3 — large magnitude negative
-             4.0, 0.0, // c=4
+            4.0, 0.0, // c=4
         ];
 
         let inputs = IndexerInputs {
@@ -4088,8 +4219,7 @@ mod tests {
             top_k,
         };
         let d = CpuAttentionDispatcher;
-        let (allowed, _) =
-            indexer_allowed_decode_one(&d, &p, &inputs, &cur, &qr_norm, 0);
+        let (allowed, _) = indexer_allowed_decode_one(&d, &p, &inputs, &cur, &qr_norm, 0);
 
         let want_selected = [true, true, false, false, true];
         assert_eq!(
@@ -4109,13 +4239,17 @@ mod tests {
     /// (returns all-true bitmap). Guards against off-by-one in the clamp.
     #[test]
     fn indexer_allowed_decode_one_returns_all_when_top_k_ge_n_comp() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let mut p = dummy_params();
         p.n_rot = 0;
         let n_comp = 4u32;
         let top_k = 4u32; // == n_comp triggers early return
         let inputs = IndexerInputs {
-            w_q_b: &[0.0; 2 * 1 * 2],   // n_lora_q * n_head * head_dim
-            w_proj: &[0.0; 2 * 1],      // d_embd * n_head
+            w_q_b: &[0.0; 2 * 1 * 2],     // n_lora_q * n_head * head_dim
+            w_proj: &[0.0; 2 * 1],        // d_embd * n_head
             index_comp_kv: &[0.0; 4 * 2], // n_comp * head_dim
             n_comp,
             n_head: 1,
@@ -4124,7 +4258,9 @@ mod tests {
         };
         let d = CpuAttentionDispatcher;
         let (allowed, n_sel) = indexer_allowed_decode_one(
-            &d, &p, &inputs,
+            &d,
+            &p,
+            &inputs,
             &[0.0f32; 2], // cur
             &[0.0f32; 2], // qr_norm
             0,
@@ -4136,6 +4272,10 @@ mod tests {
     /// Edge-case: `n_comp == 0` must return empty bitmap and n_selected=0.
     #[test]
     fn indexer_allowed_decode_one_handles_empty_n_comp() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let mut p = dummy_params();
         p.n_rot = 0;
         let inputs = IndexerInputs {
@@ -4148,13 +4288,13 @@ mod tests {
             top_k: 5,
         };
         let d = CpuAttentionDispatcher;
-        let (allowed, n_sel) = indexer_allowed_decode_one(
-            &d, &p, &inputs, &[0.0f32; 2], &[0.0f32; 2], 0);
+        let (allowed, n_sel) =
+            indexer_allowed_decode_one(&d, &p, &inputs, &[0.0f32; 2], &[0.0f32; 2], 0);
         assert_eq!(n_sel, 0);
         assert!(allowed.is_empty());
     }
 
-    // M4 #301 failing-first: verbatim antirez `rope_tail_ext_inplace` (ds4.c:4545-4593)
+    // failing-first: verbatim antirez `rope_tail_ext_inplace` (ds4.c:4545-4593)
     // exercised at a realistic compressed-layer config — freq_base=160000, scale=1/16,
     // ext_factor=1.0, attn_factor≈0.78 — across n_head=2, n_rot=64, pos=27.
     // If our port diverges at any pair index, this test pinpoints the bug.
@@ -4179,8 +4319,7 @@ mod tests {
         let mut corr_dims = [0.0f32, 0.0];
         if ext_factor != 0.0 {
             let corr_dim = |b: f32| -> f32 {
-                (n_rot as f32)
-                    * ((n_ctx_orig as f32) / (b * 2.0 * std::f32::consts::PI)).ln()
+                (n_rot as f32) * ((n_ctx_orig as f32) / (b * 2.0 * std::f32::consts::PI)).ln()
                     / (2.0 * freq_base.ln())
             };
             let start = corr_dim(beta_fast).floor();
@@ -4198,8 +4337,8 @@ mod tests {
                 let mut mscale = attn_factor;
                 if ext_factor != 0.0 {
                     // Antirez uses (i0 / 2) INTEGER DIVISION, but i is always even.
-                    let y = ((i / 2) as f32 - corr_dims[0])
-                        / 0.001f32.max(corr_dims[1] - corr_dims[0]);
+                    let y =
+                        ((i / 2) as f32 - corr_dims[0]) / 0.001f32.max(corr_dims[1] - corr_dims[0]);
                     let ramp = 1.0 - y.clamp(0.0, 1.0);
                     let ramp_mix = ramp * ext_factor;
                     theta = theta_interp * (1.0 - ramp_mix) + theta_extrap * ramp_mix;
@@ -4217,7 +4356,7 @@ mod tests {
         }
     }
 
-    // M4 #301 failing-first: verbatim antirez `rms_norm_weight` (ds4.c:2560-2566)
+    // failing-first: verbatim antirez `rms_norm_weight` (ds4.c:2560-2566)
     // ported as reference. Our `rms_norm_inplace` MUST match bit-identically (after
     // the f64-accumulator fix) at d_embd=4096 — anything else means a regression.
     fn antirez_rms_norm_weight(x: &mut [f32], weight: &[f32], eps: f32) {
@@ -4248,10 +4387,12 @@ mod tests {
     fn rms_norm_inplace_matches_antirez_at_d_embd_4096() {
         // Discriminating test: at d_embd=4096 with mixed-magnitude values, the f32
         // accumulator we previously used loses ~10 bits vs antirez's f64 accumulator.
-        // After M4 #301 fix, both must match bit-identically.
+        // After fix, both must match bit-identically.
         let mut seed = 0xC0FFEE_C0FFEE_C0u64;
         let lcg = |s: &mut u64| {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (*s >> 32) as u32
         };
         // d_embd=4096, mixed magnitudes from -3.0 to +3.0
@@ -4394,7 +4535,10 @@ mod tests {
                 "i={i}: got={got}, antirez={exp}, abs={abs}, rel={rel}"
             );
         }
-        assert!(max_abs < 1e-5, "rope_tail max_abs={max_abs} max_rel={max_rel}");
+        assert!(
+            max_abs < 1e-5,
+            "rope_tail max_abs={max_abs} max_rel={max_rel}"
+        );
     }
 
     #[test]
@@ -4466,6 +4610,10 @@ mod tests {
 
     #[test]
     fn kv_fp8_store_handles_realistic_row_no_nan() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Realistic post-rms-norm KV row with head_dim=512 (DS4 real shape).
         let mut p = dummy_params();
         p.head_dim = 512;
@@ -4502,6 +4650,10 @@ mod tests {
 
     #[test]
     fn kv_fp8_store_advances_position() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let p = dummy_params();
         let d = CpuAttentionDispatcher;
         let row = p.n_lora_kv as usize;
@@ -4569,7 +4721,7 @@ mod tests {
         assert!(row[127] < -47.0, "block-1 negative value got {}", row[127]);
     }
 
-    // M4 #301 failing-first: verbatim antirez `dsv4_fp8_kv_quantize_row_inplace_cpu`
+    // failing-first: verbatim antirez `dsv4_fp8_kv_quantize_row_inplace_cpu`
     // (ds4.c:1486-1504) as ground truth; assert bit-exact match across adversarial
     // inputs that target each branch (amax<1e-4 clamp, log2-ceil scale rounding,
     // ±448 clip, NOPE-only operation).
@@ -4653,10 +4805,18 @@ mod tests {
             x[i] = if i % 2 == 0 { 500.0 } else { -123.456 };
         }
         for i in 128..192 {
-            x[i] = if i == 130 { 448.0 } else { (i as f32 * 0.073).sin() * 200.0 };
+            x[i] = if i == 130 {
+                448.0
+            } else {
+                (i as f32 * 0.073).sin() * 200.0
+            };
         }
         for i in 192..256 {
-            x[i] = if i == 200 { 449.0 } else { -(i as f32 * 0.111).cos() * 150.0 };
+            x[i] = if i == 200 {
+                449.0
+            } else {
+                -(i as f32 * 0.111).cos() * 150.0
+            };
         }
         // Rope tail should stay byte-exact.
         for i in 256..320 {
@@ -4741,6 +4901,10 @@ mod tests {
 
     #[test]
     fn flash_attn_decode_attends_to_only_row_with_unit_q() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let p = dummy_params();
         let d = CpuAttentionDispatcher;
         // n_head=2, head_dim=4, n_lora_kv=4 (no separate rope extension)
@@ -4767,7 +4931,7 @@ mod tests {
         assert!(out[4] > 0.9, "head1 out[0]={}", out[4]);
     }
 
-    /// M4 #305 — antirez `layer_attention_rows_one` (ds4.c:4773-4782) does:
+    /// antirez `layer_attention_rows_one` (ds4.c:4773-4782) does:
     ///   1. `denom = expf(sinks - max);`
     ///   2. `for r: weight = expf(score[r] - max); denom += weight;
     ///             axpy_f32(oh, kv_r, weight)`   // un-normalized!
@@ -4785,6 +4949,10 @@ mod tests {
     /// bit-exactly.
     #[test]
     fn flash_attn_decode_matches_antirez_normalize_late_order() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         // Build n_head=2, head_dim=8, n_kv=32 with kv values straddling the
         // f32 precision boundary so that summing un-normalized weights vs
         // pre-normalized weights produces distinct ULP rounding cascades.
@@ -4813,12 +4981,18 @@ mod tests {
         let mut kv = vec![0.0f32; cap as usize * row];
         let mut seed = 0xCAFEBABEDEADBEEFu64;
         let lcg = |s: &mut u64| -> f32 {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((*s >> 33) as u32) as f32) / (u32::MAX as f32) * 2.0 - 1.0
         };
         for r in 0..cap as usize {
             // first slot drives the score; r==0 is the strongly-attended row.
-            kv[r * row] = if r == 0 { 5.0 } else { -2.0 + (r as f32) * 0.07 };
+            kv[r * row] = if r == 0 {
+                5.0
+            } else {
+                -2.0 + (r as f32) * 0.07
+            };
             // remaining slots are "V" — give them diverse magnitudes so
             // weighted sums collide between orderings.
             for d in 1..row {
@@ -4833,8 +5007,17 @@ mod tests {
 
         let d = CpuAttentionDispatcher;
         let ours = d.flash_attn_decode(
-            &p, &q, &kv, /*n_raw*/ n_kv, /*raw_cap*/ cap, /*raw_start*/ 0,
-            None, 0, None, 0, &attn_sinks,
+            &p,
+            &q,
+            &kv,
+            /*n_raw*/ n_kv,
+            /*raw_cap*/ cap,
+            /*raw_start*/ 0,
+            None,
+            0,
+            None,
+            0,
+            &attn_sinks,
         );
 
         // Hand-stamp antirez-spec (normalize-LATE):
@@ -4932,7 +5115,7 @@ mod tests {
         }
     }
 
-    /// M4 #312 — `flash_attn_decode` Q·K dot reduction-tree topology vs
+    /// `flash_attn_decode` Q·K dot reduction-tree topology vs
     /// antirez `dot_f32` (ds4.c:4689). Default path uses
     /// `Iterator::sum::<f32>()` — a sequential left-fold f32 accumulator.
     /// Antirez `dot_f32` uses two 4-lane f32 FMA partials reduced via a
@@ -4940,14 +5123,14 @@ mod tests {
     /// Algebraically equal in real arithmetic; f32-ULP different.
     ///
     /// `DS4_MATVEC_F32_FIDELITY=1` switches the dot to the antirez form.
-    /// Same env as M4 #307 (matvec_f32) — both are the same divergence
+    /// Same env as (matvec_f32) — both are the same divergence
     /// class, different callsites.
     ///
     /// Test exercises 256-element vectors with mixed-magnitude entries so
     /// the two reduction trees pick up distinct ULP rounding cascades.
     #[test]
     fn flash_attn_decode_dot_antirez_fidelity_gate_switches_reducer() {
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
 
         // n_head=1, head_dim=256, n_kv=2 (one strongly-attended row +
         // one decoy). head_dim must be ≥ 8 to exercise the 8-wide FMA
@@ -4978,7 +5161,9 @@ mod tests {
         let mut kv = vec![0.0f32; cap as usize * row];
         let mut seed = 0x1234567890ABCDEFu64;
         let lcg = |s: &mut u64| -> f32 {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((*s >> 33) as u32) as f32) / (u32::MAX as f32) * 2.0 - 1.0
         };
         // row 0 + row 1 dots come out close (~64 and ~57.6 before scale),
@@ -4997,12 +5182,9 @@ mod tests {
 
         // Hand-stamp BOTH dot orderings explicitly.
         let scale_f = (head_dim as f32).sqrt().recip();
-        let dot_leftfold = |a: &[f32], b: &[f32]| -> f32 {
-            a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
-        };
-        let dot_antirez = |a: &[f32], b: &[f32]| -> f32 {
-            crate::forward::dot_f32_antirez(a, b)
-        };
+        let dot_leftfold =
+            |a: &[f32], b: &[f32]| -> f32 { a.iter().zip(b.iter()).map(|(x, y)| x * y).sum() };
+        let dot_antirez = |a: &[f32], b: &[f32]| -> f32 { crate::forward::dot_f32_antirez(a, b) };
 
         // Verify the two dots actually diverge on (q, kv_row0) — if not,
         // the test is trivial.
@@ -5010,8 +5192,7 @@ mod tests {
         let ar0 = dot_antirez(&q[..row], &kv[..row]);
         let lf1 = dot_leftfold(&q[..row], &kv[row..2 * row]);
         let ar1 = dot_antirez(&q[..row], &kv[row..2 * row]);
-        let any_dot_diff =
-            lf0.to_bits() != ar0.to_bits() || lf1.to_bits() != ar1.to_bits();
+        let any_dot_diff = lf0.to_bits() != ar0.to_bits() || lf1.to_bits() != ar1.to_bits();
         assert!(
             any_dot_diff,
             "left-fold sum and antirez dot_f32 produced bit-identical results — \
@@ -5020,7 +5201,7 @@ mod tests {
         );
 
         // Hand-stamp full flash-attn output for each dot path. (Both use
-        // normalize-LATE — that's M4 #305 and not the discriminator here.)
+        // normalize-LATE — that's and not the discriminator here.)
         let attn_with = |dot: &dyn Fn(&[f32], &[f32]) -> f32| -> Vec<f32> {
             let mut out = vec![0.0f32; n_head as usize * row];
             for h in 0..n_head as usize {
@@ -5068,9 +5249,8 @@ mod tests {
 
         // Gate OFF → ours == left-fold.
         std::env::remove_var("DS4_MATVEC_F32_FIDELITY");
-        let ours_off = d.flash_attn_decode(
-            &p, &q, &kv, n_kv, cap, 0, None, 0, None, 0, &attn_sinks,
-        );
+        let ours_off =
+            d.flash_attn_decode(&p, &q, &kv, n_kv, cap, 0, None, 0, None, 0, &attn_sinks);
         for i in 0..ours_off.len() {
             assert_eq!(
                 ours_off[i].to_bits(),
@@ -5083,9 +5263,7 @@ mod tests {
 
         // Gate ON → ours == antirez dot.
         std::env::set_var("DS4_MATVEC_F32_FIDELITY", "1");
-        let ours_on = d.flash_attn_decode(
-            &p, &q, &kv, n_kv, cap, 0, None, 0, None, 0, &attn_sinks,
-        );
+        let ours_on = d.flash_attn_decode(&p, &q, &kv, n_kv, cap, 0, None, 0, None, 0, &attn_sinks);
         std::env::remove_var("DS4_MATVEC_F32_FIDELITY");
         for i in 0..ours_on.len() {
             assert_eq!(
@@ -5098,11 +5276,11 @@ mod tests {
         }
     }
 
-    /// M4 #316 — `hc_collapse_norm` step (b) computes `mix = hc_fn @ flat`
+    /// `hc_collapse_norm` step (b) computes `mix = hc_fn @ flat`
     /// row-by-row using `Iterator::sum::<f32>()` (left-fold). Antirez
     /// `matvec_f16` (ds4.c:2620) → `dot_f16_row` (ds4.c:2587) uses two
     /// 4-lane FMA partials + pairwise add via `vaddvq_f32(vaddq_f32(...))`,
-    /// same reduction-tree topology as M4 #307 / #312.
+    /// same reduction-tree topology as 
     ///
     /// Algebraically equal; f32-ULP different. `DS4_MATVEC_F32_FIDELITY=1`
     /// switches the dot to `dot_f32_antirez`. Reuses existing env (no new
@@ -5110,7 +5288,7 @@ mod tests {
     /// × 43 layers), so per-call ULP differences compound.
     #[test]
     fn hc_collapse_norm_mix_dot_antirez_fidelity_gate_switches_reducer() {
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
 
         // d_embd = 256 → hc_dim = 512 (n_hc=2); the per-row dot of length
         // 512 pushes 64 iterations through the 8-wide FMA partial loop.
@@ -5127,7 +5305,9 @@ mod tests {
         // (the `cur` aggregate) so the propagation can be asserted.
         let mut seed = 0xFEEDFACEBADDEEDu64;
         let lcg = |s: &mut u64| -> f32 {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((*s >> 33) as u32) as f32) / (u32::MAX as f32) * 2.0 - 1.0
         };
         // Inputs tuned so the dot reduction trees diverge cleanly AND
@@ -5146,8 +5326,7 @@ mod tests {
         // accumulators (acc0/acc1) so the small terms aren't lost.
         for r in 0..mix_hc {
             for i in 0..hc_dim {
-                hc_fn[r * hc_dim + i] = if i & 1 == 0 { 1.0 } else { 1e-4 }
-                    * lcg(&mut seed);
+                hc_fn[r * hc_dim + i] = if i & 1 == 0 { 1.0 } else { 1e-4 } * lcg(&mut seed);
             }
         }
         // pre_scale = 1e-2 keeps mix*scale small enough for sigmoid to
@@ -5183,23 +5362,51 @@ mod tests {
 
         // Gate OFF: hc_collapse_norm uses left-fold sum.
         std::env::remove_var("DS4_MATVEC_F32_FIDELITY");
-        let (cur_off, _normed_off, _split_off) =
-            d.hc_collapse_norm(&p, HcKind::Attn, &hc_fn, &hc_scale, &hc_base, &prev_hc, None);
+        let (cur_off, _normed_off, _split_off) = d.hc_collapse_norm(
+            &p,
+            HcKind::Attn,
+            &hc_fn,
+            &hc_scale,
+            &hc_base,
+            &prev_hc,
+            None,
+        );
 
         // Gate ON: hc_collapse_norm uses antirez FMA pair-reduce dot.
         std::env::set_var("DS4_MATVEC_F32_FIDELITY", "1");
-        let (cur_on, _normed_on, _split_on) =
-            d.hc_collapse_norm(&p, HcKind::Attn, &hc_fn, &hc_scale, &hc_base, &prev_hc, None);
+        let (cur_on, _normed_on, _split_on) = d.hc_collapse_norm(
+            &p,
+            HcKind::Attn,
+            &hc_fn,
+            &hc_scale,
+            &hc_base,
+            &prev_hc,
+            None,
+        );
         std::env::remove_var("DS4_MATVEC_F32_FIDELITY");
 
         // The gate must change the `split` output (which carries the
         // sigmoid+sinkhorn of mix) — `cur` is the residual-magnitude
         // weighted sum and may collapse on near-identical split values.
-        let (_, _, split_off) =
-            d.hc_collapse_norm(&p, HcKind::Attn, &hc_fn, &hc_scale, &hc_base, &prev_hc, None);
+        let (_, _, split_off) = d.hc_collapse_norm(
+            &p,
+            HcKind::Attn,
+            &hc_fn,
+            &hc_scale,
+            &hc_base,
+            &prev_hc,
+            None,
+        );
         std::env::set_var("DS4_MATVEC_F32_FIDELITY", "1");
-        let (_, _, split_on) =
-            d.hc_collapse_norm(&p, HcKind::Attn, &hc_fn, &hc_scale, &hc_base, &prev_hc, None);
+        let (_, _, split_on) = d.hc_collapse_norm(
+            &p,
+            HcKind::Attn,
+            &hc_fn,
+            &hc_scale,
+            &hc_base,
+            &prev_hc,
+            None,
+        );
         std::env::remove_var("DS4_MATVEC_F32_FIDELITY");
 
         let _ = cur_off;
@@ -5216,12 +5423,12 @@ mod tests {
         );
     }
 
-    /// M4 #317 — `attn_output_proj` performs two left-fold dots (stage-1
+    /// `attn_output_proj` performs two left-fold dots (stage-1
     /// grouped matvec `w_o_a · heads_g` and stage-2 dense `w_o_b · attn_low`)
     /// and `shared_down_hc_expand_add` performs a left-fold dot (`w_down ·
     /// shared_mid`). Antirez `matvec_q8_0_grouped_rows` (ds4.c:3396) and
     /// `matvec_q8_0` (ds4.c:3337) use 2×4-lane FMA partials + pairwise add
-    /// — same reduction-tree class as M4 #307/#312/#313/#316. Reuses
+    /// — same reduction-tree class as Reuses
     /// `DS4_MATVEC_F32_FIDELITY=1`. Three callsites covered by this gate.
     ///
     /// The test exercises `attn_output_proj` (which compounds two gated
@@ -5229,7 +5436,7 @@ mod tests {
     /// alternating 1.0/1e-4 magnitudes per row.
     #[test]
     fn attn_output_proj_dots_antirez_fidelity_gate_switches_reducer() {
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
 
         // d_embd=256, n_head=2, head_dim=128 → q_dim=256. n_out_group=2 →
         // group_dim=128. n_lora_o=4 → out_low_dim=8. Stage-1 row length
@@ -5251,7 +5458,9 @@ mod tests {
         // alternate magnitudes so the reduction tree picks up ULP cascades.
         let mut seed = 0xCAFEBABE_DEADBEEFu64;
         let lcg = |s: &mut u64| -> f32 {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((*s >> 33) as u32) as f32) / (u32::MAX as f32) * 2.0 - 1.0
         };
         let heads: Vec<f32> = (0..q_dim)
@@ -5275,8 +5484,7 @@ mod tests {
         for g in 0..n_groups {
             let heads_g = &heads[g * group_dim..(g + 1) * group_dim];
             for l in 0..n_lora_o {
-                let row =
-                    &w_a[(g * n_lora_o + l) * group_dim..(g * n_lora_o + l + 1) * group_dim];
+                let row = &w_a[(g * n_lora_o + l) * group_dim..(g * n_lora_o + l + 1) * group_dim];
                 let lf: f32 = row.iter().zip(heads_g.iter()).map(|(a, b)| a * b).sum();
                 let ar: f32 = crate::forward::dot_f32_antirez(row, heads_g);
                 if lf.to_bits() != ar.to_bits() {
@@ -5314,10 +5522,10 @@ mod tests {
         );
     }
 
-    /// M4 #317 companion — `shared_down_hc_expand_add` dot `w_down · mid`.
+    /// companion — `shared_down_hc_expand_add` dot `w_down · mid`.
     #[test]
     fn shared_down_dot_antirez_fidelity_gate_switches_reducer() {
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
 
         let mut p = dummy_params();
         p.d_embd = 256;
@@ -5327,7 +5535,9 @@ mod tests {
 
         let mut seed = 0xBEEFFACE_F00DCAFEu64;
         let lcg = |s: &mut u64| -> f32 {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((*s >> 33) as u32) as f32) / (u32::MAX as f32) * 2.0 - 1.0
         };
         // Adversarial mid: alternating 1.0/1e-4 magnitudes.
@@ -5401,7 +5611,7 @@ mod tests {
 
     #[test]
     fn compressor_decode_one_q8_0_round_trip_on_x_changes_output_when_gate_on() {
-        // M4 #306: antirez `compressor_decode_one` (ds4.c:6240) calls
+        // antirez `compressor_decode_one` (ds4.c:6240) calls
         // `quantize_q8_0_activation(x, ...)` then `matvec_q8_0_pair_prequant` —
         // x is q8_0-round-tripped before the int8 dot. Our port did the dot
         // f32-direct; this test exercises the DS4_Q8_0_ACT=1 gate.
@@ -5432,7 +5642,9 @@ mod tests {
         let mut x = vec![0.0f32; in_dim];
         let mut seed = 0xFEEDFACECAFEBABEu64;
         let lcg = |s: &mut u64| -> f32 {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((*s >> 33) as u32) as f32) / (u32::MAX as f32) * 2.0 - 1.0
         };
         for i in 0..in_dim {
@@ -5481,22 +5693,20 @@ mod tests {
         let d = CpuAttentionDispatcher;
         // Acquire ENV_LOCK before mutating DS4_Q8_0_ACT — other tests in
         // this module race on the same var.
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
         let prev = std::env::var("DS4_Q8_0_ACT").ok();
 
         // Run UNGATED (no env var).
         std::env::remove_var("DS4_Q8_0_ACT");
         let mut state_kv_un = vec![0.0f32; rows * width];
         let mut state_score_un = vec![0.0f32; rows * width];
-        let _ =
-            compressor_decode_one(&d, &p, &comp, &x, &mut state_kv_un, &mut state_score_un, 0);
+        let _ = compressor_decode_one(&d, &p, &comp, &x, &mut state_kv_un, &mut state_score_un, 0);
 
         // Run GATED.
         std::env::set_var("DS4_Q8_0_ACT", "1");
         let mut state_kv_g = vec![0.0f32; rows * width];
         let mut state_score_g = vec![0.0f32; rows * width];
-        let _ =
-            compressor_decode_one(&d, &p, &comp, &x, &mut state_kv_g, &mut state_score_g, 0);
+        let _ = compressor_decode_one(&d, &p, &comp, &x, &mut state_kv_g, &mut state_score_g, 0);
         match prev {
             Some(v) => std::env::set_var("DS4_Q8_0_ACT", v),
             None => std::env::remove_var("DS4_Q8_0_ACT"),
@@ -5559,13 +5769,13 @@ mod tests {
         }
     }
 
-    /// M4 #321 — compressor paired matvec dot reduction tree.
+    /// compressor paired matvec dot reduction tree.
     ///
     /// Antirez `matvec_q8_0_pair_prequant` (ds4.c:6241) → `dot_q8_0_row_pair`
     /// (ds4.c:2876) uses 4× float32x4_t FMA accumulators reduced via NEON
     /// pair-add. Our default scalar left-fold is f32-ULP-different. The gate
     /// `DS4_MATVEC_F32_FIDELITY=1` routes the per-row dot through
-    /// `dot_f32_antirez` (M4 #307 reduction tree) — bit-different from the
+    /// `dot_f32_antirez` ( reduction tree) — bit-different from the
     /// scalar fold and bit-matching the antirez reduction shape.
     ///
     /// Discrimination strategy:
@@ -5591,7 +5801,9 @@ mod tests {
 
         let mut seed = 0xC0DE_BEEF_F00D_FACEu64;
         let lcg = |s: &mut u64| -> f32 {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((*s >> 33) as u32) as f32) / (u32::MAX as f32) * 2.0 - 1.0
         };
         // Adversarial x: alternating 1.0 / 1e-4 magnitudes so partial sums
@@ -5645,7 +5857,7 @@ mod tests {
         let d = CpuAttentionDispatcher;
         // Serialize against other env-mutating tests (DS4_MATVEC_F32_FIDELITY
         // and DS4_Q8_0_ACT both consumed by this codepath).
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
         // Keep DS4_Q8_0_ACT OFF so x is not q8_0-perturbed (would mask the
         // reduction-tree discriminator).
         let prev_q80 = std::env::var("DS4_Q8_0_ACT").ok();
@@ -5670,15 +5882,7 @@ mod tests {
         std::env::set_var("DS4_MATVEC_F32_FIDELITY", "1");
         let mut state_kv_on = vec![0.0f32; rows * width];
         let mut state_score_on = vec![0.0f32; rows * width];
-        let _ = compressor_decode_one(
-            &d,
-            &p,
-            &comp,
-            &x,
-            &mut state_kv_on,
-            &mut state_score_on,
-            0,
-        );
+        let _ = compressor_decode_one(&d, &p, &comp, &x, &mut state_kv_on, &mut state_score_on, 0);
         // Restore env.
         match prev_q80 {
             Some(v) => std::env::set_var("DS4_Q8_0_ACT", v),
@@ -5732,6 +5936,10 @@ mod tests {
 
     #[test]
     fn attn_output_proj_shape_matches_hc() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let p = dummy_params();
         let d = CpuAttentionDispatcher;
         let q_dim = p.q_dim();
@@ -5751,6 +5959,10 @@ mod tests {
 
     #[test]
     fn shared_expert_silu_clamp_smoke() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let p = dummy_params();
         let d = CpuAttentionDispatcher;
         let sd = 2u32;
@@ -5761,8 +5973,8 @@ mod tests {
         assert_eq!(out.len(), sd as usize);
     }
 
-    /// M4 #313 — `shared_expert` exercises BOTH M4 #312 (left-fold dot vs
-    /// antirez `dot_f32`) AND M4 #311 (inline silu vs branched
+    /// `shared_expert` exercises BOTH (left-fold dot vs
+    /// antirez `dot_f32`) AND (inline silu vs branched
     /// `sigmoid_stable`) in a single callsite. Previously:
     ///   - dotted `row_g·ffn` / `row_u·ffn` with `Iterator::sum::<f32>()`
     ///   - applied `silu` inline as `g / (1.0 + (-g).exp())`
@@ -5770,14 +5982,14 @@ mod tests {
     /// #311/#312-gated paths (`crate::forward::dot_f32_antirez` and
     /// `crate::forward::silu`).
     ///
-    /// `DS4_MATVEC_F32_FIDELITY=1` switches dot to antirez form (M4 #312
+    /// `DS4_MATVEC_F32_FIDELITY=1` switches dot to antirez form ( 
     /// env reuse). `DS4_SILU_FIDELITY=1` switches silu to branched
-    /// `sigmoid_stable` (M4 #311 env). The test asserts the gates each
+    /// `sigmoid_stable` ( env). The test asserts the gates each
     /// flip the result, and the combined-ON path bit-matches a
     /// hand-stamped antirez-spec.
     #[test]
     fn shared_expert_dot_silu_antirez_fidelity_gates_switch_implementation() {
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
 
         // d_embd = 256 → exercises the 8-wide FMA partial loop in
         // `dot_f32_antirez`; sd = 2 rows so the test is small but covers
@@ -5791,7 +6003,7 @@ mod tests {
         // Adversarial input: ffn_norm has mixed-magnitude entries so the
         // left-fold and FMA-pair reductions pick up distinct ULP cascades.
         // The g values per row must straddle 0 so silu's negative branch
-        // fires and the M4 #311 stable-form rewrite differs from the naive
+        // fires and the stable-form rewrite differs from the naive
         // positive-branch expression.
         let mut ffn = vec![0.0f32; d_embd];
         for i in 0..d_embd {
@@ -5799,7 +6011,9 @@ mod tests {
         }
         let mut seed = 0xCAFEF00DDEADBEEFu64;
         let lcg = |s: &mut u64| -> f32 {
-            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((*s >> 33) as u32) as f32) / (u32::MAX as f32) * 2.0 - 1.0
         };
         let mut wg = vec![0.0f32; sds * d_embd];
@@ -5815,9 +6029,8 @@ mod tests {
         }
 
         // Hand-stamp left-fold + naive-silu (ungated path).
-        let dot_lf = |a: &[f32], b: &[f32]| -> f32 {
-            a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
-        };
+        let dot_lf =
+            |a: &[f32], b: &[f32]| -> f32 { a.iter().zip(b.iter()).map(|(x, y)| x * y).sum() };
         let silu_naive = |x: f32| -> f32 { x / (1.0 + (-x).exp()) };
         let ref_default = |w_gate: &[f32], w_up: &[f32]| -> Vec<f32> {
             let mut out = vec![0.0f32; sds];
@@ -5832,9 +6045,7 @@ mod tests {
         };
 
         // Hand-stamp antirez-spec: FMA-pair dot + branched silu.
-        let dot_ar = |a: &[f32], b: &[f32]| -> f32 {
-            crate::forward::dot_f32_antirez(a, b)
-        };
+        let dot_ar = |a: &[f32], b: &[f32]| -> f32 { crate::forward::dot_f32_antirez(a, b) };
         let silu_ar = |x: f32| -> f32 {
             // sigmoid_stable: branch on sign so the intermediate exp() stays ≤1.
             let s = if x >= 0.0 {
@@ -5912,6 +6123,10 @@ mod tests {
 
     #[test]
     fn shared_down_writes_full_hc_residual() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let p = dummy_params();
         let d = CpuAttentionDispatcher;
         let sd = 3;
@@ -6045,6 +6260,10 @@ mod tests {
 
     #[test]
     fn from_layer_view_populates_required_roles() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let tmp = std::env::temp_dir().join("ds4_attn_from_layer_view.gguf");
         write_attn_gguf(&tmp, /*with_hc_aux=*/ true);
         let views = crate::layer_view::LayerViews::open(&tmp, 1).expect("open");
@@ -6129,6 +6348,10 @@ mod tests {
 
     #[test]
     fn from_gguf_reads_ds4_keys_with_defaults() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let tmp = std::env::temp_dir().join("ds4_layer_params_from_gguf.gguf");
         let d_model = write_metadata_gguf(&tmp, /*ds4=*/ true);
         let g = crate::gguf::GgufFile::open(&tmp).expect("open gguf");
@@ -6153,6 +6376,10 @@ mod tests {
 
     #[test]
     fn from_gguf_bails_on_missing_required_head_count() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let mut buf = Vec::new();
         buf.extend_from_slice(&0x46554747u32.to_le_bytes());
         buf.extend_from_slice(&3u32.to_le_bytes());
@@ -6174,6 +6401,10 @@ mod tests {
 
     #[test]
     fn from_gguf_bails_on_k_v_length_mismatch() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let mut buf = Vec::new();
         buf.extend_from_slice(&0x46554747u32.to_le_bytes());
         buf.extend_from_slice(&3u32.to_le_bytes());
@@ -6234,6 +6465,10 @@ mod tests {
 
     #[test]
     fn hc_collapse_norm_keeps_split_within_eps() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let p = dummy_params();
         let d = CpuAttentionDispatcher;
         let n_hc = p.n_hc as usize;
@@ -6261,6 +6496,10 @@ mod tests {
 
     #[test]
     fn hc_collapse_norm_weighted_sum_uses_pre_split_weights() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let mut p = dummy_params();
         p.hc_sinkhorn_iter = 0;
         let d = CpuAttentionDispatcher;
@@ -6308,14 +6547,14 @@ mod tests {
     /// Synthetic ratio-4 compressor: assert no emit at pos∈{0,1,2}, emit at
     /// pos=3 (the first `(pos+1) % 4 == 0` boundary). The pooled+normed+roped
     /// row must be finite and length-`head_dim`. This is the regression gate
-    /// for M4 #266 — without the compressor wired, our pipeline silently
+    /// for without the compressor wired, our pipeline silently
     /// runs flash_attn over the wrong K-set starting at pos=3.
     #[test]
     fn compressor_ratio4_emits_first_row_at_pos3() {
         // Acquire ENV_LOCK because compressor_decode_one reads DS4_Q8_0_ACT;
         // a parallel test setting that var would perturb our f32-direct
         // expectations beyond tolerance.
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
         let p = LayerParams {
             layer_idx: 2, // even ≥2 → ratio-4 in real DS4
             d_embd: 4,
@@ -6381,7 +6620,7 @@ mod tests {
 
     #[test]
     fn compressor_decode_one_uses_col_major_projection_and_j_major_ape() {
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
         let mut p = dummy_params();
         p.compress_ratio = 4;
         p.head_dim = 2;
@@ -6445,7 +6684,7 @@ mod tests {
 
     #[test]
     fn compressor_ratio4_rotates_finished_window_into_first_half() {
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
         let mut p = dummy_params();
         p.compress_ratio = 4;
         p.head_dim = 2;
@@ -6519,7 +6758,7 @@ mod tests {
     /// `decode_step_with_attn` respects the gate. (Pure call-site check.)
     #[test]
     fn compressor_ratio128_emits_only_every_128_steps() {
-        let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = ENV_LOCK.write().unwrap_or_else(|p| p.into_inner());
         let p = LayerParams {
             layer_idx: 3, // odd ≥3 → ratio-128 in real DS4
             d_embd: 4,
@@ -6580,15 +6819,19 @@ mod tests {
         }
     }
 
-    // ---- AGGRESSIVE TESTS for M4 #259 / #254 hardening ----
+    // ---- AGGRESSIVE TESTS for hardening ----
 
-    /// M4 #259 regression: `attn_output_proj` HC expand uses
+    /// regression: `attn_output_proj` HC expand uses
     /// `hc_split_post` (slot 2 of split) NOT `hc_split_pre` (slot 0).
     /// Build inputs where post != pre and verify result depends on post.
     /// If buggy impl wires pre instead, the result will differ by the
     /// post/pre ratio.
     #[test]
     fn attn_output_proj_uses_post_weights_not_some_other_slot() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let p = dummy_params();
         let d = CpuAttentionDispatcher;
         let q_dim = p.q_dim();
@@ -6630,11 +6873,15 @@ mod tests {
         }
     }
 
-    /// M4 #254 regression: HC `comb` matrix is column-major in src
+    /// regression: HC `comb` matrix is column-major in src
     /// (`comb[dst + src*n_hc]`). Asymmetric comb proves we don't accidentally
     /// transpose it.
     #[test]
     fn attn_output_proj_comb_is_column_major_in_src() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let p = dummy_params();
         let d = CpuAttentionDispatcher;
         let q_dim = p.q_dim();
@@ -6686,11 +6933,15 @@ mod tests {
         // Either way the asserts would fire.
     }
 
-    /// M4 #254 regression: comb identity (dst==src) MUST pass residual through verbatim.
+    /// regression: comb identity (dst==src) MUST pass residual through verbatim.
     /// This is the "no-op" sanity check — a buggy comb wired as all-zero (the bug
     /// before #254) would zero the residual.
     #[test]
     fn attn_output_proj_identity_comb_passes_residual_through() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let p = dummy_params();
         let d = CpuAttentionDispatcher;
         let q_dim = p.q_dim();
@@ -6732,10 +6983,22 @@ mod tests {
         }
     }
 
-    /// M4 #256 regression: shared_expert must NOT clamp (antirez ds4.c:4873-4877
-    /// is plain silu*up). A buggy clamped impl would saturate large values.
+    /// regression: shared_expert must NOT clamp when the model does not
+    /// ask for it (antirez `layer_shared_ffn_one` is plain silu*up). A buggy impl
+    /// that clamps unconditionally would saturate large values.
+    ///
+    /// Updated for the model-declared clamp: the argument used to be an inert
+    /// 7.0 that every consumer dropped, so the literal here proved nothing. It is
+    /// now 0.0 — the value the production path passes for a model that declares
+    /// no `deepseek4.swiglu_clamp_shexp` — which is what makes this a real guard
+    /// against unconditional clamping. `shared_expert_applies_declared_clamp`
+    /// covers the other direction.
     #[test]
     fn shared_expert_does_not_clamp_large_gate() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let p = dummy_params();
         let d = CpuAttentionDispatcher;
         let sd = 1u32;
@@ -6749,7 +7012,7 @@ mod tests {
         wg[0] = 50.0;
         let mut wu = vec![0.0f32; d_embd];
         wu[0] = 1.0;
-        let out = d.shared_expert(&p, &ffn, &wg, &wu, sd, 7.0);
+        let out = d.shared_expert(&p, &ffn, &wg, &wu, sd, 0.0);
         assert!(
             out[0] > 49.0,
             "shared expert must not clamp; got {}",
@@ -6757,10 +7020,15 @@ mod tests {
         );
     }
 
-    /// M4 #256: shared_expert with negative-saturating gate (silu(-50)≈0)
-    /// MUST pass through up unchanged (no clamp on up either).
+    /// with no declared clamp, shared_expert MUST pass `up` through
+    /// unchanged (no clamp on up either). See the note on
+    /// `shared_expert_does_not_clamp_large_gate` about the 7.0 -> 0.0 change.
     #[test]
     fn shared_expert_no_clamp_on_up_either() {
+        // Shared-mode ENV_LOCK: this test calls gate-reading code (DS4_*_FIDELITY /
+        // DS4_Q8_0_ACT). Concurrent gate-flipping tests take write(); we take read()
+        // so the gate cannot change underneath us, while staying parallel with peers.
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
         let p = dummy_params();
         let d = CpuAttentionDispatcher;
         let sd = 1u32;
@@ -6773,11 +7041,41 @@ mod tests {
         wg[0] = 1.0;
         let mut wu = vec![0.0f32; d_embd];
         wu[0] = 100.0;
-        let out = d.shared_expert(&p, &ffn, &wg, &wu, sd, 7.0);
+        let out = d.shared_expert(&p, &ffn, &wg, &wu, sd, 0.0);
         let want = crate::forward::silu(1.0) * 100.0;
         assert!(
             (out[0] - want).abs() < 0.1,
             "shared_expert up must not clamp; got {}, want ≈{}",
+            out[0],
+            want
+        );
+    }
+
+    /// The other direction of the pair: when the model DOES declare a
+    /// clamp (`deepseek4.swiglu_clamp_shexp`, = 10.0 in the DS4-Flash MXFP4
+    /// release), `shared_expert` must apply it — `min(gate, c)` and
+    /// `clamp(up, -c, c)`, matching `kernel_swiglu_f32` and antirez's own
+    /// "DS4 clamps the shared expert with the same swiglu_limit used by routed
+    /// experts". This is the assertion that would have failed for the entire
+    /// period the parameter was accepted as `_clamp` and dropped.
+    #[test]
+    fn shared_expert_applies_declared_clamp() {
+        let _env = crate::ENV_LOCK.read().unwrap_or_else(|p| p.into_inner());
+        let p = dummy_params();
+        let d = CpuAttentionDispatcher;
+        let sd = 1u32;
+        let d_embd = p.d_embd as usize;
+        // gate = 50, up = 100, clamp = 10 -> silu(min(50,10)) * clamp(100,-10,10)
+        let ffn = vec![1.0f32; d_embd];
+        let mut wg = vec![0.0f32; d_embd];
+        wg[0] = 50.0;
+        let mut wu = vec![0.0f32; d_embd];
+        wu[0] = 100.0;
+        let out = d.shared_expert(&p, &ffn, &wg, &wu, sd, 10.0);
+        let want = crate::forward::silu(10.0) * 10.0;
+        assert!(
+            (out[0] - want).abs() < 0.01,
+            "declared clamp must be applied; got {}, want ~{}",
             out[0],
             want
         );

@@ -1,4 +1,4 @@
-//! M4 #225 Phase B1 — composed (KernelDispatcher × AttentionDispatcher)
+//! composed (KernelDispatcher × AttentionDispatcher)
 //! decode step harness.
 //!
 //! Drives `decode_step_with_attn` over a synthetic 2-layer model for N
@@ -229,13 +229,11 @@ fn composed_step_advances_kv_per_layer() {
 }
 
 /// Build a synthetic 1-layer ratio==4 model with non-empty main-compressor +
-/// indexer weights, so `decode_step_with_attn` actually enters the M4 #267
+/// indexer weights, so `decode_step_with_attn` actually enters the 
 /// indexer block (commit 783f7b4d). Without this fixture every existing
 /// composed test uses ratio==1 → the indexer block is dormant.
 fn synthetic_ratio4_composed_with_indexer(vocab: usize) -> ComposedModelWeights {
-    use ds4_engine::attn_dispatch::{
-        DS4_N_INDEXER_HEAD, DS4_N_INDEXER_HEAD_DIM,
-    };
+    use ds4_engine::attn_dispatch::{DS4_N_INDEXER_HEAD, DS4_N_INDEXER_HEAD_DIM};
     let mut params = synthetic_params();
     params.compress_ratio = 4;
     let d = params.d_embd as usize;
@@ -264,7 +262,7 @@ fn synthetic_ratio4_composed_with_indexer(vocab: usize) -> ComposedModelWeights 
     attn.indexer_compressor_ape = vec![0.0f32; idx_width * ratio];
     attn.indexer_compressor_norm = vec![1.0f32; idx_head_dim];
 
-    // Indexer projection weights (M4 #267):
+    // Indexer projection weights:
     //   w_q_b: `[n_lora_q, DS4_N_INDEXER_HEAD * DS4_N_INDEXER_HEAD_DIM]`
     //   w_proj: `[d_embd, DS4_N_INDEXER_HEAD]`
     let idx_n_head = DS4_N_INDEXER_HEAD as usize;
@@ -294,7 +292,7 @@ fn synthetic_ratio4_composed_with_indexer(vocab: usize) -> ComposedModelWeights 
     }
 }
 
-/// M4 #267: prove the indexer wire-up in `decode_step_with_attn` (commit
+/// prove the indexer wire-up in `decode_step_with_attn` (commit
 /// 783f7b4d) is reachable. Drives 4 decode steps over a ratio==4 1-layer
 /// model with non-empty indexer weights; asserts:
 /// - `state.index_state_kv[0]` and `state.index_state_score[0]` are
@@ -362,7 +360,7 @@ fn ratio4_indexer_wire_up_is_reachable_and_emits_row() {
     );
 }
 
-/// M4 #267 RED-companion: confirm the indexer block in decode_step_with_attn
+/// RED-companion: confirm the indexer block in decode_step_with_attn
 /// (the `p.compress_ratio == 4 && !indexer_compressor_kv.is_empty() &&
 /// !indexer_attn_q_b.is_empty()` gate) actually gates. Same ratio==4 fixture
 /// as the previous test, but with the indexer projection weights cleared.

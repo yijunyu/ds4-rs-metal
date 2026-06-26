@@ -72,14 +72,10 @@ fn cpu_emit_row(
         let beta_slow = 1.0f32;
         let orig_ctx = params.rope_orig_ctx as f32;
         let pi = std::f32::consts::PI;
-        let low = ((orig_ctx / (2.0 * pi * beta_fast)).ln() / freq_base.ln()
-            * n_rot as f32
-            * 0.5)
+        let low = ((orig_ctx / (2.0 * pi * beta_fast)).ln() / freq_base.ln() * n_rot as f32 * 0.5)
             .floor()
             * 2.0;
-        let high = ((orig_ctx / (2.0 * pi * beta_slow)).ln() / freq_base.ln()
-            * n_rot as f32
-            * 0.5)
+        let high = ((orig_ctx / (2.0 * pi * beta_slow)).ln() / freq_base.ln() * n_rot as f32 * 0.5)
             .ceil()
             * 2.0;
         let mscale = if freq_scale <= 1.0 {
@@ -140,9 +136,12 @@ fn comp_prefill_noidx_matches_cpu() {
     let n_rot = 64usize;
 
     // Sweep a couple of ratios incl. production 128, and chunk_start offsets.
-    for &(ratio, n_tokens, chunk_start) in
-        &[(128usize, 256usize, 0u32), (128, 384, 128), (32, 96, 0), (32, 128, 64)]
-    {
+    for &(ratio, n_tokens, chunk_start) in &[
+        (128usize, 256usize, 0u32),
+        (128, 384, 128),
+        (32, 96, 0),
+        (32, 128, 64),
+    ] {
         let params = mk_params(head_dim as u32, n_rot as u32, ratio as u32);
         let width = head_dim;
         // deterministic synthetic projections + weights.
@@ -175,9 +174,19 @@ fn comp_prefill_noidx_matches_cpu() {
         let sc_db = scope.upload_f32(&sc);
         scope
             .compressor_prefill_noidx(
-                &kv_db, &sc_db, &ape, &norm, &comp_ring,
-                head_dim as u32, ratio as u32, n_rot as u32, chunk_start, 0, n_emit,
-                &params, params.rms_eps,
+                &kv_db,
+                &sc_db,
+                &ape,
+                &norm,
+                &comp_ring,
+                head_dim as u32,
+                ratio as u32,
+                n_rot as u32,
+                chunk_start,
+                0,
+                n_emit,
+                &params,
+                params.rms_eps,
             )
             .expect("fused prefill");
         scope.wait_all_and_drop();
@@ -193,7 +202,16 @@ fn comp_prefill_noidx_matches_cpu() {
         let mut worst = (0usize, 0usize);
         for e in 0..n_emit as usize {
             let cpu = cpu_emit_row(
-                &kv, &sc, &ape, &norm, head_dim, ratio, n_rot, chunk_start, e, &params,
+                &kv,
+                &sc,
+                &ape,
+                &norm,
+                head_dim,
+                ratio,
+                n_rot,
+                chunk_start,
+                e,
+                &params,
                 params.rms_eps,
             );
             for j in 0..head_dim {

@@ -92,12 +92,17 @@ fn nsg_sweep_moe_and_attn_out() {
     let d_embd = 4096usize;
     let w_o_a = rand_q8_0(group_dim, out_low_dim, 0xA11CE); // [out_low_dim, group_dim]
     let w_o_b = rand_q8_0(out_low_dim, d_embd, 0xB0B); // [d_embd, out_low_dim]
-    let heads: Vec<f32> = (0..n_groups * group_dim).map(|i| ((i as f32) * 0.001).sin()).collect();
+    let heads: Vec<f32> = (0..n_groups * group_dim)
+        .map(|i| ((i as f32) * 0.001).sin())
+        .collect();
     // stage-1 reads w_o_a once per dispatch:
     let s1_bytes = w_o_a.len();
     eprintln!(
         "\n=== attn output-proj stage-1  (group_dim={} → n_lora_o={} × {} groups, {:.1} MB q8) ===",
-        group_dim, n_lora_o, n_groups, s1_bytes as f64 / 1e6
+        group_dim,
+        n_lora_o,
+        n_groups,
+        s1_bytes as f64 / 1e6
     );
     eprintln!("  nsg   µs/dispatch   stage1-GB/s   note");
     let mut best = (f64::MAX, 0i16);
@@ -111,7 +116,16 @@ fn nsg_sweep_moe_and_attn_out() {
             let mut outs = Vec::with_capacity(n);
             for _ in 0..n {
                 let (_low, out) = scope
-                    .encode_attn_output_matmuls_q8(&h, &a, &b, n_groups, n_lora_o, group_dim, out_low_dim, d_embd)
+                    .encode_attn_output_matmuls_q8(
+                        &h,
+                        &a,
+                        &b,
+                        n_groups,
+                        n_lora_o,
+                        group_dim,
+                        out_low_dim,
+                        d_embd,
+                    )
                     .expect("attn out");
                 outs.push(out);
             }
@@ -126,7 +140,10 @@ fn nsg_sweep_moe_and_attn_out() {
         eprintln!("  {:>3}   {:>9.1}    {:>9.0}     {}", nsg, us, gb, tag);
     }
     std::env::remove_var("DS4_ATTN_OUT_NSG");
-    eprintln!("  → best nsg={} ({:.1} µs)  vs production nsg=8", best.1, best.0);
+    eprintln!(
+        "  → best nsg={} ({:.1} µs)  vs production nsg=8",
+        best.1, best.0
+    );
 
     // ── 2. MoE expert fused pair_swiglu (iq2_xxs, K=1) ──
     let (d_in, d_ffn) = (4096usize, 2048usize);
@@ -143,7 +160,9 @@ fn nsg_sweep_moe_and_attn_out() {
     let moe_bytes = w_gate.len() + w_up.len(); // both fully read (6 experts × gate+up)
     eprintln!(
         "\n=== MoE expert pair_swiglu  (d_embd={} → inter={}, 6 experts iq2_xxs, {:.1} MB) ===",
-        d_in, d_ffn, moe_bytes as f64 / 1e6
+        d_in,
+        d_ffn,
+        moe_bytes as f64 / 1e6
     );
     eprintln!("  nsg   µs/dispatch   GB/s   %800   note");
     let mut bestm = (f64::MAX, 0i16);
@@ -171,10 +190,20 @@ fn nsg_sweep_moe_and_attn_out() {
             bestm = (us, nsg);
         }
         let tag = if nsg == 2 { "(production)" } else { "" };
-        eprintln!("  {:>3}   {:>9.1}    {:>5.0}   {:>3.0}%  {}", nsg, us, gb, gb / 800.0 * 100.0, tag);
+        eprintln!(
+            "  {:>3}   {:>9.1}    {:>5.0}   {:>3.0}%  {}",
+            nsg,
+            us,
+            gb,
+            gb / 800.0 * 100.0,
+            tag
+        );
     }
     std::env::remove_var("DS4_MOE_NSG");
-    eprintln!("  → best nsg={} ({:.1} µs)  vs production nsg=2", bestm.1, bestm.0);
+    eprintln!(
+        "  → best nsg={} ({:.1} µs)  vs production nsg=2",
+        bestm.1, bestm.0
+    );
 
     eprintln!(
         "\nInterpretation: a best-nsg well below the production row at either kernel\n\

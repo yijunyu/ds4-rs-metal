@@ -1,14 +1,14 @@
-// M4 #330k — softplus_sqrt (antirez f32 piecewise fidelity).
+// softplus_sqrt (antirez f32 piecewise fidelity).
 //
-// Two parallel kernels covering both branches of the M4 #308 gate.
+// Two parallel kernels covering both branches of the gate.
 // Caller (host) decides which to dispatch based on DS4_MOE_ROUTER_FIDELITY:
 //
-//   ds4_softplus_sqrt_default_f32   = sqrt(log1p(exp(x))) via stable identity
-//                                     `max(x,0) + log(1 + exp(-|x|))` then sqrt
-//   ds4_softplus_sqrt_fidelity_f32  = antirez ds4.c:4867 piecewise:
-//                                       if x > 20:  sqrt(x)
-//                                       if x < -20: sqrt(exp(x))
-//                                       else:       sqrt(log1p(exp(x)))
+// ds4_softplus_sqrt_default_f32   = sqrt(log1p(exp(x))) via stable identity
+// `max(x,0) + log(1 + exp(-|x|))` then sqrt
+// ds4_softplus_sqrt_fidelity_f32  = antirez ds4.c:4867 piecewise:
+// if x > 20:  sqrt(x)
+// if x < -20: sqrt(exp(x))
+// else:       sqrt(log1p(exp(x)))
 //
 // The split mirrors silu_fidelity / sigmoid_fidelity — one symbol per
 // fidelity flag, bound once at startup by the host. Each kernel processes

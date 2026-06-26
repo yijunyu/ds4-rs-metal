@@ -43,7 +43,9 @@ fn fused_hc_collapse_matches_two_kernel() {
 
     // Reference: two-kernel path.
     let flat = scope.rms_norm_mul(&prev_db, &unit_db, eps).expect("rms");
-    let mix_ref = scope.matvec_f32(&hcfn_db, &flat, hc_dim, mix_hc).expect("matvec");
+    let mix_ref = scope
+        .matvec_f32(&hcfn_db, &flat, hc_dim, mix_hc)
+        .expect("matvec");
     // Fused.
     let mix_fused = scope
         .fused_hc_collapse_stage12(&hcfn_db, &prev_db, hc_dim, mix_hc, eps, false)
@@ -67,5 +69,8 @@ fn fused_hc_collapse_matches_two_kernel() {
     eprintln!("fused vs ref: max_rel = {max_rel:.2e}");
     eprintln!("  ref[0..4]   = {:?}", &r[0..4]);
     eprintln!("  fused[0..4] = {:?}", &f[0..4]);
-    assert!(max_rel < 1e-4, "fused hc_collapse rel {max_rel:.2e} >= 1e-4");
+    assert!(
+        max_rel < 1e-4,
+        "fused hc_collapse rel {max_rel:.2e} >= 1e-4"
+    );
 }
