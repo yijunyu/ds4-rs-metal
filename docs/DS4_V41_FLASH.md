@@ -92,11 +92,24 @@ A second pass with the **release** binary (`target/release/ds4-server`):
 | release | 2 | 0.95 s | 202.5 ms | 1.78 s |
 
 So the warm-cache path is ~**4–5 tok/s decode** (202–245 ms/step) and
-~**0.95–1.24 s prefill for 5 tokens**, in both debug and release builds. The
-first token after a cold load is much slower: the direct decode test took
-**42.8 s** for one token before the page cache and expert slabs were warm. This
-is not a comparison against another engine; the next step is a longer generation
-and a repeated whole-process measurement.
+~**0.95–1.24 s prefill for 5 tokens**, in both debug and release builds.
+
+A longer, warmed release run (16 generated tokens, `DS4_V41_WARMUP_TOKENS=16`):
+
+| run | prefill (5 tok) | engine step | end-to-end (16 tok) |
+|---|---:|---:|---:|
+| warm-up, 16 tok | — | — | 4.57 s |
+| 1 | 0.97 s | 188 ms | 4.00 s |
+| 2 | 1.12 s | 195 ms | 4.28 s |
+
+That is **~5.1–5.3 tok/s decode** when the expert/page cache is warm. It is not
+the cold number: the first 16-token generation before that warm-up took
+**50.1 s** (3.07 s/step), and the very first token after a load took **42.8 s**.
+The spread is the cache, not run-to-run noise, so never quote the warm figure
+without the cold one beside it.
+
+This is not a comparison against another engine; the next step is repeated
+whole-process runs and a prefill-length sweep, not a ranking.
 
 The benchmark starts the server, waits for `listening on`, runs one warm-up and
 two measured completions, and prints the engine's own `ds4-profile:` line for

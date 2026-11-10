@@ -34,6 +34,7 @@ MODEL = Path(
 PORT = int(os.environ.get("DS4_V41_PORT", "8800"))
 PROMPT = os.environ.get("DS4_V41_PROMPT", "The")
 MAX_TOKENS = int(os.environ.get("DS4_V41_MAX_TOKENS", "4"))
+WARMUP_TOKENS = int(os.environ.get("DS4_V41_WARMUP_TOKENS", "1"))
 RUNS = int(os.environ.get("DS4_V41_RUNS", "2"))
 LOG = Path(os.environ.get("DS4_V41_LOG", "/tmp/ds4-v41-bench.log"))
 
@@ -99,9 +100,9 @@ def main() -> int:
     )
     try:
         wait_ready(proc)
-        warm, warm_s = post(1)
+        warm, warm_s = post(WARMUP_TOKENS)
         print(
-            f"warm-up 1 token: {warm_s:.2f}s "
+            f"warm-up {WARMUP_TOKENS} token(s): {warm_s:.2f}s "
             f"usage={warm.get('usage')} text={warm['choices'][0].get('text')!r}"
         )
         for run in range(1, RUNS + 1):
