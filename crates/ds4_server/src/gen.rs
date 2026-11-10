@@ -640,6 +640,10 @@ fn generate_ds41<F>(
 where
     F: FnMut(GenEvent) -> std::io::Result<()>,
 {
+    let profile = std::env::var("DS4_SERVER_PROFILE").ok().as_deref() == Some("1");
+    let (mut t_sample, mut t_emit, mut t_step) = (0u128, 0u128, 0u128);
+
+    let t0 = Instant::now();
     let msgs: Vec<ChatMessage> = req
         .messages
         .iter()
@@ -651,6 +655,7 @@ where
     let prompt = vocab.build_chat_prompt(st, &msgs, req.think, req.tools.as_deref());
     observe_prompt_prefix(&prompt);
     let prompt_tokens = prompt.len();
+    let tokenize_us = t0.elapsed().as_micros();
 
     let mut session = match V41DecodeSession::new(runner) {
         Ok(s) => s,
@@ -667,9 +672,11 @@ where
              path; the rest are served by page faults, which is correct and slower"
         );
     }
+    let t1 = Instant::now();
     if let Err(e) = session.prefill(&prompt) {
         return emit(GenEvent::Error(format!("deepseek-v4.1 prefill: {e}")));
     }
+    let prefill_us = t1.elapsed().as_micros();
     if let Some(why) = logits_fault(session.logits()) {
         return emit(GenEvent::Error(format!(
             "deepseek-v4.1 prefill fault: {why}"
@@ -698,22 +705,39 @@ where
                 sink.completion_tokens
             )));
         }
+        let ts = Instant::now();
         let tok = sample(session.logits(), &req.params, &mut rng);
+        t_sample += ts.elapsed().as_micros();
         if tok == st.eos {
             sink.finish = "stop".to_string();
             break;
         }
+        let ts = Instant::now();
         if sink.handle_token(tok)? {
             break;
         }
+        t_emit += ts.elapsed().as_micros();
+        let ts = Instant::now();
         if let Err(e) = session.step(tok) {
             return (sink.emit)(GenEvent::Error(format!("deepseek-v4.1 decode step: {e}")));
         }
+        t_step += ts.elapsed().as_micros();
     }
     sink.flush_tail()?;
     sink.resolve_tools()?;
     let finish_reason = sink.finish.clone();
     let completion_tokens = sink.completion_tokens;
+    emit_profile(
+        profile,
+        "ok",
+        prompt_tokens,
+        completion_tokens,
+        tokenize_us,
+        prefill_us,
+        t_step,
+        t_sample,
+        t_emit,
+    );
     (sink.emit)(GenEvent::Done {
         finish_reason,
         prompt_tokens,
