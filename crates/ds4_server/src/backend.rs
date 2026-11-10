@@ -111,7 +111,7 @@ impl AnyRunner {
             if let Some(dir) = safetensors_dir(path) {
                 return Ok(AnyRunner::Bf16(Bf16DecodeRunner::open(&dir, ctx)?));
             }
-            match gguf_arch(path).as_deref() {
+            match gguf_arch_for_model(path).as_deref() {
                 Some("laguna") => {
                     return Ok(AnyRunner::Laguna(LagunaDecodeRunner::open(path, ctx)?));
                 }
@@ -159,6 +159,24 @@ impl AnyRunner {
 #[cfg(feature = "metal")]
 pub fn gguf_arch_pub(path: &Path) -> Option<String> {
     gguf_arch(path)
+}
+
+/// Architecture of a model path, including a shard directory. V4.1 is
+/// distributed as a directory of `…-of-00005.gguf` shards; probing the
+/// directory itself would fail and send the split model to the V4-Flash
+/// loader, which then fails on the directory.
+#[cfg(feature = "metal")]
+fn gguf_arch_for_model(path: &Path) -> Option<String> {
+    if !path.is_dir() {
+        return gguf_arch(path);
+    }
+    let mut shards: Vec<std::path::PathBuf> = std::fs::read_dir(path)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "gguf"))
+        .collect();
+    shards.sort();
+    shards.first().and_then(|p| gguf_arch(p))
 }
 
 #[cfg(feature = "metal")]

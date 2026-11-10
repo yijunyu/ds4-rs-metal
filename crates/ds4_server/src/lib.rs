@@ -212,6 +212,30 @@ pub fn run(cfg: Config) -> anyhow::Result<()> {
 /// Run the server, honoring `handle.stop()` for cooperative shutdown. Blocks the
 /// calling thread (host runs this on a dedicated background thread). The Metal
 /// runner is `!Send`, so it is created and used entirely on **this** thread.
+/// The GGUF file that carries the tokenizer metadata.
+///
+/// A split export is a directory of shards (or any one shard path); the
+/// vocabulary and special-token metadata live in the first shard, not in the
+/// directory. `GgufFile::open(directory)` fails, so resolve the first shard
+/// before opening the tokenizer.
+fn tokenizer_gguf_path(model: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(model);
+    if path.is_dir() {
+        let mut shards: Vec<std::path::PathBuf> = std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "gguf"))
+            .collect();
+        shards.sort();
+        return shards.into_iter().next().unwrap_or_else(|| path.to_path_buf());
+    }
+    ds4_engine::glm5_stream::discover_shards(path)
+        .ok()
+        .and_then(|v| v.into_iter().next())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 pub fn run_with_shutdown(cfg: Config, handle: ServerHandle) -> anyhow::Result<()> {
     let model = cfg.model.clone();
     if model.is_empty() {
@@ -288,13 +312,15 @@ pub fn run_with_shutdown(cfg: Config, handle: ServerHandle) -> anyhow::Result<()
             backend::vocab_from_tokenizer_json(&dir)
                 .map_err(|e| anyhow::anyhow!("ds4-server: tokenizer.json: {e}"))?
         } else {
-            let gguf = GgufFile::open(Path::new(&model))
+            let tokenizer_path = tokenizer_gguf_path(&model);
+            let gguf = GgufFile::open(&tokenizer_path)
                 .map_err(|e| anyhow::anyhow!("ds4-server: gguf metadata: {e}"))?;
             Vocab::from_gguf(&gguf).map_err(|e| anyhow::anyhow!("ds4-server: tokenizer: {e}"))?
         }
         #[cfg(not(feature = "metal"))]
         {
-            let gguf = GgufFile::open(Path::new(&model))
+            let tokenizer_path = tokenizer_gguf_path(&model);
+            let gguf = GgufFile::open(&tokenizer_path)
                 .map_err(|e| anyhow::anyhow!("ds4-server: gguf metadata: {e}"))?;
             Vocab::from_gguf(&gguf).map_err(|e| anyhow::anyhow!("ds4-server: tokenizer: {e}"))?
         }

@@ -73,8 +73,11 @@ off gives 0.0105).
 
 - A full decode on a real V4.1 export: the Q2 file is 341 GB on USB and a token
   costs ~450 s there; the UD-IQ1_S set is ~110 GB of engram plus the backbone.
-  The next gate is `v41_decode_step_runs` on fast storage, then a served-rate
-  measurement — not a speed claim before that.
+  One token through the **served** path now works: starting `ds4-server` on the
+  UD-IQ1_S shard set, `/v1/models` answered `deepseek-v4`, and a
+  `/v1/completions` request (`"The"`, 5 prompt tokens, 1 generated) returned
+  `It` through the full HTTP + V4.1 engine path. The next gate is a served-rate
+  measurement, not a speed claim before that.
 - The optional `hc_attn_fn` / `hc_ffn_fn` roles are not yet in the type policy
   table; they load as `other` today. V4.1's Q6_K/Q5_K/F32/Q8_0/BF16 dense and
   expert types are covered.
