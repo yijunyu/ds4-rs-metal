@@ -302,6 +302,9 @@ pub fn run_with_shutdown(cfg: Config, handle: ServerHandle) -> anyhow::Result<()
     // Special tokens differ by architecture (GLM markers vs DeepSeek markers).
     let st = match &runner {
         AnyRunner::Ds(_) => vocab.special_tokens(),
+        // V4.1 is a DeepSeek model and uses the DeepSeek markers, like Ds above.
+        #[cfg(feature = "metal")]
+        AnyRunner::Ds41(_) => vocab.special_tokens(),
         #[cfg(feature = "metal")]
         AnyRunner::Glm(_) => vocab.special_tokens_glm(),
         #[cfg(feature = "metal")]

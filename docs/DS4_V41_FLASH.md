@@ -1,0 +1,94 @@
+# DeepSeek-V4.1-Flash on ds4-rs-metal
+
+Status: **ported and building** (2026-11-10). This is the first V4.1 landing in
+the public `ds4-rs-metal` tree; it is a functional port with compile, contract,
+type-policy and engram gates, not a speed claim.
+
+## What V4.1 changes
+
+DeepSeek-V4.1-Flash is a 748B-parameter MoE (16B active) and is far larger than
+any Mac's memory. Two things make it different from the 86 GB V4-Flash path this
+repo was built around:
+
+1. **Hyper-connections + compressed-KV attention with an indexer**, at 40
+   layers, implemented by the reference's own `dsv41.metal` kernels.
+2. **Engram tables** — a hash-addressed n-gram memory on layers 1 and 14. The
+   Q2-imatrix export stores two per-layer tables; the Unsloth UD-IQ1_S export
+   stores one concatenated `per_layer_token_embd` table of 768,022,850
+   IQ4_NL rows (144 B each, ~110.6 GB) and describes its own addressing through
+   `deepseek41.ple.*` metadata.
+
+## Model files
+
+| Export | Size | Shape | Loader path |
+|---|---:|---|---|
+| `DeepSeek-V4.1-Flash-1017-IQ2_XXS-Q2_K-imatrix.gguf` | 341 GB | one file | `V41DecodeRunner::open_single` |
+| `DeepSeek-V4.1-Flash-1017-UD-IQ1_S` (5 shards) | 217 GB | split | `V41DecodeRunner::open_sharded` |
+
+Both are served by the same `V41DecodeRunner` / `V41DecodeSession` surface the
+server already drives; the architecture `deepseek41` is dispatched in
+`ds4_server::backend::AnyRunner::open`.
+
+## What was ported
+
+- `crates/ds4_engine/src/engram.rs` — engram layout, hashing, E4M3/E8M0 and
+  IQ4_NL row readers, sharded reader.
+- `crates/ds4_engine/src/gguf.rs` — `deepseek41` type policy (`check_tensor_type_for_role`),
+  `engram_table` role, IQ1_S/IQ4_NL support, and the V4.1 Q6_K/Q5_K/F32 per-role
+  acceptances. IQ4_NL is now sized as 18 B per 32 values (it was 32 B).
+- `crates/ds4_engine/src/glm5_stream.rs` — `ShardedGguf::paths()` /
+  `shard_slices()` for the split model, and public Q5_K/Q6_K/IQ1_S dequant
+  oracles.
+- `crates/ds4_metal/src/v41_{gpu,bridge,step,runner,source}.rs` — the shape and
+  weight contract, the reference-kernel bridge, the decode step, and the
+  servable runner.
+- `crates/ds4_metal/build.rs` — bakes the V4.1 bridge from
+  `benchmarks/ds4_msl/upstream_v41` (antirez/ds4 `8db1d1d`, MIT) and tile-rs's
+  emitted `benchmarks/ds4_msl/emitted_v41/v41.metal`.
+- `crates/ds4_metal/src/quantized_experts.rs` — the multi-span `pread` registry
+  needed by a sharded export, plus IQ1_S expert dequant.
+- `crates/ds4_server` — `AnyRunner::Ds41`, `generate_ds41`, DeepSeek special
+  tokens, and the sharded runner.
+
+## Gates that pass
+
+```sh
+cargo check --workspace
+cargo test -p ds4_engine --lib
+cargo test -p ds4_metal --test v41_contract
+cargo test -p ds4_metal --test v41_bridge_compiles
+cargo test -p ds4_metal --test v41_metadata_vocabularies
+cargo test -p ds4_metal --test v41_iq1s_passes_the_type_policy \
+  # DS4_V41_IQ1S_DIR=/Volumes/Data/models-archive/DeepSeek-V4.1-Flash-1017-UD-IQ1_S
+cargo test -p ds4_metal --test v41_iq1s_engram_layout \
+  # same env; the UD-IQ1_S table reads itself and agrees with the Q2 donor
+```
+
+The engram gate exercises the real 110.6 GB table: `sum(primes) = 768,022,850`
+equals the tensor's row count, layer 14 begins at row 384,006,168, and four real
+(position, layer) rows decode at cosine ≥ 0.997 against the Q2 export (one row
+off gives 0.0105).
+
+## Not yet done
+
+- A full decode on a real V4.1 export: the Q2 file is 341 GB on USB and a token
+  costs ~450 s there; the UD-IQ1_S set is ~110 GB of engram plus the backbone.
+  The next gate is `v41_decode_step_runs` on fast storage, then a served-rate
+  measurement — not a speed claim before that.
+- The optional `hc_attn_fn` / `hc_ffn_fn` roles are not yet in the type policy
+  table; they load as `other` today. V4.1's Q6_K/Q5_K/F32/Q8_0/BF16 dense and
+  expert types are covered.
+- Nothing was changed in the per-token GPU schedule; the handover's next levers
+  (host syncs, KV/index cache on device, expert cache sizing) remain open.
+
+## Run
+
+```sh
+cargo build --release -p ds4_server --features metal
+./target/release/ds4-server \
+  --model /path/to/DeepSeek-V4.1-Flash-1017-IQ2_XXS-Q2_K-imatrix.gguf \
+  --port 8000
+```
+
+The served `model` id is derived from the file stem. For a sharded export, give
+any shard (or its directory); `V41DecodeRunner` discovers the rest.

@@ -193,7 +193,8 @@ impl GgmlType {
             | Self::Q5_1
             | Self::Q8_0
             | Self::Q8_1
-            | Self::MXFP4 => 32,
+            | Self::MXFP4
+            | Self::IQ4_NL => 32,
             _ => 256,
         }
     }
@@ -221,7 +222,7 @@ impl GgmlType {
             Self::IQ2_XS => 74,
             Self::IQ3_XXS => 98,
             Self::IQ1_S => 50,
-            Self::IQ4_NL => 32,
+            Self::IQ4_NL => 18, // 16 packed nibbles + one f16 scale per 32 values
             Self::IQ3_S => 110,
             Self::IQ2_S => 82,
             Self::IQ4_XS => 136,
@@ -919,9 +920,12 @@ const DS4_Q2_LAYOUT: &[(&str, GgmlType)] = &[
 /// `quantized_experts::dequant_expert_f32` so the oracle and the GPU cannot
 /// drift apart.
 const DS4_EXPERT_ALT_TYPES: &[(&str, &[GgmlType])] = &[
-    ("moe_gate_experts", &[GgmlType::IQ2_XXS, GgmlType::Q4_K, GgmlType::MXFP4]),
-    ("moe_up_experts", &[GgmlType::IQ2_XXS, GgmlType::Q4_K, GgmlType::MXFP4]),
-    ("moe_down_experts", &[GgmlType::Q2_K, GgmlType::Q4_K, GgmlType::MXFP4]),
+    ("moe_gate_experts", &[GgmlType::IQ2_XXS, GgmlType::Q4_K, GgmlType::MXFP4, GgmlType::IQ1_S]),
+    ("moe_up_experts", &[GgmlType::IQ2_XXS, GgmlType::Q4_K, GgmlType::MXFP4, GgmlType::IQ1_S]),
+    (
+        "moe_down_experts",
+        &[GgmlType::Q2_K, GgmlType::Q4_K, GgmlType::MXFP4, GgmlType::IQ1_S, GgmlType::IQ2_XXS],
+    ),
 ];
 
 /// Non-expert roles whose precision varies BETWEEN RELEASES of the same model.
@@ -938,17 +942,66 @@ const DS4_EXPERT_ALT_TYPES: &[(&str, &[GgmlType])] = &[
 /// property that matters: a role can still be caught holding a type nothing
 /// downstream can decode.
 const DS4_NON_EXPERT_ALT_TYPES: &[(&str, &[GgmlType])] = &[
-    ("embed", &[GgmlType::F16, GgmlType::Q8_0]),
-    ("output_hc_fn", &[GgmlType::F16, GgmlType::F32]),
-    ("attn_compressor_kv", &[GgmlType::F16, GgmlType::F32]),
-    ("attn_compressor_gate", &[GgmlType::F16, GgmlType::F32]),
-    ("attn_compressor_ape", &[GgmlType::F16, GgmlType::F32]),
-    ("indexer_compressor_kv", &[GgmlType::F16, GgmlType::F32]),
-    ("indexer_compressor_gate", &[GgmlType::F16, GgmlType::F32]),
-    ("indexer_compressor_ape", &[GgmlType::F16, GgmlType::F32]),
-    ("indexer_attn_q_b", &[GgmlType::F16, GgmlType::Q8_0]),
-    ("indexer_proj", &[GgmlType::F16, GgmlType::F32]),
-    ("moe_router", &[GgmlType::F16, GgmlType::BF16]),
+    // Q6_K for UD-IQ1_S. The oracle is the OTHER export of the same model: the
+    // IQ2_XXS/Q2_K imatrix build keeps token_embd at F16, so the two files were
+    // produced independently from the same source weights and the rows can be
+    // compared. Cosine +0.9998 over nine tokens spanning the whole 129,280-token
+    // table, against +0.0098 for two different tokens.
+    ("embed", &[GgmlType::F16, GgmlType::Q8_0, GgmlType::Q6_K]),
+    // The SPLIT MXFP4 release (DeepSeek-V4-Flash-MXFP4-0000N-of-00002) quantises EVERY dense
+    // projection to Q8_0 where the single-file export kept F16/F32 — compressors, indexer
+    // proj, the HC folds and output_hc_fn alike (enumerated from its tensor table on the
+    // 910c). Same property as the rest of this table: dequant_f32_simple decodes Q8_0 to the
+    // identical f32 the consumer sees, so only the contract moves.
+    ("output_hc_fn", &[GgmlType::F16, GgmlType::F32, GgmlType::Q8_0]),
+    // UD-IQ1_S keeps five of these projections at BF16 where the earlier exports
+    // used F16/F32/Q8_0 (27 tensors: attn_compressor_{kv,gate}, indexer.attn_k,
+    // indexer.attn_q_b, indexer.proj). This is the case this table was built for
+    // -- `dequant_f32_simple` already decodes BF16, by the same shift the GLM path
+    // uses, and `moe_router` above has accepted BF16 since the MXFP4 release. The
+    // consumer sees the identical f32 either way, so only the contract moves and
+    // no kernel is involved.
+    ("attn_compressor_kv", &[GgmlType::F16, GgmlType::F32, GgmlType::Q8_0, GgmlType::BF16]),
+    ("attn_compressor_gate", &[GgmlType::F16, GgmlType::F32, GgmlType::Q8_0, GgmlType::BF16]),
+    ("attn_compressor_ape", &[GgmlType::F16, GgmlType::F32, GgmlType::Q8_0]),
+    ("indexer_compressor_kv", &[GgmlType::F16, GgmlType::F32, GgmlType::Q8_0]),
+    ("indexer_compressor_gate", &[GgmlType::F16, GgmlType::F32, GgmlType::Q8_0]),
+    ("indexer_compressor_ape", &[GgmlType::F16, GgmlType::F32, GgmlType::Q8_0]),
+    ("indexer_attn_q_b", &[GgmlType::F16, GgmlType::Q8_0, GgmlType::BF16]),
+    ("indexer_proj", &[GgmlType::F16, GgmlType::F32, GgmlType::Q8_0, GgmlType::BF16]),
+    // V4.1 Flash ships the router F32 where V4 shipped F16/BF16 (read from
+    // DeepSeek-V4.1-Flash-Q2.gguf, arch "deepseek41": blk.N.ffn_gate_inp.weight
+    // is F32 [5120, 384]). Same property as the roles above -- the oracle decodes
+    // F32 to the identical f32 the router consumes, so only the contract moves.
+    ("moe_router", &[GgmlType::F16, GgmlType::BF16, GgmlType::F32]),
+    ("hc_attn_fn", &[GgmlType::F16, GgmlType::F32, GgmlType::Q8_0]),
+    ("hc_ffn_fn", &[GgmlType::F16, GgmlType::F32, GgmlType::Q8_0]),
+    // V4.1-1017-UD-IQ1_S, admitted 2026-10-22. Unsloth's recipe spends its bits
+    // where the experts cannot: the five attention projections sit at Q6_K in 27
+    // layers and Q5_K in the other 13, and the shared expert's three projections
+    // at Q6_K throughout. `embed` above gains Q6_K for the same export.
+    //
+    // What backs them: the Laguna Q5_K/Q6_K dense matvecs, now emitted into the
+    // V4.1 library and gated against this loader's own `dequant_q5_k` /
+    // `dequant_q6_k` at five real V4.1 shapes spanning out_dim 512 to 32768
+    // (worst relative error 1.3e-7 for Q6_K, 4.3e-7 for Q5_K), with a control
+    // that a flipped weight byte moves exactly one output row. `matmul_q5_k` and
+    // `matmul_q6_k` on the bridge are gated separately, since the kernel gate
+    // drives the kernel directly and says nothing about the binding order.
+    ("mla_q_a", &[GgmlType::Q8_0, GgmlType::Q5_K, GgmlType::Q6_K]),
+    ("mla_q_b", &[GgmlType::Q8_0, GgmlType::Q5_K, GgmlType::Q6_K]),
+    ("mla_kv", &[GgmlType::Q8_0, GgmlType::Q5_K, GgmlType::Q6_K]),
+    ("attn_output_a", &[GgmlType::Q8_0, GgmlType::Q5_K, GgmlType::Q6_K]),
+    ("attn_output_b", &[GgmlType::Q8_0, GgmlType::Q5_K, GgmlType::Q6_K]),
+    ("moe_gate_shared", &[GgmlType::Q8_0, GgmlType::Q6_K]),
+    ("moe_up_shared", &[GgmlType::Q8_0, GgmlType::Q6_K]),
+    ("moe_down_shared", &[GgmlType::Q8_0, GgmlType::Q6_K]),
+    // The head, 5120 -> 129280, which is 4x the largest out_dim any other role
+    // reaches. Admitted on its own evidence rather than by analogy: the matvec
+    // is gated at that exact shape, sampled at the threadgroup boundaries and
+    // both ends, with a check that the last 4096 rows are computed rather than
+    // left at zero.
+    ("lm_head", &[GgmlType::Q8_0, GgmlType::Q4_0, GgmlType::Q6_K]),
 ];
 
 /// Quant types for which `cpu_via_dequant` has a block-level oracle.
@@ -967,6 +1020,9 @@ const DEQUANT_ORACLE_TYPES: &[GgmlType] = &[
     GgmlType::Q8_0,
     GgmlType::I32,
     GgmlType::MXFP4,
+    // V4.1 UD-IQ1_S routed experts; `dequant_iq1_s` is the oracle the GPU packing
+    // is gated against.
+    GgmlType::IQ1_S,
 ];
 
 /// 88 GB ceiling = 96 GB unified memory minus headroom for KV cache, Metal
@@ -1059,6 +1115,57 @@ pub struct ModelManifest {
 ///      block-level oracle in `cpu_via_dequant.rs` can dequantise it for
 ///      the trace-equality test).
 ///   3. `Σ tensor_byte_size ≤ DS4_TENSOR_BYTES_LIMIT` (88 GB).
+/// The per-tensor layout policy, as one function both callers can reach.
+///
+/// `validate_ds4_layout` takes a single path, which a split export is not: the
+/// UD-IQ1_S build of V4.1-1017 is five shards, so the one thing that most needed
+/// checking against the tables above could not be. Extracting the policy makes
+/// it callable per `(name, type)` from anywhere, including over a shard set.
+pub fn check_tensor_type_for_role(name: &str, ttype: GgmlType) -> Result<()> {
+    let role = classify_tensor(name);
+    if role == "lm_head" && ttype == GgmlType::Q4_0 {
+        return Ok(());
+    }
+    // The engram table has no block-level oracle in either encoding: it is read
+    // a row at a time, so the exemption is per role rather than a type-wide
+    // waiver that would mis-decode every other tensor of that type.
+    if role == "engram_table" && matches!(ttype, GgmlType::I8 | GgmlType::IQ4_NL) {
+        return Ok(());
+    }
+    if !DEQUANT_ORACLE_TYPES.contains(&ttype) {
+        bail!(
+            "tensor {name:?} (role={role}) has type {ttype:?} which has no dequant oracle \
+             in cpu_via_dequant.rs; extend the oracle before loading"
+        );
+    }
+    if role == "other" {
+        return Ok(());
+    }
+    let alt: std::collections::BTreeMap<&str, &[GgmlType]> = DS4_EXPERT_ALT_TYPES
+        .iter()
+        .chain(DS4_NON_EXPERT_ALT_TYPES.iter())
+        .map(|(r, t)| (*r, *t))
+        .collect();
+    if let Some(&accepted) = alt.get(role) {
+        if !accepted.contains(&ttype) {
+            bail!(
+                "tensor {name:?} (role={role}) has type {ttype:?}, DS4 layout accepts \
+                 {accepted:?} for this role"
+            );
+        }
+        return Ok(());
+    }
+    if let Some((_, want)) = DS4_Q2_LAYOUT.iter().find(|(r, _)| *r == role) {
+        if *want != ttype {
+            bail!(
+                "tensor {name:?} (role={role}) has type {ttype:?}, DS4 layout pins \
+                 {want:?} for this role"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_ds4_layout(path: &Path) -> Result<ModelManifest> {
     let g = GgufFile::open(path)?;
 
@@ -1231,6 +1338,33 @@ pub fn validate_ds4_layout(path: &Path) -> Result<ModelManifest> {
 }
 
 /// Read a `[u32]` (or `[i32]`) metadata array by key, returning the values.
+/// Read a `[u64]` (or narrower integer) metadata array by key.
+///
+/// The V4.1 PLE head ranges and hash multipliers are stored as u64, and the
+/// multipliers genuinely need the width: narrowing them changes every hash.
+pub fn meta_u64_array(g: &GgufFile, key: &str) -> Option<Vec<u64>> {
+    match g.get_meta(key)? {
+        MetaValue::Array { values, .. } => {
+            let mut out = Vec::with_capacity(values.len());
+            for v in values {
+                out.push(match v {
+                    MetaValue::U64(x) => *x,
+                    MetaValue::I64(x) => *x as u64,
+                    MetaValue::U32(x) => *x as u64,
+                    MetaValue::I32(x) => *x as u64,
+                    MetaValue::U16(x) => *x as u64,
+                    MetaValue::U8(x) => *x as u64,
+                    _ => return None,
+                });
+            }
+            Some(out)
+        }
+        MetaValue::U64(x) => Some(vec![*x]),
+        MetaValue::U32(x) => Some(vec![*x as u64]),
+        _ => None,
+    }
+}
+
 pub fn meta_u32_array(g: &GgufFile, key: &str) -> Option<Vec<u32>> {
     match g.get_meta(key)? {
         MetaValue::Array { values, .. } => {
@@ -1478,6 +1612,11 @@ fn layer_index_of(name: &str) -> Option<u32> {
 }
 
 pub fn classify_tensor(name: &str) -> &'static str {
+    // V4.1 n-gram memory. The table carries its own row codec and is named so
+    // the layout validator can tell it apart from an ordinary quantized weight.
+    if name.contains(".engram_embd") || name.contains("per_layer_token_embd") {
+        return "engram_table";
+    }
     // Names refined against antirez ds4.c (benchmarks/ds4_msl/upstream/ds4/ds4.c) —
     // grep `"blk\.%u\.` for the authoritative list. Order matters: most-specific
     // substrings first, since the classifier uses `contains`.

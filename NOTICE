@@ -11,7 +11,10 @@ distribution (source or binary) of ds4_metal, per the MIT license terms.
 ds4_metal embeds verbatim Metal Shading Language (MSL) kernel source from
 antirez/ds4 (the upstream `ds4_metal.m` / `metal/*.metal` shaders) via the
 "antirez bridge" assembled in build.rs, and FFIs into the antirez C engine for
-the prefill path. Those portions are governed by the following MIT license:
+the prefill path. The V4.1 bridge adds a second, independently pinned copy of
+that upstream MSL (`benchmarks/ds4_msl/upstream_v41`, antirez/ds4 commit
+`8db1d1d`; MIT, see `PROVENANCE.md`). Those portions are governed by the
+following MIT license:
 
     MIT License
 

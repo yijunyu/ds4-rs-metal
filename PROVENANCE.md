@@ -22,6 +22,13 @@ are unchanged antirez source.
   antirez/ds4 commit **`d615ab0`**; the bridge MSL is taken from the same
   upstream checkout. Pin the metal source to that commit when vendoring for a
   public release.
+- **V4.1 bridge (separate vendored copy):** `build.rs` `build_v41_bridge()`
+  concatenates the same upstream layout from
+  `benchmarks/ds4_msl/upstream_v41` (antirez/ds4 commit **`8db1d1d`**), which
+  supplies `dsv41.metal` and the other V4.1-era shaders the older tree lacks.
+  It is MIT, reproduced in `benchmarks/ds4_msl/upstream_v41/LICENSE`; the
+  `REVISION` file records the pin and is what the build bakes into the parity
+  gate's `V41_BRIDGE_REV`.
 - **Copyright:** © The ds4.c authors / © The ggml authors, MIT (see `NOTICE`).
   These shaders MUST carry the upstream MIT notice in any redistribution.
 

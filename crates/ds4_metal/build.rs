@@ -100,6 +100,179 @@ fn main() {
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     fs::write(out_dir.join("kernel_sources.rs"), out).unwrap();
+
+    // ── DeepSeek-V4.1 bridge ─────────────────────────────────────────
+    build_v41_bridge(&manifest_dir, &out_dir);
+}
+
+/// Extract one C string literal (with `\n`/`\t`/quote escapes) after `marker`.
+fn extract_c_string_literal(src: &str, marker: &str) -> Option<String> {
+    let start = src.find(marker)? + marker.len();
+    let bytes = src.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = start;
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        match bytes.get(i)? {
+            b';' => return String::from_utf8(out).ok(),
+            b'"' => {
+                i += 1;
+                while bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                        match bytes[i] {
+                            b'n' => out.push(b'\n'),
+                            b't' => out.push(b'\t'),
+                            b'"' => out.push(b'"'),
+                            b'\\' => out.push(b'\\'),
+                            b'\'' => out.push(b'\''),
+                            _ => return None,
+                        }
+                    } else {
+                        out.push(bytes[i]);
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Bake antirez's V4.1 Metal library: his prelude plus the `metal/*.metal`
+/// files `ds4_gpu_full_source` appends, in his order. The vendored tree is
+/// `benchmarks/ds4_msl/upstream_v41`; `DS4_V41_UPSTREAM_DIR` overrides it.
+///
+/// The whole file list is baked rather than the V4.1 subset because his prelude
+/// and `dense.metal` instantiate templates defined across the others.
+fn build_v41_bridge(manifest_dir: &Path, out_dir: &Path) {
+    println!("cargo:rerun-if-env-changed=DS4_V41_UPSTREAM_DIR");
+    let upstream = env::var("DS4_V41_UPSTREAM_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| manifest_dir.join("../../benchmarks/ds4_msl/upstream_v41"));
+    let files = [
+        "metal/flash_attn.metal",
+        "metal/dense.metal",
+        "metal/glm53_bf16.metal",
+        "metal/glm53_vision.metal",
+        "metal/deepseek4_vision.metal",
+        "metal/glm53_kda.metal",
+        "metal/moe.metal",
+        "metal/dsv4_hc.metal",
+        "metal/unary.metal",
+        "metal/dsv4_kv.metal",
+        "metal/dsv41.metal",
+        "metal/dsv4_rope.metal",
+        "metal/dsv4_misc.metal",
+        "metal/argsort.metal",
+        "metal/cpy.metal",
+        "metal/concat.metal",
+        "metal/get_rows.metal",
+        "metal/sum_rows.metal",
+        "metal/softmax.metal",
+        "metal/repeat.metal",
+        "metal/glu.metal",
+        "metal/norm.metal",
+        "metal/bin.metal",
+        "metal/set_rows.metal",
+    ];
+    let host = upstream.join("ds4_metal.m");
+    let mut src = String::new();
+    let mut origin = String::new();
+    if host.is_file() && files.iter().all(|f| upstream.join(f).is_file()) {
+        println!("cargo:rerun-if-changed={}", host.display());
+        let host_src = fs::read_to_string(&host).unwrap();
+        match extract_c_string_literal(&host_src, "static const char *ds4_gpu_source =") {
+            Some(prelude) => {
+                src.push_str(&prelude);
+                for f in files {
+                    let path = upstream.join(f);
+                    println!("cargo:rerun-if-changed={}", path.display());
+                    src.push_str(&format!("\n// appended {f}\n"));
+                    src.push_str(&fs::read_to_string(&path).unwrap());
+                    src.push('\n');
+                }
+                origin = upstream.display().to_string();
+            }
+            None => println!(
+                "cargo:warning=ds4_metal: no ds4_gpu_source prelude in {} — V4.1 bridge left empty",
+                host.display()
+            ),
+        }
+    } else {
+        println!(
+            "cargo:warning=ds4_metal: V4.1 upstream not found at {} — V4.1 bridge left empty \
+             (set DS4_V41_UPSTREAM_DIR)",
+            upstream.display()
+        );
+    }
+    let metal = out_dir.join("v41_bridge.metal");
+    fs::write(&metal, &src).unwrap();
+    // A vendored tree is not its own git checkout: `git -C` would walk up to
+    // the parent repo and report THIS repo's HEAD as the reference revision.
+    // Only trust git when the directory is the checkout root; otherwise read the
+    // `REVISION` file that records the upstream commit.
+    let (rev, dirty) = if origin.is_empty() {
+        (String::new(), false)
+    } else {
+        let top = std::process::Command::new("git")
+            .args(["-C", &origin, "rev-parse", "--show-toplevel"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let own_checkout = std::fs::canonicalize(&top).ok()
+            == std::fs::canonicalize(&origin).ok();
+        if own_checkout {
+            let rev = std::process::Command::new("git")
+                .args(["-C", &origin, "rev-parse", "HEAD"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default();
+            let dirty = std::process::Command::new("git")
+                .args(["-C", &origin, "status", "--porcelain", "--untracked-files=no"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| !o.stdout.is_empty())
+                .unwrap_or(false);
+            (rev, dirty)
+        } else {
+            let rev = fs::read_to_string(Path::new(&origin).join("REVISION"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            (rev, false)
+        }
+    };
+    // tile-rs's emitted V4.1 kernels, kept out of `emitted/` so they are not
+    // concatenated into the DS4-Flash library.
+    let emitted = manifest_dir.join("../../benchmarks/ds4_msl/emitted_v41/v41.metal");
+    println!("cargo:rerun-if-changed={}", emitted.display());
+    let emitted_src = fs::read_to_string(&emitted).unwrap_or_default();
+    let emitted_out = out_dir.join("v41_emitted.metal");
+    fs::write(&emitted_out, &emitted_src).unwrap();
+    let rs = format!(
+        "/// antirez's prelude + the metal/*.metal files his ds4_gpu_full_source appends,\n\
+         /// in his order, baked at build time. Empty when the upstream tree is absent.\n\
+         pub const V41_BRIDGE_SOURCE: &str = include_str!({:?});\n\
+         pub const V41_BRIDGE_ORIGIN: &str = {:?};\n\
+         pub const V41_BRIDGE_REV: &str = {:?};\n\
+         pub const V41_BRIDGE_DIRTY: bool = {:?};\n\
+         /// tile-rs's emitted DeepSeek V4.1 decode kernels.\n\
+         pub const V41_EMITTED_SOURCE: &str = include_str!({:?});\n",
+        metal.display().to_string(),
+        origin,
+        rev,
+        dirty,
+        emitted_out.display().to_string()
+    );
+    fs::write(out_dir.join("v41_source.rs"), rs).unwrap();
 }
 
 /// Build the antirez bridge MSL source by concatenating the upstream

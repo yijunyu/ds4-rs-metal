@@ -1,0 +1,1458 @@
+//! A whole token through `v41_step::decode_step`, on the exports that are here.
+//!
+//! `v41_forward` is the bit-exact gate, and it compares against a stage dump
+//! recorded on one specific single-file export. That file is not on this
+//! machine, so that gate SKIPS here — which means the extraction of the walk
+//! out of that test needed a check that does not depend on it.
+//!
+//! This is that check, and it is deliberately about different things:
+//!
+//! * the walk completes all forty layers on a **split** export, which the old
+//!   one could not read at all;
+//! * the logits are finite, non-degenerate and plausibly scaled;
+//! * the caches grow across positions, so the second token carried state;
+//! * the two exports of the same model agree on the top token, which is a real
+//!   cross-quantisation check rather than a self-comparison.
+//!
+//! What it is NOT is a parity claim. Only `v41_forward` can make one, and only
+//! where its model is mounted.
+#![cfg(target_os = "macos")]
+
+use ds4_engine::gguf::GgufFile;
+use ds4_engine::glm5_stream::ShardedGguf;
+use ds4_metal::v41_bridge::V41Bridge;
+use ds4_metal::v41_gpu::{V41Shape, V41Source};
+use ds4_metal::v41_step::{self, V41State, N_LAYER};
+use std::path::PathBuf;
+
+/// How many positions to walk. Two by default, because the Q2-imatrix export
+/// lives on a USB volume where a token costs ~450 s; `DS4_V41_POSITIONS` raises
+/// it for the NVMe shard set, where a warm token is ~8 s.
+fn positions_run() -> usize {
+    std::env::var("DS4_V41_POSITIONS").ok().and_then(|v| v.parse().ok()).unwrap_or(2)
+}
+
+/// The reference's own dump, for the export the fixtures were recorded on.
+/// Column 2 is its argmax at that position.
+const REF_POSITIONS: &str = include_str!("v41_ref/france_meander_positions.tsv");
+
+/// What the reference predicted at this position, if the dump goes that far.
+///
+/// Not a parity target: it is a DIFFERENT export of the model, so disagreement
+/// is expected and the rate is the signal. A run that matched nothing would say
+/// the port is broken; one that matched most says it is tracking the model.
+fn reference_argmax(pos: usize) -> Option<u32> {
+    REF_POSITIONS.lines().nth(pos).and_then(|l| {
+        let f: Vec<&str> = l.split('\t').collect();
+        f.get(2).and_then(|v| v.parse().ok())
+    })
+}
+
+fn iq1s_dir() -> PathBuf {
+    std::env::var("DS4_V41_IQ1S_DIR").map(PathBuf::from).unwrap_or_else(|_| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        PathBuf::from(format!("{home}/models/DeepSeek-V4.1-Flash-1017-UD-IQ1_S"))
+    })
+}
+
+fn q2_path() -> PathBuf {
+    std::env::var("DS4_V41_GGUF").map(PathBuf::from).unwrap_or_else(|_| {
+        PathBuf::from(
+            "/Volumes/Data/deepseek-v41-1017-experiment/\
+             DeepSeek-V4.1-Flash-1017-IQ2_XXS-Q2_K-imatrix.gguf",
+        )
+    })
+}
+
+/// One position of a within-process A/B: the clock, and the mechanism counters
+/// that say whether the arm it was taken on actually differed.
+struct AbRow {
+    pos: u32,
+    arm: &'static str,
+    ms: f64,
+    bytes_up: u64,
+    out_recycled: u64,
+    out_allocs: u64,
+    expert_hits: u64,
+    /// The dispatch total, which is the fourth observable. An arm that removes
+    /// a kernel population -- `DS4_V41_BF16_SKIP` removes 793 of 3002 -- leaves
+    /// bytes, recycles and expert hits all identical to the control, so without
+    /// this the run reads as "the arms may never have differed".
+    dispatches: u64,
+    /// The budget, so an arm's effect can be attributed rather than only sized.
+    out_alloc_ms: f64,
+    upload_ms: f64,
+    encode_ms: f64,
+    gpu_ms: f64,
+    drain_ms: f64,
+}
+
+struct Run {
+    argmax: Vec<u32>,
+    top: Vec<f32>,
+    report: v41_step::StepReport,
+    /// The last position's command-buffer attribution, which is the steady state.
+    by_site: Vec<(&'static str, u64)>,
+    by_site_ns: Vec<u64>,
+    command_buffers: u64,
+    /// Host-side charges, counted apart from command buffers since neither is the other.
+    host_charges: u64,
+    /// How many output allocations came from the recycling pool, and how many
+    /// there were. A bit-identity gate on the pool has to assert the first, or
+    /// it compares a pool that never ran.
+    out_recycled: u64,
+    out_allocs: u64,
+    /// And what the pool was still holding at the last position, so a gate can
+    /// assert that eviction ran rather than assume the cap bound.
+    out_pool_keys: u64,
+    out_pool_bytes: u64,
+    /// The dispatch total at the last position, which is how an arm that is
+    /// meant to ADD dispatches proves it did.
+    dispatches: u64,
+}
+
+/// The pread counters for THIS export, not for the process.
+///
+/// `PREAD_TAKEN`/`PREAD_DECLINED` are process-global and cumulative, so a second export's
+/// line read "1440 taken, 0 declined" while 720 of those were the previous export's. That
+/// is how an armed-ness assertion came to pass in a run where every read of this export
+/// came from another file's descriptors: the cumulative total cannot distinguish the two,
+/// and the only field that could was the span count. A delta against a baseline taken
+/// before the walk makes the numbers mean what they are read as.
+fn pread_delta(bridge: &V41Bridge, base: (usize, u64, u64)) -> (usize, u64, u64) {
+    let (spans, taken, declined) = bridge.pread_stats();
+    (spans, taken - base.1, declined - base.2)
+}
+
+fn check_run(label: &str, out: &[f32], shape: &V41Shape, pos: u32) -> (u32, f32) {
+    assert_eq!(out.len() as u32, shape.n_vocab, "{label}: wrong logit count");
+    let finite = out.iter().filter(|v| v.is_finite()).count();
+    assert_eq!(finite, out.len(), "{label} position {pos}: {} non-finite logits", out.len() - finite);
+    let argmax = out
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+        .map(|(i, _)| i as u32)
+        .unwrap();
+    let top = out[argmax as usize];
+    let mean = out.iter().map(|v| *v as f64).sum::<f64>() / out.len() as f64;
+    let spread = out.iter().fold(f32::MIN, |m, v| m.max(*v)) - out.iter().fold(f32::MAX, |m, v| m.min(*v));
+    let against = match reference_argmax(pos as usize) {
+        Some(r) if r == argmax => format!(", reference {r} MATCH"),
+        Some(r) => format!(", reference {r}"),
+        None => String::new(),
+    };
+    eprintln!(
+        "{label} position {pos}: argmax {argmax}, top {top:.4}, mean {mean:.4}, \
+         spread {spread:.4}{against}"
+    );
+    // A collapsed distribution is what a dead stage looks like: every logit the
+    // same, or the top one indistinguishable from the mean.
+    //
+    // NOT bypassed for `DS4_V41_NO_WAIT=1`. Bypassing it was the first thing I
+    // tried and it was backwards: this guard firing at position 0 is what makes
+    // that flag a READBACK DETECTOR rather than a broken arm.
+    assert!(spread > 1.0, "{label} position {pos}: the logits span only {spread}, which is degenerate");
+    assert!(
+        (top as f64 - mean) > 1.0,
+        "{label} position {pos}: the top logit is not above the mean, so nothing was selected"
+    );
+    (argmax, top)
+}
+
+fn run_single(label: &str, path: &std::path::Path, tokens: &[i32]) -> Option<Run> {
+    if !path.is_file() {
+        eprintln!("SKIP {label}: no file at {}", path.display());
+        return None;
+    }
+    let g = GgufFile::open(path).expect("open");
+    let shape = V41Shape::from_gguf(&g).expect("shape");
+    // The mapping is declared BEFORE the bridge on purpose. `register_model`
+    // stores a raw (pointer, length) and `weight_buffer` caches no-copy
+    // `MTLBuffer` windows into it for the bridge's lifetime, so the bridge must
+    // be destroyed while the mapping is still valid. Rust drops in reverse
+    // declaration order, so this order -- and not the reverse, which is what
+    // the first version of this did while claiming otherwise in its own SAFETY
+    // note -- is what makes that true.
+    let map = ds4_engine::layer_view::MmapSource::open(path).expect("mmap");
+    let bytes = map.as_slice();
+    let bridge = V41Bridge::open().ok()?;
+    // SAFETY: `bridge` is declared after `map`, so it drops first and no cached
+    // window outlives the mapping it points into.
+    unsafe { bridge.register_model(bytes) };
+    // Arm the pread fast path for this export too. A single-file export IS the whole
+    // mapping, so `add_gguf_span`'s "the span's length must BE the file's length" check
+    // passes here by construction -- and pairing the slice with its OWN path is the thing
+    // that makes the read correct, which is not something the walk could take on trust:
+    // before `register_model` learned to forget stale spans, this export's reads were
+    // served from the previous one's file descriptors.
+    let armed = unsafe { bridge.register_mapping_file(bytes, path) };
+    assert!(armed, "{label}: the pread span did not arm for a single-file export");
+    let pread_base = bridge.pread_stats();
+    let source = V41Source::Single { g: &g, bytes };
+    // Opened before the loop, read INSIDE it: the engram is 48 cold hashed
+    // rows a token off an uncached descriptor, and prefetching them out here --
+    // which is what this harness used to do -- took that cost out of the step
+    // being timed below.
+    let mut engram = ds4_engine::engram::EngramReader::open_single(&g, path)
+        .expect("the engram reader over this export");
+    let mut state = V41State::new(&shape);
+    let mut pre = Vec::new();
+    let mut r = Run {
+        argmax: Vec::new(),
+        top: Vec::new(),
+        report: Default::default(),
+        by_site: Vec::new(),
+        by_site_ns: Vec::new(),
+        command_buffers: 0,
+        host_charges: 0,
+        out_recycled: 0,
+        out_allocs: 0,
+        out_pool_keys: 0,
+        out_pool_bytes: 0,
+        dispatches: 0,
+    };
+    for pos in 0..tokens.len() as u32 {
+        bridge.reset_cost();
+        let started = std::time::Instant::now();
+        let (out, report) = v41_step::decode_step(
+            &bridge, &source, &shape, &mut state, pos, tokens[pos as usize],
+            &mut engram, &mut pre, &mut (),
+        )
+        .unwrap_or_else(|e| panic!("{label} position {pos}: {e}"));
+        // Reported, never as a decode rate: every stage commits its own command
+        // buffer and blocks, and on a cold mapping the time is dominated by page
+        // faults from wherever the file lives. That is the interesting part --
+        // the same walk over the same model takes very different times from a
+        // USB volume and from internal NVMe.
+        bridge.close_cost();
+        let c = bridge.cost();
+        eprintln!(
+            "{label} position {pos}: {:.0} ms wall, {} command buffers (+{} host charges), {:.2} GiB uploaded, \
+             GPU {:.0} / encode {:.0} / drain {:.0} / up {:.0} ({} bufs) / out-alloc {:.0} ({} bufs) \
+             / engram {:.2} / rest {:.0} ms",
+            started.elapsed().as_secs_f64() * 1e3,
+            c.command_buffers,
+            c.host_charges,
+            c.bytes_up as f64 / (1024.0 * 1024.0 * 1024.0),
+            c.gpu_ns as f64 / 1e6,
+            c.encode_ns as f64 / 1e6,
+            c.drain_ns as f64 / 1e6,
+            c.upload_ns as f64 / 1e6,
+            c.uploads,
+            c.out_alloc_ns as f64 / 1e6,
+            c.out_allocs,
+            report.engram_ns as f64 / 1e6,
+            (started.elapsed().as_secs_f64() * 1e3)
+                - (c.gpu_ns + c.encode_ns + c.drain_ns + c.upload_ns + c.out_alloc_ns) as f64
+                    / 1e6
+        );
+        // Kept, because this print is what caught a stale registry serving this
+        // export's reads out of the PREVIOUS export's file descriptors. Span count
+        // and declines together are the observable: the failure showed as five spans
+        // this walk never registered, 1440 taken and 0 declined, and the fix shows as
+        // the count dropping to this export's own span at the model swap. A silently
+        // disarmed fast path and a silently wrong one look the same without it.
+        {
+            let (spans, taken, declined) = pread_delta(&bridge, pread_base);
+            let (armed, failed) = bridge.nocache_stats();
+            eprintln!(
+                "{label} position {pos}:   pread {spans} spans, {taken} taken, \
+                 {declined} declined (this export only), nocache {armed} armed / \
+                 {failed} failed"
+            );
+        }
+        let (a, t) = check_run(label, &out, &shape, pos);
+        r.argmax.push(a);
+        r.top.push(t);
+        r.report = report;
+        r.by_site = c.by_site.to_vec();
+        r.by_site_ns = c.by_site_ns.to_vec();
+        r.command_buffers = c.command_buffers;
+        r.host_charges = c.host_charges;
+        r.out_recycled = c.out_recycled;
+        r.out_pool_keys = c.out_pool_keys;
+        r.out_pool_bytes = c.out_pool_bytes;
+        r.dispatches = c.by_site_dispatch.iter().sum();
+        r.out_allocs = c.out_allocs;
+    }
+    assert_eq!(
+        state.index_rows(3, shape.n_indexer_head_dim),
+        tokens.len(),
+        "{label}: owner 3's index cache did not grow once per position"
+    );
+    Some(r)
+}
+
+/// Every test in this file drives the engine through process-global `env`, so
+/// they cannot run at the same time: one test's `DS4_V41_PHASE_*` or
+/// `DS4_V41_OUT_POOL` would silently become another's configuration, and the
+/// arm that reported would not be the arm that ran. The two tests here already
+/// raced in principle before this lock existed.
+static ENV_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn env_gate() -> std::sync::MutexGuard<'static, ()> {
+    ENV_GATE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn run_sharded(label: &str, dir: &std::path::Path, tokens: &[i32]) -> Option<Run> {
+    if !dir.is_dir() {
+        eprintln!("SKIP {label}: no shard set at {}", dir.display());
+        return None;
+    }
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .expect("read the shard dir")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "gguf"))
+        .collect();
+    paths.sort();
+    let g = ShardedGguf::open_paths(&paths).expect("open the shard set");
+    let shape = V41Shape::from_gguf(g.meta_gguf()).expect("shape");
+    let source = V41Source::Sharded(&g);
+    let bridge = V41Bridge::open().ok()?;
+    // Register EVERY shard, or weights from the four the bridge does not know
+    // about are allocated and copied on every call. With one slot that was
+    // 6.34 GiB a token; `register_mapping` is per shard.
+    //
+    // SAFETY: `g` owns the mappings and is declared before `bridge`, so the
+    // bridge drops first and no cached window outlives the memory it points at.
+    let slices = g.shard_slices();
+    // Register each shard WITH its file, which also arms the pread fast path for the
+    // routed-expert slab. The pairing is the hazard -- a slice matched to another shard's
+    // path would pread one file's offsets out of another's fd -- so `add_gguf_span`
+    // declines unless the slice length IS that file's length. Here that is a strong
+    // check rather than a weak one: these five shards are 5.8 MB / 49.1 / 48.9 / 24.4 /
+    // 110.6 GB, all distinct, so a length match identifies the pairing uniquely.
+    let mut armed = 0usize;
+    for (sl, path) in slices.iter().zip(paths.iter()) {
+        if unsafe { bridge.register_mapping_file(sl, path) } {
+            armed += 1;
+        }
+    }
+    let pread_base = bridge.pread_stats();
+    let want_pread = std::env::var("DS4_V41_SLAB_PREAD").as_deref() != Ok("0");
+    if want_pread {
+        assert_eq!(
+            armed,
+            slices.len(),
+            "only {armed} of {} shard spans armed for pread -- the recorded failure is \
+             that this path stays off SILENTLY at ~3x slower, so a run that does not arm \
+             must not be read as a pread measurement",
+            slices.len()
+        );
+    }
+    assert_eq!(
+        bridge.registered_mappings(),
+        slices.len(),
+        "only {} of {} shard mappings registered",
+        bridge.registered_mappings(),
+        slices.len()
+    );
+    // The real engram rows, from the concatenated IQ4_NL table, read inside
+    // the step rather than prefetched: 48 cold hashed rows a token off an
+    // uncached descriptor is a cost of the token, and this harness used to take
+    // it out here where the clock below could not see it.
+    //
+    // The layout comes from THIS export, not from a donor. It used to be
+    // transplanted from the Q2-imatrix export, because UD-IQ1_S omits `primes`,
+    // `multipliers` and `rows` under their native spellings -- but it carries
+    // the same constants under the upstream `ple.*` names, and
+    // `EngramLayout::from_gguf` has read those since `045187805`.
+    // `v41_iq1s_engram_layout` now asserts the two layouts are EQUAL field for
+    // field, so the donor is a cross-check rather than the addressing.
+    //
+    // Reading it from the file is not a tidy-up. The donor path's fallback was
+    // an engram contributing NOTHING -- a different answer, not a smaller one --
+    // and it was reached by a 341 GB file simply being absent. That cliff is
+    // what a serving path must not have, so the fallback is gone: the layout is
+    // either read or the walk fails and says which key is missing.
+    let mut engram: Box<dyn ds4_engine::engram::EngramRows> = {
+        let layout = ds4_engine::engram::EngramLayout::from_gguf(g.meta_gguf())
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{label}: this export does not describe its own engram ({e}). It used \
+                     to be driven from the Q2-imatrix export's layout; if a file ever needs \
+                     that again, transplant it explicitly rather than letting the engram \
+                     contribute nothing."
+                )
+            });
+        match ds4_engine::engram::EngramReader::open_sharded(&g, &paths, layout) {
+            Ok(r) => Box::new(r),
+            Err(e) => panic!(
+                "{label}: the engram reader would not open ({e}). Previously this fell back \
+                 to zero rows, which reports a token the model did not compute."
+            ),
+        }
+    };
+    let mut state = V41State::new(&shape);
+    let mut pre = Vec::new();
+    let mut r = Run {
+        argmax: Vec::new(),
+        top: Vec::new(),
+        report: Default::default(),
+        by_site: Vec::new(),
+        by_site_ns: Vec::new(),
+        command_buffers: 0,
+        host_charges: 0,
+        out_recycled: 0,
+        out_allocs: 0,
+        out_pool_keys: 0,
+        out_pool_bytes: 0,
+        dispatches: 0,
+    };
+    // DS4_V41_AUTOREGRESS=N runs N positions, continuing from the model's OWN argmax
+    // once the fixture runs out. The routing locality this is for is a property of a
+    // real token sequence, and the fixture is twelve tokens: cycling it would
+    // manufacture reuse, and random ids would route on nothing the model would ever
+    // see. Feeding the argmax back is the only extension that keeps the sequence
+    // self-consistent; the engram reader resolves rows per token, so it follows.
+    //
+    // A degeneracy check rides along, because the obvious failure is the model falling
+    // into a loop and inflating reuse: the distinct-token count is reported, and a
+    // sequence that collapsed to a few tokens is not evidence about locality.
+    let autoregress: usize = std::env::var("DS4_V41_AUTOREGRESS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut seq: Vec<i32> = tokens.to_vec();
+    let total = if autoregress > seq.len() { autoregress } else { seq.len() };
+    // WITHIN-PROCESS A/B. `DS4_V41_AB_FLAG=<var>` with `DS4_V41_AB_ON=<value>`
+    // (and optionally `DS4_V41_AB_OFF=<value>`; unset by default) toggles that
+    // one variable ABBA by position and prints the arm on every line.
+    //
+    // This exists because the between-process design cannot see the levers that
+    // are left. Whole-process spread on ONE binary and ONE configuration was
+    // 177-295 ms, while position-to-position spread inside a process is 5-7 ms,
+    // and every remaining candidate is worth 5-15 ms. Arms in different
+    // processes are arms separated by the biggest term in the measurement.
+    //
+    // ABBA rather than ABAB so neither arm always follows the other, and the
+    // pattern gives each arm half the even and half the odd positions, which
+    // matters because the compressor's publish half runs on odd positions only,
+    // so the two parities have different baselines.
+    //
+    // What this design does NOT give: a steady state for anything that
+    // accumulates across positions. A cache under test is warmed only by its
+    // OWN arm's positions, so a hit-rate lever measures LOW here -- a floor on
+    // its value rather than its value.
+    //
+    // The flag is a COMMA-SEPARATED LIST, because two levers that both remove
+    // host-side bytes may overlap, and the only way to know what they are worth
+    // together is to toggle them together as one arm. `DS4_V41_AB_ON` and
+    // `DS4_V41_AB_OFF` take either one value for every flag or one per flag; an
+    // empty off value unsets that flag.
+    let ab_flags: Vec<String> = std::env::var("DS4_V41_AB_FLAG")
+        .ok()
+        .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let spread = |v: Option<String>, n: usize| -> Option<Vec<String>> {
+        let v = v?;
+        let parts: Vec<String> = v.split(',').map(|s| s.trim().to_string()).collect();
+        Some(if parts.len() == 1 { vec![parts[0].clone(); n] } else { parts })
+    };
+    // MORE THAN TWO ARMS. `DS4_V41_AB_ARMS="<spec>;<spec>;..."` gives one spec per
+    // arm, each a comma-separated `VAR=VALUE` list, and an empty spec is the
+    // control with every variable unset. It overrides the single-flag form.
+    //
+    // This exists because two levers measured in two PROCESSES cannot be added.
+    // Their controls came out at 205.3, 227.7 and 226.3 ms -- a 22 ms spread
+    // between arms that were meant to be the same thing -- so "pool -15.1 plus
+    // cache -11.2 should be -26.3" compares three numbers against three
+    // different baselines, which is the between-process error the within-process
+    // design was built to escape, one level up. Four arms in one process is the
+    // only way to ask whether the two levers compose.
+    let arm_specs: Vec<Vec<(String, String)>> = std::env::var("DS4_V41_AB_ARMS")
+        .ok()
+        .map(|v| {
+            v.split(';')
+                .map(|spec| {
+                    spec.split(',')
+                        .map(str::trim)
+                        .filter(|kv| !kv.is_empty())
+                        .map(|kv| {
+                            let (k, val) = kv
+                                .split_once('=')
+                                .unwrap_or_else(|| panic!("DS4_V41_AB_ARMS: {kv} is not VAR=VALUE"));
+                            (k.trim().to_string(), val.trim().to_string())
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Every variable any arm names, cleared before each position so an arm that
+    // omits one is genuinely without it rather than inheriting the last arm's.
+    let arm_vars: Vec<String> = {
+        let mut v: Vec<String> = arm_specs
+            .iter()
+            .flat_map(|s| s.iter().map(|(k, _)| k.clone()))
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    const ARM_NAMES: [&str; 8] = ["A", "B", "C", "D", "E", "F", "G", "H"];
+    assert!(
+        arm_specs.len() <= ARM_NAMES.len(),
+        "DS4_V41_AB_ARMS: at most {} arms",
+        ARM_NAMES.len(),
+    );
+    let ab_on = spread(std::env::var("DS4_V41_AB_ON").ok(), ab_flags.len())
+        .unwrap_or_else(|| vec!["1".to_string(); ab_flags.len()]);
+    let ab_off = spread(std::env::var("DS4_V41_AB_OFF").ok(), ab_flags.len());
+    assert_eq!(
+        ab_on.len(),
+        ab_flags.len(),
+        "DS4_V41_AB_ON needs one value, or one per flag in DS4_V41_AB_FLAG",
+    );
+    if let Some(off) = ab_off.as_ref() {
+        assert_eq!(
+            off.len(),
+            ab_flags.len(),
+            "DS4_V41_AB_OFF needs one value, or one per flag in DS4_V41_AB_FLAG",
+        );
+    }
+    // (position, arm, wall ms, bytes uploaded, outputs recycled, expert-pool hits).
+    // The last three are the deterministic observables: each lever under test has
+    // to move at least one of them, or the clock is being read on two arms that
+    // were never different.
+    let mut ab_rows: Vec<AbRow> = Vec::new();
+    for pos in 0..total as u32 {
+        // A MIRRORED BLOCK of 2k positions for k arms: 0 1 .. k-1 k-1 .. 1 0.
+        // For two arms that is exactly A B B A, so the pattern generalises the
+        // one every earlier result was taken with. Mirrored rather than cyclic
+        // so no arm always follows the same arm, and each arm gets an equal
+        // share of both parities -- the compressor's publish half runs on odd
+        // positions only, so the parities have different baselines.
+        let k = arm_specs.len().max(2);
+        let arm = {
+            let i = pos as usize % (2 * k);
+            ARM_NAMES[if i < k { i } else { 2 * k - 1 - i }]
+        };
+        if !arm_specs.is_empty() {
+            // EXPLICITLY "0", not unset. `DS4_V41_OUT_POOL` defaults ON now, so
+            // an arm that said "off" by removing the variable would be the
+            // treated arm -- and the per-arm counters would be the only sign.
+            // Every flag here reads 0 as off (`flag_enabled`, and a slot count
+            // of 0 fails its own `>= used` filter), so 0 is the one value that
+            // means off whatever a flag's default is.
+            for v in arm_vars.iter() {
+                std::env::set_var(v, "0");
+            }
+            let idx = ARM_NAMES.iter().position(|n| *n == arm).unwrap();
+            for (var, val) in arm_specs[idx].iter() {
+                std::env::set_var(var, val);
+            }
+        }
+        for (i, flag) in ab_flags.iter().enumerate() {
+            match (arm, ab_off.as_ref().map(|o| o[i].as_str())) {
+                ("A", _) => std::env::set_var(flag, &ab_on[i]),
+                ("B", Some(off)) if !off.is_empty() => std::env::set_var(flag, off),
+                // "0" rather than unset, for the same reason as above.
+                _ => std::env::set_var(flag, "0"),
+            }
+        }
+        bridge.reset_cost();
+        let started = std::time::Instant::now();
+        let (out, report) = v41_step::decode_step(
+            &bridge, &source, &shape, &mut state, pos, seq[pos as usize],
+            engram.as_mut(), &mut pre, &mut (),
+        )
+        .unwrap_or_else(|e| panic!("{label} position {pos}: {e}"));
+        bridge.close_cost();
+        let c = bridge.cost();
+        if !ab_flags.is_empty() || !arm_specs.is_empty() {
+            ab_rows.push(AbRow {
+                pos,
+                arm,
+                ms: started.elapsed().as_secs_f64() * 1e3,
+                bytes_up: c.bytes_up,
+                out_recycled: c.out_recycled,
+                out_allocs: c.out_allocs,
+                expert_hits: c.expert_hits,
+                dispatches: c.by_site_dispatch.iter().sum(),
+                out_alloc_ms: c.out_alloc_ns as f64 / 1e6,
+                upload_ms: c.upload_ns as f64 / 1e6,
+                encode_ms: c.encode_ns as f64 / 1e6,
+                gpu_ms: c.gpu_ns as f64 / 1e6,
+                drain_ms: c.drain_ns as f64 / 1e6,
+            });
+            eprintln!(
+                "{label} position {pos}: ARM {arm} {:.0} ms wall, {:.2} GiB uploaded",
+                started.elapsed().as_secs_f64() * 1e3,
+                c.bytes_up as f64 / (1024.0 * 1024.0 * 1024.0)
+            );
+        }
+        // WHAT THE POOL IS HOLDING, every position. A pool with no eviction is
+        // only safe to default on if this converges, and the gate's four
+        // positions cannot tell a converged pool from one still growing.
+        eprintln!(
+            "{label} position {pos}:   out-pool holds {} keys, {} buffers, {:.3} GiB",
+            c.out_pool_keys,
+            c.out_pool_buffers,
+            c.out_pool_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+        );
+        // The pool's hit count and footprint. Without this an identical-logits
+        // result cannot be told from a pool that never recycled anything, which
+        // is the same hole the poison mode closes one level down.
+        if c.out_recycled > 0 || std::env::var("DS4_V41_OUT_POOL").as_deref() == Ok("1") {
+            eprintln!(
+                "{label} position {pos}:   out-pool {} of {} allocations recycled, {:.2} GiB asked",
+                c.out_recycled,
+                c.out_allocs,
+                c.out_alloc_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+            );
+        }
+        // The sharded path does NOT register a mapping -- `register_model` takes
+        // one slice and a shard set is five -- so every non-routed weight is
+        // copied to the GPU rather than bound no-copy. That shows up here as
+        // gibibytes a token, and it is the first thing a resident version
+        // removes. Reported, not asserted: it is a plumbing cost, not a rate.
+        eprintln!(
+            "{label} position {pos}: {:.0} ms wall, {} command buffers (+{} host charges), {:.2} GiB uploaded, \
+             GPU {:.0} / encode {:.0} / drain {:.0} / up {:.0} ({} bufs) / out-alloc {:.0} ({} bufs) \
+             / engram {:.2} / rest {:.0} ms",
+            started.elapsed().as_secs_f64() * 1e3,
+            c.command_buffers,
+            c.host_charges,
+            c.bytes_up as f64 / (1024.0 * 1024.0 * 1024.0),
+            c.gpu_ns as f64 / 1e6,
+            c.encode_ns as f64 / 1e6,
+            c.drain_ns as f64 / 1e6,
+            c.upload_ns as f64 / 1e6,
+            c.uploads,
+            c.out_alloc_ns as f64 / 1e6,
+            c.out_allocs,
+            report.engram_ns as f64 / 1e6,
+            (started.elapsed().as_secs_f64() * 1e3)
+                - (c.gpu_ns + c.encode_ns + c.drain_ns + c.upload_ns + c.out_alloc_ns) as f64
+                    / 1e6
+        );
+        // The host-side marshalling, PER POSITION. `bf16_widened` and the
+        // expert slab are both meant to be paid once and reused, so a warm
+        // position that pays them AGAIN is the finding, not the cost -- and the
+        // single table printed after the loop is the LAST position only, which
+        // cannot show whether the first position warmed anything.
+        // moe_slab's EFFECTIVE RATE, which is the quantity that decides whether
+        // the miss path is leaving bandwidth on the table. Compare it against the
+        // device's own measured pread rate at this geometry (7.3-7.9 GB/s): a
+        // slab running far below that is paying page faults, not bandwidth.
+        {
+            let i = c.by_site.iter().position(|(s, _)| *s == "moe_slab");
+            if let Some(i) = i {
+                let ns = c.by_site_ns[i];
+                if ns > 0 && c.slab_bytes > 0 {
+                    eprintln!(
+                        "{label} position {pos}:   moe_slab {:.2} GB in {:.0} ms = {:.2} GB/s",
+                        c.slab_bytes as f64 / 1e9,
+                        ns as f64 / 1e6,
+                        c.slab_bytes as f64 / (ns as f64 / 1e9) / 1e9
+                    );
+                }
+            }
+        }
+        // The FULL census when asked, ranked by command buffers, because a total
+        // cannot price a fusion: 302 buffers a token is one number, and WHICH
+        // operations contribute them is what decides the next chain to build.
+        if std::env::var("DS4_V41_CB_CENSUS").as_deref() == Ok("1") {
+            let mut rows: Vec<(&'static str, u64, u64, u64, u64)> = c
+                .by_site
+                .iter()
+                .zip(c.by_site_ns.iter())
+                .zip(c.by_site_gpu_ns.iter())
+                .zip(c.by_site_dispatch.iter())
+                .filter(|((((_, n), _), _), d)| *n > 0 || **d > 0)
+                .map(|((((l, n), ns), g), d)| (*l, *n, *ns, *g, *d))
+                .collect();
+            rows.sort_by_key(|r| std::cmp::Reverse(r.1));
+            let tot: u64 = rows.iter().map(|r| r.1).sum();
+            eprintln!(
+                "{label} position {pos}: CENSUS {tot} labelled = {} cbs + {} host charges",
+                c.command_buffers, c.host_charges
+            );
+            // "cbs" or "host", from the bridge's OWN list of host-charge labels. The
+            // column used to read "cbs" for every row, so the expert slab -- which
+            // submits nothing -- printed as 40 command buffers.
+            // Wall AND the GPU's own busy window, because the two together say
+            // which lever a site answers to: a site whose GPU column is most of
+            // its wall needs a faster kernel, and one whose GPU column is a
+            // tenth of it is paying to be asked.
+            let disp: u64 = rows.iter().map(|r| r.4).sum();
+            eprintln!("{label} position {pos}: CENSUS {disp} dispatches");
+            // WHICH kernels those dispatches are. A site is a stage; a fusion
+            // candidate is a kernel, and the two do not line up.
+            let runs = bridge.kernel_runs();
+            let tot_runs: u64 = runs.iter().map(|r| r.1).sum();
+            // DISPATCHES per kernel, which is the population a fusion removes.
+            // The sum must equal the census total; a shortfall means the
+            // "pipeline fetched most recently" attribution was broken by a
+            // caller that fetched two pipelines before dispatching either, and
+            // a ranking built on a broken attribution is worth nothing.
+            {
+                let (per_kernel, attributed, conflicts) = bridge.kernel_dispatches();
+                let disp: u64 = c.by_site_dispatch.iter().sum();
+                // CONFLICTS, not the sum. The sum was 3002 of 3002 while
+                // argsort held 488 dispatches the router issues one of a layer,
+                // because eight pipelines are fetched before the first dispatch
+                // and the last one fetched collected them all.
+                eprintln!(
+                    "{label} position {pos}: DISPATCHES {attributed} of {disp} attributed, \
+                     {conflicts} attribution conflicts{}",
+                    if conflicts == 0 && attributed == disp {
+                        ""
+                    } else {
+                        "  <-- the per-kernel ranking below is NOT usable"
+                    }
+                );
+                let _ = &per_kernel;
+                // GEOMETRY beside the count, because the count has now been
+                // priced: `bf16_linear` is 26% of all dispatches and worth
+                // under 2 ms. `tg/disp` is how much of the machine one
+                // dispatch asks for -- an M1 Ultra has 64 cores, so a dispatch
+                // of a handful of threadgroups cannot fill it however many
+                // times it is issued, and THAT is what a fusion would fix.
+                let (geom, _, _) = bridge.kernel_geometry();
+                for (name, n, tg, th) in geom.iter().take(20) {
+                    eprintln!(
+                        "{label} position {pos}:   {name:<46} {n:5} disp ({:4.1}%)  \
+                         {:8.1} tg/disp  {:4} thr/tg  {:9} threads",
+                        *n as f64 * 100.0 / disp.max(1) as f64,
+                        *tg as f64 / *n as f64,
+                        if *tg > 0 { th / tg } else { 0 },
+                        th,
+                    );
+                }
+            }
+            eprintln!(
+                "{label} position {pos}: KERNELS {} distinct, {tot_runs} runs",
+                runs.len()
+            );
+            for (k, n) in runs.iter().take(18) {
+                eprintln!(
+                    "{label} position {pos}:   {k:<44} {n:>5} runs ({:>4.1}%)",
+                    *n as f64 / tot_runs as f64 * 100.0
+                );
+            }
+            for (l, n, ns, g, d) in rows {
+                let kind = if ds4_metal::v41_bridge::BridgeCost::is_host_site(l) {
+                    "host"
+                } else {
+                    "cbs "
+                };
+                let ms = ns as f64 / 1e6;
+                let gms = g as f64 / 1e6;
+                eprintln!(
+                    "{label} position {pos}:   {l:<28} {n:>5} {kind} {ms:>7.1} ms wall, \
+                     {gms:>6.1} ms GPU ({:>3.0}%), {d:>5} dispatches{}",
+                    if ms > 0.0 { gms / ms * 100.0 } else { 0.0 },
+                    if d > 0 {
+                        format!(" at {:>5.1} us", ms * 1e3 / d as f64)
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+        }
+        for site in ["bf16_widen", "moe_slab", "moe_prefetch", "router", "rope_quant"] {
+            if let Some(i) = c.by_site.iter().position(|(s, _)| *s == site) {
+                eprintln!(
+                    "{label} position {pos}:   {site:<13} {:>6.0} ms  x{}",
+                    c.by_site_ns[i] as f64 / 1e6,
+                    c.by_site[i].1
+                );
+            }
+        }
+        {
+            let (spans, taken, declined) = pread_delta(&bridge, pread_base);
+            let (armed, failed) = bridge.nocache_stats();
+            eprintln!(
+                "{label} position {pos}:   pread {spans} spans, {taken} taken, \
+                 {declined} declined (this export only), nocache {armed} armed / \
+                 {failed} failed"
+            );
+        }
+        let (a, t) = check_run(label, &out, &shape, pos);
+        r.argmax.push(a);
+        r.top.push(t);
+        if (pos as usize) + 1 >= seq.len() {
+            seq.push(a as i32);
+        }
+        r.report = report;
+        r.by_site = c.by_site.to_vec();
+        r.by_site_ns = c.by_site_ns.to_vec();
+        r.command_buffers = c.command_buffers;
+        r.host_charges = c.host_charges;
+        r.out_recycled = c.out_recycled;
+        r.out_pool_keys = c.out_pool_keys;
+        r.out_pool_bytes = c.out_pool_bytes;
+        r.dispatches = c.by_site_dispatch.iter().sum();
+        r.out_allocs = c.out_allocs;
+    }
+    if !ab_flags.is_empty() || !arm_specs.is_empty() {
+        let flag = if arm_specs.is_empty() {
+            ab_flags.join(",")
+        } else {
+            std::env::var("DS4_V41_AB_ARMS").unwrap_or_default()
+        };
+        // Positions below the settle point are never read. 0 is cold and 1 still
+        // carries the BF16 widening, whose +-90 ms once made a 10 ms effect read
+        // as a regression -- but under `DS4_V41_AUTOREGRESS` the ramp is far
+        // longer than two positions, because the context grows: one run went
+        // 400, 304, 291, 256 ms before flattening at ~245 from position 12, and
+        // anything that warms a cache is still warming over the same stretch.
+        //
+        // `DS4_V41_AB_SKIP` is therefore explicit and reported, rather than a
+        // threshold chosen after seeing which value gave the better answer.
+        let skip: u32 = std::env::var("DS4_V41_AB_SKIP")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2);
+        let rows: Vec<&AbRow> = ab_rows.iter().filter(|r| r.pos >= skip).collect();
+        eprintln!("{label}: AB reads positions {skip}.. ({} of {})", rows.len(), ab_rows.len());
+        // EVERY arm, with its mechanism counters. For more than two arms the
+        // pairwise statistics are left to the fit; what has to be here is the
+        // per-arm median beside the counters proving that arm's lever fired,
+        // because an arm whose counters match the control's measured nothing.
+        if arm_specs.len() > 2 {
+            for (i, name) in ARM_NAMES.iter().enumerate().take(arm_specs.len()) {
+                let mut v: Vec<f64> =
+                    rows.iter().filter(|r| r.arm == *name).map(|r| r.ms).collect();
+                v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let pick = |f: fn(&AbRow) -> u64| -> u64 {
+                    rows.iter().filter(|r| r.arm == *name).map(|r| f(r)).max().unwrap_or(0)
+                };
+                let spec: Vec<String> = arm_specs[i]
+                    .iter()
+                    .map(|(k, val)| format!("{k}={val}"))
+                    .collect();
+                eprintln!(
+                    "{label}: ARM {name} n={:3} median {:6.1} ms  [{:.0}..{:.0}]  \
+                     recycled {:5}/{:<5} expert hits {:4}  {:5} dispatches  \
+                     uploaded {:.2} GiB   {}",
+                    v.len(),
+                    if v.is_empty() { f64::NAN } else { v[v.len() / 2] },
+                    v.first().copied().unwrap_or(f64::NAN),
+                    v.last().copied().unwrap_or(f64::NAN),
+                    pick(|r| r.out_recycled),
+                    pick(|r| r.out_allocs),
+                    pick(|r| r.expert_hits),
+                    pick(|r| r.dispatches),
+                    pick(|r| r.bytes_up) as f64 / (1024.0 * 1024.0 * 1024.0),
+                    if spec.is_empty() {
+                        format!("(control: {} forced to 0)", arm_vars.join(" "))
+                    } else {
+                        spec.join(" ")
+                    },
+                );
+                // THE ARM'S OWN MECHANISM. A treated arm whose counter sits near
+                // the control's measured the treatment's cost and none of its
+                // benefit, and the gap then reads as an interaction with
+                // whatever else that arm had. This is how `recycled 34/1650`
+                // became a +51 ms interaction between two levers.
+                let (rec, all) = (pick(|r| r.out_recycled), pick(|r| r.out_allocs));
+                // WHERE the arm's time went, so a 62 ms arm can be attributed
+                // and not merely sized. The expert cache holds ~10 GB of slabs
+                // resident; if that residency is what makes 1650 fresh
+                // allocations a token expensive, the cache-only arm's
+                // allocation time must be far above the control's and the two
+                // pooled arms' near zero -- and the interaction is then that
+                // tax, not a synergy between the kernels.
+                let avg = |f: fn(&AbRow) -> f64| -> f64 {
+                    let v: Vec<f64> =
+                        rows.iter().filter(|r| r.arm == *name).map(|r| f(r)).collect();
+                    if v.is_empty() { f64::NAN } else { v.iter().sum::<f64>() / v.len() as f64 }
+                };
+                eprintln!(
+                    "{label}: ARM {name}   mean out-alloc {:6.1}  upload {:6.1}  \
+                     encode {:6.1}  gpu {:6.1}  drain {:6.1} ms",
+                    avg(|r| r.out_alloc_ms),
+                    avg(|r| r.upload_ms),
+                    avg(|r| r.encode_ms),
+                    avg(|r| r.gpu_ms),
+                    avg(|r| r.drain_ms),
+                );
+                if arm_specs[i].iter().any(|(k, val)| k == "DS4_V41_OUT_POOL" && val == "1")
+                    && rec * 2 <= all
+                {
+                    eprintln!(
+                        "{label}: ARM {name} <-- DID NOT FIRE: asked for the output pool \
+                         and recycled {rec} of {all}; its effect is not this lever's"
+                    );
+                }
+            }
+        }
+        let arm_of = |which: &str| -> Vec<f64> {
+            rows.iter().filter(|r| r.arm == which).map(|r| r.ms).collect()
+        };
+        let bytes_of = |which: &str| -> Vec<u64> {
+            rows.iter().filter(|r| r.arm == which).map(|r| r.bytes_up).collect()
+        };
+        // Each observable's arm maxima, so a lever that fires on one arm only is
+        // visible even when the other two observables are flat.
+        let obs = |which: &str, f: fn(&AbRow) -> u64| -> u64 {
+            rows.iter().filter(|r| r.arm == which).map(|r| f(r)).max().unwrap_or(0)
+        };
+        let med = |mut v: Vec<f64>| -> f64 {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            if v.is_empty() { f64::NAN } else { v[v.len() / 2] }
+        };
+        let (a_ms, b_ms) = (arm_of("A"), arm_of("B"));
+        let (a_by, b_by) = (bytes_of("A"), bytes_of("B"));
+        // THE OBSERVABLE. Without a deterministic quantity that differs, a null
+        // cannot tell "no effect" from "the arms were never different", and this
+        // suite has already published one of those.
+        let a_bytes = a_by.iter().copied().max().unwrap_or(0);
+        let b_bytes = b_by.iter().copied().max().unwrap_or(0);
+        let (a_rec, b_rec) = (obs("A", |r| r.out_recycled), obs("B", |r| r.out_recycled));
+        let (a_exp, b_exp) = (obs("A", |r| r.expert_hits), obs("B", |r| r.expert_hits));
+        let (a_disp, b_disp) = (obs("A", |r| r.dispatches), obs("B", |r| r.dispatches));
+        eprintln!(
+            "{label}: AB observables -- recycled A {a_rec} / B {b_rec}, \
+             expert hits A {a_exp} / B {b_exp}, dispatches A {a_disp} / B {b_disp}, \
+             uploaded A {a_bytes} / B {b_bytes} bytes"
+        );
+        eprintln!(
+            "{label}: AB on {flag} -- A n={} median {:.1} ms, B n={} median {:.1} ms, \
+             delta {:+.1} ms; uploaded max A {:.2} GiB / B {:.2} GiB{}",
+            a_ms.len(),
+            med(a_ms.clone()),
+            b_ms.len(),
+            med(b_ms.clone()),
+            med(a_ms.clone()) - med(b_ms.clone()),
+            a_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+            b_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+            if a_bytes == b_bytes && a_rec == b_rec && a_exp == b_exp && a_disp == b_disp {
+                "  <-- IDENTICAL on every observable: the arms may never have differed"
+            } else {
+                ""
+            }
+        );
+        // SEPARATION is the test, not the gap between two medians: two arms whose
+        // ranges do not touch are resolved, and two whose ranges overlap are not,
+        // whatever their medians say.
+        {
+            let mut sa = a_ms.clone();
+            let mut sb = b_ms.clone();
+            sa.sort_by(|x, y| x.partial_cmp(y).unwrap());
+            sb.sort_by(|x, y| x.partial_cmp(y).unwrap());
+            let sep = match (sa.last(), sb.first(), sb.last(), sa.first()) {
+                (Some(amax), Some(bmin), _, _) if amax < bmin => "A FASTER, ranges disjoint",
+                (_, _, Some(bmax), Some(amin)) if bmax < amin => "B FASTER, ranges disjoint",
+                _ => "NOT RESOLVED: the ranges overlap",
+            };
+            eprintln!(
+                "{label}:   A {:?} | B {:?} -- {sep}",
+                sa.iter().map(|x| x.round() as i64).collect::<Vec<_>>(),
+                sb.iter().map(|x| x.round() as i64).collect::<Vec<_>>()
+            );
+        }
+        // Paired WITHIN a parity, because odd and even positions have different
+        // baselines, and separation per stratum rather than a pooled range: a
+        // pooled view of four cleanly separated positions in this lane read as
+        // "not resolved".
+        for parity in [0u32, 1] {
+            let p = |which: &str| -> Vec<f64> {
+                rows.iter()
+                    .filter(|r| r.arm == which && r.pos % 2 == parity)
+                    .map(|r| r.ms)
+                    .collect()
+            };
+            let (pa, pb) = (p("A"), p("B"));
+            let name = if parity == 0 { "even" } else { "odd " };
+            eprintln!(
+                "{label}:   {name} positions: A {:?} median {:.1} | B {:?} median {:.1} \
+                 | delta {:+.1} ms",
+                pa.iter().map(|x| x.round() as i64).collect::<Vec<_>>(),
+                med(pa.clone()),
+                pb.iter().map(|x| x.round() as i64).collect::<Vec<_>>(),
+                med(pb.clone()),
+                med(pa) - med(pb)
+            );
+        }
+    }
+    if autoregress > tokens.len() {
+        let distinct: std::collections::BTreeSet<i32> = seq.iter().copied().collect();
+        eprintln!(
+            "{label}: autoregressive {} positions, {} DISTINCT tokens ({:.1}%) -- a \
+             sequence that collapsed to a few tokens is not evidence about locality",
+            seq.len(),
+            distinct.len(),
+            distinct.len() as f64 / seq.len() as f64 * 100.0
+        );
+    }
+    Some(r)
+}
+
+/// Do the chained stage boundaries change the model's output?
+///
+/// Two conversions now keep an activation on the device across a stage
+/// boundary: `expand_then_mix_norm` holds the HC expand's `after_attn`, and
+/// `attention_output_then_after_attention` holds the output projection's
+/// `block` as well, so a layer's whole run from the roped heads to `ffn_norm`
+/// is one command buffer instead of three.
+///
+/// Both have their own focused gates, but those use synthetic weights. This is
+/// the one that runs the REAL model through the real walk and compares the
+/// logits that come out, which is the only check that exercises the shapes,
+/// the quant kinds and the per-layer type mixture the export actually has --
+/// UD-IQ1_S has IQ1_S gate/up with an IQ2_XXS down, and layer 32's three
+/// expert tensors do not share a mapping with the others'.
+///
+/// Compared as BIT PATTERNS for the reason the focused gate records: both arms
+/// run the same kernels on the same inputs, so anything but equality is a real
+/// difference, and `NaN == NaN` being false makes a float comparison report
+/// differences where the bits agree.
+/// The gate switches `V41Bridge`'s OWN flag list, not a copy of it.
+///
+/// A second list here would make this gate's coverage a fact about whoever
+/// added the last conversion. Importing the one the bridge reads means a
+/// conversion cannot be added without this gate switching it.
+use ds4_metal::v41_bridge::PHASE_FLAGS;
+
+#[test]
+fn the_chained_stage_boundaries_do_not_change_the_logits() {
+    let _serial = env_gate();
+    let dir = iq1s_dir();
+    if !dir.is_dir() {
+        eprintln!("SKIP: no shard set at {}. Nothing was compared.", dir.display());
+        return;
+    }
+    let tokens: Vec<i32> = (0..4).map(|i| 100 + i * 7).collect();
+    let arm = |chained: bool| -> Option<Run> {
+        for k in PHASE_FLAGS {
+            if chained {
+                std::env::remove_var(k);
+            } else {
+                std::env::set_var(k, "0");
+            }
+        }
+        run_sharded("phase-gate", &dir, &tokens)
+    };
+    // Separate, chained, separate -- so a difference caused by run order rather
+    // than by the arm shows up as the two separate runs disagreeing.
+    let a = arm(false);
+    let c = arm(true);
+    let b = arm(false);
+    for k in PHASE_FLAGS {
+        std::env::remove_var(k);
+    }
+    let (a, c, b) = match (a, c, b) {
+        (Some(a), Some(c), Some(b)) => (a, c, b),
+        _ => {
+            eprintln!("SKIP: the sharded walk did not run. Nothing was compared.");
+            return;
+        }
+    };
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+    assert_eq!(a.argmax, b.argmax, "the separate path's argmaxes are not reproducible");
+    assert_eq!(
+        bits(&a.top),
+        bits(&b.top),
+        "the separate path's top logits are not reproducible"
+    );
+    assert_eq!(
+        a.argmax, c.argmax,
+        "chaining the stage boundaries changed the argmax: {:?} vs {:?}",
+        a.argmax, c.argmax
+    );
+    assert_eq!(
+        bits(&a.top),
+        bits(&c.top),
+        "chaining the stage boundaries changed the top logit"
+    );
+    // And the chaining must actually have happened: fewer command buffers is
+    // the observable that says the flag did something, so a gate that passed
+    // because both arms took the same path would fail here.
+    assert!(
+        c.command_buffers < a.command_buffers,
+        "the chained arm used {} command buffers and the separate one {} -- the \
+         flag did nothing, so this comparison proves nothing",
+        c.command_buffers,
+        a.command_buffers
+    );
+    eprintln!(
+        "phase gate: {} command buffers chained vs {} separate, logits bit-identical over {} \
+         positions",
+        c.command_buffers,
+        a.command_buffers,
+        a.argmax.len()
+    );
+}
+
+/// `DS4_V41_DOUBLE_KERNEL` prices one kernel's GPU time by issuing each of its
+/// dispatches twice. The wall delta is only that kernel's cost if running it
+/// twice leaves the OUTPUT unchanged, which holds for a kernel that writes its
+/// result and fails for one that accumulates into it -- `kernel_add2_f32` and
+/// `kernel_dsv41_engram_add` would double their own effect.
+///
+/// So the instrument carries its own validity gate: A C B over the same four
+/// tokens, C doubled, logits compared BIT-for-bit, and the dispatch total
+/// asserted to have risen so a pass cannot come from the flag doing nothing.
+/// Name an accumulating kernel and this test is expected to FAIL -- that is
+/// the detector working, not a defect, and it is why the price is never quoted
+/// without this gate green for the same kernel name.
+#[test]
+fn doubling_a_writing_kernel_does_not_change_the_logits() {
+    let _serial = env_gate();
+    let dir = iq1s_dir();
+    if !dir.is_dir() {
+        eprintln!("SKIP: no shard set at {}. Nothing was compared.", dir.display());
+        return;
+    }
+    let want = std::env::var("DS4_V41_DOUBLE_KERNEL")
+        .unwrap_or_else(|_| "laguna_q6_K_matmul".to_string());
+    let tokens: Vec<i32> = (0..4).map(|i| 100 + i * 7).collect();
+    let arm = |doubled: bool| -> Option<Run> {
+        if doubled {
+            std::env::set_var("DS4_V41_DOUBLE_KERNEL", &want);
+        } else {
+            std::env::remove_var("DS4_V41_DOUBLE_KERNEL");
+        }
+        run_sharded("double-gate", &dir, &tokens)
+    };
+    let a = arm(false);
+    let c = arm(true);
+    let b = arm(false);
+    std::env::remove_var("DS4_V41_DOUBLE_KERNEL");
+    let (a, c, b) = match (a, c, b) {
+        (Some(a), Some(c), Some(b)) => (a, c, b),
+        _ => {
+            eprintln!("SKIP: the sharded walk did not run. Nothing was compared.");
+            return;
+        }
+    };
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+    let disp = |r: &Run| -> u64 { r.dispatches };
+    // The arm must have fired, and "fired" here means MORE dispatches. A
+    // pattern that matches no kernel name leaves the total untouched, which is
+    // exactly how a typo in the name would otherwise read as a clean null.
+    assert!(
+        disp(&c) > disp(&a),
+        "{want}: the doubled arm issued {} dispatches and the control {} -- the \
+         pattern matched no kernel, so this comparison proves nothing",
+        disp(&c),
+        disp(&a)
+    );
+    assert_eq!(a.argmax, b.argmax, "the control path's argmaxes are not reproducible");
+    assert_eq!(bits(&a.top), bits(&b.top), "the control path's top logits are not reproducible");
+    assert_eq!(
+        a.argmax, c.argmax,
+        "doubling {want} changed the argmax, so it does not write its output \
+         idempotently and cannot be priced this way: {:?} vs {:?}",
+        a.argmax, c.argmax
+    );
+    assert_eq!(
+        bits(&a.top),
+        bits(&c.top),
+        "doubling {want} changed the top logit, so it accumulates rather than writes"
+    );
+    eprintln!(
+        "double gate: {want} doubled -- {} dispatches vs {}, logits bit-identical over {} \
+         positions",
+        disp(&c),
+        disp(&a),
+        a.argmax.len()
+    );
+}
+
+#[test]
+fn a_whole_token_walks_both_exports() {
+    let _serial = env_gate();
+    // The same two tokens `v41_forward` uses, so the runs are comparable.
+    // DS4_V41_TOKENS_FILE supplies a longer REAL token sequence, encoded with the
+    // model's own vocabulary and merge ranks. The fixture is twelve tokens, which is
+    // too short for a routing-locality question, and feeding the model's own argmax
+    // back degenerated (301 positions, 8 distinct tokens). Teacher-forcing real ids
+    // has neither problem: the sequence is coherent and does not depend on the
+    // engine's generation quality at all.
+    let tokens: Vec<i32> = match std::env::var("DS4_V41_TOKENS_FILE") {
+        Ok(path) => std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("DS4_V41_TOKENS_FILE {path}: {e}"))
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .take(positions_run())
+            .map(|l| l.trim().parse().expect("a token"))
+            .collect(),
+        Err(_) => include_str!("v41_ref/france_meander_tokens.txt")
+            .lines()
+            .take(positions_run())
+            .map(|l| l.trim().parse().expect("a token"))
+            .collect(),
+    };
+
+    // UD-IQ1_S first: it is on internal NVMe while the Q2-imatrix export is on
+    // a USB volume, and the cold walk is page-fault bound, so the slow one
+    // should not decide whether the fast one ever reports.
+    let iq1s = run_sharded("UD-IQ1_S", &iq1s_dir(), &tokens);
+    // The USB-backed export costs ~450 s a token, so a long run opts out of it
+    // with DS4_V41_SKIP_Q2=1 rather than spending an hour to re-confirm it.
+    let q2 = if std::env::var("DS4_V41_SKIP_Q2").as_deref() == Ok("1") {
+        eprintln!("SKIP Q2-imatrix: DS4_V41_SKIP_Q2=1");
+        None
+    } else {
+        run_single("Q2-imatrix", &q2_path(), &tokens)
+    };
+
+    if let Some(r) = &q2 {
+        // That export is Q8_0 on both, so the fused paths must have run.
+        assert!(r.report.fused_attn_output, "Q2-imatrix: the fused attention output did not run");
+    }
+    if let Some(r) = &iq1s {
+        // And UD-IQ1_S is K-quant on both, so it must have taken the general path.
+        assert!(
+            !r.report.fused_attn_output,
+            "UD-IQ1_S took the Q8_0 fused attention output, which cannot read a K-quant"
+        );
+    }
+
+    if let (Some(a), Some(b)) = (&q2, &iq1s) {
+        // Cross-quantisation agreement, reported rather than asserted tightly:
+        // the UD-IQ1_S run has no engram rows (see `run_sharded`), so a
+        // disagreement here is expected and the number is the interesting part.
+        for pos in 0..tokens.len() {
+            eprintln!(
+                "position {pos}: Q2-imatrix argmax {} (top {:.3}) vs UD-IQ1_S argmax {} (top {:.3})",
+                a.argmax[pos], a.top[pos], b.argmax[pos], b.top[pos]
+            );
+        }
+    }
+    // WHERE the command buffers go. Each one is a host block, so this is a
+    // ranking of what chaining buys, and it is the only way to aim that work:
+    // 1883 a token is a number, and "most of them are in the matvecs" is a plan.
+    if let Some(r) = &iq1s {
+        // Ranked by TIME, with the count beside it. Removing 280 of 1883
+        // command buffers moved the wall clock 3%, so the count ranks the wrong
+        // quantity; it is kept because count-per-time is what says whether a
+        // site is many cheap calls or few expensive ones.
+        let mut sites: Vec<(&str, u64, u64)> = r
+            .by_site
+            .iter()
+            .copied()
+            .zip(r.by_site_ns.iter().copied())
+            .filter(|((_, n), ns)| *n > 0 || *ns > 0)
+            .map(|((s, n), ns)| (s, n, ns))
+            .collect();
+        sites.sort_by_key(|(_, _, ns)| std::cmp::Reverse(*ns));
+        let total_n: u64 = sites.iter().map(|(_, n, _)| n).sum();
+        let total_ns: u64 = sites.iter().map(|(_, _, ns)| ns).sum();
+        eprintln!(
+            "UD-IQ1_S a token, by site ({total_n} command buffers, {:.2} s attributed):",
+            total_ns as f64 / 1e9
+        );
+        for (site, n, ns) in &sites {
+            eprintln!(
+                "    {site:16} {:7.0} ms {:5.1}%   {n:5} cbs  {:6.2} ms a cb",
+                *ns as f64 / 1e6,
+                100.0 * *ns as f64 / total_ns.max(1) as f64,
+                *ns as f64 / 1e6 / (*n).max(1) as f64
+            );
+        }
+        assert_eq!(
+            total_n,
+            r.command_buffers + r.host_charges,
+            "the attribution does not sum to the total (cbs + host charges)"
+        );
+    }
+
+    for (label, r) in [("Q2-imatrix", &q2), ("UD-IQ1_S", &iq1s)] {
+        if let Some(r) = r {
+            let scored: Vec<(usize, u32, u32)> = r
+                .argmax
+                .iter()
+                .enumerate()
+                .filter_map(|(p, a)| reference_argmax(p).map(|x| (p, *a, x)))
+                .collect();
+            let hits = scored.iter().filter(|(_, a, x)| a == x).count();
+            eprintln!(
+                "{label}: argmax agrees with the reference's own dump at {hits}/{} positions",
+                scored.len()
+            );
+            for (p, a, x) in &scored {
+                if a != x {
+                    eprintln!("    position {p}: ours {a}, reference {x}");
+                }
+            }
+            // No threshold asserted. The reference's dump is a DIFFERENT export
+            // of the model, so the right rate is not known a priori and a
+            // threshold would be a number invented to pass. What IS asserted is
+            // that the walk is not producing noise: a run agreeing on NOTHING
+            // over several positions would be a port that happens to be finite.
+            // Not asserted when the tokens were overridden: the reference dump is the
+            // reference engine's run of the FIXTURE prompt, so against another token
+            // sequence agreement is zero by construction rather than by breakage. The
+            // assertion stays exactly as it is for the default path, which is the one
+            // it was written for -- a run on other tokens simply has no reference to
+            // agree with, and pretending otherwise would either fail a sound walk or
+            // weaken the check for everyone.
+            let overridden = std::env::var("DS4_V41_TOKENS_FILE").is_ok();
+            if scored.len() >= 4 && !overridden {
+                assert!(
+                    hits > 0,
+                    "{label}: the argmax agrees with the reference at none of {} positions, \
+                     which is what a broken walk producing plausible numbers looks like",
+                    scored.len()
+                );
+            }
+        }
+    }
+    assert!(
+        q2.is_some() || iq1s.is_some(),
+        "neither export is available, so this test checked nothing"
+    );
+    eprintln!("the walk completed {N_LAYER} layers on every available export");
+}
+
+/// The recycled output pool must not change a single logit, and the POISON arm
+/// is what makes that claim mean anything.
+///
+/// 1648 allocations a token cost 11 ms, and recycling them is worth a measured
+/// -15.1 ms (SE 3.2) at 0.20 GiB held over. The hazard is that a recycled buffer
+/// arrives holding the previous token's bytes where a fresh one from Metal
+/// happens to arrive zeroed -- happens to, because Metal promises nothing of the
+/// kind, so a kernel that writes only part of its output is relying on an
+/// allocator detail. `DS4_V41_OUT_POOL_POISON=1` fills every recycled buffer
+/// with 0xA5 first, and without it this gate could not tell "nothing relies on
+/// a zero background" from "the previous token's bytes happened to match".
+///
+/// This gate also asserts the pool RECYCLED. The first version of it reported
+/// identical logits while keying the free list on `buffer.length()` -- which
+/// Metal rounds up to a page -- so 0 of 1648 were ever reused and the arms were
+/// the same arm. A pool that recycles nothing is bit-identical for a reason that
+/// has nothing to do with safety.
+///
+/// COVERAGE. The shard set is K-quant on both halves and takes the general
+/// attention-output path; the Q2-imatrix export is Q8_0 and takes the FUSED one,
+/// which this gate never touched. That export is a single 365 GB file on a USB
+/// volume, so it is opt-in with `DS4_V41_POOL_GATE_Q2=1` -- and the skip prints
+/// what is therefore unproven, because a gate that silently covers one of two
+/// code paths reads exactly like a gate that covers both.
+///
+/// Cost, measured rather than feared: 46.7 s for both exports' four positions
+/// and two arms with that volume warm. The 450 s a token on record is the COLD
+/// walk, which is a different measurement.
+#[test]
+fn the_recycled_output_pool_does_not_change_the_logits() {
+    let _serial = env_gate();
+    // LONG ENOUGH FOR EVICTION TO FIRE. At four positions neither bound is ever
+    // reached: age evicts at 8 tokens idle and the byte cap at 512 MiB, so the
+    // gate that proved this pool safe had never run a single eviction. 24
+    // positions with the cap forced to 32 MiB puts both paths under the poison.
+    let n: usize = std::env::var("DS4_V41_POOL_GATE_POSITIONS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(24);
+    let tokens: Vec<i32> = (0..n).map(|i| 100 + (i as i32 * 7) % 4000).collect();
+    // One comparison, run against whichever export the caller has. `open` is the
+    // only difference between the two, so neither can drift from the other.
+    let compare = |label: &str,
+                   open: &dyn Fn(&str, &[i32]) -> Option<Run>,
+                   want_fused: bool|
+     -> bool {
+        let arm = |pooled: bool| -> Option<Run> {
+            if pooled {
+                std::env::set_var("DS4_V41_OUT_POOL", "1");
+                std::env::set_var("DS4_V41_OUT_POOL_POISON", "1");
+                // A cap this tight evicts on nearly every token, so the LRU
+                // path runs under the poison rather than only in a benchmark.
+                std::env::set_var("DS4_V41_OUT_POOL_CAP_MIB", "32");
+            } else {
+                // "0", because the pool is default ON: removing the variable
+                // would make the control arm the treated arm, and the only
+                // thing that would catch it is the `fresh.out_recycled == 0`
+                // assertion below -- which is exactly why that assertion is
+                // there, but a gate should not depend on its own safety net.
+                std::env::set_var("DS4_V41_OUT_POOL", "0");
+                std::env::remove_var("DS4_V41_OUT_POOL_POISON");
+            }
+            let r = open(if pooled { "pooled+poisoned" } else { "fresh" }, &tokens);
+            std::env::remove_var("DS4_V41_OUT_POOL");
+            std::env::remove_var("DS4_V41_OUT_POOL_POISON");
+            std::env::remove_var("DS4_V41_OUT_POOL_CAP_MIB");
+            r
+        };
+        let (fresh, pooled) = match (arm(false), arm(true)) {
+            (Some(a), Some(b)) => (a, b),
+            _ => {
+                eprintln!("SKIP {label}: it did not open. Nothing was compared.");
+                return false;
+            }
+        };
+        // THE BRANCH. Without this the Q2 arm could run the general path and
+        // report success for coverage it never had.
+        assert_eq!(
+            pooled.report.fused_attn_output, want_fused,
+            "{label}: fused attention output ran = {}, wanted {want_fused}, so this \
+             arm did not exercise the path it was added for",
+            pooled.report.fused_attn_output
+        );
+        assert!(
+            pooled.out_recycled * 2 > pooled.out_allocs,
+            "{label}: the pool recycled only {} of {} allocations, so this gate \
+             compared a pool that barely ran -- bit-identity here would say \
+             nothing about recycling",
+            pooled.out_recycled,
+            pooled.out_allocs
+        );
+        assert_eq!(
+            fresh.out_recycled, 0,
+            "{label}: the control arm recycled {} buffers, so the arms were not different",
+            fresh.out_recycled
+        );
+        assert_eq!(
+            fresh.argmax, pooled.argmax,
+            "{label}: the poisoned pool changed the argmax sequence: {:?} fresh \
+             against {:?} pooled",
+            fresh.argmax, pooled.argmax
+        );
+        assert_eq!(
+            fresh.top, pooled.top,
+            "{label}: the poisoned pool changed the top logit: {:?} fresh against {:?} pooled",
+            fresh.top, pooled.top
+        );
+        // THE EVICTION ITSELF. A cap of 32 MiB against a 0.20 GiB-a-token ask
+        // must leave the pool well under what one token allocates; if it does
+        // not, nothing was evicted and this arm proved only what the
+        // four-position version proved.
+        assert!(
+            pooled.out_pool_bytes < 64 * 1024 * 1024,
+            "{label}: the pool holds {} bytes under a 32 MiB cap, so eviction did \
+             not run and the poison never covered it",
+            pooled.out_pool_bytes
+        );
+        eprintln!(
+            "{label}: the recycled pool is bit-identical over {} positions -- {} of {} \
+             allocations recycled and poisoned, {} keys / {:.1} MiB held under a 32 MiB \
+             cap, fused attention output {}, argmax {:?} unchanged",
+            pooled.argmax.len(),
+            pooled.out_recycled,
+            pooled.out_allocs,
+            pooled.out_pool_keys,
+            pooled.out_pool_bytes as f64 / (1024.0 * 1024.0),
+            pooled.report.fused_attn_output,
+            pooled.argmax
+        );
+        true
+    };
+
+    let dir = iq1s_dir();
+    let mut covered = 0;
+    if dir.is_dir() {
+        let open = |label: &str, t: &[i32]| run_sharded(label, &dir, t);
+        covered += compare("UD-IQ1_S (general attention output)", &open, false) as u32;
+    } else {
+        eprintln!("SKIP: no shard set at {}. Nothing was compared.", dir.display());
+    }
+    let q2 = q2_path();
+    if std::env::var("DS4_V41_POOL_GATE_Q2").as_deref() == Ok("1") && q2.is_file() {
+        let open = |label: &str, t: &[i32]| run_single(label, &q2, t);
+        covered += compare("Q2-imatrix (fused attention output)", &open, true) as u32;
+    } else {
+        eprintln!(
+            "NOT COVERED: the Q2-imatrix export at {} was not run, so the pool's \
+             bit-identity is unproven on the Q8_0 FUSED attention-output path. \
+             Set DS4_V41_POOL_GATE_Q2=1 (46.7 s with that volume warm).",
+            q2.display()
+        );
+    }
+    assert!(covered > 0, "no export was compared, so this gate checked nothing");
+}

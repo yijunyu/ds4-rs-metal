@@ -13,6 +13,8 @@ use crate::backend::{GlmDecodeRunner, GlmDecodeSession};
 use crate::backend::{LagunaDecodeRunner, LagunaDecodeSession};
 #[cfg(feature = "metal")]
 use crate::backend::{QwenDecodeRunner, QwenDecodeSession};
+#[cfg(feature = "metal")]
+use crate::backend::{V41DecodeRunner, V41DecodeSession};
 #[cfg(feature = "llamacpp")]
 use crate::llamacpp::{LlamaRunner, LlamaSession, SpecSession};
 use ds4_engine::tokenizer::{ChatMessage, SpecialTokens, StreamingDecoder, ThinkMode, Vocab};
@@ -184,6 +186,8 @@ where
         AnyRunner::Laguna(r) => generate_laguna(r, vocab, st, req, emit),
         #[cfg(feature = "metal")]
         AnyRunner::Qwen(r) => generate_qwen(r, vocab, st, req, emit),
+        #[cfg(feature = "metal")]
+        AnyRunner::Ds41(r) => generate_ds41(r, vocab, st, req, emit),
         #[cfg(feature = "metal")]
         AnyRunner::Bf16(r) => generate_bf16(r, vocab, st, req, emit),
         #[cfg(feature = "llamacpp")]
@@ -605,6 +609,111 @@ where
     sink.resolve_tools()?;
 
     let finish_reason = sink.finish.clone();
+    (sink.emit)(GenEvent::Done {
+        finish_reason,
+        prompt_tokens,
+        completion_tokens,
+    })
+}
+
+/// DeepSeek-V4.1-Flash generation.
+///
+/// Same [`TokenSink`] pipeline and same DeepSeek chat template as
+/// [`generate_ds`] — V4.1 is a DeepSeek model and its markers are the DeepSeek
+/// ones — with a different engine behind it.
+///
+/// ⚠ **There is no batched prefill here, and that is the model's shape rather
+/// than a gap in this function.** V4.1's compressed-KV and indexer caches are
+/// built by the same per-position path a decode step takes, so a prompt costs a
+/// prompt's worth of steps. On an export whose routed experts are not resident
+/// that is seconds per prompt token, which is why this engine is offered rather
+/// than defaulted: `engines::default_for` keeps V4.1 on the reference engine
+/// until a measured comparison says otherwise.
+#[cfg(feature = "metal")]
+fn generate_ds41<F>(
+    runner: &V41DecodeRunner,
+    vocab: &Vocab,
+    st: &SpecialTokens,
+    req: &GenReq,
+    emit: &mut F,
+) -> std::io::Result<()>
+where
+    F: FnMut(GenEvent) -> std::io::Result<()>,
+{
+    let msgs: Vec<ChatMessage> = req
+        .messages
+        .iter()
+        .map(|(r, c)| ChatMessage {
+            role: r,
+            content: c,
+        })
+        .collect();
+    let prompt = vocab.build_chat_prompt(st, &msgs, req.think, req.tools.as_deref());
+    observe_prompt_prefix(&prompt);
+    let prompt_tokens = prompt.len();
+
+    let mut session = match V41DecodeSession::new(runner) {
+        Ok(s) => s,
+        Err(e) => return emit(GenEvent::Error(format!("deepseek-v4.1 session: {e}"))),
+    };
+    // Say which read path the weights came in on, with the prompt cost. The
+    // direct-read path and the page-fault path differ by several times on a cold
+    // read and the slow one is silent, so a reader comparing two runs needs to
+    // know which one this was.
+    let (armed, spans) = runner.armed_spans();
+    if armed != spans {
+        eprintln!(
+            "ds4-server: DeepSeek-V4.1: {armed} of {spans} weight spans on the direct-read \
+             path; the rest are served by page faults, which is correct and slower"
+        );
+    }
+    if let Err(e) = session.prefill(&prompt) {
+        return emit(GenEvent::Error(format!("deepseek-v4.1 prefill: {e}")));
+    }
+    if let Some(why) = logits_fault(session.logits()) {
+        return emit(GenEvent::Error(format!(
+            "deepseek-v4.1 prefill fault: {why}"
+        )));
+    }
+    emit(GenEvent::Prefilled { prompt_tokens })?;
+
+    let mut rng = SampleRng::new(req.seed);
+    let max_tokens = req.max_tokens as usize;
+    let mut sink = TokenSink {
+        detok: StreamingDecoder::new(vocab),
+        splitter: ThinkSplitter::new(req.think.enabled()),
+        scanner: ToolScanner::new(req.tools.is_some()),
+        content_acc: String::new(),
+        completion_tokens: 0,
+        finish: "length".to_string(),
+        eos: st.eos,
+        turn_end: -1,
+        stop: &req.stop,
+        emit,
+    };
+    while sink.completion_tokens < max_tokens {
+        if let Some(why) = logits_fault(session.logits()) {
+            return (sink.emit)(GenEvent::Error(format!(
+                "deepseek-v4.1 decode fault after {} tokens: {why}",
+                sink.completion_tokens
+            )));
+        }
+        let tok = sample(session.logits(), &req.params, &mut rng);
+        if tok == st.eos {
+            sink.finish = "stop".to_string();
+            break;
+        }
+        if sink.handle_token(tok)? {
+            break;
+        }
+        if let Err(e) = session.step(tok) {
+            return (sink.emit)(GenEvent::Error(format!("deepseek-v4.1 decode step: {e}")));
+        }
+    }
+    sink.flush_tail()?;
+    sink.resolve_tools()?;
+    let finish_reason = sink.finish.clone();
+    let completion_tokens = sink.completion_tokens;
     (sink.emit)(GenEvent::Done {
         finish_reason,
         prompt_tokens,

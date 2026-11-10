@@ -92,6 +92,23 @@ pub mod glm5_stream_metal;
 
 #[cfg(target_os = "macos")]
 pub mod laguna_session;
+
+/// Build-generated V4.1 Metal source constants.
+#[cfg(target_os = "macos")]
+pub mod v41_source;
+/// DeepSeek-V4.1-Flash: the shape and weight contract a runner is built on.
+#[cfg(target_os = "macos")]
+pub mod v41_gpu;
+/// One V4.1 decode step.
+#[cfg(target_os = "macos")]
+pub mod v41_step;
+/// Dispatch the reference's own V4.1 kernels for the stages a CPU model
+/// cannot reach bit-for-bit.
+#[cfg(target_os = "macos")]
+pub mod v41_bridge;
+/// The servable owner for the V4.1 decode step.
+#[cfg(target_os = "macos")]
+pub mod v41_runner;
 /// Qwen2 **dense** (`qwen2` GGUF architecture) decode session — a small,
 /// runs-anywhere model family (e.g. `DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M`, ~1 GB)
 /// exposed with the same open→prefill→step surface as the DeepSeek/GLM runners.

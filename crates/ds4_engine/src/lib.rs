@@ -74,6 +74,11 @@ pub mod glm5_ref;
 #[path = "glm5_stream.rs"]
 pub mod glm5_stream;
 
+/// DeepSeek-V4.1-Flash engram: the hash-addressed n-gram tables, their
+/// on-disk layouts, and the row readers that serve them.
+#[path = "engram.rs"]
+pub mod engram;
+
 #[path = "dspark.rs"]
 pub mod dspark;
 

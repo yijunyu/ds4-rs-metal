@@ -136,7 +136,7 @@ impl QuantTensor {
     /// row-major. Matches antirez's `dequantize_*` semantics exactly when
     /// concatenated across all blocks in the per-expert byte stream.
     ///
-    /// Supports Q4_K, Q2_K, IQ2_XXS and MXFP4. Other GGML types return `Err`.
+    /// Supports Q4_K, Q2_K, IQ2_XXS, MXFP4 and IQ1_S. Other GGML types return `Err`.
     pub fn dequant_expert_f32(&self, expert: u32) -> Result<Vec<f32>> {
         let bytes = self.expert_slice(expert);
         match self.ttype {
@@ -146,6 +146,10 @@ impl QuantTensor {
             // Phase 1's decode, not a second copy: one implementation means the
             // GPU gate and this oracle cannot drift apart.
             GgmlType::MXFP4 => Ok(ds4_engine::glm5_stream::dequant_mxfp4(bytes)),
+            // Same reason, for the UD-IQ1_S experts. The loader's IQ1_S decode
+            // is the one the codebook test pins against the GPU packing, so
+            // reusing it keeps one implementation rather than three.
+            GgmlType::IQ1_S => Ok(ds4_engine::glm5_stream::dequant_iq1_s(bytes)),
             other => bail!("dequant_expert_f32: unsupported type {:?}", other),
         }
     }
@@ -400,6 +404,7 @@ impl QuantizedExpertWeights {
             gguf_bytes,
             &format!("blk.{layer_idx}"),
             layer_idx,
+            /*full_bind=*/ false,
             #[cfg(target_os = "macos")]
             device,
         )
@@ -419,6 +424,7 @@ impl QuantizedExpertWeights {
             gguf_bytes,
             "mtp.0",
             layer_idx,
+            /*full_bind=*/ true,
             #[cfg(target_os = "macos")]
             device,
         )
@@ -432,6 +438,7 @@ impl QuantizedExpertWeights {
         gguf_bytes: &[u8],
         prefix: &str,
         layer_idx: u32,
+        full_bind: bool,
         #[cfg(target_os = "macos")] device: &metal::Device,
     ) -> Result<Self> {
         let gate_name = format!("{prefix}.ffn_gate_exps.weight");
@@ -475,6 +482,7 @@ impl QuantizedExpertWeights {
             gguf_bytes,
             gate_ti,
             [n_experts, gate_rows, gate_cols],
+            full_bind,
             #[cfg(target_os = "macos")]
             device,
         )
@@ -484,6 +492,7 @@ impl QuantizedExpertWeights {
             gguf_bytes,
             up_ti,
             [n_experts, up_rows, up_cols],
+            full_bind,
             #[cfg(target_os = "macos")]
             device,
         )
@@ -493,6 +502,7 @@ impl QuantizedExpertWeights {
             gguf_bytes,
             down_ti,
             [n_experts, down_rows, down_cols],
+            full_bind,
             #[cfg(target_os = "macos")]
             device,
         )
@@ -872,6 +882,16 @@ fn load_quant_tensor(
     gguf_bytes: &[u8],
     ti: &TensorInfo,
     dims_aer: [u64; 3], // [n_experts, rows, cols]
+    // Bind the FULL tensor even under DS4_SSD_STREAM. The stub below exists
+    // because the BASE model's stacked experts (380+ GB VA for PRO) blow the
+    // device allocation budget — but the streaming dispatch never binds them
+    // (ExpertCache slot buffers are bound instead), so a 16 KB placeholder
+    // suffices there. The MTP drafter's slot has NO cache: its qew.metal_buf
+    // IS what `encode_mtp_draft`'s MoE binds, and binding the placeholder as
+    // if it were the full tensor read past 16 KB and segfaulted the first
+    // draft under streaming. Its GGUF is ~3.5 GB, so a full no-copy bind
+    // costs nothing the stub was protecting against.
+    full_bind: bool,
     #[cfg(target_os = "macos")] device: &metal::Device,
 ) -> Result<QuantTensor> {
     let nbytes = gguf.tensor_byte_size(ti) as usize;
@@ -932,7 +952,8 @@ fn load_quant_tensor(
         // models only) — isolates ExpertCache slot-pool bugs from the rest of
         // the stream path (the LRU/pool is bypassed at dispatch when ids pass
         // through unmapped).
-        let stub = ds4_engine::env_flags::flag_enabled("DS4_SSD_STREAM", false)
+        let stub = !full_bind
+            && ds4_engine::env_flags::flag_enabled("DS4_SSD_STREAM", false)
             && std::env::var("DS4_SSD_STUB")
                 .map(|v| v != "0")
                 .unwrap_or(true);
@@ -983,35 +1004,200 @@ fn load_quant_tensor(
 ///
 /// Re-resolved per load, so both bugs are structurally gone: the fd always matches the base,
 /// and a failed open is retried on the next load rather than cached.
+///
+/// MANY SPANS, not one, because a SPLIT export is several files. V4.1 maps five shards, so
+/// a single `(base, fd)` cell cannot describe it: registering one shard's base and then
+/// preading a pointer that lives in another gives `off = src - other_base` read from the
+/// wrong fd, which is the wrong-bytes bug above reproduced exactly. Each span carries its
+/// OWN base, length and fd, and a pointer outside every span falls back to the memcpy
+/// rather than computing an offset into a file that does not contain it.
 #[cfg(target_os = "macos")]
-static GGUF_SRC: std::sync::RwLock<Option<(usize, std::fs::File)>> = std::sync::RwLock::new(None);
+static GGUF_SRC: std::sync::RwLock<Vec<(usize, usize, std::fs::File)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Whether the fast path was taken, and whether it was declined.
+///
+/// Failure mode two in the note above was SILENT: the fast path stayed off and nothing
+/// said so, at ~3x slower with no error. A measurement of the slow path is then
+/// indistinguishable from a measurement of the fast one, so a run that intends to measure
+/// pread must be able to ASSERT it was armed. Hence a counter, not a log line.
+#[cfg(target_os = "macos")]
+pub(crate) static PREAD_TAKEN: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+pub(crate) static PREAD_DECLINED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Descriptors the expert reads were told to bypass the file cache on, and descriptors
+/// where that failed.
+///
+/// Opt-in via `DS4_SLAB_NOCACHE=1`, and off by default because the cache is what makes
+/// repeated experts cheap in ordinary serving. It keeps these reads from evicting resident
+/// weights to cache bytes that are read once.
+///
+/// ⚠ **It does NOT give a cold read, and a timing taken with it armed is not a storage
+/// figure.** The span these reads come from is MAPPED, so its pages are resident in the
+/// unified buffer cache because of the mapping; this flag stops *this descriptor* adding to
+/// that cache and cannot evict what a mapping holds. Measured: with every descriptor armed,
+/// the per-position rate was 47.9-54.6 GB/s against 45.6-51.3 GB/s unarmed -- unchanged, and
+/// far above this machine's storage. The honest cold number is a FIRST touch in a fresh
+/// process on an untouched file, which is ~8x slower here; making the path repeatably cold
+/// needs the mapping dropped, not a flag on a second descriptor.
+///
+/// The counters are here for the same reason the pread ones are: an unarmed run must not be
+/// mistaken for an armed one, and a failed `fcntl` is silent. They prove the flag took, not
+/// that the read was cold.
+#[cfg(target_os = "macos")]
+pub(crate) static NOCACHE_ARMED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+pub(crate) static NOCACHE_FAILED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Ask the kernel not to cache reads on this descriptor, and not to read ahead.
+///
+/// Both or neither: read-ahead left on would refill the cache this is meant to bypass, so
+/// a descriptor with only the first flag is counted as a failure rather than as armed.
+/// Does nothing unless `DS4_SLAB_NOCACHE=1`.
+#[cfg(target_os = "macos")]
+fn arm_uncached(f: &std::fs::File) {
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::Ordering;
+    if std::env::var("DS4_SLAB_NOCACHE").as_deref() != Ok("1") {
+        return;
+    }
+    let fd = f.as_raw_fd();
+    let ok = unsafe {
+        libc::fcntl(fd, libc::F_NOCACHE, 1) == 0 && libc::fcntl(fd, libc::F_RDAHEAD, 0) == 0
+    };
+    if ok {
+        NOCACHE_ARMED.fetch_add(1, Ordering::Relaxed);
+    } else {
+        NOCACHE_FAILED.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// Record the mmap base for the pread fast path AND (re-)open the matching file. Call at
 /// every expert-tensor load — never store one without the other.
+///
+/// Single-file form: REPLACES the registry, and bounds the span by the file's own size so
+/// a pointer past the end declines instead of preading a bogus offset.
 #[cfg(target_os = "macos")]
 pub(crate) fn set_gguf_src(base: usize) {
     let f = std::env::var("DS4_GGUF_PATH")
         .ok()
         .and_then(|p| std::fs::File::open(p).ok());
     let mut g = GGUF_SRC.write().unwrap_or_else(|e| e.into_inner());
-    *g = f.map(|f| (base, f));
+    g.clear();
+    if let Some(f) = f {
+        let len = f.metadata().map(|m| m.len() as usize).unwrap_or(0);
+        if len > 0 {
+            arm_uncached(&f);
+            g.push((base, len, f));
+        }
+    }
+}
+
+/// Register one shard of a SPLIT export: its mapped base, its mapped length, and its own
+/// file. Additive, so a caller registers each shard in turn; re-registering the same base
+/// replaces that span rather than accumulating duplicates.
+///
+/// Returns whether the span is now armed, so a caller can refuse to claim a pread
+/// measurement it did not get.
+#[cfg(target_os = "macos")]
+pub(crate) fn add_gguf_span(base: usize, len: usize, path: &std::path::Path) -> bool {
+    if base == 0 || len == 0 {
+        return false;
+    }
+    let Ok(f) = std::fs::File::open(path) else {
+        return false;
+    };
+    // The span's length must BE the file's length. `off = src - base` is only a file
+    // offset if `base` is the mapping of file offset zero, and the cheap check that it is
+    // is that the mapping covers the whole file. A caller that paired a slice with the
+    // wrong shard's path fails here instead of preading one shard's offsets out of
+    // another's fd -- which is the wrong-bytes bug this registry exists to prevent, and
+    // pairing is exactly where it would come back.
+    match f.metadata() {
+        Ok(m) if m.len() as usize == len => {}
+        _ => return false,
+    }
+    arm_uncached(&f);
+    let mut g = GGUF_SRC.write().unwrap_or_else(|e| e.into_inner());
+    g.retain(|(b, _, _)| *b != base);
+    g.push((base, len, f));
+    true
+}
+
+/// Drop every span that CANNOT still describe a live mapping, given that `(base, len)`
+/// is one.
+///
+/// Two live mappings never overlap, so a registered span overlapping a mapping that was
+/// just handed to us is provably stale -- its file is still open (the registry holds the
+/// `File`) but its address range has been unmapped and handed back out. That is not a
+/// theoretical hazard: a walk of a split export armed five shard spans, those mappings
+/// dropped, the next export mmapped the SAME virtual addresses, and every one of its slab
+/// copies was served by `pread` from a shard of the previous model -- 1440 taken, 0
+/// declined, and all 129280 logits came out non-finite. Address containment alone cannot
+/// tell a live mapping from a dead one, so the invalidation has to happen at the moment
+/// the new mapping is declared.
+///
+/// A span that is EXACTLY this mapping is kept: re-registering the same region is how a
+/// caller re-arms it, not a sign of staleness.
+#[cfg(target_os = "macos")]
+pub(crate) fn drop_overlapping_spans(base: usize, len: usize) -> usize {
+    if base == 0 || len == 0 {
+        return 0;
+    }
+    let mut g = GGUF_SRC.write().unwrap_or_else(|e| e.into_inner());
+    let before = g.len();
+    g.retain(|(b, blen, _)| {
+        let same = *b == base && *blen == len;
+        let disjoint = b.saturating_add(*blen) <= base || base.saturating_add(len) <= *b;
+        same || disjoint
+    });
+    before - g.len()
+}
+
+/// Forget every armed span. For a caller replacing the whole model rather than adding a
+/// shard to it: a span whose mapping the bridge no longer knows about must not keep
+/// serving reads.
+#[cfg(target_os = "macos")]
+pub(crate) fn clear_gguf_spans() -> usize {
+    let mut g = GGUF_SRC.write().unwrap_or_else(|e| e.into_inner());
+    let n = g.len();
+    g.clear();
+    n
+}
+
+/// How many spans are armed, for a gate that asserts the fast path exists at all.
+#[cfg(target_os = "macos")]
+pub(crate) fn gguf_spans() -> usize {
+    GGUF_SRC.read().unwrap_or_else(|e| e.into_inner()).len()
 }
 
 #[cfg(target_os = "macos")]
-fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
+pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
     use std::os::fd::AsRawFd;
+    use std::sync::atomic::Ordering;
     // One read lock gets the base and the fd TOGETHER, so they cannot describe different
     // files (which is how a second model load pread the wrong bytes at a valid offset).
     let g = GGUF_SRC.read().unwrap_or_else(|e| e.into_inner());
-    let Some((base, f)) = g.as_ref() else {
+    // The span that CONTAINS the whole requested range. Containment is checked at both
+    // ends: a pointer inside one shard whose range runs past that shard's end is not this
+    // span's to serve, and serving it would read another file's bytes or short-read.
+    let found = g.iter().find(|(base, blen, _)| {
+        let s = src as usize;
+        s >= *base && s.saturating_add(len) <= base.saturating_add(*blen)
+    });
+    let Some((base, _, f)) = found else {
+        PREAD_DECLINED.fetch_add(1, Ordering::Relaxed);
         return false;
     };
     let base = *base;
-    if base == 0 || (src as usize) < base {
-        return false;
-    }
     let off = src as usize - base;
     let fd = f.as_raw_fd();
+    PREAD_TAKEN.fetch_add(1, Ordering::Relaxed);
     let mut done = 0usize;
     while done < len {
         let n = unsafe {
@@ -1028,6 +1214,29 @@ fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
         done += n as usize;
     }
     true
+}
+
+/// Bytes this process asked to lock into RAM, and bytes it asked for and did NOT get.
+///
+/// `mlock`'s result was discarded, so a pool that failed to lock looked exactly like one
+/// that locked — and the consequence of an unlocked pool is not a slower path but swap
+/// churn, which is the thing the call is for. A counter rather than a log line, because
+/// a run that intends to measure a RESIDENT cache has to be able to assert it got one.
+#[cfg(target_os = "macos")]
+pub(crate) static MLOCK_BYTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+pub(crate) static MLOCK_FAILED_BYTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// What locked and what did not, as (locked, failed) bytes.
+#[cfg(target_os = "macos")]
+pub fn mlock_stats() -> (u64, u64) {
+    use std::sync::atomic::Ordering;
+    (
+        MLOCK_BYTES.load(Ordering::Relaxed),
+        MLOCK_FAILED_BYTES.load(Ordering::Relaxed),
+    )
 }
 
 /// SSD-streaming expert cache (DS4_SSD_STREAM): a fixed pool of GPU-resident
@@ -1074,11 +1283,22 @@ impl ExpertCache {
             // mlock cache slots — under memory pressure the OS pages out
             // plain Shared buffers and decode collapses to swap churn
             // (antirez mlocks his streaming cache too; partial lock OK).
-            unsafe {
-                libc::mlock(
-                    buf.contents() as *const libc::c_void,
-                    (stride * slots as u64) as usize,
-                );
+            //
+            // "Partial lock OK" means a FAILURE IS TOLERATED, and it used to mean the
+            // return value was discarded — which made a locked pool and an unlocked one
+            // indistinguishable. That matters at the sizes the miss curve points at: a
+            // 48 GB pool is the knee of the curve, mlock is on record returning EAGAIN
+            // above 24 GiB against a 49-69 GB competitor, and the V4.1 backbone IS about
+            // 64 GB. So the likely outcome at that size is an unlocked pool suffering
+            // exactly the swap churn this call exists to prevent, silently. Tolerating
+            // the failure is still right; not knowing about it is not.
+            let want = (stride * slots as u64) as usize;
+            let rc = unsafe { libc::mlock(buf.contents() as *const libc::c_void, want) };
+            use std::sync::atomic::Ordering;
+            if rc == 0 {
+                MLOCK_BYTES.fetch_add(want as u64, Ordering::Relaxed);
+            } else {
+                MLOCK_FAILED_BYTES.fetch_add(want as u64, Ordering::Relaxed);
             }
             buf
         };
@@ -1153,9 +1373,14 @@ impl ExpertCache {
         }
         self.tick = 0;
         // Seeded loads are not demand misses; counting them would make the
-        // hit-rate statistic unreadable precisely when it matters most.
+        // hit-rate statistic unreadable precisely when it matters most. Same for
+        // the miss timers: seeding copies ~70 GB through this exact path, which
+        // swamped the decode-stall attribution and produced a nonsensical
+        // "stall 39s of 19s wall".
         self.misses = 0;
         self.hits = 0;
+        self.miss_ns = 0;
+        self.miss_bytes = 0;
     }
 
     pub fn ensure(&mut self, qew: &QuantizedExpertWeights, selected: &[i32]) -> Vec<i32> {
@@ -1358,6 +1583,78 @@ impl ExpertCache {
         for e in 0..n {
             self.owner[e as usize] = e as i32;
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod span_registry_tests {
+    use super::*;
+
+    /// A span must not outlive the mapping it describes.
+    ///
+    /// ONE test function rather than four, because `GGUF_SRC` is process-global: four
+    /// `#[test]`s would run concurrently against the same registry and each would see the
+    /// others' writes. The cases are therefore sequential here, with a clear between them.
+    ///
+    /// This exercises the REAL registry. `tests/cross_request_state.rs` already states
+    /// this exact hazard as its FINDING 4 -- "pread would read model 1's bytes at model
+    /// 2's offsets (silently wrong expert weights)" -- and has been failing for a while,
+    /// and it still did not stop the defect landing, because it asserts against a
+    /// hand-written `PreadPath` replica standing in for code it cannot reach from an
+    /// integration test. A model of the hazard agreeing with the hazard proves the
+    /// understanding, not the file.
+    #[test]
+    fn a_span_does_not_outlive_its_mapping() {
+        use std::io::Write;
+
+        // `add_gguf_span` requires the span's length to BE the file's length, so the
+        // fixture is a real file of a known size.
+        let dir = std::env::temp_dir().join("ds4_span_registry_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("fixture.bin");
+        let len = 4096usize;
+        {
+            let mut f = std::fs::File::create(&path).expect("fixture");
+            f.write_all(&vec![0u8; len]).expect("fill");
+        }
+        // Synthetic bases: the registry does not dereference them, and using real
+        // addresses would make the arithmetic below depend on the allocator.
+        let base = 0x1000_0000usize;
+
+        // 1. An overlapping mapping invalidates the span, because two LIVE mappings are
+        //    disjoint -- so an overlap proves the registered one is already unmapped.
+        clear_gguf_spans();
+        assert!(add_gguf_span(base, len, &path), "the fixture span must arm");
+        assert_eq!(gguf_spans(), 1);
+        let dropped = drop_overlapping_spans(base + len / 2, len);
+        assert_eq!(dropped, 1, "a partially overlapping mapping must invalidate it");
+        assert_eq!(gguf_spans(), 0);
+
+        // 2. Re-registering the SAME region is how a caller re-arms it, not staleness.
+        clear_gguf_spans();
+        assert!(add_gguf_span(base, len, &path));
+        assert_eq!(drop_overlapping_spans(base, len), 0, "an identical region is kept");
+        assert_eq!(gguf_spans(), 1);
+
+        // 3. A disjoint mapping leaves it alone, or a split export could not register its
+        //    second shard without discarding its first.
+        assert_eq!(drop_overlapping_spans(base + len, len), 0, "disjoint is kept");
+        assert_eq!(gguf_spans(), 1);
+
+        // 4. And the whole registry can be dropped, for a caller replacing the model
+        //    rather than adding a shard to it.
+        assert_eq!(clear_gguf_spans(), 1);
+        assert_eq!(gguf_spans(), 0);
+
+        // 5. With nothing armed, a read declines rather than guessing. This is the
+        //    property that makes the fallback safe: the memcpy is always correct.
+        let mut dst = [0u8; 16];
+        assert!(
+            !pread_span(base as *const u8, dst.as_mut_ptr(), dst.len()),
+            "an empty registry must decline, not serve"
+        );
+
+        let _ = std::fs::remove_file(&path);
     }
 }
 

@@ -28,6 +28,9 @@ pub use ds4_metal::laguna_session::{LagunaDecodeRunner, LagunaDecodeSession};
 pub use ds4_metal::qwen_session::{QwenDecodeRunner, QwenDecodeSession};
 
 #[cfg(feature = "metal")]
+pub use ds4_metal::v41_runner::{V41DecodeRunner, V41DecodeSession};
+
+#[cfg(feature = "metal")]
 pub use ds4_metal::bf16::{Bf16DecodeRunner, Bf16DecodeSession};
 
 #[cfg(feature = "cuda")]
@@ -53,6 +56,13 @@ pub enum AnyRunner {
     /// directory instead of a GGUF.
     #[cfg(feature = "metal")]
     Bf16(Bf16DecodeRunner),
+    /// DeepSeek-V4.1-Flash (`deepseek41`) — hyper-connections, compressed-KV
+    /// attention with an indexer, a routed MoE, and two engram tables read by
+    /// hashed row rather than streamed.
+    ///
+    /// Ours alone: the pinned llama.cpp has no `deepseek41` arch at all.
+    #[cfg(feature = "metal")]
+    Ds41(V41DecodeRunner),
     /// In-process llama.cpp (`--engine llamacpp`), statically linked. Chosen by ENGINE
     /// selection (not GGUF arch): the model runs on llama.cpp's own kernels. Serves models
     /// our optimized engine doesn't (e.g. Qwen3.6-35B-A3B) at full clock inside the
@@ -110,6 +120,12 @@ impl AnyRunner {
                 }
                 Some("qwen2") | Some("qwen3") => {
                     return Ok(AnyRunner::Qwen(QwenDecodeRunner::open(path, ctx)?));
+                }
+                // V4.1 keeps its own raw KV window (128 rows) and grows the
+                // compressed/indexer caches with the conversation, so `ctx` is
+                // deliberately not passed on.
+                Some("deepseek41") => {
+                    return Ok(AnyRunner::Ds41(V41DecodeRunner::open(path)?));
                 }
                 _ => {}
             }

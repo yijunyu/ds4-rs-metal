@@ -204,6 +204,8 @@ pub fn glm_prof_report() -> (f64, f64, u64, u64) {
 pub struct ShardedGguf {
     shards: Vec<Shard>,
     by_name: HashMap<String, StreamHandle>,
+    /// The shard paths, in the order each handle's `shard` index addresses.
+    paths: Vec<PathBuf>,
 }
 
 impl ShardedGguf {
@@ -237,7 +239,17 @@ impl ShardedGguf {
             }
             shards.push(Shard { gguf, mmap });
         }
-        Ok(ShardedGguf { shards, by_name })
+        Ok(ShardedGguf { shards, by_name, paths: paths.to_vec() })
+    }
+
+    /// The shard paths, in the order each handle's `shard` index addresses.
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
+    /// Every shard's mapping, so a GPU host can bind weights no-copy.
+    pub fn shard_slices(&self) -> Vec<&[u8]> {
+        self.shards.iter().map(|s| s.mmap.as_slice()).collect()
     }
 
     pub fn meta_gguf(&self) -> &GgufFile {
@@ -420,7 +432,7 @@ impl ShardedGguf {
 
 /// `…-<idx>-of-<count>.gguf` → all `count` ordered shard paths. A non-split
 /// name returns the single path.
-fn discover_shards(first: &Path) -> Result<Vec<PathBuf>> {
+pub fn discover_shards(first: &Path) -> Result<Vec<PathBuf>> {
     let name = first
         .file_name()
         .and_then(|s| s.to_str())
@@ -734,7 +746,7 @@ fn q4k_get_scale_min(scales: &[u8], j: usize) -> (u8, u8) {
     }
 }
 
-fn dequant_q5_k(bytes: &[u8]) -> Vec<f32> {
+pub fn dequant_q5_k(bytes: &[u8]) -> Vec<f32> {
     // block_q5_K: d(half) dmin(half) scales[12] qh[32] qs[128] = 176 B.
     let nb = bytes.len() / 176;
     let mut out = vec![0.0f32; nb * 256];
@@ -765,7 +777,7 @@ fn dequant_q5_k(bytes: &[u8]) -> Vec<f32> {
     out
 }
 
-fn dequant_q6_k(bytes: &[u8]) -> Vec<f32> {
+pub fn dequant_q6_k(bytes: &[u8]) -> Vec<f32> {
     // block_q6_K: ql[128] qh[64] scales[16](i8) d(half) = 210 B.
     let nb = bytes.len() / 210;
     let mut out = vec![0.0f32; nb * 256];
@@ -906,7 +918,7 @@ const IQ1S_DELTA: f32 = 0.125;
 /// Per ib (8 of them): dl = d*(2*((qh>>12)&7)+1); delta from bit 15;
 /// 4 grids per ib indexed `qs[l] | (((qh>>3l)&7)<<8)` into iq1s_grid (u64 →
 /// 8×i8); y = dl*(grid[j]+delta).
-fn dequant_iq1_s(bytes: &[u8]) -> Vec<f32> {
+pub fn dequant_iq1_s(bytes: &[u8]) -> Vec<f32> {
     let grid = iq1s_grid_tbl();
     let nb = bytes.len() / 50;
     let mut out = Vec::with_capacity(nb * 256);

@@ -92,6 +92,30 @@ Endpoints: `/v1/chat/completions`, `/v1/messages` (Anthropic), `/v1/completions`
 `/v1/responses`, `/v1/models`. Each request logs a `ds4-profile:` line with prefill +
 per‑token timings. See [`USAGE.md`](USAGE.md) for the full flag list + memory budget.
 
+## DeepSeek-V4.1-Flash
+
+The engine also accepts the newer **DeepSeek-V4.1-Flash** (`deepseek41`) GGUFs:
+hyper-connections, compressed-KV attention with an indexer, and the engram
+n-gram memory on layers 1 and 14. Two community exports are supported through
+the same `ds4-server` surface:
+
+| Export | Size | Shape |
+|---|---:|---|
+| `DeepSeek-V4.1-Flash-1017-IQ2_XXS-Q2_K-imatrix.gguf` | 341 GB | single file |
+| `DeepSeek-V4.1-Flash-1017-UD-IQ1_S` | 217 GB | 5 shards, 110.6 GB engram |
+
+```sh
+cargo build --release -p ds4_server --features metal
+./target/release/ds4-server \
+  --model /path/to/DeepSeek-V4.1-Flash-1017-UD-IQ1_S \
+  --port 8000
+```
+
+The model id is derived from the file stem. V4.1 is far larger than RAM, so the
+weights are read as the model runs; this is a **functional port**, not a speed
+claim. See [`docs/DS4_V41_FLASH.md`](docs/DS4_V41_FLASH.md) for the architecture,
+the gates that pass, and what is still open.
+
 ## Layout
 
 ```
