@@ -83,11 +83,20 @@ UD-IQ1_S shard set, 5 prompt tokens (`"The"`), 4 generated, greedy,
 | B | 1 | 1.21 s | 243 ms | 2.20 s |
 | B | 2 | 1.24 s | 245 ms | 2.24 s |
 
-So the warm-cache path is ~**4–5 tok/s decode** (205–245 ms/step) and ~**1.1 s
-prefill for 5 tokens** on this debug binary. The first token after a cold load
-is much slower: the direct decode test took **42.8 s** for one token before the
-page cache and expert slabs were warm. These are not release-build numbers and
-not a comparison against another engine.
+A second pass with the **release** binary (`target/release/ds4-server`):
+
+| process | run | prefill (5 tok) | engine step | end-to-end (4 tok) |
+|---|---|---:|---:|---:|
+| release | warm-up, 1 tok | — | — | 8.48 s |
+| release | 1 | 0.94 s | 319 ms | 2.22 s |
+| release | 2 | 0.95 s | 202.5 ms | 1.78 s |
+
+So the warm-cache path is ~**4–5 tok/s decode** (202–245 ms/step) and
+~**0.95–1.24 s prefill for 5 tokens**, in both debug and release builds. The
+first token after a cold load is much slower: the direct decode test took
+**42.8 s** for one token before the page cache and expert slabs were warm. This
+is not a comparison against another engine; the next step is a longer generation
+and a repeated whole-process measurement.
 
 The benchmark starts the server, waits for `listening on`, runs one warm-up and
 two measured completions, and prints the engine's own `ds4-profile:` line for
