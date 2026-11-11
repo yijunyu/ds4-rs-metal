@@ -265,6 +265,10 @@ impl<'a> V41DecodeSession<'a> {
     /// — every value stays individually plausible — so the one-call-per-position
     /// contract is kept by this being the only way in.
     pub fn step(&mut self, token: i32) -> Result<&[f32]> {
+        // The token boundary: return the previous position's outputs to the
+        // pool and re-read the per-token flags. Without this the output pool
+        // never turns on and every scratch buffer is a fresh allocation.
+        self.runner.bridge.reset_cost();
         let src = self.runner.source();
         let (out, _report) = v41_step::decode_step(
             &self.runner.bridge,

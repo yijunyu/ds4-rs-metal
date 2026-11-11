@@ -1190,5 +1190,21 @@ pub fn decode_step<T: StepTap>(
         );
     }
     tap.see(pos, N_LAYER, Stage::Logits, &out)?;
+    if std::env::var("DS4_V41_COST").as_deref() == Ok("1") {
+        let c = bridge.cost();
+        let mut rows: Vec<(&str, u64, u64, u64, u64)> = (0..c.by_site.len())
+            .filter(|&i| c.by_site[i].1 > 0 || c.by_site_ns[i] > 0)
+            .map(|i| (c.by_site[i].0, c.by_site[i].1, c.by_site_ns[i], c.by_site_gpu_ns[i], c.by_site_dispatch[i]))
+            .collect();
+        rows.sort_by(|a, b| b.2.cmp(&a.2));
+        eprintln!(
+            "ds4-cost: cbs={} host_charges={} gpu_ms={:.1} out_alloc={} recycled={} expert_hits={} misses={}",
+            c.command_buffers, c.host_charges, c.gpu_ns as f64 / 1e6,
+            c.out_alloc_bytes, c.out_recycled, c.expert_hits, c.expert_misses
+        );
+        for (name, n, ns, gpu, disp) in rows {
+            eprintln!("ds4-cost-site: {name} n={n} ms={:.2} gpu_ms={:.2} disp={disp}", ns as f64 / 1e6, gpu as f64 / 1e6);
+        }
+    }
     Ok((out, report))
 }

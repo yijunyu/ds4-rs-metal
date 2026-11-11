@@ -131,10 +131,13 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
   (~0.362 tok/s, output `"I"`), down from 65.9 s all-CPU and 18.9 s with ten
   CPU layers. The generated text matches the CPU fallback. This is still ~68x
   below 24.8. The top-k merge now lifts the 1024-score limit; three measured
-  128-token generations at a 1019-token prompt give a median **210.80 ms/step
-  = 4.744 tok/s**, with identical outputs. The gap to 24.8 is **5.2x**; prefill
-  is ~200 s and the server is single-slot, so the next work is cutting the
-  decode step toward 40 ms and then the four-slot/256K comparison; then two more
+  128-token generations at a 1019-token prompt give a median **183.93 ms/step
+  = 5.437 tok/s**, with identical outputs. The gap to 24.8 is **4.56x**; prefill
+  is ~190 s and the server is single-slot. The token boundary now runs
+  `reset_cost`, so the output pool recycles (212 MB/step against 4.3 GB/step
+  before). The census ranks attn_out ~70 ms, routed_moe ~63 ms, moe_slab
+  ~46 ms and attn_project ~34 ms; the next work is cutting those and then the
+  four-slot/256K comparison; then two more
   runs for the x3 median and the 4-slot/256K protocol;
 - latest: **6.754 tok/s** (8-run median) with the default 72-slot expert cache
   (~18.5 GiB) and output pool idle 128 / cap 1.5 GiB;

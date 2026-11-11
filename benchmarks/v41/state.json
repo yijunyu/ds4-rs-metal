@@ -84,20 +84,20 @@
   },
   "coder_kpi": {
     "name": "v4.1-coder-served-decode",
-    "current": 4.744,
+    "current": 5.437,
     "target": 24.8,
     "prompt_tokens": 1019,
     "generated": 128,
     "runs": 3,
-    "step_ms_median": 210.8,
+    "step_ms_median": 183.93,
     "step_ms": [
-      226.05,
-      200.83,
-      210.8
+      220.17,
+      183.93,
+      165.71
     ],
-    "prefill_ms_median": 200825.7,
-    "wall_ms_median": 226311,
+    "prefill_ms_median": 191464.1,
+    "wall_ms_median": 215054,
     "text": "The harbour at dawn is a working place, not a view. ...",
-    "note": "One warm-up discarded, three measured 128-token generations after the top-k merge; prompt 1019 tokens (target uses 1005), single slot. Median 210.80 ms/step = 4.744 tok/s; the three outputs are identical."
+    "note": "One warm-up discarded, three measured 128-token generations at a 1019-token prompt, single slot. Median 183.93 ms/step = 5.437 tok/s; outputs identical. The runner now calls reset_cost at every token, so the output pool recycles (212 MB/step against 4.3 GB/step before)."
   }
 }
