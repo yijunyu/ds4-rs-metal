@@ -751,14 +751,14 @@ kernel void ds4_kernel_mul_mv_id_iq2_xs_sum6_f32(
                     const float d2 = d * (0.5f + (float)(sc[0] >> 4));
                     float s1 = 0.0f, s2 = 0.0f;
                     for (short l = 0; l < 2; ++l) {
-                        const threadgroup uchar * grid = (const threadgroup uchar *)(svalues + (q[l] & 511));
+                        constant uchar * grid = (constant uchar *)(ds4_metal_iq2xs_grid + (q[l] & 511));
                         const uchar sign = ssigns[q[l] >> 9];
                         for (short j = 0; j < 8; ++j) {
                             s1 += yl[8 * l + j] * (float)grid[j] * ((sign & ds4_metal_kmask_iq2xs[j]) ? -1.0f : 1.0f);
                         }
                     }
                     for (short l = 2; l < 4; ++l) {
-                        const threadgroup uchar * grid = (const threadgroup uchar *)(svalues + (q[l] & 511));
+                        constant uchar * grid = (constant uchar *)(ds4_metal_iq2xs_grid + (q[l] & 511));
                         const uchar sign = ssigns[q[l] >> 9];
                         for (short j = 0; j < 8; ++j) {
                             s2 += yl[8 * l + j] * (float)grid[j] * ((sign & ds4_metal_kmask_iq2xs[j]) ? -1.0f : 1.0f);
@@ -1103,8 +1103,8 @@ kernel void ds4_kernel_mul_mv_id_iq2_xs_pair_swiglu_f32(
 
             float sg1 = 0.0f, sg2 = 0.0f, su1 = 0.0f, su2 = 0.0f;
             for (short l = 0; l < 2; ++l) {
-                const threadgroup uchar * gridg = (const threadgroup uchar *)(svalues + (q2g[l] & 511));
-                const threadgroup uchar * gridu = (const threadgroup uchar *)(svalues + (q2u[l] & 511));
+                constant uchar * gridg = (constant uchar *)(ds4_metal_iq2xs_grid + (q2g[l] & 511));
+                constant uchar * gridu = (constant uchar *)(ds4_metal_iq2xs_grid + (q2u[l] & 511));
                 const uchar signg = ssigns[q2g[l] >> 9];
                 const uchar signu = ssigns[q2u[l] >> 9];
                 for (short j = 0; j < 8; ++j) {
@@ -1113,8 +1113,8 @@ kernel void ds4_kernel_mul_mv_id_iq2_xs_pair_swiglu_f32(
                 }
             }
             for (short l = 2; l < 4; ++l) {
-                const threadgroup uchar * gridg = (const threadgroup uchar *)(svalues + (q2g[l] & 511));
-                const threadgroup uchar * gridu = (const threadgroup uchar *)(svalues + (q2u[l] & 511));
+                constant uchar * gridg = (constant uchar *)(ds4_metal_iq2xs_grid + (q2g[l] & 511));
+                constant uchar * gridu = (constant uchar *)(ds4_metal_iq2xs_grid + (q2u[l] & 511));
                 const uchar signg = ssigns[q2g[l] >> 9];
                 const uchar signu = ssigns[q2u[l] >> 9];
                 for (short j = 0; j < 8; ++j) {
