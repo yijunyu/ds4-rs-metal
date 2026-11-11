@@ -147,7 +147,9 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
   **176.61 ms = 5.662 tok/s**; pread remains the cold/UD default. The no-copy
   expert path serves a token but a 128-token generation did not finish in 10
   minutes (mmap page faults), so the copy stays. Q5_K at four rows per
-  threadgroup measured 196.44 ms and was reverted. The next work is cutting the top sites and then the
+  threadgroup measured 196.44 ms and was reverted. Widening the Q5_K kernel to
+  four simdgroups changed the one-token output from `"I"` to `"letal"` and was
+  reverted. The next work is cutting the top sites and then the
   four-slot/256K comparison; then two more
   runs for the x3 median and the 4-slot/256K protocol;
 - latest: **6.754 tok/s** (8-run median) with the default 72-slot expert cache

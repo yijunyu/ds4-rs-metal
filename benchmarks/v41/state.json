@@ -133,7 +133,8 @@
         "decision": "accepted for warm Coder: slightly faster than pread (183.93 ms); pread stays the default for cold reads"
       },
       "no_copy_experts": "rejected: MOE_SLAB=0 EXPERT_CACHE=0 runs one token but a 128-token generation did not finish in 10 minutes; mmap page faults dominate",
-      "q5_nr0_4": "rejected: 196.44 ms/step in one 128-token run; more rows per threadgroup lost occupancy against the 176.61 ms warm-memcpy median"
+      "q5_nr0_4": "rejected: 196.44 ms/step in one 128-token run; more rows per threadgroup lost occupancy against the 176.61 ms warm-memcpy median",
+      "q5_nsg_4": "rejected: one-token output changed from \"I\" to \"letal\"; the Q5 kernel's 2-simdgroup assumptions do not survive NSG=4. Reverted."
     }
   }
 }
