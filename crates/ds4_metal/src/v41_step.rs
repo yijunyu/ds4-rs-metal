@@ -1202,9 +1202,10 @@ pub fn decode_step<T: StepTap>(
             "ds4-cost-pread: spans={spans} taken={taken} declined={declined}"
         );
         eprintln!(
-            "ds4-cost: cbs={} host_charges={} gpu_ms={:.1} out_alloc={} recycled={} expert_hits={} misses={}",
+            "ds4-cost: cbs={} host_charges={} gpu_ms={:.1} out_alloc={} recycled={} pool_keys={} pool_bufs={} pool_mib={:.1} expert_hits={} misses={}",
             c.command_buffers, c.host_charges, c.gpu_ns as f64 / 1e6,
-            c.out_alloc_bytes, c.out_recycled, c.expert_hits, c.expert_misses
+            c.out_alloc_bytes, c.out_recycled, c.out_pool_keys, c.out_pool_buffers,
+            c.out_pool_bytes as f64 / (1024.0 * 1024.0), c.expert_hits, c.expert_misses
         );
         for (name, n, ns, gpu, disp) in rows {
             eprintln!("ds4-cost-site: {name} n={n} ms={:.2} gpu_ms={:.2} disp={disp}", ns as f64 / 1e6, gpu as f64 / 1e6);
