@@ -115,6 +115,19 @@ The benchmark starts the server, waits for `listening on`, runs one warm-up and
 two measured completions, and prints the engine's own `ds4-profile:` line for
 each. Re-run with `DS4_V41_BIN=target/release/ds4-server` after a release build.
 
+## FlashRSI campaign: served decode
+
+The served KPI is pinned in `benchmarks/v41/` and measured by
+`bench/v41_round.py`:
+
+- protocol: 5-token prompt, greedy, 16 generated after three 16-token warm-ups;
+- baseline: **5.146 tok/s**;
+- target: **6.5 tok/s** (continuing);
+- latest: **5.683 tok/s** with the default 64-slot expert cache (~20 GiB);
+- `DS4_V41_EXPERT_CACHE=0` disables the cache, `48` is the cheaper ~15 GiB
+  setting. The 64-slot median has run as high as 6.026 tok/s and as low as
+  5.68, so the ledger stores the measured median rather than the best sample.
+
 ## Not yet done
 
 - A full decode on a real V4.1 export: the Q2 file is 341 GB on USB and a token

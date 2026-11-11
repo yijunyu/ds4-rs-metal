@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "campaign": "v41-served-decode",
+  "kpi": {
+    "name": "v4.1-served-decode",
+    "baseline": 5.146,
+    "current": 5.683,
+    "target": 6.5,
+    "unit": "tok/s"
+  },
+  "revision": "829f534",
+  "rows": [
+    {
+      "key": "warm-16-after-16",
+      "step_ms": 169.71,
+      "tok_s": 5.892
+    },
+    {
+      "key": "warm-16-after-16",
+      "step_ms": 186.74,
+      "tok_s": 5.355
+    },
+    {
+      "key": "warm-16-after-16",
+      "step_ms": 166.21,
+      "tok_s": 6.016
+    },
+    {
+      "key": "warm-16-after-16",
+      "step_ms": 182.2,
+      "tok_s": 5.488
+    }
+  ],
+  "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after a 16-token warm-up, 5-token prompt, greedy."
+}

@@ -8797,12 +8797,24 @@ impl V41Bridge {
         let slab = std::env::var("DS4_V41_MOE_SLAB").as_deref() != Ok("0");
         // DS4_V41_EXPERT_CACHE=<slots per layer> keys the pool by EXPERT ID instead of by
         // selection order, so a repeat costs nothing at all -- no bytes, no copy, just a
-        // different slot index for the kernel. Off unless set, so the default path is
-        // exactly what it was and the A/B is one binary.
-        let cache_slots: Option<u32> = std::env::var("DS4_V41_EXPERT_CACHE")
-            .ok()
+        // different slot index for the kernel.
+        //
+        // Default 64 slots/layer on the served path: measured 5.146 -> 6.026 tok/s
+        // warm decode on UD-IQ1_S (16 generated after 16-token warm-up, 5-token
+        // prompt), at ~20 GiB resident over the 40 layers. `DS4_V41_EXPERT_CACHE=0`
+        // disables it, 48 is the cheaper ~15 GiB setting, and a smaller number is
+        // honoured. The memory judgement is explicit because the model itself only
+        // fits a 128 GiB machine.
+        let env_slots = std::env::var("DS4_V41_EXPERT_CACHE").ok();
+        let cache_slots: Option<u32> = env_slots
+            .as_deref()
             .and_then(|v| v.parse::<u32>().ok())
-            .filter(|s| *s >= used as u32);
+            .filter(|s| *s >= used as u32)
+            .or_else(|| match env_slots.as_deref() {
+                Some("0") | Some("off") | Some("none") => None,
+                None => Some(64).filter(|s| *s >= used as u32),
+                Some(_) => None,
+            });
         let mut slab_ids: Vec<i32> = Vec::new();
         let (gbuf_w, g_inner, ubuf_w, u_inner, dbuf_w, d_inner, src0_experts) =
             if let Some(slots) = cache_slots {
