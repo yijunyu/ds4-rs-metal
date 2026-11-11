@@ -199,3 +199,32 @@ fn the_grouped_q5_k_matvec_matches_the_eight_dispatches() {
     );
     assert_eq!(mismatched, 0, "the grouped kernel changed a row");
 }
+
+/// Is the kernel limited by its dequant arithmetic or by the loads? The
+/// load-only variant reads the same bytes and does almost no math; a large gap
+/// means the next move is a cheaper dot (quantised activations), not a load
+/// rewrite.
+#[test]
+fn the_dequant_arithmetic_is_priced_against_the_loads() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    for (in_dim, out_dim, n) in [(4096u64, 1024u64, 320usize), (4096, 8192, 40)] {
+        for kernel in [
+            "laguna_q5_K_matvec_f32",
+            "laguna_q5_K_matvec_loadonly_f32",
+        ] {
+            let sh = Shape { kernel, in_dim, out_dim };
+            let (s, bytes) = price(&bridge, &sh, n);
+            eprintln!(
+                "{in_dim}x{out_dim} {kernel:<34} {:.1} GB/s ({:.3} ms/dispatch)",
+                bytes as f64 * n as f64 / s / 1e9,
+                s * 1e3 / n as f64
+            );
+        }
+    }
+}

@@ -464,3 +464,30 @@ The A/B is still valid because both arms ran under the same pressure, which is
 what makes 177.94 vs 206.46 attributable to the kernel. Absolute claims are
 not, until the reference server is stopped or the campaign is measured on a
 free machine. Feedback F5 records this.
+
+**What the Q5_K dequant costs, and the gate it runs into (round 55).** A
+load-only variant of the same kernel (same bytes, the arithmetic replaced by an
+integer sum; `tests/v41_q5k_microbench.rs` prices it, and no production path may
+call it) separates loads from math at the fused 4096x8192 shape:
+
+```text
+real       44.0 GB/s   0.525 ms/dispatch (per_cb)
+load-only  59.2 GB/s   0.389 ms/dispatch
+```
+
+Both carry the ~0.30 ms commit-and-wait, so the device-side figures are about
+**0.22 ms (104 GB/s) for the real kernel and 0.09 ms (~255 GB/s) for the
+loads**. The dequant arithmetic is therefore ~60% of the kernel's device time,
+and the load path alone tops out near 255 GB/s, not the device's 800: this is a
+small-dispatch, one-row-a-simdgroup matvec, and its ceiling is its shape.
+
+The next mechanism is therefore llama.cpp's: quantise the activation row once
+to Q8_0 and do an integer dot against Q5_K, which removes most of the per-weight
+multiply/subtract. That changes rounding, so it runs into the campaign gate:
+**byte-identical output**, which every previous kernel rewrite that changed
+rounding has failed (NR0=8, the four-simdgroup Q5_K). A 2x kernel that shifts
+one argmax in 128 tokens is rejected by the current contract, and that is the
+correct behaviour while byte-identity *is* the contract: the gate exists so a
+speed claim cannot quietly change the answer. The open question is whether
+byte-identity should remain the gate for a kernel-class change. That is the
+campaign owner's decision, recorded here rather than silently relaxed.

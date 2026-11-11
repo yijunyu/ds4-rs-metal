@@ -906,6 +906,78 @@ kernel void ds4_laguna_q5_K_matvec_f32(
     }
 }
 
+// DIAGNOSTIC ONLY. Reads the same bytes as the q5_K matvec and sums them as
+// integers: it computes GARBAGE and no production path may call it. It exists so
+// tests/v41_q5k_microbench.rs can price the loads against the dequant arithmetic.
+kernel void ds4_laguna_q5_K_matvec_loadonly_f32(
+    device const  char* p0 [[ buffer(0) ]],
+    device const  float* p1 [[ buffer(1) ]],
+    device  float* p2 [[ buffer(2) ]],
+    constant uint&  in_dim       [[ buffer(3) ]],
+    constant uint&  out_dim      [[ buffer(4) ]],
+    constant uint&  n_tokens     [[ buffer(5) ]],
+    constant ulong& row_bytes    [[ buffer(6) ]],
+    uint3 tgpig    [[ threadgroup_position_in_grid ]],
+    uint tid       [[ thread_index_in_threadgroup ]],
+    uint simd_lane [[ thread_index_in_simdgroup ]],
+    uint simd_id   [[ simdgroup_index_in_threadgroup ]]
+)
+{
+
+    constexpr short NSG = 2;
+    constexpr short nr0 = 2;
+    constexpr int   QK_K = 256;
+    constexpr uint  Q5K_BLOCK_BYTES = 176u; // half d + half dmin + u8 scales[12] + u8 qh[32] + u8 qs[128]
+
+    const uint row0 = ((uint)tgpig.x * (uint)NSG + (uint)simd_id) * (uint)nr0;
+    const uint token = tgpig.y;
+    if (row0 >= out_dim || token >= n_tokens) return;
+
+    const int nb = (int)(in_dim / QK_K);
+    device const float *y = p1 + (uint64_t)token * in_dim;
+    float sums[2] = { 0.0f, 0.0f }; // nr0
+
+    for (int ib = 0; ib < nb; ib++) {
+        device const float *yb = y + (uint)ib * QK_K;
+        // This lane's one value out of each of the eight sub-blocks,
+        // read ONCE and reused by both rows.
+        float xl[8];
+        xl[0] = yb[0u + simd_lane];
+        xl[1] = yb[32u + simd_lane];
+        xl[2] = yb[64u + simd_lane];
+        xl[3] = yb[96u + simd_lane];
+        xl[4] = yb[128u + simd_lane];
+        xl[5] = yb[160u + simd_lane];
+        xl[6] = yb[192u + simd_lane];
+        xl[7] = yb[224u + simd_lane];
+        for (short r = 0; r < nr0 && row0 + (uint)r < out_dim; r++) {
+            device const char  *blk = p0 + (uint64_t)(row0 + (uint)r) * row_bytes
+                                        + (uint)ib * Q5K_BLOCK_BYTES;
+            device const half  *dh  = (device const half  *)(blk +  0u);
+            device const uchar *sc  = (device const uchar *)(blk +  4u);
+            device const uchar *qh  = (device const uchar *)(blk + 16u);
+            device const uchar *qs  = (device const uchar *)(blk + 48u);
+            // LOAD-ONLY DIAGNOSTIC: same bytes, minimal ALU. If this is much
+            // faster than the real kernel, the dequant arithmetic is the limit.
+            uint acc = 0u;
+            acc += (uint)qh[simd_lane];
+            acc += (uint)qs[0u + simd_lane] + (uint)qs[32u + simd_lane]
+                 + (uint)qs[64u + simd_lane] + (uint)qs[96u + simd_lane];
+            acc += (uint)sc[0] + (uint)sc[1] + (uint)sc[2] + (uint)sc[3]
+                 + (uint)sc[4] + (uint)sc[5] + (uint)sc[6] + (uint)sc[7]
+                 + (uint)sc[8] + (uint)sc[9] + (uint)sc[10] + (uint)sc[11];
+            sums[r] += (float)acc;
+        }
+    }
+
+    for (short r = 0; r < nr0 && row0 + (uint)r < out_dim; r++) {
+        const float sum = simd_sum(sums[r]);
+        if (simd_lane == 0u) {
+            p2[(uint64_t)token * out_dim + row0 + (uint)r] = sum;
+        }
+    }
+}
+
 kernel void ds4_laguna_q5_K_matvec_grouped_f32(
     device const  char* p0 [[ buffer(0) ]],
     device const  float* p1 [[ buffer(1) ]],
