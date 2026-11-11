@@ -84,21 +84,21 @@
   },
   "coder_kpi": {
     "name": "v4.1-coder-served-decode",
-    "current": 5.662,
+    "current": 5.086,
     "target": 24.8,
     "prompt_tokens": 1019,
     "generated": 128,
     "runs": 3,
-    "step_ms_median": 176.61,
+    "step_ms_median": 196.61,
     "step_ms": [
-      176.61,
-      152.69,
-      180.76
+      196.61,
+      186.75,
+      198.76
     ],
-    "prefill_ms_median": 175670.0,
-    "wall_ms_median": 188357,
+    "prefill_ms_median": 191903.2,
+    "wall_ms_median": 216529,
     "text": "The harbour at dawn is a working place, not a view. ...",
-    "note": "Warm Coder runs with DS4_V41_SLAB_PREAD=0: three 128-token generations at a 1019-token prompt, one warm-up discarded. Median 176.61 ms/step = 5.662 tok/s, outputs identical. The pread default remains for cold/UD-IQ1_S, where it is ~3x faster than faulting mmap pages.",
+    "note": "Committed v41_coder_round.py, one warm-up, three 128-token runs in one server at a 1019-token prompt: 196.61/186.75/198.76 ms, median 196.61 ms = 5.086 tok/s. The earlier 176.61 ms came from separate-server runs and is superseded; this is the pinned protocol.",
     "cache_trials": {
       "72_slots_3run_median_ms": 183.93,
       "80_slots_one_run_ms": 178.46,
@@ -130,7 +130,7 @@
         ],
         "median_ms": 176.61,
         "tok_s": 5.662,
-        "decision": "accepted for warm Coder: slightly faster than pread (183.93 ms); pread stays the default for cold reads"
+        "decision": "superseded: separate-server runs, not the pinned one-warm-up x3 protocol; the committed harness measured 196.61 ms / 5.086 tok/s"
       },
       "no_copy_experts": "rejected: MOE_SLAB=0 EXPERT_CACHE=0 runs one token but a 128-token generation did not finish in 10 minutes; mmap page faults dominate",
       "q5_nr0_4": "rejected: 196.44 ms/step in one 128-token run; more rows per threadgroup lost occupancy against the 176.61 ms warm-memcpy median",

@@ -144,7 +144,10 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
   reverted. `pread_stats` is taken=2604, declined=0, so the slab is on the
   fast path. On the warm Coder path, `DS4_V41_SLAB_PREAD=0` (memcpy from the
   mapped pages) beat pread: three runs 176.61/152.69/180.76 ms, median
-  **176.61 ms = 5.662 tok/s**; pread remains the cold/UD default. The no-copy
+  176.61 ms in separate-server runs. The committed one-warm-up x3 harness
+  measured **196.61/186.75/198.76 ms, median 196.61 ms = 5.086 tok/s**, the
+  pinned KPI; the 176.61 figure is superseded. Pread remains the cold/UD
+  default. The no-copy
   expert path serves a token but a 128-token generation did not finish in 10
   minutes (mmap page faults), so the copy stays. Q5_K at four rows per
   threadgroup measured 196.44 ms and was reverted. Widening the Q5_K kernel to
