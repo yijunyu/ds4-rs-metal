@@ -269,6 +269,10 @@
         "median_ms": 223.11,
         "tok_s": 4.482,
         "decision": "rejected: caller-owned pair/sum6 split with a deferred down copy was correct but much slower (223.11 ms median against 165.81 ms). The extra wait and GPU bubbles cost more than the down copy overlap. Reverted."
+      },
+      "routed_nr0_8": {
+        "tok_s": null,
+        "decision": "rejected on correctness: ROUTED_NR0 4->8 (Q2_K/IQ1_S/IQ2_XXS pair and sum6 kernels) returned '-' for the one-token 'I' probe. Reverted without a timing run."
       }
     },
     "ctx_tokens": 262144,

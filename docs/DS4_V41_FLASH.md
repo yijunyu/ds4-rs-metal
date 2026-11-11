@@ -330,7 +330,8 @@ policy alone (plan-protected CRF, 128-token half-life) gave identical output but
 hybrid hit/miss split, not the policy. The caller-owned pair/sum6 split with a
 deferred down copy was implemented and measured: 223.11 ms median, 4.482 tok/s,
 against 165.81 ms. The extra wait and GPU bubbles cost more than the overlap;
-reverted. The single command buffer stays. The down-tensor copy was tried inside
+reverted. The single command buffer stays. ROUTED_NR0 4->8 for the routed
+pair/sum6 kernels was rejected on correctness: the one-token probe returned '-'. The down-tensor copy was tried inside
 `encode_routed_moe`, which receives a
 borrowed command buffer and must not commit it; committing there and again in
 `routed_moe_ids` aborts with `commit an already committed command buffer`.
