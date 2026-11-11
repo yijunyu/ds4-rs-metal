@@ -139,8 +139,10 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
   ~46 ms and attn_project ~34 ms. On the Coder export, 80 cache slots gave a
   a 3-run median of 209.44 ms against the 72-slot 183.93 ms; 96 slots
   thrashes, prefetch measures 240 ms, and pool bucketing raised allocations.
-  All were rejected. `pread_stats` is taken=2604, declined=0, so the slab is
-  on the fast path. The next work is cutting the top sites and then the
+  All were rejected. A grouped Q5_K/Q6_K attention-projection kernel also
+  failed to beat the baseline: 187.75 ms median against 183.93 ms, so it was
+  reverted. `pread_stats` is taken=2604, declined=0, so the slab is on the
+  fast path. The next work is cutting the top sites and then the
   four-slot/256K comparison; then two more
   runs for the x3 median and the 4-slot/256K protocol;
 - latest: **6.754 tok/s** (8-run median) with the default 72-slot expert cache
