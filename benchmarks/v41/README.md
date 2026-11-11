@@ -38,5 +38,12 @@ python3 bench/v41_round.py
 V41_NEXT="next lever" python3 bench/v41_round.py
 ```
 
+Coder like-for-like round (1019-token prompt, 128 generated, x3, warm slab):
+
+```sh
+python3 bench/v41_coder_round.py --dry-run   # measure, do not write the ledger
+python3 bench/v41_coder_round.py             # write coder_kpi
+```
+
 The model path can be overridden with `DS4_V41_MODEL`; the benchmark starts and
 stops its own server.
