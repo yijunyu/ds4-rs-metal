@@ -124,6 +124,9 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
 - baseline: **5.146 tok/s**;
 - target: **6.5 tok/s** (continuing);
 - latest: **5.683 tok/s** with the default 64-slot expert cache (~20 GiB);
+- 96 slots is 24.72 GiB and thrashes the page cache (6.0–9.35 s/token), so the
+  cache search stops at 64; the next lever is the host-sync boundary, not a
+  larger cache;
 - `DS4_V41_EXPERT_CACHE=0` disables the cache, `48` is the cheaper ~15 GiB
   setting. The 64-slot median has run as high as 6.026 tok/s and as low as
   5.68, so the ledger stores the measured median rather than the best sample.

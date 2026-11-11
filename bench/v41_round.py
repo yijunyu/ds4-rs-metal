@@ -92,15 +92,20 @@ def main() -> int:
 
     state = read_state()
     baseline = float(state.get("kpi", {}).get("baseline") or 0.0)
+    previous = float(state.get("kpi", {}).get("current") or baseline or 0.0)
     target = float(state.get("kpi", {}).get("target") or 5.5)
     median_ms, steps, _ = measure()
     current = 1000.0 / median_ms
     first_round = args.set_baseline or not state.get("rows")
     if first_round:
         baseline = current
+        previous = current
     delta = current - baseline if baseline else 0.0
     progress = current / target if target else 0.0
-    regressed = (not first_round) and baseline > 0 and current < baseline - 0.05
+    # A lever that is slower than the best stored measurement is rejected and
+    # must not overwrite it: the baseline is the campaign start, but `current`
+    # is the best measured configuration so far.
+    regressed = (not first_round) and previous > 0 and current < previous - 0.02
 
     print()
     print(f"goal      {GOAL}")
@@ -109,7 +114,7 @@ def main() -> int:
     print(f"open      1 mechanism, next: {os.environ.get('V41_NEXT', 'expert cache')}")
     print(f"runs      steps_ms={['%.1f' % s for s in steps]} median={median_ms:.1f}ms")
 
-    if not args.dry_run:
+    if not args.dry_run and not regressed:
         rev = subprocess.run(
             ["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
             capture_output=True, text=True,

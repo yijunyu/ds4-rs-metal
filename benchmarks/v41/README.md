@@ -13,10 +13,14 @@ from the engine's own `ds4-profile: ... step(engine)=Nms` line.
 - Baseline: **5.146 tok/s**
 - Target: **6.5 tok/s**
 - Latest: **5.683 tok/s** (default 64-slot expert cache, ~20 GiB)
+- Cache knee: 96 slots is **24.72 GiB** and thrashes the model page cache
+  (6.0–9.35 s/token in the round that tried it), so the search moved off
+  cache size.
 
 The V4.1 expert cache is on by default at 64 slots/layer; `DS4_V41_EXPERT_CACHE=0`
-disables it and `48` is the cheaper ~15 GiB setting. A round that regresses below
-the stored baseline is rejected and does not write the ledger.
+disables it and `48` is the cheaper ~15 GiB setting. A round that is slower than the best stored measurement is rejected and does
+not overwrite the ledger; the baseline is the campaign start, the current is the
+best configuration measured so far.
 
 Run one round:
 
