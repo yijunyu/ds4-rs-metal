@@ -337,3 +337,14 @@ borrowed command buffer and must not commit it; committing there and again in
 Reverted. The overlap has to be owned by the caller, which means two command
 buffers around `encode_routed_moe` and a deferred down copy in `routed_moe_ids`
 -- the next mechanism, not a local edit.
+
+**tile-rs applicability (round 50).** `tile doctor` recognises this box as an
+Apple M1 Ultra / `apple-gpu` with the `msl` target measured here. But
+`tile -i -f msl benchmarks/ds4_msl/emitted_v41/v41.metal` reports every kernel
+as `[0 ops]`, `tile plan: not computable (no declared extent)`, and
+`bounds (n/a): UNKNOWN`. The MSL profile is a text scan, and the optimizer
+operates on the tile DSL/MLIR, not on hand-written Metal. So tile-rs cannot
+profile or optimize the existing V4.1 kernels as they stand. Using it would
+require porting the Q5_K / IQ1_M / IQ2_XS dequant-matvec kernels into the tile
+DSL first; that is a hand-written kernel project, not a `tile -O4` run. The
+attention-output and routed-MoE rewrite therefore stays hand-written MSL.
