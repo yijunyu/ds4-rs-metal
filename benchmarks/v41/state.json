@@ -204,6 +204,16 @@
         "median_ms": 165.81,
         "tok_s": 6.031,
         "decision": "accepted: 5% below the 174.65 ms device-mirror baseline; output identical. Split host read still forces the mix/project wait."
+      },
+      "no_wait_split": {
+        "step_ms": [
+          243.02,
+          211.92,
+          243.03
+        ],
+        "median_ms": 243.02,
+        "tok_s": 4.115,
+        "decision": "rejected: device split + no-wait mix/project was much slower (243 ms against 165.81 ms); encoding the next command buffer while the previous runs creates GPU bubbles. Reverted."
       }
     },
     "ctx_tokens": 262144,

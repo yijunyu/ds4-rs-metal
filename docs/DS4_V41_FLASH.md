@@ -294,8 +294,11 @@ Gate: the pinned 3 x 128 harness must stay byte-identical and the median step
 must fall below 174.65 ms; otherwise roll back. The expected saving is the
 32 non-indexer mix/project waits, roughly 10-25 ms.
 
-**Attempt result (round 40).** Running the non-indexer layers with
-`capture=false` fails immediately:
+**Attempt result (round 41).** Moving the split to the device made the
+non-indexer `capture=false` path correct, but it was much slower:
+243.02/211.92/243.03 ms (median 243.02, 4.115 tok/s) against 165.81 ms.
+Encoding the next command buffer while the mix runs creates GPU bubbles, so the
+change was reverted. The original failure was:
 
 ```text
 attn out + after: 0 split floats for a 24-wide row
