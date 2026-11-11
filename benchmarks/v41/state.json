@@ -84,21 +84,21 @@
   },
   "coder_kpi": {
     "name": "v4.1-coder-served-decode",
-    "current": 5.557,
+    "current": 5.726,
     "target": 24.8,
     "prompt_tokens": 1019,
     "generated": 128,
     "runs": 3,
-    "step_ms_median": 179.96,
+    "step_ms_median": 174.65,
     "step_ms": [
-      171.71,
-      225.76,
-      179.96
+      168.76,
+      181.67,
+      174.65
     ],
-    "prefill_ms_median": 191796.6,
-    "wall_ms_median": 219501,
+    "prefill_ms_median": 169097.4,
+    "wall_ms_median": 191647,
     "text": "The harbour at dawn is a working place, not a view. ...",
-    "note": "First rewrite PR accepted: the per-owner index cache is mirrored on the device and indexer_score_one binds it instead of re-uploading the whole host cache. Pinned 3x128 at 256K: median 179.96 ms = 5.557 tok/s, outputs identical.",
+    "note": "First rewrite PR complete: per-owner index cache and per-layer raw-KV ring are device mirrors; attention binds the ring instead of uploading it. Pinned 3x128 at 256K: median 174.65 ms = 5.726 tok/s, outputs identical.",
     "cache_trials": {
       "72_slots_3run_median_ms": 183.93,
       "80_slots_one_run_ms": 178.46,
@@ -169,6 +169,16 @@
         "median_ms": 179.96,
         "tok_s": 5.557,
         "decision": "accepted: 13% below the 206.79 ms target-context baseline; output identical. The raw-KV ring is still host-resident."
+      },
+      "device_window": {
+        "step_ms": [
+          168.76,
+          181.67,
+          174.65
+        ],
+        "median_ms": 174.65,
+        "tok_s": 5.726,
+        "decision": "accepted: 3% below the 179.96 ms key-cache-only path; output identical. Host mix/projection readback remains."
       }
     },
     "ctx_tokens": 262144,

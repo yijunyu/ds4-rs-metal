@@ -564,6 +564,13 @@ pub fn decode_step<T: StepTap>(
         // put the roped, quantized kv in the ring at `pos % 128`.
         let slot = (pos % 128) as usize * head_dim as usize;
         state.window[il as usize][slot..slot + head_dim as usize].copy_from_slice(&kv);
+        let window_dev = bridge.sync_window(
+            il as usize,
+            &state.window[il as usize],
+            (pos % 128) as usize,
+            &kv,
+            head_dim,
+        )?;
 
         // ds41_attention_publish, at the four kv sources.
         if kv_source(il) {
@@ -813,6 +820,7 @@ pub fn decode_step<T: StepTap>(
         let attn_decode = AttentionDecode {
             q: &q,
             raw_kv: &state.window[il as usize],
+            raw_kv_dev: Some(&window_dev),
             n_raw,
             raw_cap: 128,
             raw_start,
@@ -836,9 +844,10 @@ pub fn decode_step<T: StepTap>(
         let mut heads = if attn_chained {
             Vec::new()
         } else {
-            bridge.attention_decode_heads(
+            bridge.attention_decode_heads_dev(
                 attn_decode.q,
                 attn_decode.raw_kv,
+                &window_dev,
                 attn_decode.n_raw,
                 attn_decode.raw_cap,
                 attn_decode.raw_start,

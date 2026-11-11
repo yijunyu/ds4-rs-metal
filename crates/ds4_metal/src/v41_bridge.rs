@@ -331,6 +331,8 @@ pub struct V41Bridge {
     /// authoritative rows; this only avoids re-uploading the whole cache on
     /// every `indexer_score_one` call.
     key_cache_dev: Mutex<Vec<Option<(metal::Buffer, usize)>>>,
+    /// Per-layer raw-KV ring mirror on the device (128 rows of head_dim).
+    window_dev: Mutex<Vec<Option<metal::Buffer>>>,
     /// Read ONCE a token in `reset_cost`, not per allocation: `env::var`
     /// allocates, and 1648 of them a token is ~1.6 ms of the very quantity
     /// being measured. Per-token is also exactly the granularity the
@@ -868,6 +870,7 @@ impl V41Bridge {
             out_pool_token: std::sync::atomic::AtomicU64::new(0),
             out_live: Mutex::new(Vec::new()),
             key_cache_dev: Mutex::new((0..4).map(|_| None).collect()),
+            window_dev: Mutex::new((0..crate::v41_step::N_LAYER as usize).map(|_| None).collect()),
             out_pool_on: std::sync::atomic::AtomicBool::new(false),
             out_pool_poison: std::sync::atomic::AtomicBool::new(false),
             out_poison_site: Mutex::new(None),
@@ -4818,6 +4821,7 @@ impl V41Bridge {
             cb,
             q,
             raw_kv,
+            None,
             n_raw,
             raw_cap,
             raw_start,
@@ -4827,6 +4831,40 @@ impl V41Bridge {
             head_dim,
             round,
             gather,
+        )?;
+        cb.commit();
+        self.wait_and_charge_gpu(cb);
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the raw-heads attention command buffer failed");
+        }
+        let mut got = vec![0.0f32; out_len];
+        unsafe {
+            std::ptr::copy_nonoverlapping(obuf.contents() as *const f32, got.as_mut_ptr(), out_len);
+        }
+        Ok(got)
+    }
+
+    /// `attention_decode_heads` with the raw-KV ring already on the device.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attention_decode_heads_dev(
+        &self,
+        q: &[f32],
+        raw_kv: &[f32],
+        raw_kv_dev: &metal::Buffer,
+        n_raw: u32,
+        raw_cap: u32,
+        raw_start: u32,
+        comp_kv: &[f32],
+        sinks: &[f32],
+        n_head: u32,
+        head_dim: u32,
+        round: bool,
+        gather: Option<GatherKv<'_>>,
+    ) -> Result<Vec<f32>> {
+        let cb = self.command_buffer_at("attention");
+        let (obuf, out_len) = self.encode_attention_decode_heads(
+            cb, q, raw_kv, Some(raw_kv_dev), n_raw, raw_cap, raw_start, comp_kv, sinks,
+            n_head, head_dim, round, gather,
         )?;
         cb.commit();
         self.wait_and_charge_gpu(cb);
@@ -4855,6 +4893,7 @@ impl V41Bridge {
         cb: &metal::CommandBufferRef,
         q: &[f32],
         raw_kv: &[f32],
+        raw_kv_dev: Option<&metal::Buffer>,
         n_raw: u32,
         raw_cap: u32,
         raw_start: u32,
@@ -4888,7 +4927,7 @@ impl V41Bridge {
         if q.len() != (n_head * head_dim) as usize {
             bail!("raw heads: {} q floats for {n_head} x {head_dim}", q.len());
         }
-        if raw_kv.len() != (raw_cap * head_dim) as usize {
+        if raw_kv_dev.is_none() && raw_kv.len() != (raw_cap * head_dim) as usize {
             bail!("raw heads: {} ring floats for {raw_cap} x {head_dim}", raw_kv.len());
         }
         if sinks.len() != n_head as usize {
@@ -4911,7 +4950,10 @@ impl V41Bridge {
             self.counted_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
         };
         let qbuf = mk(q);
-        let rawbuf = mk(raw_kv);
+        let rawbuf = match raw_kv_dev {
+            Some(b) => b.clone(),
+            None => mk(raw_kv),
+        };
         let sinkbuf = mk(sinks);
         // The mask is all zeros: decode attends every live key, and the causal
         // and window structure is already in which rows the ring holds.
@@ -5464,6 +5506,7 @@ impl V41Bridge {
                 cb,
                 a.q,
                 a.raw_kv,
+                a.raw_kv_dev,
                 a.n_raw,
                 a.raw_cap,
                 a.raw_start,
@@ -7835,6 +7878,44 @@ impl V41Bridge {
         self.indexer_score_one_with_key(q, weights, key_cache, Some(key_dev), n_rows, n_head, head_dim, scale, chain)
     }
 
+    /// Keep one layer's raw-KV ring current on the device. The host ring stays
+    /// authoritative; only the slot just written is copied after the first use.
+    pub fn sync_window(
+        &self,
+        layer: usize,
+        host: &[f32],
+        slot: usize,
+        kv: &[f32],
+        head_dim: u32,
+    ) -> Result<metal::Buffer> {
+        let cap = 128usize * head_dim as usize;
+        if layer >= self.window_dev.lock().unwrap().len()
+            || host.len() != cap
+            || slot >= 128
+            || kv.len() != head_dim as usize
+        {
+            bail!("window sync: layer {layer}, host {}, slot {slot}, kv {}", host.len(), kv.len());
+        }
+        let mut ws = self.window_dev.lock().unwrap();
+        let entry = &mut ws[layer];
+        if entry.is_none() {
+            let b = self.out_buffer_kept((cap * 4) as u64, MTLResourceOptions::StorageModeShared);
+            unsafe {
+                std::ptr::copy_nonoverlapping(host.as_ptr(), b.contents() as *mut f32, cap);
+            }
+            *entry = Some(b);
+        }
+        let b = entry.as_ref().unwrap();
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                kv.as_ptr(),
+                (b.contents() as *mut f32).add(slot * head_dim as usize),
+                kv.len(),
+            );
+        }
+        Ok(b.clone())
+    }
+
     /// Keep the per-owner key-cache mirror current. The host rows remain
     /// authoritative; this copies only the new tail, or all rows after a rewind
     /// or a grow. Returns the device buffer for `indexer_score_one_dev`.
@@ -8211,6 +8292,8 @@ pub fn phase_on(flag: &str) -> bool {
 pub struct AttentionDecode<'a> {
     pub q: &'a [f32],
     pub raw_kv: &'a [f32],
+    /// When present, the attention binds this ring instead of uploading `raw_kv`.
+    pub raw_kv_dev: Option<&'a metal::Buffer>,
     pub n_raw: u32,
     pub raw_cap: u32,
     pub raw_start: u32,

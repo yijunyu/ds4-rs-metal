@@ -149,7 +149,8 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
   harness default) measured **239.36/206.79/175.30 ms, median 206.79 ms =
   4.836 tok/s**. The first rewrite PR (device index-cache mirror) then
   measured **171.71/225.76/179.96 ms, median 179.96 ms = 5.557 tok/s**, with
-  identical output. Pread remains the cold/UD
+  identical output. The device raw-KV ring then gave
+  **168.76/181.67/174.65 ms, median 174.65 ms = 5.726 tok/s**, also identical. Pread remains the cold/UD
   default. The no-copy
   expert path serves a token but a 128-token generation did not finish in 10
   minutes (mmap page faults), so the copy stays. Q5_K at four rows per
