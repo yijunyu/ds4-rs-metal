@@ -611,3 +611,20 @@ top site in production at **31.8 ms GPU**, ahead of `attn_out_chain` at 26.1.
 The host/GPU split in the served process is 30.7 encode + 45.4 drain + 10.6
 upload against 77.6 of GPU, i.e. 49% device and 51% host, with the drain
 accounted for by 146 submissions at ~0.31 ms each.
+
+**What the drain actually is (round 62).** The served census charges 45.4 ms a
+token to `drain`, and 146 submissions made that look like a 0.31 ms fixed tax
+per submission. It is not: an EMPTY command buffer's commit-and-wait costs
+**0.024 ms** (200 of them, commit-only 0.008 ms). A command buffer with real
+work at production shape costs ~0.30 ms of wait over its GPU time in the same
+harness. So the drain is **completion latency per waited submission**, not a
+fixed submit price, and it scales with the number of waits rather than the
+number of buffers alone.
+
+That keeps the merge lever alive but bounds it: collapsing the three per-layer
+sites (120 of the 146 buffers) to one would remove ~80 waits, i.e. up to ~24 ms
+if the per-wait cost holds -- which is exactly the device-split work the handoff
+names, and exactly the change that measured 243 ms when it was tried with the
+wait removed. The ordering that has not been tried is: land the device split
+alone (no wait removed, text-gated), prove it neutral, and only then remove the
+wait.

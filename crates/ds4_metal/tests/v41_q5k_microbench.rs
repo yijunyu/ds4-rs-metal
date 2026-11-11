@@ -416,3 +416,47 @@ fn the_fast_grouped_kernel_is_priced_against_the_eight_dispatches() {
         max_rel,
     );
 }
+
+/// The submission round-trip the served census charges as `drain`: 146 command
+/// buffers a token cost 45.4 ms of GPU-idle time, so ~0.31 ms each. Price an
+/// EMPTY command buffer's commit+wait directly, and compare N submissions with
+/// one wait against N submissions each waited.
+#[test]
+fn the_empty_submission_round_trip_is_priced() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let queue = bridge.device().new_command_queue();
+    const N: usize = 200;
+    let t0 = Instant::now();
+    for _ in 0..N {
+        let cb = queue.new_command_buffer();
+        let enc = cb.new_compute_command_encoder();
+        enc.end_encoding();
+        cb.commit();
+        cb.wait_until_completed();
+    }
+    let waited = t0.elapsed().as_secs_f64();
+
+    let t0 = Instant::now();
+    for _ in 0..N {
+        let cb = queue.new_command_buffer();
+        let enc = cb.new_compute_command_encoder();
+        enc.end_encoding();
+        cb.commit();
+    }
+    let last = queue.new_command_buffer();
+    last.commit();
+    last.wait_until_completed();
+    let batched = t0.elapsed().as_secs_f64();
+
+    eprintln!(
+        "empty cb: commit+wait {:.3} ms each, commit-only {:.3} ms each ({N} buffers)",
+        waited * 1e3 / N as f64,
+        batched * 1e3 / N as f64
+    );
+}

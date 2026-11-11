@@ -96,7 +96,7 @@
   },
   "open_mechanisms": [
     "routed_moe: the top site in the SERVED process at 31.8 ms GPU (the test understated it at 22.6); its experts are IQ1_M and that kernel already uses the hoisted-min algebra",
-    "the 146-submission drain: 45.4 ms in the server, ~0.31 ms a submission; every stage round-trips to the host for a value the next stage needs, which is the architectural limit this engine has",
+    "the 146-wait drain (45.4 ms): completion latency per waited submission, not a fixed tax (an empty CB is 0.024 ms, a production-shaped one ~0.30 ms). Device split is the prerequisite to merging the three per-layer sites; the untried ordering is split-alone first, merge after",
     "B-way decode (docs/V41_BATCH_PLAN.md): shape, not constant -- but the dense-only first step needs decode_step to take B tokens, which is a rewrite rather than an edit",
     "cross-request KV prefix reuse for V4.1 (unimplemented; 708 of 771 s at four slots)",
     "clean absolute baseline on a free machine (F5)"
