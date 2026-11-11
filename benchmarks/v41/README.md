@@ -22,6 +22,10 @@ median swing.
   serving path: one 5-token prompt to one token took **65.9 s** (~0.015 tok/s,
   output `"I"`), roughly 1600x below the 24.8 target. The next gate is fused
   GPU IQ1_M/IQ2_XS gate-up and sum6 kernels, then the 128-token x3 harness.
+  The export is mixed per layer: 14 layers are IQ1_M/IQ1_M/IQ1_M, 5 are
+  IQ2_XS/IQ2_XS/IQ1_M, 5 are IQ2_XXS/IQ2_XXS/IQ2_XXS, and the rest mix the
+  three types. Four fused kernels are missing: IQ1_M pair, IQ1_M sum6,
+  IQ2_XS pair, IQ2_XS sum6.
 - Latest: **6.754 tok/s** (default 72-slot expert cache, ~18.5 GiB, 8-run median)
 - Gap: 6.754 / 24.8 = **0.272** of the llama.cpp reference
 - Cache knee: 96 slots is **24.72 GiB** and thrashes the model page cache

@@ -65,6 +65,22 @@
       "text": "I"
     },
     "blocker": "no fused GPU IQ1_M/IQ2_XS expert kernels; the CPU fallback is ~1600x below 24.8",
-    "next": "fused gate/up pair and sum6 kernels for IQ1_M and IQ2_XS, then the 128-token x3 harness"
+    "next": "fused gate/up pair and sum6 kernels for IQ1_M and IQ2_XS, then the 128-token x3 harness",
+    "expert_type_mix": {
+      "IQ1_M/IQ1_M/IQ1_M": 14,
+      "IQ1_M/IQ1_M/IQ2_XXS": 2,
+      "IQ2_XS/IQ2_XS/IQ1_M": 5,
+      "IQ2_XS/IQ2_XS/IQ2_XS": 1,
+      "IQ2_XS/IQ2_XS/IQ2_XXS": 1,
+      "IQ2_XXS/IQ2_XXS/IQ1_M": 9,
+      "IQ2_XXS/IQ2_XXS/IQ2_XS": 3,
+      "IQ2_XXS/IQ2_XXS/IQ2_XXS": 5
+    },
+    "kernels_needed": [
+      "IQ1_M pair",
+      "IQ1_M sum6",
+      "IQ2_XS pair",
+      "IQ2_XS sum6"
+    ]
   }
 }

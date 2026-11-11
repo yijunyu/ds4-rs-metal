@@ -129,7 +129,10 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
   the Coder export now runs end-to-end through a CPU IQ1_M/IQ2_XS expert
   fallback (one token in 65.9 s, ~0.015 tok/s, output `"I"`); that is a
   correctness bridge, not a serving path, and the target is not yet
-  like-for-like until fused GPU kernels replace it;
+  like-for-like until fused GPU kernels replace it. The export's expert mix is
+  14x IQ1_M/IQ1_M/IQ1_M, 9x IQ2_XXS/IQ2_XXS/IQ1_M, 5x IQ2_XS/IQ2_XS/IQ1_M,
+  5x IQ2_XXS/IQ2_XXS/IQ2_XXS, and seven mixed layers; four fused kernels are
+  missing (IQ1_M pair/sum6, IQ2_XS pair/sum6);
 - latest: **6.754 tok/s** (8-run median) with the default 72-slot expert cache
   (~18.5 GiB) and output pool idle 128 / cap 1.5 GiB;
 - 96 slots is 24.72 GiB and thrashes the page cache (6.0–9.35 s/token); 80 and
