@@ -322,7 +322,12 @@ So the fused attention-output and project paths are genuinely active; the 73 ms
 kernels themselves, not a type gate.
 
 **Overlap attempt (round 46).** Splitting the pair/sum6 submissions to hide the
-down-tensor copy was tried inside `encode_routed_moe`. That function receives a
+llama.cpp's MoE cache uses a hybrid design: ClassLRU/CRF slots for the cached
+experts, misses computed from the host, and the two outputs added. Porting the
+policy alone (plan-protected CRF, 128-token half-life) gave identical output but
+196.65 ms median against 165.81 ms; it was reverted. The important part is the
+hybrid hit/miss split, not the policy. The down-tensor copy was tried inside
+`encode_routed_moe`, which receives a
 borrowed command buffer and must not commit it; committing there and again in
 `routed_moe_ids` aborts with `commit an already committed command buffer`.
 Reverted. The overlap has to be owned by the caller, which means two command
