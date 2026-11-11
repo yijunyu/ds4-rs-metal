@@ -9569,6 +9569,7 @@ impl MoeExpertQuant {
     pub fn pair_kernel(&self, in_dim: u32) -> Result<(&'static str, u64)> {
         let name = match self.gate_up {
             GgmlType::IQ1_S => "kernel_mul_mv_id_iq1_s_pair_swiglu_f32",
+            GgmlType::IQ1_M => "kernel_mul_mv_id_iq1_m_pair_swiglu_f32",
             GgmlType::IQ2_XXS => "kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32",
             other => bail!(
                 "no fused gate/up kernel for {other:?} experts -- add the emitter arm \
@@ -9582,6 +9583,7 @@ impl MoeExpertQuant {
     pub fn sum6_kernel(&self, mid_dim: u32) -> Result<(&'static str, u64)> {
         let name = match self.down {
             GgmlType::IQ1_S => "kernel_mul_mv_id_iq1_s_sum6_f32",
+            GgmlType::IQ1_M => "kernel_mul_mv_id_iq1_m_sum6_f32",
             GgmlType::IQ2_XXS => "kernel_mul_mv_id_iq2_xxs_sum6_f32",
             GgmlType::Q2_K => "kernel_mul_mv_id_q2_K_sum6_f32",
             other => bail!(

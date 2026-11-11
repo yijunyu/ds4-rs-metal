@@ -54,18 +54,19 @@
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
   "like_for_like": {
-    "status": "cpu_smoke_only",
+    "status": "partial_gpu",
     "export": "/Volumes/Data/coder/IQ2_XXS",
     "loaded": true,
     "smoke": {
       "prompt_tokens": 5,
       "generated": 1,
-      "wall_ms": 65926,
-      "tok_s": 0.015,
-      "text": "I"
+      "wall_ms": 18964,
+      "tok_s": 0.053,
+      "text": "I",
+      "note": "30 of 40 layers on GPU: IQ1_M pair/sum6 plus existing IQ2_XXS kernels; 10 IQ2_XS layers still CPU"
     },
-    "blocker": "no fused GPU IQ1_M/IQ2_XS expert kernels; the CPU fallback is ~1600x below 24.8",
-    "next": "fused gate/up pair and sum6 kernels for IQ1_M and IQ2_XS, then the 128-token x3 harness",
+    "blocker": "IQ2_XS gate/up and down fused kernels missing; 10 of 40 layers still CPU",
+    "next": "IQ2_XS pair and sum6 kernels, then the 128-token x3 harness",
     "expert_type_mix": {
       "IQ1_M/IQ1_M/IQ1_M": 14,
       "IQ1_M/IQ1_M/IQ2_XXS": 2,
@@ -77,8 +78,6 @@
       "IQ2_XXS/IQ2_XXS/IQ2_XXS": 5
     },
     "kernels_needed": [
-      "IQ1_M pair",
-      "IQ1_M sum6",
       "IQ2_XS pair",
       "IQ2_XS sum6"
     ]

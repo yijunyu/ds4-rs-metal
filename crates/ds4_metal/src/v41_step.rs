@@ -1054,10 +1054,13 @@ pub fn decode_step<T: StepTap>(
         // vectors, so the shared expert must be computed separately and the
         // chain cannot be used.
         let (cpu_gate_ty, _, cpu_down_ty) = src.expert_types(il as usize)?;
-        let cpu_moe = !matches!(cpu_gate_ty, GgmlType::IQ1_S | GgmlType::IQ2_XXS)
+        let cpu_moe = !matches!(
+            cpu_gate_ty,
+            GgmlType::IQ1_S | GgmlType::IQ1_M | GgmlType::IQ2_XXS
+        )
             || !matches!(
                 cpu_down_ty,
-                GgmlType::IQ1_S | GgmlType::IQ2_XXS | GgmlType::Q2_K
+                GgmlType::IQ1_S | GgmlType::IQ1_M | GgmlType::IQ2_XXS | GgmlType::Q2_K
             );
         let chained = phase_on(PHASE_MOE_TAIL) && !cpu_moe;
         let shared_sep = if chained {

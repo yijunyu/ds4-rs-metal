@@ -468,7 +468,7 @@ kernel void ds4_kernel_mul_mv_id_q2_K_sum6_f32(
     (void)tid;
 }
 
-kernel void ds4_kernel_mul_mv_id_iq1_s_sum6_f32(
+kernel void ds4_kernel_mul_mv_id_iq1_m_sum6_f32(
     device const  char* p0 [[ buffer(0) ]],
     device const  char* p1 [[ buffer(1) ]],
     device  char* p2 [[ buffer(2) ]],
@@ -493,7 +493,7 @@ kernel void ds4_kernel_mul_mv_id_iq1_s_sum6_f32(
     constexpr short NSG  = 2;
     constexpr short NR0  = 4;          // N_R0_IQ1_S
     constexpr int   QK_K = 256;
-    constexpr uint  IQ1S_BLOCK_BYTES = 50u;   // d(2) qs[32](2..34) qh[8]u16(34..50)
+    constexpr uint  IQ1M_BLOCK_BYTES = 56u;   // qs[32](0..32) qh[16](32..48) scales[4]u16(48..56)
 
     const ushort tiisg = (ushort)simd_lane;
     const ushort sgitg = (ushort)simd_id;
@@ -501,6 +501,7 @@ kernel void ds4_kernel_mul_mv_id_iq1_s_sum6_f32(
     const uint token = tgpig.y;
     device const int32_t * token_ids  = (device const int32_t *)(p3 + (uint64_t)token * (uint64_t)nbi1);
     device const char    * token_src1 = p1 + (uint64_t)token * (uint64_t)nb12;
+
 
     const int nb   = (int)ne00 / QK_K;
     const int nb32 = nb * (QK_K / 32);
@@ -519,40 +520,64 @@ kernel void ds4_kernel_mul_mv_id_iq1_s_sum6_f32(
 
         float yl[32];
         for (int ib32 = ix; ib32 < nb32; ib32 += 32) {
-            float sumy = 0.0f;
             for (short i = 0; i < 32; ++i) {
                 yl[i] = y4[i];
-                sumy += yl[i];
             }
 
             const int  ibl = ib32 / (QK_K / 32);
             const int  ib  = ib32 % (QK_K / 32);
-            const uint blk = (uint)ibl * IQ1S_BLOCK_BYTES;
+            const uint blk = (uint)ibl * IQ1M_BLOCK_BYTES;
+            const uint sh  = (uint)(ib / 2) * 2u;
+            const uint qh_off = 32u + 2u * (uint)ib;
 
             for (short row = 0; row < NR0; ++row) {
-                if (first_row + (int)row < (int)ne0) {
-                    device const char * rr = x_base + (uint)row * (uint)nb01 + blk;
+                if (first_row + (int)row >= (int)ne0) continue;
+                device const char * rr = x_base + (uint)row * (uint)nb01 + blk;
 
-                    device const uchar  * qs = (device const uchar  *)(rr +  2u) + 4 * ib;
-                    device const ushort * qh = (device const ushort *)(rr + 34u) + ib;
-                    device const half   * dh = (device const half   *)(rr);
+                const ushort sc0 = *(device const ushort *)(rr + 48u);
+                const ushort sc1 = *(device const ushort *)(rr + 50u);
+                const ushort sc2 = *(device const ushort *)(rr + 52u);
+                const ushort sc3 = *(device const ushort *)(rr + 54u);
+                const ushort dbits = (sc0 >> 12) | ((sc1 >> 8) & 0x00f0) |
+                                     ((sc2 >> 4) & 0x0f00) | (sc3 & 0xf000);
+                const float db = (float)as_type<half>(dbits);
+                const ushort sc = *(device const ushort *)(rr + 48u + sh);
+                const float dl1 = db * (float)(2 * ((sc >> (6 * (ib % 2))) & 7) + 1);
+                const float dl2 = db * (float)(2 * ((sc >> (6 * (ib % 2) + 3)) & 7) + 1);
 
-                    constant uchar * g1 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qs[0] | ((qh[0] << 8) & 0x700)));
-                    constant uchar * g2 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qs[1] | ((qh[0] << 5) & 0x700)));
-                    constant uchar * g3 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qs[2] | ((qh[0] << 2) & 0x700)));
-                    constant uchar * g4 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qs[3] | ((qh[0] >> 1) & 0x700)));
+                const uchar qh0 = (uchar)rr[qh_off];
+                const uchar qh1 = (uchar)rr[qh_off + 1u];
+                device const uchar * qs = (device const uchar *)(rr) + 4 * ib;
 
-                    float sum = 0.0f;
-                    for (short j = 0; j < 4; ++j) {
-                        sum += yl[j+ 0] * (g1[j] & 0xf) + yl[j+ 4] * (g1[j] >> 4)
-                             + yl[j+ 8] * (g2[j] & 0xf) + yl[j+12] * (g2[j] >> 4)
-                             + yl[j+16] * (g3[j] & 0xf) + yl[j+20] * (g3[j] >> 4)
-                             + yl[j+24] * (g4[j] & 0xf) + yl[j+28] * (g4[j] >> 4);
-                    }
+                constant uchar * g1 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qs[0] | ((qh0 << 8) & 0x700)));
+                constant uchar * g2 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qs[1] | ((qh0 << 4) & 0x700)));
+                constant uchar * g3 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qs[2] | ((qh1 << 8) & 0x700)));
+                constant uchar * g4 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qs[3] | ((qh1 << 4) & 0x700)));
 
-                    const float delta = (qh[0] & 0x8000) ? -1.0f - ds4_metal_iq1s_delta : -1.0f + ds4_metal_iq1s_delta;
-                    sumf[row] += (float)dh[0] * (sum + sumy * delta) * (float)(2 * ((qh[0] >> 12) & 7) + 1);
+                float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f;
+                float y1 = 0.0f, y2 = 0.0f, y3 = 0.0f, y4v = 0.0f;
+                for (short j = 0; j < 4; ++j) {
+                    s1 += yl[j] * (g1[j] & 0xf) + yl[j + 4] * (g1[j] >> 4);
+                    s2 += yl[j + 8] * (g2[j] & 0xf) + yl[j + 12] * (g2[j] >> 4);
+                    s3 += yl[j + 16] * (g3[j] & 0xf) + yl[j + 20] * (g3[j] >> 4);
+                    s4 += yl[j + 24] * (g4[j] & 0xf) + yl[j + 28] * (g4[j] >> 4);
                 }
+                for (short j = 0; j < 8; ++j) {
+                    y1 += yl[j];
+                    y2 += yl[j + 8];
+                    y3 += yl[j + 16];
+                    y4v += yl[j + 24];
+                }
+
+                const float d1 = (qh0 & 0x08) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
+                const float d2 = (qh0 & 0x80) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
+                const float d3 = (qh1 & 0x08) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
+                const float d4 = (qh1 & 0x80) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
+
+                sumf[row] += dl1 * (s1 + (d1 - 1.0f) * y1)
+                           + dl1 * (s2 + (d2 - 1.0f) * y2)
+                           + dl2 * (s3 + (d3 - 1.0f) * y3)
+                           + dl2 * (s4 + (d4 - 1.0f) * y4v);
             }
 
             y4 += 32 * 32;
@@ -1050,7 +1075,7 @@ kernel void ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
     (void)ne01;
 }
 
-kernel void ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32(
+kernel void ds4_kernel_mul_mv_id_iq1_m_pair_swiglu_f32(
     device const  char* p0 [[ buffer(0) ]],
     device const  char* p1 [[ buffer(1) ]],
     device const  char* p2 [[ buffer(2) ]],
@@ -1085,7 +1110,7 @@ kernel void ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32(
     constexpr short NSG  = 2;
     constexpr short NR0  = 4;          // N_R0_IQ1_S
     constexpr int   QK_K = 256;
-    constexpr uint  IQ1S_BLOCK_BYTES = 50u;   // d(2) qs[32](2..34) qh[8]u16(34..50)
+    constexpr uint  IQ1M_BLOCK_BYTES = 56u;   // qs[32](0..32) qh[16](32..48) scales[4]u16(48..56)
 
     const ushort tiisg = (ushort)simd_lane;
     const ushort sgitg = (ushort)simd_id;
@@ -1103,6 +1128,7 @@ kernel void ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32(
     device const char * src0_gate_cur = p0 + (uint64_t)i02 * (uint64_t)nb02;
     device const char * src0_up_cur   = p1 + (uint64_t)i02 * (uint64_t)nb02;
     device const char * src1_cur      = p2 + (uint64_t)i11 * (uint64_t)nb11 + (uint64_t)i12 * (uint64_t)nb12;
+
 
     const int nb = (int)ne00 / QK_K;
     const int r0 = (int)tgpig.x;
@@ -1122,57 +1148,98 @@ kernel void ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32(
     const int nb32 = nb * (QK_K / 32);
 
     for (int ib32 = ix; ib32 < nb32; ib32 += 32) {
-        float sumy = 0.0f;
         for (short i = 0; i < 32; ++i) {
             yl[i] = y4[i];
-            sumy += yl[i];
         }
 
         const int  ibl = ib32 / (QK_K / 32);
         const int  ib  = ib32 % (QK_K / 32);
-        const uint blk = (uint)ibl * IQ1S_BLOCK_BYTES;
+        const uint blk = (uint)ibl * IQ1M_BLOCK_BYTES;
+        const uint sh  = (uint)(ib / 2) * 2u;
+        const uint qh_off = 32u + 2u * (uint)ib;
+        const bool  second = (ib % 2) != 0;
 
         for (short row = 0; row < NR0; ++row) {
             device const char * rg = xg_base + (uint)row * (uint)nb01 + blk;
             device const char * ru = xu_base + (uint)row * (uint)nb01 + blk;
 
-            device const uchar  * qsg = (device const uchar  *)(rg +  2u) + 4 * ib;
-            device const uchar  * qsu = (device const uchar  *)(ru +  2u) + 4 * ib;
-            device const ushort * qhg = (device const ushort *)(rg + 34u) + ib;
-            device const ushort * qhu = (device const ushort *)(ru + 34u) + ib;
-            device const half   * dhg = (device const half   *)(rg);
-            device const half   * dhu = (device const half   *)(ru);
+            const ushort sc0g = *(device const ushort *)(rg + 48u);
+            const ushort sc1g = *(device const ushort *)(rg + 50u);
+            const ushort sc2g = *(device const ushort *)(rg + 52u);
+            const ushort sc3g = *(device const ushort *)(rg + 54u);
+            const ushort dbitsg = (sc0g >> 12) | ((sc1g >> 8) & 0x00f0) |
+                                  ((sc2g >> 4) & 0x0f00) | (sc3g & 0xf000);
+            const float dbg = (float)as_type<half>(dbitsg);
+            const ushort scg = *(device const ushort *)(rg + 48u + sh);
 
-            // Codebook index: 8 bits of qs, bits 8..10 lifted out of qh.
-            constant uchar * gg1 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsg[0] | ((qhg[0] << 8) & 0x700)));
-            constant uchar * gg2 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsg[1] | ((qhg[0] << 5) & 0x700)));
-            constant uchar * gg3 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsg[2] | ((qhg[0] << 2) & 0x700)));
-            constant uchar * gg4 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsg[3] | ((qhg[0] >> 1) & 0x700)));
-            constant uchar * gu1 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsu[0] | ((qhu[0] << 8) & 0x700)));
-            constant uchar * gu2 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsu[1] | ((qhu[0] << 5) & 0x700)));
-            constant uchar * gu3 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsu[2] | ((qhu[0] << 2) & 0x700)));
-            constant uchar * gu4 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsu[3] | ((qhu[0] >> 1) & 0x700)));
+            const ushort sc0u = *(device const ushort *)(ru + 48u);
+            const ushort sc1u = *(device const ushort *)(ru + 50u);
+            const ushort sc2u = *(device const ushort *)(ru + 52u);
+            const ushort sc3u = *(device const ushort *)(ru + 54u);
+            const ushort dbitsu = (sc0u >> 12) | ((sc1u >> 8) & 0x00f0) |
+                                  ((sc2u >> 4) & 0x0f00) | (sc3u & 0xf000);
+            const float dbu = (float)as_type<half>(dbitsu);
+            const ushort scu = *(device const ushort *)(ru + 48u + sh);
 
-            float sg = 0.0f;
-            float su = 0.0f;
+            const float dl1g = dbg * (float)(2 * ((scg >> (6 * (ib % 2))) & 7) + 1);
+            const float dl2g = dbg * (float)(2 * ((scg >> (6 * (ib % 2) + 3)) & 7) + 1);
+            const float dl1u = dbu * (float)(2 * ((scu >> (6 * (ib % 2))) & 7) + 1);
+            const float dl2u = dbu * (float)(2 * ((scu >> (6 * (ib % 2) + 3)) & 7) + 1);
+
+            const uchar qhg0 = (uchar)rg[qh_off];
+            const uchar qhg1 = (uchar)rg[qh_off + 1u];
+            const uchar qhu0 = (uchar)ru[qh_off];
+            const uchar qhu1 = (uchar)ru[qh_off + 1u];
+
+            device const uchar * qsg = (device const uchar *)(rg) + 4 * ib;
+            device const uchar * qsu = (device const uchar *)(ru) + 4 * ib;
+
+            constant uchar * gg1 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsg[0] | ((qhg0 << 8) & 0x700)));
+            constant uchar * gg2 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsg[1] | ((qhg0 << 4) & 0x700)));
+            constant uchar * gg3 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsg[2] | ((qhg1 << 8) & 0x700)));
+            constant uchar * gg4 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsg[3] | ((qhg1 << 4) & 0x700)));
+            constant uchar * gu1 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsu[0] | ((qhu0 << 8) & 0x700)));
+            constant uchar * gu2 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsu[1] | ((qhu0 << 4) & 0x700)));
+            constant uchar * gu3 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsu[2] | ((qhu1 << 8) & 0x700)));
+            constant uchar * gu4 = (constant uchar *)(ds4_metal_iq1s_grid_gpu + (qsu[3] | ((qhu1 << 4) & 0x700)));
+
+            float sg1 = 0.0f, sg2 = 0.0f, sg3 = 0.0f, sg4 = 0.0f;
+            float su1 = 0.0f, su2 = 0.0f, su3 = 0.0f, su4 = 0.0f;
+            float yg1 = 0.0f, yg2 = 0.0f, yg3 = 0.0f, yg4 = 0.0f;
             for (short j = 0; j < 4; ++j) {
-                sg += yl[j+ 0] * (gg1[j] & 0xf) + yl[j+ 4] * (gg1[j] >> 4)
-                    + yl[j+ 8] * (gg2[j] & 0xf) + yl[j+12] * (gg2[j] >> 4)
-                    + yl[j+16] * (gg3[j] & 0xf) + yl[j+20] * (gg3[j] >> 4)
-                    + yl[j+24] * (gg4[j] & 0xf) + yl[j+28] * (gg4[j] >> 4);
-                su += yl[j+ 0] * (gu1[j] & 0xf) + yl[j+ 4] * (gu1[j] >> 4)
-                    + yl[j+ 8] * (gu2[j] & 0xf) + yl[j+12] * (gu2[j] >> 4)
-                    + yl[j+16] * (gu3[j] & 0xf) + yl[j+20] * (gu3[j] >> 4)
-                    + yl[j+24] * (gu4[j] & 0xf) + yl[j+28] * (gu4[j] >> 4);
+                sg1 += yl[j] * (gg1[j] & 0xf) + yl[j + 4] * (gg1[j] >> 4);
+                sg2 += yl[j + 8] * (gg2[j] & 0xf) + yl[j + 12] * (gg2[j] >> 4);
+                sg3 += yl[j + 16] * (gg3[j] & 0xf) + yl[j + 20] * (gg3[j] >> 4);
+                sg4 += yl[j + 24] * (gg4[j] & 0xf) + yl[j + 28] * (gg4[j] >> 4);
+                su1 += yl[j] * (gu1[j] & 0xf) + yl[j + 4] * (gu1[j] >> 4);
+                su2 += yl[j + 8] * (gu2[j] & 0xf) + yl[j + 12] * (gu2[j] >> 4);
+                su3 += yl[j + 16] * (gu3[j] & 0xf) + yl[j + 20] * (gu3[j] >> 4);
+                su4 += yl[j + 24] * (gu4[j] & 0xf) + yl[j + 28] * (gu4[j] >> 4);
+            }
+            for (short j = 0; j < 8; ++j) {
+                yg1 += yl[j];
+                yg2 += yl[j + 8];
+                yg3 += yl[j + 16];
+                yg4 += yl[j + 24];
             }
 
-            // The GPU packing stores value+1, so -1 undoes the offset and
-            // +/-delta picks the signed variant from qh's top bit.
-            const float deltag = (qhg[0] & 0x8000) ? -1.0f - ds4_metal_iq1s_delta : -1.0f + ds4_metal_iq1s_delta;
-            const float deltau = (qhu[0] & 0x8000) ? -1.0f - ds4_metal_iq1s_delta : -1.0f + ds4_metal_iq1s_delta;
+            const float dg1 = (qhg0 & 0x08) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
+            const float dg2 = (qhg0 & 0x80) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
+            const float dg3 = (qhg1 & 0x08) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
+            const float dg4 = (qhg1 & 0x80) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
+            const float du1 = (qhu0 & 0x08) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
+            const float du2 = (qhu0 & 0x80) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
+            const float du3 = (qhu1 & 0x08) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
+            const float du4 = (qhu1 & 0x80) ? -ds4_metal_iq1s_delta : ds4_metal_iq1s_delta;
 
-            sumg[row] += (float)dhg[0] * (sg + sumy * deltag) * (float)(2 * ((qhg[0] >> 12) & 7) + 1);
-            sumu[row] += (float)dhu[0] * (su + sumy * deltau) * (float)(2 * ((qhu[0] >> 12) & 7) + 1);
+            sumg[row] += dl1g * (sg1 + (dg1 - 1.0f) * yg1)
+                       + dl1g * (sg2 + (dg2 - 1.0f) * yg2)
+                       + dl2g * (sg3 + (dg3 - 1.0f) * yg3)
+                       + dl2g * (sg4 + (dg4 - 1.0f) * yg4);
+            sumu[row] += dl1u * (su1 + (du1 - 1.0f) * yg1)
+                       + dl1u * (su2 + (du2 - 1.0f) * yg2)
+                       + dl2u * (su3 + (du3 - 1.0f) * yg3)
+                       + dl2u * (su4 + (du4 - 1.0f) * yg4);
         }
 
         y4 += 32 * 32;
