@@ -367,3 +367,48 @@ prefill). Per-slot decode fell to **9.27 tok/s** each (one slot finished at
 **1.56x aggregate**, not 4x. The four-slot target for this engine's reader is
 17.5 tok/s end-to-end, and prefill plus per-token kernel cost dominate it.
 Both readings are in `flashrsi/campaign.json`; feedback F2 is resolved.
+
+**Kernel census on the Coder export (round 52).** `DS4_V41_CB_CENSUS=1` on
+`v41_decode_step_runs` with `DS4_V41_IQ1S_DIR=/Volumes/Data/coder/IQ2_XXS`
+prints the per-site and per-kernel census for a warm chained position (the
+production path, 146 command buffers):
+
+```text
+step         206 ms wall   GPU 104   encode 53   drain 44   upload 11
+            146 command buffers, 2969 dispatches, 1.12 GiB uploaded
+attn_out_chain   63.9 ms wall   41.0 ms GPU   1516 disp
+routed_moe       56.1 ms wall   37.2 ms GPU    560 disp
+attn_project     32.9 ms wall   18.5 ms GPU    800 disp
+moe_slab         37   ms host    0.78 GB at 23.7 GB/s
+kernels      bf16_linear 784 (26.4%, 8.4 tg/disp)
+             q5_K matvec  523 (17.6%, 1153 tg/disp)
+             rms_norm_mul 163, mul_mv_f32 143, rope 130
+```
+
+The *unfused* arm prices the attention-output stage on its own: 24.0 ms GPU
+for 480 dispatches (rope + the eight grouped Q5_K matvecs + the B
+projection), with attention separate at 8.3 ms. So of the chained site's
+41 ms, roughly **24 ms is the low-rank output matvec** and ~17 ms is the
+attention folded into the same command buffer.
+
+That 24 ms moves **~2.07 GB of Q5_K weight per token**: `attn_output_a` is
+Q5_K `[4096, 8192]` (8 groups x 1024 rows) and `attn_output_b` is Q5_K
+`[8192, 5120]`, both 40 layers at 176/256 bytes. That is **~86 GB/s** on a
+device that streams ~800 GB/s, so the site is not bandwidth-bound. The same
+reading holds at the other sites: `attn_project` moves 1.15 GB of Q5_K
+`attn_q_b` `[1280, 32768]` in 18.5 ms (~62 GB/s) and `routed_moe` moves
+0.78 GB of expert slab in 37 ms (~21 GB/s). Every Q5_K matvec in the token
+runs at 20-90 GB/s. The same `ds4_laguna_q5_K_matvec_f32` is 523 of the token's
+dispatches and the bulk of `routed_moe`'s 37 ms, so it is the one kernel to
+rewrite, not an NR0 knob.
+
+Priced and rejected: sharing one compute encoder per stage. The dispatch
+floor test measures `per_encoder` 5.65 us against `one_encoder` 5.34 us at
+1200 dispatches, so the whole saving is ~0.9 ms a token. The 53 ms encode
+column is per-dispatch work and argument marshalling, not encoder
+creation.
+
+Feedback F4: forcing `PHASE_ATTN_OUT` off (the unfused fallback) changes the
+4-token argmax from `[7743,430,24,61]` to `[201,16,16,223]` on this export.
+The production path is the chained one; the fallback is not equivalent and
+`DS4_V41_FUSED_ATTN_OUT=0` should not be trusted on a K-quant export.
