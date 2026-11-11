@@ -70,7 +70,8 @@ was ported and rejected (196.65 ms) because the policy is not the lever.
 ## Order of work
 
 1. Plan-protected LRU (small, correctness + policy alignment).
-2. Caller-owned pair/sum6 split with a deferred down copy (the 55 ms slab
-   overlap).
+2. Caller-owned pair/sum6 split with a deferred down copy: **measured and
+   rejected** (223.11 ms median, 4.482 tok/s). The pair is too short and the
+   extra wait dominates; the single command buffer stays.
 3. CPU miss path and GPU add before the tail (the llama.cpp hybrid).
 4. Four-slot/256K harness and the attention-output kernel rewrite.

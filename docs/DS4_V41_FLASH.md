@@ -327,7 +327,10 @@ llama.cpp's MoE cache uses a hybrid design: ClassLRU/CRF slots for the cached
 experts, misses computed from the host, and the two outputs added. Porting the
 policy alone (plan-protected CRF, 128-token half-life) gave identical output but
 196.65 ms median against 165.81 ms; it was reverted. The important part is the
-hybrid hit/miss split, not the policy. The down-tensor copy was tried inside
+hybrid hit/miss split, not the policy. The caller-owned pair/sum6 split with a
+deferred down copy was implemented and measured: 223.11 ms median, 4.482 tok/s,
+against 165.81 ms. The extra wait and GPU bubbles cost more than the overlap;
+reverted. The single command buffer stays. The down-tensor copy was tried inside
 `encode_routed_moe`, which receives a
 borrowed command buffer and must not commit it; committing there and again in
 `routed_moe_ids` aborts with `commit an already committed command buffer`.
