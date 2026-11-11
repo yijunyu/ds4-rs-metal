@@ -95,7 +95,7 @@
     }
   },
   "open_mechanisms": [
-    "prefix reuse now covers exact-prompt repeats; the first request still pays ~190 s and a shared PREFIX would need the state to be reusable at N < 1019, which the 128-row ring snapshot already permits but the server does not yet key on",
+    "shared-prefix reuse: the cache adopts only a token-prefix, but the chat template's terminator makes A not a prefix of A+tail (common=1017 of 1019). Next step is to split the built prompt at len(full)-len(template_suffix), cache on content and snapshot before the suffix",
     "re-establish a warm single-slot baseline: post-stop rounds are stable but 15% slower (183.63 ms median, prefill 184-224 s) and the absolute gate is unusable until that changes",
     "routed_moe: top served site at 31.8 ms GPU (before the environment changed)",
     "dispatch count: 784 bf16 rounding passes, 29% of the token; the only remaining drain lever",

@@ -712,3 +712,25 @@ This is a serving feature and the comparison must say so: the reference's 17.5
 was measured with llama.cpp `cache_prompt` OFF, so 4.363 is not a replay of
 their run. The like-for-like no-reuse number is 0.664. The first request still
 pays the full prefill; a prefix cache changes repeats, not cold starts.
+
+**Shared-prefix extension does not trigger, and the reason is the template
+(round 68).** The cache now adopts when the cached sequence is a token-prefix
+and prefills only the tail. Tested with `A` (1019 tokens) then `A + tail`: the
+second request logged
+
+```text
+ds4-kvstats: prompt=1052 prev=1019 common=1017 reusable=96.7% would_prefill=35 diverged
+```
+
+`A` is not a token-prefix of `A + tail`: the chat template appends its
+terminator to `A`, so at positions 1017-1018 `A`'s sequence ends and
+`A + tail`'s continues. The cache therefore did not hit, the request prefilled
+in full, and its 16 tokens were **identical** to the cache-off run -- a correct
+fallback, and a measured no-op.
+
+The fix is not in the cache check but in where the snapshot is taken: split the
+built prompt at `len(full) - len(template_suffix)`, cache on the CONTENT
+tokens, snapshot after prefilling prefix+content (before the suffix), and on a
+hit adopt there and prefill `tail + suffix`. That needs the generator to derive
+the suffix length from the template itself rather than assume a fixed string.
+Exact-prompt repeats -- the four-slot case that was banked -- are unaffected.

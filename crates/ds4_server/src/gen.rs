@@ -688,31 +688,35 @@ where
     // A repeated prompt reuses the last prefilled state. `DS4_V41_PREFIX_CACHE=1`
     // turns it on; off is the measured baseline.
     let cache_on = std::env::var("DS4_V41_PREFIX_CACHE").as_deref() == Ok("1");
-    let mut reused = false;
+    let mut reused = 0usize;
     if cache_on {
+        // The cached sequence must be a PREFIX of this prompt: the snapshot is
+        // the state at its end, so extending it is exactly one adopt plus the
+        // tail. A shared prefix that diverges earlier would need a checkpoint
+        // at that point, which this one-entry cache does not carry.
         let hit = V41_PREFIX_CACHE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .filter(|(t, _)| *t == prompt)
+            .filter(|(t, _)| prompt.starts_with(t))
             .map(|(_, snap)| snap.clone());
         if let Some(snap) = hit {
             if let Err(e) = session.adopt(&snap) {
                 return emit(GenEvent::Error(format!("deepseek-v4.1 prefix reuse: {e}")));
             }
-            reused = true;
+            reused = session.position() as usize;
         }
     }
     let t1 = Instant::now();
-    if !reused {
-        if let Err(e) = session.prefill(&prompt) {
+    if reused < prompt.len() {
+        if let Err(e) = session.prefill(&prompt[reused..]) {
             return emit(GenEvent::Error(format!("deepseek-v4.1 prefill: {e}")));
         }
-        if cache_on {
-            let snap = session.snapshot(&prompt);
-            *V41_PREFIX_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some((prompt.clone(), snap));
-        }
+    }
+    if cache_on {
+        let snap = session.snapshot(&prompt);
+        *V41_PREFIX_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((prompt.clone(), snap));
     }
     let prefill_us = t1.elapsed().as_micros();
     if let Some(why) = logits_fault(session.logits()) {
@@ -720,10 +724,12 @@ where
             "deepseek-v4.1 prefill fault: {why}"
         )));
     }
-    if reused {
+    if reused > 0 {
         eprintln!(
-            "ds4-prefix: reused a prefilled state for {} tokens (prefill {:.2} s)",
+            "ds4-prefix: adopted {} of {} tokens, prefilled {} in {:.2} s",
+            reused,
             prompt_tokens,
+            prompt_tokens.saturating_sub(reused),
             prefill_us as f64 / 1e6
         );
     }
