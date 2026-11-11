@@ -228,3 +228,191 @@ fn the_dequant_arithmetic_is_priced_against_the_loads() {
         }
     }
 }
+
+/// llama.cpp's q5_K algebra against the shipped kernel: how much faster, and
+/// how far apart are the numbers? Both are exact in the sense that matters if
+/// the difference is below f32 noise; the pinned text gate decides the rest.
+#[test]
+fn the_llamacpp_style_q5_k_matvec_is_priced_against_the_shipped_one() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    let (in_dim, out_dim) = (4096u64, 8192u64);
+    let rb = row_bytes(in_dim);
+    let w = dev.new_buffer(out_dim * rb, MTLResourceOptions::StorageModeShared);
+    let y = dev.new_buffer(in_dim * 4, MTLResourceOptions::StorageModeShared);
+    let a = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+    let b = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+    unsafe {
+        let p = w.contents() as *mut u8;
+        for i in 0..(out_dim * rb) as usize {
+            p.add(i).write(((i * 37 + 11) & 0xff) as u8);
+        }
+        let q = y.contents() as *mut f32;
+        for i in 0..in_dim as usize {
+            q.add(i).write(((i % 97) as f32 - 48.0) / 48.0);
+        }
+    }
+    let mut run = |kernel: &str, out: &metal::Buffer| -> f64 {
+        let pso = bridge.ours_pipeline(kernel).expect("q5_K kernel");
+        let t0 = Instant::now();
+        for _ in 0..40 {
+            let cb = queue.new_command_buffer();
+            let enc = cb.new_compute_command_encoder();
+            enc.set_compute_pipeline_state(&pso);
+            enc.set_buffer(0, Some(&w), 0);
+            enc.set_buffer(1, Some(&y), 0);
+            enc.set_buffer(2, Some(out), 0);
+            enc.set_bytes(3, 4, &(in_dim as u32) as *const u32 as *const _);
+            enc.set_bytes(4, 4, &(out_dim as u32) as *const u32 as *const _);
+            enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+            enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+            enc.dispatch_thread_groups(
+                MTLSize::new(out_dim / (NSG * NR0), 1, 1),
+                MTLSize::new(NSG * 32, 1, 1),
+            );
+            enc.end_encoding();
+            cb.commit();
+            cb.wait_until_completed();
+        }
+        t0.elapsed().as_secs_f64()
+    };
+    let base_s = run("laguna_q5_K_matvec_f32", &a);
+    let fast_s = run("laguna_q5_K_matvec_fast_f32", &b);
+    let bytes = (out_dim * rb) as f64;
+    let (pa, pb) = unsafe {
+        (
+            std::slice::from_raw_parts(a.contents() as *const f32, out_dim as usize),
+            std::slice::from_raw_parts(b.contents() as *const f32, out_dim as usize),
+        )
+    };
+    let max_rel = pa
+        .iter()
+        .zip(pb)
+        .map(|(x, y)| ((*x - *y).abs() / x.abs().max(1e-6)) as f64)
+        .fold(0.0f64, f64::max);
+    let over = pa
+        .iter()
+        .zip(pb)
+        .filter(|(x, y)| (**x - **y).abs() > 1e-4 * x.abs().max(1.0))
+        .count();
+    eprintln!(
+        "q5_K 4096x8192: shipped {:.1} GB/s ({:.3} ms) vs fast {:.1} GB/s ({:.3} ms) = {:.2}x; \
+         max rel {:.2e}, {over} of {out_dim} rows beyond 1e-4",
+        bytes * 40.0 / base_s / 1e9,
+        base_s * 1e3 / 40.0,
+        bytes * 40.0 / fast_s / 1e9,
+        fast_s * 1e3 / 40.0,
+        base_s / fast_s,
+        max_rel,
+    );
+}
+
+/// The fast (llama.cpp algebra) kernel in the grouped layout, against the
+/// shipped eight-dispatch path: rate and numerical distance.
+#[test]
+fn the_fast_grouped_kernel_is_priced_against_the_eight_dispatches() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    let (in_dim, rank, groups) = (4096u64, 1024u64, 8u64);
+    let out_dim = rank * groups;
+    let rb = row_bytes(in_dim);
+    let w = dev.new_buffer(out_dim * rb, MTLResourceOptions::StorageModeShared);
+    let y = dev.new_buffer(groups * in_dim * 4, MTLResourceOptions::StorageModeShared);
+    let a = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+    let b = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+    unsafe {
+        let p = w.contents() as *mut u8;
+        for i in 0..(out_dim * rb) as usize {
+            p.add(i).write(((i * 37 + 11) & 0xff) as u8);
+        }
+        let q = y.contents() as *mut f32;
+        for i in 0..(groups * in_dim) as usize {
+            q.add(i).write(((i % 97) as f32 - 48.0) / 48.0);
+        }
+    }
+    let legacy = bridge.ours_pipeline("laguna_q5_K_matvec_f32").expect("q5_K");
+    let fast = bridge
+        .ours_pipeline("laguna_q5_K_matvec_fast_f32")
+        .expect("fast q5_K");
+    let t0 = Instant::now();
+    for _ in 0..40 {
+        let cb = queue.new_command_buffer();
+        let enc = cb.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(&legacy);
+        enc.set_buffer(0, Some(&w), 0);
+        for g in 0..groups {
+            enc.set_buffer(1, Some(&y), g * in_dim * 4);
+            enc.set_buffer(2, Some(&a), g * rank * 4);
+            enc.set_bytes(3, 4, &(in_dim as u32) as *const u32 as *const _);
+            enc.set_bytes(4, 4, &(rank as u32) as *const u32 as *const _);
+            enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+            enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+            enc.dispatch_thread_groups(
+                MTLSize::new(rank / (NSG * NR0), 1, 1),
+                MTLSize::new(NSG * 32, 1, 1),
+            );
+        }
+        enc.end_encoding();
+        cb.commit();
+        cb.wait_until_completed();
+    }
+    let legacy_s = t0.elapsed().as_secs_f64();
+    let t0 = Instant::now();
+    for _ in 0..40 {
+        let cb = queue.new_command_buffer();
+        let enc = cb.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(&fast);
+        enc.set_buffer(0, Some(&w), 0);
+        enc.set_buffer(1, Some(&y), 0);
+        enc.set_buffer(2, Some(&b), 0);
+        enc.set_bytes(3, 4, &(in_dim as u32) as *const u32 as *const _);
+        enc.set_bytes(4, 4, &(out_dim as u32) as *const u32 as *const _);
+        enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+        enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+        enc.set_bytes(7, 4, &(rank as u32) as *const u32 as *const _);
+        enc.dispatch_thread_groups(
+            MTLSize::new(out_dim / (NSG * NR0), 1, 1),
+            MTLSize::new(NSG * 32, 1, 1),
+        );
+        enc.end_encoding();
+        cb.commit();
+        cb.wait_until_completed();
+    }
+    let fast_s = t0.elapsed().as_secs_f64();
+    let (pa, pb) = unsafe {
+        (
+            std::slice::from_raw_parts(a.contents() as *const f32, out_dim as usize),
+            std::slice::from_raw_parts(b.contents() as *const f32, out_dim as usize),
+        )
+    };
+    let max_rel = pa
+        .iter()
+        .zip(pb)
+        .map(|(x, y)| ((*x - *y).abs() / x.abs().max(1e-6)) as f64)
+        .fold(0.0f64, f64::max);
+    let bytes = (out_dim * rb) as f64;
+    eprintln!(
+        "grouped 4096x8192: eight {:.1} GB/s ({:.3} ms) vs fast-one {:.1} GB/s ({:.3} ms) = {:.2}x; \
+         max rel {:.2e}",
+        bytes * 40.0 / legacy_s / 1e9,
+        legacy_s * 1e3 / 40.0,
+        bytes * 40.0 / fast_s / 1e9,
+        fast_s * 1e3 / 40.0,
+        legacy_s / fast_s,
+        max_rel,
+    );
+}

@@ -491,3 +491,33 @@ correct behaviour while byte-identity *is* the contract: the gate exists so a
 speed claim cannot quietly change the answer. The open question is whether
 byte-identity should remain the gate for a kernel-class change. That is the
 campaign owner's decision, recorded here rather than silently relaxed.
+
+**llama.cpp's q5_K algebra, and the text gate survives it (round 56).** The
+naive kernel applies the block scale per weight and recomputes the min term for
+every row. llama.cpp hoists both: `dmin * sm * sum(y)` with `sum(y)` shared
+across a block's rows, and `scale * sum(q*y)` instead of `sum((scale*q - min)*y)`.
+Porting that structure gives, in `tests/v41_q5k_microbench.rs` on the grouped
+4096x8192 shape:
+
+```text
+eight shipped dispatches  35.2 GB/s  0.656 ms
+one fast dispatch         66.3 GB/s  0.348 ms   = 1.88x, max rel 3.2e-7
+```
+
+The pre-grouped comparison is 1.53x at the same shape, so the algebra, not the
+grouping, is the larger half. On the pinned 3 x 128 protocol the fast kernel
+measured **182.44 / 171.12 / 166.89 ms, median 171.12 = 5.844 tok/s**, against
+177.94 for the grouped-but-naive kernel and 206.46 for the eight-dispatch loop
+in the same (memory-loaded) session. **All three arms produced byte-identical
+text in all three runs** -- the 3e-7 rounding difference does not move a token --
+so the campaign's text gate does not reject the algebra change.
+
+Two structural fixes came with it. The hand-written kernels now live in
+`benchmarks/ds4_msl/handwritten_v41/v41_ext.metal`, concatenated by `build.rs`
+after the tile-rs emitted source, because `emitted_v41/v41.metal` is generated
+and says DO NOT EDIT; a kernel added there was lost on the next regeneration.
+And the fast kernel carries the group index (`rank`), so the eight-dispatch
+loop and the one-dispatch path share one implementation.
+
+The absolute number is still above the stored 165.81, so `coder_kpi` stays at
+6.031: the resident reference server (F5) is still the reason, not the kernel.

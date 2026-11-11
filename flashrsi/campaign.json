@@ -95,11 +95,11 @@
     }
   },
   "open_mechanisms": [
-    "the Q5_K matvec's dequant arithmetic (~60% of its 0.22 ms device time; the loads alone reach ~255 GB/s): the next move is a Q8_0-quantised activation and an integer dot, which changes rounding",
+    "apply the same algebra to the remaining Q5_K sites (attn_project / q_b, MoE expert kernels) and re-census the dispatch and drain columns",
     "clean absolute baseline: the resident reference llama-server wires 78.2 GiB and makes every absolute round 10-25% slow (F5)",
-    "routed-MoE scheduling around the same kernel (37.2 ms GPU + 37 ms host slab copy at 23.7 GB/s)",
+    "routed-MoE scheduling (37.2 ms GPU + 37 ms host slab copy at 23.7 GB/s)",
     "four-slot batching (reference buys 1.56x aggregate at B=4; our side serialises and 800 of 900 s is prefill)",
-    "cross-request KV prefix reuse for V4.1 (unimplemented; F3 measured ~180 s of prefill a request that a cache could skip)"
+    "cross-request KV prefix reuse for V4.1 (unimplemented; ~180 s of prefill a request)"
   ],
   "rejected_do_not_repeat": [
     "no-wait mix/project: 243.02 ms (GPU bubbles)",
@@ -129,10 +129,16 @@
       "evidence": "same-session A/B, pinned 3x128, identical text: grouped 177.55/178.02/177.94 (median 177.94) vs eight-dispatch loop 187.59/221.70/206.46 (median 206.46); bit-identical in tests/v41_q5k_microbench.rs on 8192 rows",
       "ledger_effect": "none yet: 177.94 > the stored 165.81, so the campaign rule refuses to overwrite coder_kpi; the environment (resident reference server, 107 GiB wired) is the reason",
       "switch": "DS4_V41_GROUPED_Q5K=0 restores the eight-dispatch loop for A/B"
+    },
+    {
+      "change": "llama.cpp's q5_K algebra in the grouped attention-output kernel (ds4_laguna_q5_K_matvec_fast_f32): min term hoisted to dmin*sm*sum(y), scale applied after the q*y sum",
+      "evidence": "grouped 4096x8192 microbench 0.656 -> 0.348 ms (1.88x), max rel 3.2e-7; pinned 3x128: 182.44/171.12/166.89 (median 171.12) vs 177.94 grouped-naive and 206.46 eight-dispatch loop; byte-identical text in all three arms",
+      "ledger_effect": "none yet: 171.12 > the stored 165.81 under the resident reference server (F5)",
+      "note": "hand-written kernels moved to benchmarks/ds4_msl/handwritten_v41/v41_ext.metal, concatenated by build.rs; the generated v41.metal is no longer edited"
     }
   ],
   "decisions_needed": [
-    "Does byte-identical output remain the gate for a kernel-class change? A Q8_0 integer dot will change rounding; the next round will measure both its speed and how many of the 128 tokens it moves, so the decision can be made on data.",
-    "May the resident reference llama-server (PID 78866, :8017, 78.2 GiB wired) be stopped for absolute rounds? Left running this round (F5)."
+    "Byte-identity gate: the algebra rewrite kept the text identical, so algebra-level kernels are viable. A more aggressive Q8_0 integer dot may not -- the next round can measure its divergence before the question needs an answer.",
+    "May the resident reference llama-server (PID 78866, :8017, 78.2 GiB wired) be stopped for absolute rounds? Left running (F5)."
   ]
 }

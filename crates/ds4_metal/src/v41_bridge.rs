@@ -5325,7 +5325,7 @@ impl V41Bridge {
             && rank % 4 == 0
             && std::env::var("DS4_V41_GROUPED_Q5K").as_deref() != Ok("0")
         {
-            let pso = self.ours_pipeline("laguna_q5_K_matvec_grouped_f32")?;
+            let pso = self.ours_pipeline("laguna_q5_K_matvec_fast_f32")?;
             const NSG: u64 = 2;
             const NR0: u64 = 2;
             let width = 32 * NSG;

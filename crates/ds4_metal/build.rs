@@ -254,7 +254,16 @@ fn build_v41_bridge(manifest_dir: &Path, out_dir: &Path) {
     // concatenated into the DS4-Flash library.
     let emitted = manifest_dir.join("../../benchmarks/ds4_msl/emitted_v41/v41.metal");
     println!("cargo:rerun-if-changed={}", emitted.display());
-    let emitted_src = fs::read_to_string(&emitted).unwrap_or_default();
+    // Hand-written kernels live BESIDE the generated file, never inside it:
+    // `v41.metal` is emitted by tile-rs and says DO NOT EDIT, so a kernel added
+    // there is lost on the next regeneration. This file is concatenated after
+    // the emitted source and compiles in the same library.
+    let ext = manifest_dir.join("../../benchmarks/ds4_msl/handwritten_v41/v41_ext.metal");
+    println!("cargo:rerun-if-changed={}", ext.display());
+    let ext_src = fs::read_to_string(&ext).unwrap_or_default();
+    let mut emitted_src = fs::read_to_string(&emitted).unwrap_or_default();
+    emitted_src.push_str("\n// ---- hand-written kernels (benchmarks/ds4_msl/handwritten_v41) ----\n");
+    emitted_src.push_str(&ext_src);
     let emitted_out = out_dir.join("v41_emitted.metal");
     fs::write(&emitted_out, &emitted_src).unwrap();
     let rs = format!(
