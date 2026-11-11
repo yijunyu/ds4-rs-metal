@@ -240,3 +240,23 @@ Reaching 40.3 ms therefore requires both:
 This is the honest ceiling of the current kernel set. The 24.8 reference is a
 mature llama.cpp kernel stack; the only other reference engine here, ds4.c,
 cannot load either available V4.1 engram encoding.
+
+### Rewrite first PR: keep the KV ring and index cache on the device
+
+The first code change, before any attention-kernel rewrite, is to remove the two
+host round trips that remain per layer:
+
+1. **`raw_kv` ring.** `hc_mix_norm_then_project` already produces the KV row in a
+   device buffer. Add a persistent `window` buffer per layer (128 × head_dim f32)
+   and have the mix chain write the row at `pos % 128` with a blit inside its own
+   command buffer. `AttentionDecode` gains `raw_kv_dev: &Buffer`; the host
+   `Vec<f32>` is kept only when a step tap asks for it.
+2. **`index_cache`.** The compressor already produces `ik` on the device; append
+   it to a persistent per-owner `KeyCache` buffer instead of reading it to the
+   host and re-uploading the whole cache in `indexer_score_one`. The host keeps
+   only the row count.
+
+Gate for the PR: the pinned `v41_coder_round.py --dry-run` output must stay
+byte-identical at 3 × 128 tokens, and the median step must fall below 196 ms
+(the same-run noise band is ±10 ms, so a smaller change is not claimable).
+Everything else in the catch-up plan follows only after this gate.
