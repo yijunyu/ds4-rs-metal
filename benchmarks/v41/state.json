@@ -131,7 +131,8 @@
         "median_ms": 176.61,
         "tok_s": 5.662,
         "decision": "accepted for warm Coder: slightly faster than pread (183.93 ms); pread stays the default for cold reads"
-      }
+      },
+      "no_copy_experts": "rejected: MOE_SLAB=0 EXPERT_CACHE=0 runs one token but a 128-token generation did not finish in 10 minutes; mmap page faults dominate"
     }
   }
 }
