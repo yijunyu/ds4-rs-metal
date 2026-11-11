@@ -234,6 +234,11 @@
         "median_ms": 178.74,
         "tok_s": 5.595,
         "decision": "rejected: fusing the BF16 round into the Q5_K/Q6_K matvec was slower (178.74 ms against 165.81 ms); the separate round pass is cheaper than the register pressure. Reverted."
+      },
+      "prefetch_256k": {
+        "step_ms": 182.13,
+        "tok_s": 5.49,
+        "decision": "rejected: one 128-token run at 256K measured 182.13 ms against the 165.81 ms median; prefetching the expert pages before the memcpy adds work at this context."
       }
     },
     "ctx_tokens": 262144,

@@ -301,7 +301,8 @@ Encoding the next command buffer while the mix runs creates GPU bubbles, so the
 change was reverted. An LFU expert-cache policy was also tried and rejected:
 it changed the generated text on the first two runs and measured 285.26 ms
 median. LRU is restored. Fusing the BF16 round into the Q5_K/Q6_K matvec was
-also rejected at 178.74 ms; the separate round pass is cheaper. The original failure was:
+also rejected at 178.74 ms; the separate round pass is cheaper. Expert prefetch
+at 256K measured 182.13 ms and was rejected too. The original failure was:
 
 ```text
 attn out + after: 0 split floats for a 24-wide row
