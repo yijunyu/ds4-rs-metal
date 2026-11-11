@@ -45,6 +45,7 @@ def main() -> int:
             "DS4_V41_WARMUP_PASSES": "1",
             "DS4_V41_RUNS": str(args.runs),
             "DS4_V41_SLAB_PREAD": "0",
+            "DS4_V41_CTX": "262144",
             "DS4_V41_LOG": str(LOG),
         }
     )

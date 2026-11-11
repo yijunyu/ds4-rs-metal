@@ -37,6 +37,7 @@ MAX_TOKENS = int(os.environ.get("DS4_V41_MAX_TOKENS", "4"))
 WARMUP_TOKENS = int(os.environ.get("DS4_V41_WARMUP_TOKENS", "1"))
 WARMUP_PASSES = int(os.environ.get("DS4_V41_WARMUP_PASSES", "1"))
 RUNS = int(os.environ.get("DS4_V41_RUNS", "2"))
+CTX = int(os.environ.get("DS4_V41_CTX", "0"))
 LOG = Path(os.environ.get("DS4_V41_LOG", "/tmp/ds4-v41-bench.log"))
 
 
@@ -92,8 +93,11 @@ def main() -> int:
         LOG.unlink()
     log = LOG.open("w")
     env = dict(os.environ, DS4_SERVER_PROFILE="1")
+    argv = [str(BIN), "--model", str(MODEL), "--port", str(PORT)]
+    if CTX:
+        argv += ["--ctx", str(CTX)]
     proc = subprocess.Popen(
-        [str(BIN), "--model", str(MODEL), "--port", str(PORT)],
+        argv,
         stdout=log,
         stderr=subprocess.STDOUT,
         start_new_session=True,

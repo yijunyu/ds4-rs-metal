@@ -84,21 +84,21 @@
   },
   "coder_kpi": {
     "name": "v4.1-coder-served-decode",
-    "current": 5.086,
+    "current": 4.836,
     "target": 24.8,
     "prompt_tokens": 1019,
     "generated": 128,
     "runs": 3,
-    "step_ms_median": 196.61,
+    "step_ms_median": 206.79,
     "step_ms": [
-      196.61,
-      186.75,
-      198.76
+      239.36,
+      206.79,
+      175.3
     ],
-    "prefill_ms_median": 191903.2,
-    "wall_ms_median": 216529,
+    "prefill_ms_median": 221801.3,
+    "wall_ms_median": 244291,
     "text": "The harbour at dawn is a working place, not a view. ...",
-    "note": "Committed v41_coder_round.py, one warm-up, three 128-token runs in one server at a 1019-token prompt: 196.61/186.75/198.76 ms, median 196.61 ms = 5.086 tok/s. The earlier 176.61 ms came from separate-server runs and is superseded; this is the pinned protocol.",
+    "note": "Context-matched pinned harness: --ctx 262144, one warm-up and three 128-token runs at a 1019-token prompt. Median 206.79 ms = 4.836 tok/s, outputs identical. The earlier 5.086 was measured at the 32768 default context and is not the target context.",
     "cache_trials": {
       "72_slots_3run_median_ms": 183.93,
       "80_slots_one_run_ms": 178.46,
@@ -144,8 +144,19 @@
         "median_ms": 196.52,
         "tok_s": 5.089,
         "decision": "no change against the 72-slot 196.61 ms / 5.086 tok/s; the earlier one-run 174.94 ms was variance"
+      },
+      "ctx_262144": {
+        "step_ms": [
+          239.36,
+          206.79,
+          175.3
+        ],
+        "median_ms": 206.79,
+        "tok_s": 4.836,
+        "decision": "accepted as the context-matched KPI; it is 5% slower than the 32768 run, so the target-context number is 4.836"
       }
-    }
+    },
+    "ctx_tokens": 262144
   },
   "reference_engines": {
     "llama_cpp": "24.8 tok/s decode / 207 t/s prefill recorded on the M1 Ultra (four slots, 256K context, six-shard GSQ-RCO Coder pack)",
