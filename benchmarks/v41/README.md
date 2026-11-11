@@ -17,9 +17,11 @@ median swing.
   GSQ-RCO Coder IQ2_XXS export (182.7 GB), `-ngl 99 --lazy-mode on -ub 512
   -np 4 -kvu -c 262144`, `cache_prompt` off, one warm-up discarded, median of
   three warmed 128-token generations.
-- Like-for-like status: the Coder export now **loads** on our engine, but the
-  first token stops at **no fused gate/up kernel for IQ1_M experts**. That is
-  the next gate; the single-slot UD-IQ1_S 6.754 is not evidence toward 24.8.
+- Like-for-like status: the Coder export now **runs end-to-end** through a CPU
+  fallback for its IQ1_M/IQ2_XS experts. That is a correctness bridge, not a
+  serving path: one 5-token prompt to one token took **65.9 s** (~0.015 tok/s,
+  output `"I"`), roughly 1600x below the 24.8 target. The next gate is fused
+  GPU IQ1_M/IQ2_XS gate-up and sum6 kernels, then the 128-token x3 harness.
 - Latest: **6.754 tok/s** (default 72-slot expert cache, ~18.5 GiB, 8-run median)
 - Gap: 6.754 / 24.8 = **0.272** of the llama.cpp reference
 - Cache knee: 96 slots is **24.72 GiB** and thrashes the model page cache

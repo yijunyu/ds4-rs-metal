@@ -126,8 +126,10 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
 - target: **24.8 tok/s**, stock llama.cpp `7071ba3` on an M1 Ultra 128 GB
   (six-shard GSQ-RCO Coder IQ2_XXS export, `-ngl 99 --lazy-mode on -ub 512
   -np 4 -kvu -c 262144`, median of three warmed 128-token generations);
-  the Coder export now loads on our engine but the first token stops at a
-  missing IQ1_M expert gate/up kernel, so the target is not yet like-for-like;
+  the Coder export now runs end-to-end through a CPU IQ1_M/IQ2_XS expert
+  fallback (one token in 65.9 s, ~0.015 tok/s, output `"I"`); that is a
+  correctness bridge, not a serving path, and the target is not yet
+  like-for-like until fused GPU kernels replace it;
 - latest: **6.754 tok/s** (8-run median) with the default 72-slot expert cache
   (~18.5 GiB) and output pool idle 128 / cap 1.5 GiB;
 - 96 slots is 24.72 GiB and thrashes the page cache (6.0–9.35 s/token); 80 and

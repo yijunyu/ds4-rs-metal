@@ -54,10 +54,17 @@
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
   "like_for_like": {
-    "status": "engine_type_gap",
+    "status": "cpu_smoke_only",
     "export": "/Volumes/Data/coder/IQ2_XXS",
     "loaded": true,
-    "blocker": "first token: no fused gate/up kernel for IQ1_M experts",
-    "next": "add the IQ1_M emitter/kernel arm or reject the export with a named type gap"
+    "smoke": {
+      "prompt_tokens": 5,
+      "generated": 1,
+      "wall_ms": 65926,
+      "tok_s": 0.015,
+      "text": "I"
+    },
+    "blocker": "no fused GPU IQ1_M/IQ2_XS expert kernels; the CPU fallback is ~1600x below 24.8",
+    "next": "fused gate/up pair and sum6 kernels for IQ1_M and IQ2_XS, then the 128-token x3 harness"
   }
 }

@@ -579,6 +579,7 @@ fn dequant_blocks_serial(ttype: GgmlType, bytes: &[u8], n_elems: usize) -> Resul
         GgmlType::Q2_K => dequant_q2_k(bytes),
         GgmlType::Q3_K => dequant_q3_k(bytes),
         GgmlType::IQ2_XXS => dequant_iq2_xxs(bytes),
+        GgmlType::IQ2_XS => dequant_iq2_xs(bytes),
         GgmlType::IQ3_XXS => dequant_iq3_xxs(bytes),
         GgmlType::IQ4_XS => dequant_iq4_xs(bytes),
         GgmlType::IQ1_S => dequant_iq1_s(bytes),
@@ -627,7 +628,7 @@ fn dequant_q4_0(bytes: &[u8]) -> Vec<f32> {
 
 // ---- k-quants (super-block of 256) ----
 
-fn dequant_q2_k(bytes: &[u8]) -> Vec<f32> {
+pub fn dequant_q2_k(bytes: &[u8]) -> Vec<f32> {
     let nb = bytes.len() / 84;
     let mut out = Vec::with_capacity(nb * 256);
     for ib in 0..nb {
@@ -810,7 +811,7 @@ pub fn dequant_q6_k(bytes: &[u8]) -> Vec<f32> {
 
 // ---- i-quants (exact ggml reference; grids in glm5_iq_grids.rs) ----
 
-fn dequant_iq2_xxs(bytes: &[u8]) -> Vec<f32> {
+pub fn dequant_iq2_xxs(bytes: &[u8]) -> Vec<f32> {
     let grid = iq2xxs_grid_tbl();
     let ksigns = &KSIGNS_IQ2XS_RAW;
     let nb = bytes.len() / 66;
@@ -834,6 +835,46 @@ fn dequant_iq2_xxs(bytes: &[u8]) -> Vec<f32> {
                 for i in 0..8 {
                     let s = if (signs & (1u8 << i)) != 0 { -1.0 } else { 1.0 };
                     out.push(dl * (grid_bytes[i] as i8) as f32 * s);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `block_iq2_xs` (74 B, 256 w): d(2) qs[32]u16 (2..66) scales[8](66..74).
+///
+/// Per ggml dequantize_row_iq2_xs / kernel_mul_mv_iq2_xs_f32. Each 32-value
+/// sub-block reads four `q2` words: `q2[l] & 511` indexes the 512-entry
+/// `iq2xs_grid`; `q2[l] >> 9` indexes the shared ksigns table. The 32 values
+/// split into two 16-value halves with scales from the low/high nibble of
+/// `scales[ib]`; the final 0.25 is part of the format, not a rounding choice.
+pub fn dequant_iq2_xs(bytes: &[u8]) -> Vec<f32> {
+    let grid = iq2xs_grid_tbl();
+    let ksigns = &KSIGNS_IQ2XS_RAW;
+    let kmask = &KMASK_IQ2XS_RAW;
+    let nb = bytes.len() / 74;
+    let mut out = Vec::with_capacity(nb * 256);
+    for i in 0..nb {
+        let blk = &bytes[i * 74..(i + 1) * 74];
+        let d = f16_bits_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+        let mut qs = [0u16; 32];
+        for j in 0..32 {
+            qs[j] = u16::from_le_bytes([blk[2 + 2 * j], blk[3 + 2 * j]]);
+        }
+        let scales = &blk[66..74];
+        for ib in 0..8usize {
+            let sc = scales[ib];
+            let d1 = d * (0.5 + (sc & 0x0f) as f32);
+            let d2 = d * (0.5 + (sc >> 4) as f32);
+            for l in 0..4usize {
+                let q = qs[4 * ib + l];
+                let g = grid[(q & 511) as usize].to_le_bytes();
+                let signs = ksigns[(q >> 9) as usize];
+                let dl = if l < 2 { d1 } else { d2 };
+                for j in 0..8usize {
+                    let s = if signs & kmask[j] != 0 { -1.0 } else { 1.0 };
+                    out.push(dl * g[j] as f32 * s * 0.25);
                 }
             }
         }
@@ -951,7 +992,7 @@ pub fn dequant_iq1_s(bytes: &[u8]) -> Vec<f32> {
 
 /// `block_iq1_m` (56 B, 256 w): qs[32](0..32) qh[16](32..48) scales[4]u16(48..56).
 /// Per ggml dequantize_row_iq1_m.
-fn dequant_iq1_m(bytes: &[u8]) -> Vec<f32> {
+pub fn dequant_iq1_m(bytes: &[u8]) -> Vec<f32> {
     let grid = iq1s_grid_tbl();
     let nb = bytes.len() / 56;
     let mut out = Vec::with_capacity(nb * 256);

@@ -75,6 +75,111 @@ pub fn engram_layer(il: u32) -> bool {
     il == 1 || il == 14
 }
 
+/// A CPU fallback for a routed-expert type with no fused GPU kernel yet.
+///
+/// The GSQ-RCO Coder export is IQ1_M throughout its routed experts; the fused
+/// IQ1_S/IQ2_XXS/Q2_K kernels do not read that block. This path dequantises one
+/// expert at a time with the loader's own `dequant_iq1_m` and does the three
+/// matvecs on the host, which is slow but lets the rest of the graph be driven on
+/// that export. It is a correctness bridge, not a serving path: the next gate is
+/// a fused IQ1_M kernel.
+fn cpu_routed_moe(
+    src: &V41Source<'_>,
+    layer: u32,
+    selected: &[i32],
+    route_weights: &[f32],
+    x: &[f32],
+    mid_dim: u32,
+    out_dim: u32,
+    clamp: f32,
+) -> Result<crate::v41_bridge::RoutedMoe> {
+    use ds4_engine::glm5_stream::dequant_iq1_m;
+    use ds4_engine::gguf::GgmlType;
+    let d = x.len() as u32;
+    if d == 0 || mid_dim == 0 || out_dim == 0 {
+        bail!("cpu routed moe: zero dimension");
+    }
+    let name = |role: &str| format!("blk.{layer}.{role}.weight");
+    let gate_sp = src.span(&name("ffn_gate_exps"))?;
+    let up_sp = src.span(&name("ffn_up_exps"))?;
+    let down_sp = src.span(&name("ffn_down_exps"))?;
+    for (what, sp) in [("gate", &gate_sp), ("up", &up_sp), ("down", &down_sp)] {
+        if sp.dims.len() != 3 {
+            bail!("cpu routed moe: {what} has dims {:?}", sp.dims);
+        }
+    }
+    if gate_sp.dims[0] != d as u64 || gate_sp.dims[1] != mid_dim as u64 {
+        bail!("cpu routed moe: gate dims {:?} for in={d} mid={mid_dim}", gate_sp.dims);
+    }
+    if down_sp.dims[0] != mid_dim as u64 || down_sp.dims[1] != out_dim as u64 {
+        bail!("cpu routed moe: down dims {:?} for mid={mid_dim} out={out_dim}", down_sp.dims);
+    }
+    let gate_row = MoeExpertQuant::row_bytes(gate_sp.ttype, d)? as usize;
+    let down_row = MoeExpertQuant::row_bytes(down_sp.ttype, mid_dim)? as usize;
+    let gate_bytes = gate_row * mid_dim as usize;
+    let down_bytes = down_row * out_dim as usize;
+    if gate_sp.ttype != up_sp.ttype {
+        bail!(
+            "cpu routed moe: gate/up types differ: {:?}/{:?}",
+            gate_sp.ttype,
+            up_sp.ttype
+        );
+    }
+
+    let used = selected.len();
+    let mut gate = vec![0.0f32; used * mid_dim as usize];
+    let mut up = vec![0.0f32; used * mid_dim as usize];
+    let mut mid = vec![0.0f32; used * mid_dim as usize];
+    let mut out = vec![0.0f32; out_dim as usize];
+    let silu = |v: f32| v / (1.0 + (-v).exp());
+    for (slot, (&expert, &weight)) in selected.iter().zip(route_weights).enumerate() {
+        let e = expert as usize;
+        let gate_raw = ds4_engine::glm5_stream::dequant_blocks(
+            gate_sp.ttype,
+            &gate_sp.bytes[e * gate_bytes..(e + 1) * gate_bytes],
+            mid_dim as usize * d as usize,
+        )?;
+        let up_raw = ds4_engine::glm5_stream::dequant_blocks(
+            up_sp.ttype,
+            &up_sp.bytes[e * gate_bytes..(e + 1) * gate_bytes],
+            mid_dim as usize * d as usize,
+        )?;
+        let down_raw = ds4_engine::glm5_stream::dequant_blocks(
+            down_sp.ttype,
+            &down_sp.bytes[e * down_bytes..(e + 1) * down_bytes],
+            out_dim as usize * mid_dim as usize,
+        )?;
+        if gate_raw.len() != mid_dim as usize * d as usize
+            || up_raw.len() != mid_dim as usize * d as usize
+            || down_raw.len() != out_dim as usize * mid_dim as usize
+        {
+            bail!("cpu routed moe: expert {e} dequantised to the wrong length");
+        }
+        let mid_base = slot * mid_dim as usize;
+        for j in 0..mid_dim as usize {
+            let g = (0..d as usize).map(|i| gate_raw[j * d as usize + i] * x[i]).sum::<f32>();
+            let u = (0..d as usize).map(|i| up_raw[j * d as usize + i] * x[i]).sum::<f32>();
+            gate[mid_base + j] = g;
+            up[mid_base + j] = u;
+            mid[mid_base + j] = silu(g.min(clamp)) * u.clamp(-clamp, clamp) * weight;
+        }
+        for i in 0..out_dim as usize {
+            let row = &down_raw[i * mid_dim as usize..(i + 1) * mid_dim as usize];
+            out[i] += (0..mid_dim as usize)
+                .map(|j| mid[mid_base + j] * row[j])
+                .sum::<f32>();
+        }
+    }
+    Ok(crate::v41_bridge::RoutedMoe {
+        gate,
+        up,
+        mid,
+        out,
+        tail: None,
+        shared: None,
+    })
+}
+
 /// Which plain matvec reads a weight of this type.
 ///
 /// Public because it is the question "can this walk read that export at all",
@@ -945,7 +1050,16 @@ pub fn decode_step<T: StepTap>(
         let (gw, gk) = w.plain(&b("ffn_gate_shexp.weight"))?;
         let (uw, uk) = w.plain(&b("ffn_up_shexp.weight"))?;
         let (dw, dk) = w.plain(&b("ffn_down_shexp.weight"))?;
-        let chained = phase_on(PHASE_MOE_TAIL);
+        // The CPU IQ1_M fallback has no device-side tail: it returns host
+        // vectors, so the shared expert must be computed separately and the
+        // chain cannot be used.
+        let (cpu_gate_ty, _, cpu_down_ty) = src.expert_types(il as usize)?;
+        let cpu_moe = !matches!(cpu_gate_ty, GgmlType::IQ1_S | GgmlType::IQ2_XXS)
+            || !matches!(
+                cpu_down_ty,
+                GgmlType::IQ1_S | GgmlType::IQ2_XXS | GgmlType::Q2_K
+            );
+        let chained = phase_on(PHASE_MOE_TAIL) && !cpu_moe;
         let shared_sep = if chained {
             Vec::new()
         } else {
@@ -990,7 +1104,14 @@ pub fn decode_step<T: StepTap>(
         } else {
             sel.selected.clone()
         };
-        let routed: RoutedMoe = bridge.routed_moe_ids(
+        let routed: RoutedMoe = if cpu_moe {
+            eprintln!(
+                "ds4-server: V4.1 layer {il}: CPU routed-MoE fallback for IQ1_M \
+                 (slow correctness bridge, not a serving path)"
+            );
+            cpu_routed_moe(src, il, &route, &sel.weights, &ffn_norm, ff, d, SWIGLU_CLAMP_EXP)?
+        } else {
+            bridge.routed_moe_ids(
             quant,
             espan("ffn_gate_exps.weight")?,
             espan("ffn_up_exps.weight")?,
@@ -1022,7 +1143,8 @@ pub fn decode_step<T: StepTap>(
             } else {
                 None
             },
-        )?;
+        )?
+        };
         let shared = routed.shared.clone().unwrap_or(shared_sep);
         tap.see(pos, il, Stage::MoeShared, &shared)?;
         tap.see(pos, il, Stage::MoeRouted, &routed.out)?;
