@@ -310,3 +310,9 @@ The attention split is not tap-only: it is the gate row consumed by
 first: return `splitbuf` from the mix, add an optional device gates argument to
 `encode_hc_mix_norm`, and pass the device split from the output chain. Until
 that lands, `need_host` must stay true and the mix/project wait remains.
+
+**Fused-path check (round 42).** The Coder export's HC mix tensors are F32:
+`blk.N.hc_attn_fn` and `blk.N.hc_ffn_fn` are `[20480, 24]` F32 on every layer.
+So the fused attention-output and project paths are genuinely active; the 73 ms
+`attn_out_chain` is not an unfused fallback. The remaining cost is the active
+kernels themselves, not a type gate.
