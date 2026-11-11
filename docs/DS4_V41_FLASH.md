@@ -734,3 +734,28 @@ tokens, snapshot after prefilling prefix+content (before the suffix), and on a
 hit adopt there and prefill `tail + suffix`. That needs the generator to derive
 the suffix length from the template itself rather than assume a fixed string.
 Exact-prompt repeats -- the four-slot case that was banked -- are unaffected.
+
+**Template-aware prefix reuse: A -> A+tail goes 218 s -> 8.4 s (round 69).** The
+cache now keys on the prompt WITHOUT the chat template's closing
+`[assistant, think_*]` pair and snapshots before it, keeping a second full
+snapshot for exact repeats. Derived from the builder itself, and guarded: if
+the last two tokens are not that pair, the cache degrades to exact-repeat
+only rather than cutting at a wrong boundary.
+
+```text
+A then A+tail, 16 generated       wall      prefill
+cache off                        218.08 s   1052 tokens
+cache on                          8.36 s   adopted 1017, prefilled 35
+output                           identical in both
+```
+
+Four-slot exact repeats also improved as the machine's cache warmed, and are
+now measured at **6.188 tok/s over 82.7 s, 4/4 byte-identical** (0.664 with no
+reuse). Note what that number is: four decodes of ~20 s each, serialised --
+per-slot 6.544, aggregate 6.401. The prefills are gone; the remaining four-slot
+gap is concurrency, not caching.
+
+One harness defect fixed on the way: `v41_slots.py` wrote its own simpler
+`cluster_kpi` and silently dropped the annotated fields (`serving_tok_s`,
+`prefix_cache`, `batch_wall_s`, the reference block) on the next run. It now
+writes the full schema itself.

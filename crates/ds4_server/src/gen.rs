@@ -177,9 +177,23 @@ fn observe_prompt_prefix(prompt: &[i32]) {
 /// after the first become decode-length rather than prompt-length. One entry is
 /// deliberate: this is a serving convenience, not a general prefix tree, and a
 /// single slot cannot grow without bound.
+/// Two snapshots per cache entry: the whole built prompt (an exact repeat, which
+/// is the four-slot case) and the prompt WITHOUT the chat template's closing
+/// assistant turn. The second is what makes `A` reusable by `A + tail`: the
+/// template appends `[assistant, think_*]` to every prompt, so `A` ends with
+/// two tokens that `A + tail` does not have at that position. Keying on the
+/// content tokens and snapshotting BEFORE those two is the fix; the full
+/// snapshot keeps the exact-repeat path free of a tail prefill.
 #[cfg(feature = "metal")]
-static V41_PREFIX_CACHE: std::sync::Mutex<Option<(Vec<i32>, V41PrefillSnapshot)>> =
-    std::sync::Mutex::new(None);
+struct V41PrefixEntry {
+    full: Vec<i32>,
+    full_snap: V41PrefillSnapshot,
+    content: Vec<i32>,
+    content_snap: V41PrefillSnapshot,
+}
+
+#[cfg(feature = "metal")]
+static V41_PREFIX_CACHE: std::sync::Mutex<Option<V41PrefixEntry>> = std::sync::Mutex::new(None);
 
 pub fn generate<F>(
     runner: &AnyRunner,
@@ -688,35 +702,88 @@ where
     // A repeated prompt reuses the last prefilled state. `DS4_V41_PREFIX_CACHE=1`
     // turns it on; off is the measured baseline.
     let cache_on = std::env::var("DS4_V41_PREFIX_CACHE").as_deref() == Ok("1");
+    // The builder always closes with `[assistant, think_start|think_end]`; the
+    // check makes a template change degrade to exact-repeat reuse rather than
+    // to a wrong boundary.
+    let suffix = if prompt.len() >= 2
+        && prompt[prompt.len() - 2] == st.assistant
+        && (prompt[prompt.len() - 1] == st.think_start || prompt[prompt.len() - 1] == st.think_end)
+    {
+        2
+    } else {
+        0
+    };
+    let content_len = prompt.len() - suffix;
+    let content = prompt[..content_len].to_vec();
     let mut reused = 0usize;
+    let mut have_full = false;
+    let mut have_content = false;
     if cache_on {
-        // The cached sequence must be a PREFIX of this prompt: the snapshot is
-        // the state at its end, so extending it is exactly one adopt plus the
-        // tail. A shared prefix that diverges earlier would need a checkpoint
-        // at that point, which this one-entry cache does not carry.
         let hit = V41_PREFIX_CACHE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .filter(|(t, _)| prompt.starts_with(t))
-            .map(|(_, snap)| snap.clone());
-        if let Some(snap) = hit {
-            if let Err(e) = session.adopt(&snap) {
-                return emit(GenEvent::Error(format!("deepseek-v4.1 prefix reuse: {e}")));
+            .and_then(|e| {
+                if e.full == prompt {
+                    Some((e.full_snap.clone(), true))
+                } else if suffix > 0 && content.starts_with(&e.content) {
+                    Some((e.content_snap.clone(), false))
+                } else {
+                    None
+                }
+            });
+        if let Some((snap, is_full)) = hit {
+            if let Err(err) = session.adopt(&snap) {
+                return emit(GenEvent::Error(format!("deepseek-v4.1 prefix reuse: {err}")));
             }
             reused = session.position() as usize;
+            have_full = is_full;
+            have_content = !is_full;
         }
     }
     let t1 = Instant::now();
-    if reused < prompt.len() {
-        if let Err(e) = session.prefill(&prompt[reused..]) {
+    let start = session.position() as usize;
+    if start < content_len {
+        if let Err(e) = session.prefill(&prompt[start..content_len]) {
+            return emit(GenEvent::Error(format!("deepseek-v4.1 prefill: {e}")));
+        }
+    }
+    let content_snap = if cache_on && suffix > 0 && !have_content {
+        Some(session.snapshot(&content))
+    } else {
+        None
+    };
+    let start = session.position() as usize;
+    if start < prompt.len() {
+        if let Err(e) = session.prefill(&prompt[start..]) {
             return emit(GenEvent::Error(format!("deepseek-v4.1 prefill: {e}")));
         }
     }
     if cache_on {
-        let snap = session.snapshot(&prompt);
-        *V41_PREFIX_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((prompt.clone(), snap));
+        let mut lock = V41_PREFIX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let full_snap = if have_full {
+            lock.as_ref().map(|e| e.full_snap.clone())
+        } else {
+            Some(session.snapshot(&prompt))
+        };
+        match (full_snap, content_snap) {
+            (Some(full_snap), Some(content_snap)) => {
+                *lock = Some(V41PrefixEntry {
+                    full: prompt.clone(),
+                    full_snap,
+                    content,
+                    content_snap,
+                });
+            }
+            (Some(full_snap), None) => {
+                // Exact-repeat hit: refresh the full snapshot only.
+                if let Some(e) = lock.as_mut() {
+                    e.full = prompt.clone();
+                    e.full_snap = full_snap;
+                }
+            }
+            _ => {}
+        }
     }
     let prefill_us = t1.elapsed().as_micros();
     if let Some(why) = logits_fault(session.logits()) {
@@ -726,9 +793,10 @@ where
     }
     if reused > 0 {
         eprintln!(
-            "ds4-prefix: adopted {} of {} tokens, prefilled {} in {:.2} s",
+            "ds4-prefix: adopted {} of {} tokens (content boundary {}), prefilled {} in {:.2} s",
             reused,
             prompt_tokens,
+            content_len,
             prompt_tokens.saturating_sub(reused),
             prefill_us as f64 / 1e6
         );

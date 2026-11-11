@@ -307,28 +307,30 @@
     "tokens_per_slot": 128,
     "prompt_tokens": 1019,
     "ctx": 262144,
-    "per_slot_tok_s_median": 4.529,
-    "aggregate_tok_s_median": 4.492,
+    "per_slot_tok_s_median": 6.544,
+    "aggregate_tok_s_median": 6.401,
     "aggregate_tok_s": [
-      4.492
+      6.401
     ],
+    "serving_tok_s": 6.188,
     "serving_tok_s_incl_prefill": [
-      4.363
+      6.188
     ],
+    "batch_wall_s": 82.7,
+    "prefix_cache": true,
     "decode_windows_s": [
       [
-        27.94,
-        28.26,
-        28.56,
-        28.33
+        19.71,
+        18.96,
+        21.21,
+        19.48
       ]
     ],
     "byte_identical_across_slots": true,
     "output_sha256": [
       "b3d28506bea89b19"
     ],
-    "protocol": "Concurrent streaming /v1/completions: --slots identical 1019-token prompts, greedy, 128 generated, ctx 262144, one warm-up discarded. Aggregate is decode-only: sum(generated-1)/sum(end - first chunk) over the slots, so it reaches 4x per-slot only when the requests actually decode in one step. Prefill is excluded; the serving number including queued prefill is stored beside it. PREFIX REUSE ON (DS4_V41_PREFIX_CACHE=1): the first request prefills 1019 tokens; the other three adopt the snapshot and replay only the engram. The reference's 17.5 was measured with llama.cpp cache_prompt OFF, so 4.363 is a serving feature, not a like-for-like replay of their run.",
-    "prefix_cache": true,
-    "note": "Prefix reuse: 4/4 slots byte-identical to the pinned fixture (sha b3d28506), batch wall 117.3 s against 770.9 s without it. Serving 4.363 tok/s (0.664 without reuse). The first request still pays the ~/190 s prefill; the other three pay ~1 s of engram replay plus their 128-token decode. Device rings are snapshotted and restored because the 128-row window is the live KV state and a later session overwrites the prefix's oldest rows."
+    "protocol": "Concurrent streaming /v1/completions: --slots identical 1019-token prompts, greedy, 128 generated, ctx 262144, one warm-up discarded. Aggregate is decode-only: sum(generated-1)/sum(end - first chunk) over the slots, so it reaches 4x per-slot only when the requests actually decode in one step. Prefill is excluded; the serving number including queued prefill is stored beside it.",
+    "note": "Prefix reuse (exact prompt): warm-up prefills, the four slots adopt the full snapshot, so the batch is four decodes and no prefills. 6.188 tok/s over 82.7 s, 4/4 byte-identical. Decode is still serialised: per-slot 6.544 and aggregate 6.401, so the next four-slot lever is B-way decode, not the cache."
   }
 }
