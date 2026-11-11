@@ -249,6 +249,16 @@
         "median_ms": 196.65,
         "tok_s": 5.085,
         "decision": "rejected: ported llama.cpp's ClassLRU/CRF MoE cache policy with current-plan eviction protection. Output identical, but median 196.65 ms against 165.81 ms; the per-miss policy scan is expensive at 72 slots and did not improve the hit rate on this 128-token run. Reverted."
+      },
+      "plan_protected_lru": {
+        "step_ms": [
+          163.33,
+          191.19,
+          197.09
+        ],
+        "median_ms": 191.19,
+        "tok_s": 5.23,
+        "decision": "rejected: plan protection (never evict a selected expert) was correct but slower, 191.19 ms median against 165.81 ms; the original LRU stays."
       }
     },
     "ctx_tokens": 262144,
