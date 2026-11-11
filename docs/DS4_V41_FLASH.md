@@ -412,3 +412,55 @@ Feedback F4: forcing `PHASE_ATTN_OUT` off (the unfused fallback) changes the
 4-token argmax from `[7743,430,24,61]` to `[201,16,16,223]` on this export.
 The production path is the chained one; the fallback is not equivalent and
 `DS4_V41_FUSED_ATTN_OUT=0` should not be trusted on a K-quant export.
+
+**The Q5_K matvec, priced in isolation (round 53).** `tests/v41_q5k_microbench.rs`
+runs `ds4_laguna_q5_K_matvec_f32` on synthetic Q5_K buffers of the model's own
+shapes, so nothing can page-fault. It streams at **62-102 GB/s** -- the same
+rate the census inferred from the real site -- on a device that streams ~800
+GB/s. The site is the kernel, not the mapping.
+
+Two knob-shaped candidates were priced and rejected in the same harness:
+`NSG=4` (four simdgroups a threadgroup) measured 56-90 GB/s, and `NR0=4`
+(four rows a simdgroup) 55.8-100 GB/s against 62-102 for the shipped kernel.
+Neither is a lever, and neither ships.
+
+What did move: the eight per-group dispatches are eight separate launches of a
+1024-row matvec, and the same total rows in ONE dispatch stream faster. A
+grouped kernel (`ds4_laguna_q5_K_matvec_grouped_f32`) derives
+`group = row0 / rank` and reads that group's slice of the input; the dequant
+and the per-row sum are the ungrouped kernel's. Measured against the eight
+dispatches on the same weights and input: **0 of 8192 rows differ**, 0.62 ms ->
+0.44 ms a layer (1.41x), and 280 fewer dispatches a token.
+
+The per-dispatch wait is visible in the same harness: a 1024-row dispatch whose
+kernel takes 0.04 ms costs 0.30 ms when it commits and waits. That is the
+census's `drain 44 ms` column, and it is why dispatch count and kernel rate are
+priced together.
+
+**Grouped Q5_K matvec ships; the absolute gate does not reproduce (round 54).**
+The eight per-group dispatches are now one
+(`ds4_laguna_q5_K_matvec_grouped_f32`, gated by `DS4_V41_GROUPED_Q5K=0` for an
+A/B and by `rank % 4 == 0`). A same-session A/B on the pinned 3 x 128 protocol,
+identical text in every run:
+
+```text
+grouped (one dispatch)  177.55 / 178.02 / 177.94 ms   median 177.94 = 5.620 tok/s
+loop    (eight)         187.59 / 221.70 / 206.46 ms   median 206.46 = 4.844 tok/s
+```
+
+The grouped arm is faster in every run, by 14% on the medians, and the text is
+byte-identical. It still does **not** beat the stored 165.81 ms, so by the
+campaign's rule it does not overwrite `coder_kpi`: the ledger stays at 6.031.
+
+The reason is the environment, not the kernel. The reference llama-server from
+the measurement round is still resident (`PID 78866`, `-ngl 99`, the same
+182.7 GB export, `:8017`) and wires **78.2 GiB** on a 128 GiB machine; with our
+own ~20.8 GiB expert cache the run put wired at **107 GiB**, free at 3.3 GiB.
+The stored 165.81 was measured with no server resident (the handoff says none
+was left running). Every absolute number taken since is therefore 10-25% slow
+and noisy, and the prefill grew from 164 s to 180-194 s.
+
+The A/B is still valid because both arms ran under the same pressure, which is
+what makes 177.94 vs 206.46 attributable to the kernel. Absolute claims are
+not, until the reference server is stopped or the campaign is measured on a
+free machine. Feedback F5 records this.

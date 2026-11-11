@@ -5315,6 +5315,43 @@ impl V41Bridge {
         };
         let row_bytes = MoeExpertQuant::row_bytes(ty, group_dim)?;
         let stride = rank as u64 * row_bytes;
+        // ONE dispatch for all groups when the kernel exists and the row count
+        // divides evenly. Each threadgroup covers rows [row0, row0+4); the
+        // grouped kernel derives `group = row0 / rank` and reads that group's
+        // slice of the input, so a row's dequant and sum are the ungrouped
+        // kernel's, byte for byte -- measured bit-identical against the loop
+        // below in tests/v41_q5k_microbench.rs, 0 of 8192 rows differing.
+        if matches!(ty, GgmlType::Q5_K)
+            && rank % 4 == 0
+            && std::env::var("DS4_V41_GROUPED_Q5K").as_deref() != Ok("0")
+        {
+            let pso = self.ours_pipeline("laguna_q5_K_matvec_grouped_f32")?;
+            const NSG: u64 = 2;
+            const NR0: u64 = 2;
+            let width = 32 * NSG;
+            let max = pso.max_total_threads_per_threadgroup() as u64;
+            if width > max {
+                bail!("grouped q5_K caps at {max} threads and this dispatch sends {width}");
+            }
+            let (wbuf, w_off) = self.weight_buffer(weight);
+            let enc = cb.new_compute_command_encoder();
+            self.set_pipeline(enc, &pso);
+            enc.set_buffer(0, Some(&wbuf), w_off);
+            enc.set_buffer(1, Some(xbuf), 0);
+            enc.set_buffer(2, Some(obuf), 0);
+            for (i, v) in [group_dim, groups * rank, 1u32].iter().enumerate() {
+                enc.set_bytes((3 + i) as u64, 4, v as *const u32 as *const _);
+            }
+            enc.set_bytes(6, 8, &row_bytes as *const u64 as *const _);
+            enc.set_bytes(7, 4, &rank as *const u32 as *const _);
+            let tg = (groups as u64 * rank as u64) / (NSG * NR0);
+            self.counted_dispatch(enc, MTLSize::new(tg, 1, 1), MTLSize::new(width, 1, 1));
+            enc.end_encoding();
+            if round {
+                self.encode_bf16(cb, obuf, (groups * rank) as u64)?;
+            }
+            return Ok(());
+        }
         let pso = self.ours_pipeline(host_name)?;
         const NSG: u64 = 2;
         const NR0: u64 = 2;

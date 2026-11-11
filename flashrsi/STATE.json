@@ -8,11 +8,11 @@
     "G": "1/1",
     "P": "164285ms"
   },
-  "kpis_note": "C = single-slot warm decode 6.031/24.8 (165.81 ms/step, byte-identical). C4 = four-slot end-to-end 0.739/17.5. Round 52 census: warm step GPU 104 ms of 206, encode 53, drain 44; attn_out_chain 41.0 ms GPU, routed_moe 37.2, attn_project 18.5. The unfused arm prices the attention-output low-rank matvec at 24.0 ms GPU moving ~2.07 GB of Q5_K (attn_output_a [4096,8192] + attn_output_b [8192,5120], 40 layers) at ~86 GB/s; attn_project runs at ~62 GB/s and routed_moe at ~21 GB/s, so every Q5_K matvec is 9-40x below the device's streaming rate and the sites are kernel-bound, not bandwidth-bound. Encoder sharing priced and rejected (0.3 us/dispatch). F4 open: the unfused attn-out fallback changes the argmax on this export.",
+  "kpis_note": "C = single-slot warm decode 6.031/24.8 (165.81 ms/step, byte-identical). C4 = four-slot end-to-end 0.739/17.5. Round 52 census: warm step GPU 104 ms of 206, encode 53, drain 44; attn_out_chain 41.0 ms GPU, routed_moe 37.2, attn_project 18.5. The unfused arm prices the attention-output low-rank matvec at 24.0 ms GPU moving ~2.07 GB of Q5_K (attn_output_a [4096,8192] + attn_output_b [8192,5120], 40 layers) at ~86 GB/s; attn_project runs at ~62 GB/s and routed_moe at ~21 GB/s, so every Q5_K matvec is 9-40x below the device's streaming rate and the sites are kernel-bound, not bandwidth-bound. Encoder sharing priced and rejected (0.3 us/dispatch). F4 open: the unfused attn-out fallback changes the argmax on this export. Round 54: the eight grouped Q5_K attention-output dispatches are now one, bit-identical and 14% faster in a same-session A/B (177.94 vs 206.46 ms), but 177.94 still exceeds the stored 165.81, so the ledger is unchanged. The reason is environmental: the reference llama-server is resident and wires 78.2 GiB; with our cache the run put wired at 107 GiB, free 3.3 GiB (F5).",
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
-    "iteration": 3,
-    "next_action": "Iteration 3: rewrite ds4_laguna_q5_K_matvec_f32 for the 8-group attention-output geometry (1024 rows x 4096 cols, Q5_K, 8 groups, 40 layers). Vectorise the 176-byte block reads, keep the existing dequant exact, and price the result with the unfused arm's 24.0 ms GPU as the baseline. Gate: identical text and median < 165.81 ms on bench/v41_coder_round.py --dry-run. If the first rewrite is not faster, record it and do not ship it."
+    "iteration": 4,
+    "next_action": "Iteration 4: get a clean absolute baseline. Re-probe the resident reference server (PID 78866, :8017) and the wired/free memory; if it is still up, either obtain the owner's go-ahead to stop it or keep to same-session A/Bs and say so. Then re-run bench/v41_coder_round.py --dry-run on the grouped kernel and, only if it reproduces below 165.81 ms, write coder_kpi. After that: vectorised Q5_K load/dequant rewrite, priced against the 62-102 GB/s the microbench measures."
   },
   "pause_class": null,
   "pause_need": null,
@@ -30,5 +30,5 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-11T12:23:33Z"
+  "updated": "2026-11-11T13:00:02Z"
 }

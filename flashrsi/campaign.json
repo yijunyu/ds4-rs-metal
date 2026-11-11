@@ -95,10 +95,11 @@
     }
   },
   "open_mechanisms": [
-    "rewrite ds4_laguna_q5_K_matvec_f32 for the grouped attention-output layout: 24 ms GPU for the output stage at ~38 GB/s, and the same kernel is 523 dispatches and the bulk of routed_moe's 37 ms; the row mapping and dequant must be designed together, and an NR0 knob is the known wrong move",
+    "clean absolute baseline: the resident reference llama-server wires 78.2 GiB and makes every absolute round 10-25% slow (F5); decide whether it may be stopped, or measure on a free machine",
+    "the Q5_K matvec itself: 62-102 GB/s in isolation on a ~800 GB/s device; NSG=4 and NR0=4 both rejected, so the next attempt is a vectorised load/dequant rewrite, not a knob",
     "routed-MoE scheduling around the same kernel (37.2 ms GPU + 37 ms host slab copy at 23.7 GB/s)",
     "four-slot batching (reference buys 1.56x aggregate at B=4; our side serialises and 800 of 900 s is prefill)",
-    "prefill: 1019 positions at ~200 s against the reference's 5.9 s; feedback F3 records 100% KV reuse still paying it"
+    "prefill: 1019 positions at 164-194 s against the reference's 5.9 s; F3 records 100% KV reuse still paying it"
   ],
   "rejected_do_not_repeat": [
     "no-wait mix/project: 243.02 ms (GPU bubbles)",
@@ -121,5 +122,13 @@
       "F2 24.8 per-request vs aggregate (resolved: per-request, measured 23.75)",
       "F1 mislabeled duplicate of F3"
     ]
-  }
+  },
+  "accepted_changes": [
+    {
+      "change": "one dispatch for the eight grouped Q5_K attention-output matvecs (ds4_laguna_q5_K_matvec_grouped_f32)",
+      "evidence": "same-session A/B, pinned 3x128, identical text: grouped 177.55/178.02/177.94 (median 177.94) vs eight-dispatch loop 187.59/221.70/206.46 (median 206.46); bit-identical in tests/v41_q5k_microbench.rs on 8192 rows",
+      "ledger_effect": "none yet: 177.94 > the stored 165.81, so the campaign rule refuses to overwrite coder_kpi; the environment (resident reference server, 107 GiB wired) is the reason",
+      "switch": "DS4_V41_GROUPED_Q5K=0 restores the eight-dispatch loop for A/B"
+    }
+  ]
 }

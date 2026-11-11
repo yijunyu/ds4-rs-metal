@@ -1,0 +1,201 @@
+//! What does the Q5_K matvec stream at, on synthetic weights of the model's own
+//! type and shape? A price before a rewrite, and the test that keeps the price
+//! honest.
+//!
+//! The decode census prices the attention-output stage at 24.0 ms GPU for
+//! `attn_output_a` Q5_K `[4096, 8192]` plus `attn_output_b` Q5_K `[8192, 5120]`
+//! over 40 layers -- about 2.07 GB a token, ~86 GB/s. Either the kernel is an
+//! order of magnitude off the device's streaming rate or the site's time is
+//! page faults, and the two call for opposite next moves. Running the same
+//! kernel on buffers that cannot fault settles it: this test measured
+//! **62-102 GB/s**, so the site is the kernel.
+//!
+//! The shape here is the shape a stage that commits and waits per dispatch
+//! pays. The difference between that and a throughput shape is the price of a
+//! wait, not of a kernel, which is why the census's drain column matters as
+//! much as its GPU column.
+#![cfg(target_os = "macos")]
+
+use ds4_metal::v41_bridge::V41Bridge;
+use metal::{MTLResourceOptions, MTLSize};
+use std::time::Instant;
+
+const Q5K_BLOCK_BYTES: u64 = 176;
+const QK_K: u64 = 256;
+const NSG: u64 = 2;
+const NR0: u64 = 2; // rows per simdgroup, from ds4_laguna_q5_K_matvec_f32
+
+fn row_bytes(in_dim: u64) -> u64 {
+    (in_dim / QK_K) * Q5K_BLOCK_BYTES
+}
+
+struct Shape {
+    kernel: &'static str,
+    in_dim: u64,
+    out_dim: u64,
+}
+
+/// `n` dispatches, each in its own command buffer, committed and waited.
+fn price(bridge: &V41Bridge, sh: &Shape, n: usize) -> (f64, u64) {
+    let pso = bridge.ours_pipeline(sh.kernel).expect("q5_K matvec");
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    let rb = row_bytes(sh.in_dim);
+    let w = dev.new_buffer(sh.out_dim * rb, MTLResourceOptions::StorageModeShared);
+    let y = dev.new_buffer(sh.in_dim * 4, MTLResourceOptions::StorageModeShared);
+    let o = dev.new_buffer(sh.out_dim * 4, MTLResourceOptions::StorageModeShared);
+    let grid = MTLSize::new(sh.out_dim / (NSG * NR0), 1, 1);
+    let tg = MTLSize::new(NSG * 32, 1, 1);
+    let t0 = Instant::now();
+    for _ in 0..n {
+        let cb = queue.new_command_buffer();
+        let enc = cb.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(&pso);
+        enc.set_buffer(0, Some(&w), 0);
+        enc.set_buffer(1, Some(&y), 0);
+        enc.set_buffer(2, Some(&o), 0);
+        enc.set_bytes(3, 4, &(sh.in_dim as u32) as *const u32 as *const _);
+        enc.set_bytes(4, 4, &(sh.out_dim as u32) as *const u32 as *const _);
+        enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+        enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+        enc.dispatch_thread_groups(grid, tg);
+        enc.end_encoding();
+        cb.commit();
+        cb.wait_until_completed();
+    }
+    (t0.elapsed().as_secs_f64(), sh.out_dim * rb)
+}
+
+#[test]
+fn the_q5_k_matvec_streams_at_the_production_geometry() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let cases = [
+        // Production issues one of these per group, eight a layer.
+        (Shape { kernel: "laguna_q5_K_matvec_f32", in_dim: 4096, out_dim: 1024 }, 320usize),
+        // One dispatch for all eight groups would cut seven dispatches a layer.
+        (Shape { kernel: "laguna_q5_K_matvec_f32", in_dim: 4096, out_dim: 8192 }, 40),
+        (Shape { kernel: "laguna_q5_K_matvec_f32", in_dim: 8192, out_dim: 5120 }, 40),
+    ];
+    for (sh, n) in cases {
+        let (s, bytes) = price(&bridge, &sh, n);
+        eprintln!(
+            "{:<6}x{:<6} x{:<4} {:.1} GB/s  ({:.2} ms/dispatch, per_cb)",
+            sh.in_dim,
+            sh.out_dim,
+            n,
+            bytes as f64 * n as f64 / s / 1e9,
+            s * 1e3 / n as f64,
+        );
+    }
+}
+
+/// Eight grouped dispatches (production) against one grouped-layout dispatch,
+/// on the same weights and the same input: bit-identical rows and the rate of
+/// each shape.
+#[test]
+fn the_grouped_q5_k_matvec_matches_the_eight_dispatches() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    let (in_dim, rank, groups) = (4096u64, 1024u64, 8u64);
+    let out_dim = rank * groups;
+    let rb = row_bytes(in_dim);
+
+    let w = dev.new_buffer(out_dim * rb, MTLResourceOptions::StorageModeShared);
+    let y = dev.new_buffer(groups * in_dim * 4, MTLResourceOptions::StorageModeShared);
+    let a = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+    let b = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+    // Non-zero, non-uniform bytes: a zeros-only fixture cannot distinguish a
+    // real dequant from one that silently reads nothing.
+    unsafe {
+        let p = w.contents() as *mut u8;
+        for i in 0..(out_dim * rb) as usize {
+            p.add(i).write(((i * 37 + 11) & 0xff) as u8);
+        }
+        let q = y.contents() as *mut f32;
+        for i in 0..(groups * in_dim) as usize {
+            q.add(i).write(((i % 97) as f32 - 48.0) / 48.0);
+        }
+    }
+
+    let legacy = bridge.ours_pipeline("laguna_q5_K_matvec_f32").expect("q5_K");
+    let grouped = bridge
+        .ours_pipeline("laguna_q5_K_matvec_grouped_f32")
+        .expect("grouped q5_K");
+    let t0 = Instant::now();
+    for _ in 0..40 {
+        let cb = queue.new_command_buffer();
+        let enc = cb.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(&legacy);
+        enc.set_buffer(0, Some(&w), 0);
+        for g in 0..groups {
+            enc.set_buffer(1, Some(&y), g * in_dim * 4);
+            enc.set_buffer(2, Some(&a), g * rank * 4);
+            enc.set_bytes(3, 4, &(in_dim as u32) as *const u32 as *const _);
+            enc.set_bytes(4, 4, &(rank as u32) as *const u32 as *const _);
+            enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+            enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+            enc.dispatch_thread_groups(
+                MTLSize::new(rank / (NSG * NR0), 1, 1),
+                MTLSize::new(NSG * 32, 1, 1),
+            );
+        }
+        enc.end_encoding();
+        cb.commit();
+        cb.wait_until_completed();
+    }
+    let legacy_s = t0.elapsed().as_secs_f64();
+
+    let t0 = Instant::now();
+    for _ in 0..40 {
+        let cb = queue.new_command_buffer();
+        let enc = cb.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(&grouped);
+        enc.set_buffer(0, Some(&w), 0);
+        enc.set_buffer(1, Some(&y), 0);
+        enc.set_buffer(2, Some(&b), 0);
+        enc.set_bytes(3, 4, &(in_dim as u32) as *const u32 as *const _);
+        enc.set_bytes(4, 4, &(out_dim as u32) as *const u32 as *const _);
+        enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+        enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+        enc.set_bytes(7, 4, &(rank as u32) as *const u32 as *const _);
+        enc.dispatch_thread_groups(
+            MTLSize::new(out_dim / (NSG * NR0), 1, 1),
+            MTLSize::new(NSG * 32, 1, 1),
+        );
+        enc.end_encoding();
+        cb.commit();
+        cb.wait_until_completed();
+    }
+    let grouped_s = t0.elapsed().as_secs_f64();
+
+    let bytes = (out_dim * rb) as f64;
+    let (pa, pb) = unsafe {
+        (
+            std::slice::from_raw_parts(a.contents() as *const f32, out_dim as usize),
+            std::slice::from_raw_parts(b.contents() as *const f32, out_dim as usize),
+        )
+    };
+    let mismatched = pa.iter().zip(pb).filter(|(x, y)| x.to_bits() != y.to_bits()).count();
+    eprintln!(
+        "grouped: 8 dispatches {:.1} GB/s ({:.2} ms) vs 1 dispatch {:.1} GB/s ({:.2} ms); \
+         {mismatched} of {out_dim} rows differ",
+        bytes * 40.0 / legacy_s / 1e9,
+        legacy_s * 1e3 / 40.0,
+        bytes * 40.0 / grouped_s / 1e9,
+        grouped_s * 1e3 / 40.0,
+    );
+    assert_eq!(mismatched, 0, "the grouped kernel changed a row");
+}
