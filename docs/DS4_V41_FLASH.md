@@ -201,7 +201,8 @@ token.
 
 1. **Pin the reference comparison.** Run the same 1019+128 protocol with
    `-c 262144` and four-slot configuration; verify one warm-up + three runs.
-   `ds4.c` is not usable on this pack: it rejects the GSQ-RCO engram encoding.
+   `ds4.c` is not usable on either available export: it rejects the GSQ-RCO
+   and UD-IQ1_S engram encodings with the same unsupported-row message.
 2. **Device-resident KV/index.** Move `raw_kv` and `index_cache` out of host
    memory so the layer loop stops paying the 40 host-charge boundaries.
    Target: 196 -> ~150 ms.

@@ -160,6 +160,6 @@
   },
   "reference_engines": {
     "llama_cpp": "24.8 tok/s decode / 207 t/s prefill recorded on the M1 Ultra (four slots, 256K context, six-shard GSQ-RCO Coder pack)",
-    "ds4_c": "rejects the GSQ-RCO Coder pack at load: 'unsupported V4.1 Engram row encoding'. No ds4.c number exists for this export; our engine ports antirez's V4.1 kernels but adds the Coder engram/IQ1_M/IQ2_XS support."
+    "ds4_c": "rejects both available exports at load with 'unsupported V4.1 Engram row encoding': the GSQ-RCO Coder pack and UD-IQ1_S. There is no ds4.c number for either; the 24.8 reference is llama.cpp on the Coder pack, and our engine is the only one here that loads it."
   }
 }
