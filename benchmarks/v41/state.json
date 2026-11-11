@@ -5,8 +5,9 @@
     "name": "v4.1-served-decode",
     "baseline": 5.146,
     "current": 6.754,
-    "target": 6.5,
-    "unit": "tok/s"
+    "target": 24.8,
+    "unit": "tok/s",
+    "target_source": "llama.cpp recorded 24.8 tok/s decode on M1 Ultra 128 GB, four slots, 256K context, six-shard GSQ-RCO Coder export of DeepSeek-V4.1-Flash (prefill 207 tok/s). Not the same harness as this single-slot UD-IQ1_S 5-token/16-generated round; the like-for-like harness must be established before progress toward it is claimed."
   },
   "revision": "d21af30",
   "rows": [
@@ -51,5 +52,5 @@
       "tok_s": 6.908
     }
   ],
-  "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy."
+  "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement."
 }

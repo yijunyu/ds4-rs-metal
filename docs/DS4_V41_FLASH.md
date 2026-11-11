@@ -123,7 +123,10 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
 - protocol: 5-token prompt, greedy, 16 generated after three 16-token warm-ups,
   eight measured runs, median `step(engine)`;
 - baseline: **5.146 tok/s**;
-- target: **6.5 tok/s**;
+- target: **24.8 tok/s**, the recorded stock-llama.cpp decode on an M1 Ultra
+  128 GB (six-shard GSQ-RCO Coder export, four slots, 256K context); this is a
+  different harness from the single-slot UD-IQ1_S round and is not yet
+  like-for-like;
 - latest: **6.754 tok/s** (8-run median) with the default 72-slot expert cache
   (~18.5 GiB) and output pool idle 128 / cap 1.5 GiB;
 - 96 slots is 24.72 GiB and thrashes the page cache (6.0–9.35 s/token); 80 and
