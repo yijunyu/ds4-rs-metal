@@ -8,7 +8,7 @@
     "target": 6.5,
     "unit": "tok/s"
   },
-  "revision": "829f534",
+  "revision": "4b6600b",
   "rows": [
     {
       "key": "warm-16-after-16",
