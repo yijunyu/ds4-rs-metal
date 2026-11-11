@@ -57,12 +57,12 @@
     "C": {
       "name": "single-slot warm decode (primary)",
       "target": 24.8,
-      "current": 6.246,
+      "current": 6.359,
       "unit": "tok/s",
-      "step_ms": 160.11,
+      "step_ms": 157.25,
       "status": "resolved",
       "reader": "python3 bench/v41_coder_round.py --dry-run",
-      "note": "Pinned 1019-token prompt, 128 generated, ctx 262144, 3 runs, byte-identical. Two independent rounds after the fast-algebra extension: 159.98 and 160.11 ms medians. Still measured with the resident reference server (F5), so the free-machine figure is expected to be lower."
+      "note": "Pinned 1019-token prompt, 128 generated, ctx 262144, 3 runs, byte-identical. Latest: 6.359 at 157.25 ms (252.44/157.25/152.77) as the machine recovered; prefill back to 157-160 s."
     },
     "C4": {
       "name": "four-slot end-to-end serving rate (secondary)",
@@ -165,6 +165,6 @@
     "four_slot": "python3 bench/v41_slots.py --json",
     "served_census": "DS4_V41_CB_CENSUS=1 ... bench/v41_served_bench.py",
     "note": "Rank future work against the SERVED census, not the decode-step test: the test's encode column is ~25 ms inflated and its site ranking differs (test routed_moe 22.6 vs served 31.8).",
-    "noise": "Three-run medians on the pinned protocol have ranged 150-177 ms over six rounds while the configuration moved <3%. 160.11 is the best measured, not a reproducible median. Changes below ~5% are not verifiable until F5 is resolved. After the owner-approved stop of the reference server, two rounds measured 191.65 and 199.82 ms and prefill grew to 190-203 s: the old server's 78 GiB had been warming THIS model's pages, and the cold cache dominates. A new llama-server (PID 24908) reappeared after the stop and is idle at 3.3 GiB wired. After the restart, three consecutive rounds measured 190.24, 183.63 ms with prefill 184-224 s -- stable, but 15% slower than the 160.11 era. The server (PID 7772) is restarted within 30 s of any kill by something outside this session, so the environment cannot be controlled from here."
+    "noise": "Three-run medians on the pinned protocol have ranged 150-177 ms over six rounds while the configuration moved <3%. 160.11 is the best measured, not a reproducible median. Changes below ~5% are not verifiable until F5 is resolved. After the owner-approved stop of the reference server, two rounds measured 191.65 and 199.82 ms and prefill grew to 190-203 s: the old server's 78 GiB had been warming THIS model's pages, and the cold cache dominates. A new llama-server (PID 24908) reappeared after the stop and is idle at 3.3 GiB wired. After the restart, three consecutive rounds measured 190.24, 183.63 ms with prefill 184-224 s -- stable, but 15% slower than the 160.11 era. The server (PID 7772) is restarted within 30 s of any kill by something outside this session, so the environment cannot be controlled from here. The machine recovered on its own: a re-gate with no code change measured 157.25 ms median (prefill 157-160 s) against the post-stop 183-200 ms, and coder_kpi moved 6.246 -> 6.359."
   }
 }

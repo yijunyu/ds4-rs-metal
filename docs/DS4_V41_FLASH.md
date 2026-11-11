@@ -759,3 +759,15 @@ One harness defect fixed on the way: `v41_slots.py` wrote its own simpler
 `cluster_kpi` and silently dropped the annotated fields (`serving_tok_s`,
 `prefix_cache`, `batch_wall_s`, the reference block) on the next run. It now
 writes the full schema itself.
+
+**The machine recovered, and the single-slot KPI followed (round 70).** With the
+same binary and no code change, the pinned round measured
+**252.44 / 157.25 / 152.77 ms, median 157.25 = 6.359 tok/s**, and prefill fell
+back to 157-160 s from the 184-224 s of the post-stop rounds. `coder_kpi` moved
+6.246 -> **6.359**. That is the environment returning, not the kernel: the
+four-slot per-slot rate had already shown 6.54 tok/s (152.8 ms/step), which is
+what prompted the re-gate.
+
+The reader now records `prefill_ms_median` too. It had been writing `step_ms`
+and leaving `prefill_ms_median` at a value from an earlier harness, so the
+ledger's prefill figure was stale by two protocols.

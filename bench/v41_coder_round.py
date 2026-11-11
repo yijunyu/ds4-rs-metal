@@ -66,6 +66,9 @@ def main() -> int:
     median = statistics.median(steps)
     tok = 1000.0 / median
     prompts = [int(x) for x in re.findall(r"prompt=(\d+)tok", log)]
+    # The ledger's prefill figure must follow the same protocol as the step: the
+    # last `runs` prefill times, not whatever an older harness left behind.
+    prefills = [float(x) for x in re.findall(r"prefill=([0-9.]+)ms", log)][-args.runs :]
     prompt_tokens = prompts[-1] if prompts else 0
     print(
         f"coder round: {len(steps)} x 128 tokens, prompt {prompt_tokens}, "
@@ -93,6 +96,7 @@ def main() -> int:
                 "prompt_tokens": prompt_tokens,
                 "generated": 128,
                 "runs": len(steps),
+                "prefill_ms_median": round(statistics.median(prefills), 1) if prefills else None,
                 "note": "Committed v41_coder_round.py: one warm-up, 128-token runs, warm memcpy slab.",
             }
         )

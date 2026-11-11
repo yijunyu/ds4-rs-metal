@@ -84,16 +84,16 @@
   },
   "coder_kpi": {
     "name": "v4.1-coder-served-decode",
-    "current": 6.246,
+    "current": 6.359,
     "target": 24.8,
     "prompt_tokens": 1019,
     "generated": 128,
     "runs": 3,
-    "step_ms_median": 160.11,
+    "step_ms_median": 157.25,
     "step_ms": [
-      160.11,
-      157.56,
-      161.82
+      252.44,
+      157.25,
+      152.77
     ],
     "prefill_ms_median": 164285.4,
     "wall_ms_median": 185560,
