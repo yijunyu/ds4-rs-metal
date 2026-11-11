@@ -224,6 +224,16 @@
         "median_ms": 285.26,
         "tok_s": 3.506,
         "decision": "rejected: LFU changed the generated text on the first two runs (garbage/repetition) and was much slower; reverted to LRU. The LRU path remains the only validated one."
+      },
+      "fused_bf16_round": {
+        "step_ms": [
+          178.74,
+          164.35,
+          178.81
+        ],
+        "median_ms": 178.74,
+        "tok_s": 5.595,
+        "decision": "rejected: fusing the BF16 round into the Q5_K/Q6_K matvec was slower (178.74 ms against 165.81 ms); the separate round pass is cheaper than the register pressure. Reverted."
       }
     },
     "ctx_tokens": 262144,
