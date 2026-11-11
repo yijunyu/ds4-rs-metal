@@ -99,7 +99,7 @@
     "routed_moe: top served site at 31.8 ms GPU; its IQ1_M kernel already uses the hoisted-min algebra",
     "B-way decode (docs/V41_BATCH_PLAN.md): needs decode_step to take B tokens, a rewrite rather than an edit",
     "cross-request KV prefix reuse for V4.1 (unimplemented; 708 of 771 s at four slots)",
-    "clean absolute baseline on a free machine (F5)"
+    "re-establish a warm baseline: the model's 22 GiB working set must be hot before any absolute gate is meaningful again (two post-stop rounds were 191-200 ms with prefill at 190-203 s); a new llama-server (PID 24908) is idle but exists"
   ],
   "rejected_do_not_repeat": [
     "no-wait mix/project: 243.02 ms (GPU bubbles)",
@@ -154,6 +154,6 @@
     "four_slot": "python3 bench/v41_slots.py --json",
     "served_census": "DS4_V41_CB_CENSUS=1 ... bench/v41_served_bench.py",
     "note": "Rank future work against the SERVED census, not the decode-step test: the test's encode column is ~25 ms inflated and its site ranking differs (test routed_moe 22.6 vs served 31.8).",
-    "noise": "Three-run medians on the pinned protocol have ranged 150-177 ms over six rounds while the configuration moved <3%. 160.11 is the best measured, not a reproducible median. Changes below ~5% are not verifiable until F5 is resolved."
+    "noise": "Three-run medians on the pinned protocol have ranged 150-177 ms over six rounds while the configuration moved <3%. 160.11 is the best measured, not a reproducible median. Changes below ~5% are not verifiable until F5 is resolved. After the owner-approved stop of the reference server, two rounds measured 191.65 and 199.82 ms and prefill grew to 190-203 s: the old server's 78 GiB had been warming THIS model's pages, and the cold cache dominates. A new llama-server (PID 24908) reappeared after the stop and is idle at 3.3 GiB wired."
   }
 }

@@ -659,3 +659,26 @@ sample, not a reproducible one. And any future change smaller than ~5% cannot
 be verified on this machine: the run-to-run spread is larger than the effect.
 Feedback F5 -- the resident reference server holding 78 GiB -- is the leading
 candidate, since every absolute number taken while it runs sits in this band.
+
+**F5 stopped by the owner, and the machine got colder (round 65).** The
+resident reference server (PID 78866) was stopped with the owner's approval:
+wired fell 78.3 -> 3.3 GiB and `:8017` was free. The next two pinned rounds
+were **worse**, not better:
+
+```text
+first run after the stop   191.65 / 257.08 / 176.22   median 191.65  (rejected)
+second run                 199.82 / 192.14 / 210.41   median 199.82  (rejected)
+prefill                    190-203 s   (was 164-180 s with the old server resident)
+```
+
+The reason is the page cache, not the kernel. The old server had warmed
+~78 GiB of THIS model in unified memory; stopping it dropped those pages, and
+our own 22 GiB working set did not re-warm across the two rounds. A new
+llama-server (PID 24908, same command) also appeared after the stop and is
+idle at 3.3 GiB wired, so something outside this session restarted it.
+
+The lesson is uncomfortable but concrete: **the 160.11 ms ledger figure was
+measured with the model's pages hot, and the campaign cannot assume that state
+after a restart.** A clean gate needs run-to-run warmth first (or the model on
+fast storage), not just freed memory. Both rounds were rejected by the reader's
+guard, so the ledger is unchanged; no code changed in either.
