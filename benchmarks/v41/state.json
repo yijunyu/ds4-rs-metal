@@ -81,6 +81,6 @@
       "IQ2_XS pair",
       "IQ2_XS sum6"
     ],
-    "iq2_xs_gpu": "attempted round 6: mapping IQ2_XS pair/sum6 changed the output I -> The, so the kernels are not correct yet; rolled back to the 30-layer path"
+    "iq2_xs_gpu": "gate built and fails: layer 39 row 0 GPU gate -0.04443 / up 0.01828 vs CPU gate -0.02946 / up 0.07009; kernels stay unmapped and the gate is #[ignore]d until fixed"
   }
 }

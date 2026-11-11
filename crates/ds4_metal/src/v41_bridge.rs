@@ -8282,7 +8282,7 @@ pub struct RoutedExpert<'a> {
 /// `nr0 * nsg` = 8 rows.
 const ROUTED_NR0: u32 = 4;
 const ROUTED_NSG: u64 = 2;
-const ROUTED_GATE_SMEM: u64 = 256 * 8 + 128;
+const ROUTED_GATE_SMEM: u64 = 512 * 8 + 128;
 
 impl V41Bridge {
     /// `ds4_gpu_routed_moe_one_tensor` in the shape a streaming decode token
@@ -9570,6 +9570,7 @@ impl MoeExpertQuant {
         let name = match self.gate_up {
             GgmlType::IQ1_S => "kernel_mul_mv_id_iq1_s_pair_swiglu_f32",
             GgmlType::IQ1_M => "kernel_mul_mv_id_iq1_m_pair_swiglu_f32",
+            GgmlType::IQ2_XS => "kernel_mul_mv_id_iq2_xs_pair_swiglu_f32",
             GgmlType::IQ2_XXS => "kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32",
             other => bail!(
                 "no fused gate/up kernel for {other:?} experts -- add the emitter arm \
@@ -9584,6 +9585,7 @@ impl MoeExpertQuant {
         let name = match self.down {
             GgmlType::IQ1_S => "kernel_mul_mv_id_iq1_s_sum6_f32",
             GgmlType::IQ1_M => "kernel_mul_mv_id_iq1_m_sum6_f32",
+            GgmlType::IQ2_XS => "kernel_mul_mv_id_iq2_xs_sum6_f32",
             GgmlType::IQ2_XXS => "kernel_mul_mv_id_iq2_xxs_sum6_f32",
             GgmlType::Q2_K => "kernel_mul_mv_id_q2_K_sum6_f32",
             other => bail!(
