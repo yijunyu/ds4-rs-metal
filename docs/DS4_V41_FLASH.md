@@ -320,3 +320,11 @@ that lands, `need_host` must stay true and the mix/project wait remains.
 So the fused attention-output and project paths are genuinely active; the 73 ms
 `attn_out_chain` is not an unfused fallback. The remaining cost is the active
 kernels themselves, not a type gate.
+
+**Overlap attempt (round 46).** Splitting the pair/sum6 submissions to hide the
+down-tensor copy was tried inside `encode_routed_moe`. That function receives a
+borrowed command buffer and must not commit it; committing there and again in
+`routed_moe_ids` aborts with `commit an already committed command buffer`.
+Reverted. The overlap has to be owned by the caller, which means two command
+buffers around `encode_routed_moe` and a deferred down copy in `routed_moe_ids`
+-- the next mechanism, not a local edit.
