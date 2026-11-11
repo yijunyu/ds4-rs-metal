@@ -24,6 +24,10 @@ median swing.
   take the CPU path, so this is not yet a serving result and remains far below
   24.8. The next gate is the IQ2_XS pair and sum6 kernels, then the 128-token
   x3 harness.
+- IQ2_XS GPU attempt (round 6): mapping the pair/sum6 kernels changed the
+  one-token output from `"I"` to `"The"`, so they were **rolled back**. The
+  30-layer IQ1_M/IQ2_XXS path is the validated baseline (18.8 s, `"I"`). A
+  unit-level kernel-vs-CPU gate is required before the IQ2_XS arms are mapped.
 - Latest: **6.754 tok/s** (default 72-slot expert cache, ~18.5 GiB, 8-run median)
 - Gap: 6.754 / 24.8 = **0.272** of the llama.cpp reference
 - Cache knee: 96 slots is **24.72 GiB** and thrashes the model page cache

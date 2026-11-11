@@ -60,13 +60,13 @@
     "smoke": {
       "prompt_tokens": 5,
       "generated": 1,
-      "wall_ms": 18964,
+      "wall_ms": 18822,
       "tok_s": 0.053,
       "text": "I",
-      "note": "30 of 40 layers on GPU: IQ1_M pair/sum6 plus existing IQ2_XXS kernels; 10 IQ2_XS layers still CPU"
+      "note": "30 of 40 layers on GPU (IQ1_M pair/sum6 + existing IQ2_XXS kernels); 10 IQ2_XS layers CPU"
     },
     "blocker": "IQ2_XS gate/up and down fused kernels missing; 10 of 40 layers still CPU",
-    "next": "IQ2_XS pair and sum6 kernels, then the 128-token x3 harness",
+    "next": "build a unit-level IQ2_XS gate (synthetic expert or layer tap) against the CPU dequant before mapping pair/sum6; then the 128-token x3 harness",
     "expert_type_mix": {
       "IQ1_M/IQ1_M/IQ1_M": 14,
       "IQ1_M/IQ1_M/IQ2_XXS": 2,
@@ -80,6 +80,7 @@
     "kernels_needed": [
       "IQ2_XS pair",
       "IQ2_XS sum6"
-    ]
+    ],
+    "iq2_xs_gpu": "attempted round 6: mapping IQ2_XS pair/sum6 changed the output I -> The, so the kernels are not correct yet; rolled back to the 30-layer path"
   }
 }
