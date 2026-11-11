@@ -589,3 +589,25 @@ selection for a layer comes from that layer's own router, which the host reads
 after the attention-output command buffer, so there is no next-layer expert set
 to copy while the GPU runs. The slab is serial by construction, not by a missing
 overlap.
+
+**The served path has its own census now (round 61).** Every census in this
+campaign came from the decode-step test, and the test's step is 189 ms against
+the server's 159; optimising the test's attribution is not the same as
+optimising the server's. `DS4_V41_CB_CENSUS=1` now makes the server print one
+line per token from the same counters (`V41Bridge::census_summary`):
+
+```text
+tok16: 159.4 ms step, 146 cbs + 40 host charges, 2689 dispatches,
+       GPU 77.6 ms, encode 30.7, drain 45.4, up 10.6 (0.59 GiB)
+  routed_moe         31.8 ms GPU   48.3 ms wall   560 disp
+  attn_out_chain     26.1 ms GPU   49.0 ms wall  1236 disp
+  attn_project       15.4 ms GPU   29.8 ms wall   800 disp
+```
+
+Two corrections follow. The test's **encode** column (56 ms) is inflated: in
+the server it is **30.7 ms**, so about 25 ms of the test's host attribution was
+the census machinery itself. And the site ranking changes: `routed_moe` is the
+top site in production at **31.8 ms GPU**, ahead of `attn_out_chain` at 26.1.
+The host/GPU split in the served process is 30.7 encode + 45.4 drain + 10.6
+upload against 77.6 of GPU, i.e. 49% device and 51% host, with the drain
+accounted for by 146 submissions at ~0.31 ms each.

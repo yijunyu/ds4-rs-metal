@@ -95,10 +95,10 @@
     }
   },
   "open_mechanisms": [
-    "B-way decode (docs/V41_BATCH_PLAN.md): the only lever that changes the shape of the work. First step is a dense-stage-only batched step, pricing whether seven-tenths of the step amortises before building the MoE slot map",
-    "the MoE slot map / graph-level add (docs/MOE_HYBRID_PLAN.md): union the B routes, copy the expert union once, upload the slot map",
-    "queue structure: encode 56 + drain 48 ms, with encoder sharing priced out; the remaining lever is fewer submissions, blocked by the host-side expert-cache readback",
-    "cross-request KV prefix reuse for V4.1 (unimplemented; ~180 s of prefill a request, 708 of 771 s at four slots)",
+    "routed_moe: the top site in the SERVED process at 31.8 ms GPU (the test understated it at 22.6); its experts are IQ1_M and that kernel already uses the hoisted-min algebra",
+    "the 146-submission drain: 45.4 ms in the server, ~0.31 ms a submission; every stage round-trips to the host for a value the next stage needs, which is the architectural limit this engine has",
+    "B-way decode (docs/V41_BATCH_PLAN.md): shape, not constant -- but the dense-only first step needs decode_step to take B tokens, which is a rewrite rather than an edit",
+    "cross-request KV prefix reuse for V4.1 (unimplemented; 708 of 771 s at four slots)",
     "clean absolute baseline on a free machine (F5)"
   ],
   "rejected_do_not_repeat": [
@@ -147,5 +147,11 @@
   "decisions_needed": [
     "Byte-identity gate: the algebra rewrite kept the text identical, so algebra-level kernels are viable. A more aggressive Q8_0 integer dot may not -- the next round can measure its divergence before the question needs an answer.",
     "May the resident reference llama-server (PID 78866, :8017, 78.2 GiB wired) be stopped for absolute rounds? Left running (F5)."
-  ]
+  ],
+  "measurement": {
+    "single_slot": "python3 bench/v41_coder_round.py --dry-run",
+    "four_slot": "python3 bench/v41_slots.py --json",
+    "served_census": "DS4_V41_CB_CENSUS=1 ... bench/v41_served_bench.py",
+    "note": "Rank future work against the SERVED census, not the decode-step test: the test's encode column is ~25 ms inflated and its site ranking differs (test routed_moe 22.6 vs served 31.8)."
+  }
 }

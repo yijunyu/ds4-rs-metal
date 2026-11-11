@@ -61,6 +61,13 @@ python3 bench/v41_coder_round.py             # write coder_kpi
 The model path can be overridden with `DS4_V41_MODEL`; the benchmark starts and
 stops its own server.
 
+Served-path census (one line per token from the process that actually serves):
+
+```sh
+DS4_V41_CB_CENSUS=1 DS4_V41_MODEL=/Volumes/Data/coder/IQ2_XXS \
+  DS4_V41_MAX_TOKENS=16 DS4_V41_CTX=262144 python3 bench/v41_served_bench.py
+```
+
 Four-slot serving rate (four concurrent 1019-token requests, 128 generated,
 ctx 262144; the objective's concurrency protocol):
 

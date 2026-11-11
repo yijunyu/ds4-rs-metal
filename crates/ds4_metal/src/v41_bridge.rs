@@ -1014,6 +1014,45 @@ impl V41Bridge {
         *c
     }
 
+    /// One line per token for the SERVED path, where `DS4_V41_CB_CENSUS=1`.
+    ///
+    /// Every census in this campaign so far came from the decode-step test, and
+    /// the served step is shorter (160 ms against the test's 189). Optimising
+    /// the test's attribution is not the same as optimising the server's, so
+    /// the same counters are exposed here for the process that actually serves
+    /// requests. Env-gated at the call site; this method only reads.
+    pub fn census_summary(&self, label: &str, step_ms: f64) -> String {
+        let c = self.cost();
+        let mut rows: Vec<(&'static str, u64, u64, u64)> = BridgeCost::LABELS
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (*l, c.by_site_ns[i], c.by_site_gpu_ns[i], c.by_site_dispatch[i]))
+            .filter(|r| r.1 > 0 || r.3 > 0)
+            .collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.2));
+        let gpu: u64 = c.by_site_gpu_ns.iter().sum();
+        let disp: u64 = c.by_site_dispatch.iter().sum();
+        let mut s = format!(
+            "ds4-census {label}: {step_ms:.1} ms step, {} cbs + {} host charges, {disp} dispatches, \
+             GPU {:.1} ms, encode {:.1}, drain {:.1}, up {:.1} ({:.2} GiB)",
+            c.command_buffers,
+            c.host_charges,
+            gpu as f64 / 1e6,
+            c.encode_ns as f64 / 1e6,
+            c.drain_ns as f64 / 1e6,
+            c.upload_ns as f64 / 1e6,
+            c.bytes_up as f64 / (1u64 << 30) as f64,
+        );
+        for (l, wall, site_gpu, d) in rows.iter().take(6) {
+            s.push_str(&format!(
+                "\n  {l:<18} {:6.1} ms GPU  {:6.1} ms wall  {d:4} disp",
+                *site_gpu as f64 / 1e6,
+                *wall as f64 / 1e6
+            ));
+        }
+        s
+    }
+
     /// What the free lists hold right now: keys, buffers, bytes.
     ///
     /// Snapshot rather than a running total, because the question it answers is

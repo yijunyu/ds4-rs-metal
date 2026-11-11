@@ -721,7 +721,16 @@ where
         if let Err(e) = session.step(tok) {
             return (sink.emit)(GenEvent::Error(format!("deepseek-v4.1 decode step: {e}")));
         }
-        t_step += ts.elapsed().as_micros();
+        let step_us = ts.elapsed().as_micros();
+        t_step += step_us;
+        if std::env::var("DS4_V41_CB_CENSUS").as_deref() == Ok("1") {
+            eprintln!(
+                "{}",
+                runner
+                    .bridge()
+                    .census_summary(&format!("tok{}", sink.completion_tokens), step_us as f64 / 1e3)
+            );
+        }
     }
     sink.flush_tail()?;
     sink.resolve_tools()?;
