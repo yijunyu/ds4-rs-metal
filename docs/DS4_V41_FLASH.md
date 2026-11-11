@@ -150,7 +150,10 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
   4.836 tok/s**. The first rewrite PR (device index-cache mirror) then
   measured **171.71/225.76/179.96 ms, median 179.96 ms = 5.557 tok/s**, with
   identical output. The device raw-KV ring then gave
-  **168.76/181.67/174.65 ms, median 174.65 ms = 5.726 tok/s**, also identical. Pread remains the cold/UD
+  **168.76/181.67/174.65 ms, median 174.65 ms = 5.726 tok/s**, also identical.
+  A 64-slot recheck at 256K measured 176.17 ms median, so 72 slots stays. The
+  post-mirror census is GPU 106.5 ms / host 68 ms; attn_out 73 ms, routed_moe
+  67 ms, slab 55 ms, attn_project 37 ms. Pread remains the cold/UD
   default. The no-copy
   expert path serves a token but a 128-token generation did not finish in 10
   minutes (mmap page faults), so the copy stays. Q5_K at four rows per

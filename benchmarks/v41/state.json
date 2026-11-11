@@ -179,6 +179,16 @@
         "median_ms": 174.65,
         "tok_s": 5.726,
         "decision": "accepted: 3% below the 179.96 ms key-cache-only path; output identical. Host mix/projection readback remains."
+      },
+      "cache_64_256k": {
+        "step_ms": [
+          176.37,
+          161.13,
+          176.17
+        ],
+        "median_ms": 176.17,
+        "tok_s": 5.676,
+        "decision": "rejected: slightly worse than the 72-slot 174.65 ms at 256K; 72 slots stays"
       }
     },
     "ctx_tokens": 262144,
@@ -188,6 +198,19 @@
       "measured_step_ms": 206.8,
       "host_elimination_ceiling_tok_s": 9.8,
       "note": "Even deleting all host time caps the Coder at ~9.8 tok/s (102 ms GPU busy). The 24.8 target needs a further ~2.5x reduction in GPU kernel time (attention/MoE), not host plumbing alone."
+    },
+    "census_after_mirrors": {
+      "gpu_busy_ms": 106.5,
+      "host_ms": 68.2,
+      "step_ms": 174.65,
+      "sites_ms": {
+        "attn_out_chain": 73.11,
+        "routed_moe": 66.57,
+        "moe_slab": 55.06,
+        "attn_project": 36.67,
+        "indexer_score": 9.32
+      },
+      "note": "After the device index-cache and raw-KV mirrors: GPU busy 106.5 ms, host ~68 ms. The slab is bandwidth-bound (~14 GB/s) and the 64-slot cache did not improve it."
     }
   },
   "reference_engines": {
