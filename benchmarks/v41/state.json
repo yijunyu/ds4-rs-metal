@@ -4,32 +4,52 @@
   "kpi": {
     "name": "v4.1-served-decode",
     "baseline": 5.146,
-    "current": 5.683,
+    "current": 6.754,
     "target": 6.5,
     "unit": "tok/s"
   },
-  "revision": "4b6600b",
+  "revision": "d21af30",
   "rows": [
     {
       "key": "warm-16-after-16",
-      "step_ms": 169.71,
-      "tok_s": 5.892
+      "step_ms": 146.1,
+      "tok_s": 6.845
     },
     {
       "key": "warm-16-after-16",
-      "step_ms": 186.74,
-      "tok_s": 5.355
+      "step_ms": 188.6,
+      "tok_s": 5.302
     },
     {
       "key": "warm-16-after-16",
-      "step_ms": 166.21,
-      "tok_s": 6.016
+      "step_ms": 145.55,
+      "tok_s": 6.87
     },
     {
       "key": "warm-16-after-16",
-      "step_ms": 182.2,
-      "tok_s": 5.488
+      "step_ms": 146.7,
+      "tok_s": 6.817
+    },
+    {
+      "key": "warm-16-after-16",
+      "step_ms": 185.0,
+      "tok_s": 5.405
+    },
+    {
+      "key": "warm-16-after-16",
+      "step_ms": 149.4,
+      "tok_s": 6.693
+    },
+    {
+      "key": "warm-16-after-16",
+      "step_ms": 175.21,
+      "tok_s": 5.707
+    },
+    {
+      "key": "warm-16-after-16",
+      "step_ms": 144.76,
+      "tok_s": 6.908
     }
   ],
-  "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, 5-token prompt, greedy."
+  "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy."
 }

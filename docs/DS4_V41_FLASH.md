@@ -120,13 +120,14 @@ each. Re-run with `DS4_V41_BIN=target/release/ds4-server` after a release build.
 The served KPI is pinned in `benchmarks/v41/` and measured by
 `bench/v41_round.py`:
 
-- protocol: 5-token prompt, greedy, 16 generated after three 16-token warm-ups;
+- protocol: 5-token prompt, greedy, 16 generated after three 16-token warm-ups,
+  eight measured runs, median `step(engine)`;
 - baseline: **5.146 tok/s**;
-- target: **6.5 tok/s** (continuing);
-- latest: **5.683 tok/s** with the default 64-slot expert cache (~20 GiB);
-- 96 slots is 24.72 GiB and thrashes the page cache (6.0–9.35 s/token), so the
-  cache search stops at 64; the next lever is the host-sync boundary, not a
-  larger cache;
+- target: **6.5 tok/s**;
+- latest: **6.754 tok/s** (8-run median) with the default 72-slot expert cache
+  (~18.5 GiB) and output pool idle 128 / cap 1.5 GiB;
+- 96 slots is 24.72 GiB and thrashes the page cache (6.0–9.35 s/token); 80 and
+  76 also measured below 72, so 72 is the measured knee;
 - `DS4_V41_EXPERT_CACHE=0` disables the cache, `48` is the cheaper ~15 GiB
   setting. The 64-slot median has run as high as 6.026 tok/s and as low as
   5.68, so the ledger stores the measured median rather than the best sample.

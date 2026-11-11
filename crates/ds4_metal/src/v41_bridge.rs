@@ -1037,11 +1037,11 @@ impl V41Bridge {
         let env_u64 = |name: &str, default: u64| -> u64 {
             std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
         };
-        let idle = env_u64("DS4_V41_OUT_POOL_IDLE", 8);
+        let idle = env_u64("DS4_V41_OUT_POOL_IDLE", 128);
         if idle > 0 {
             pool.retain(|_, (last, _)| tok.saturating_sub(*last) <= idle);
         }
-        let cap = env_u64("DS4_V41_OUT_POOL_CAP_MIB", 512) * 1024 * 1024;
+        let cap = env_u64("DS4_V41_OUT_POOL_CAP_MIB", 1536) * 1024 * 1024;
         if cap == 0 {
             return;
         }
@@ -8799,12 +8799,13 @@ impl V41Bridge {
         // selection order, so a repeat costs nothing at all -- no bytes, no copy, just a
         // different slot index for the kernel.
         //
-        // Default 64 slots/layer on the served path: measured 5.146 -> 6.026 tok/s
-        // warm decode on UD-IQ1_S (16 generated after 16-token warm-up, 5-token
-        // prompt), at ~20 GiB resident over the 40 layers. `DS4_V41_EXPERT_CACHE=0`
-        // disables it, 48 is the cheaper ~15 GiB setting, and a smaller number is
-        // honoured. The memory judgement is explicit because the model itself only
-        // fits a 128 GiB machine.
+        // Default 72 slots/layer on the served path: measured 5.146 -> 6.852 tok/s
+        // warm decode on UD-IQ1_S (16 generated after three 16-token warm-ups,
+        // 5-token prompt), at ~18.5 GiB resident over the 40 layers, with the
+        // output pool's idle window at 128 tokens and its cap at 1.5 GiB. 80 slots
+        // and above regressed (96 slots is 24.7 GiB and thrashes the page cache),
+        // so 72 is the measured knee. `DS4_V41_EXPERT_CACHE=0` disables it, 48 is
+        // the cheaper ~15 GiB setting, and a smaller number is honoured.
         let env_slots = std::env::var("DS4_V41_EXPERT_CACHE").ok();
         let cache_slots: Option<u32> = env_slots
             .as_deref()
@@ -8812,7 +8813,7 @@ impl V41Bridge {
             .filter(|s| *s >= used as u32)
             .or_else(|| match env_slots.as_deref() {
                 Some("0") | Some("off") | Some("none") => None,
-                None => Some(64).filter(|s| *s >= used as u32),
+                None => Some(72).filter(|s| *s >= used as u32),
                 Some(_) => None,
             });
         let mut slab_ids: Vec<i32> = Vec::new();

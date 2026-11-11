@@ -55,7 +55,7 @@ def measure() -> tuple[float, list[float], str]:
         DS4_V41_PORT=os.environ.get("DS4_V41_PORT", "8805"),
         DS4_V41_MAX_TOKENS="16",
         DS4_V41_WARMUP_TOKENS="16",
-        DS4_V41_RUNS=os.environ.get("DS4_V41_RUNS", "4"),
+        DS4_V41_RUNS=os.environ.get("DS4_V41_RUNS", "8"),
         DS4_V41_WARMUP_PASSES=os.environ.get("DS4_V41_WARMUP_PASSES", "3"),
         DS4_V41_LOG=os.environ.get("DS4_V41_LOG", "/tmp/ds4-v41-round.log"),
     )
@@ -83,6 +83,8 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--set-baseline", action="store_true",
                     help="store the measured value as the baseline (first round)")
+    ap.add_argument("--accept", action="store_true",
+                    help="write a measurement below previous after a protocol change")
     args = ap.parse_args()
     if not BIN.exists():
         raise SystemExit(f"missing release binary: {BIN} (cargo build --release -p ds4_server --features metal)")
@@ -105,7 +107,7 @@ def main() -> int:
     # A lever that is slower than the best stored measurement is rejected and
     # must not overwrite it: the baseline is the campaign start, but `current`
     # is the best measured configuration so far.
-    regressed = (not first_round) and previous > 0 and current < previous - 0.02
+    regressed = (not first_round) and (not args.accept) and previous > 0 and current < previous - 0.02
 
     print()
     print(f"goal      {GOAL}")
