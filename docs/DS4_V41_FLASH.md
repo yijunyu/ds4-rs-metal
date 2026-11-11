@@ -126,14 +126,12 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
 - target: **24.8 tok/s**, stock llama.cpp `7071ba3` on an M1 Ultra 128 GB
   (six-shard GSQ-RCO Coder IQ2_XXS export, `-ngl 99 --lazy-mode on -ub 512
   -np 4 -kvu -c 262144`, median of three warmed 128-token generations);
-  the Coder export now runs with 30 of 40 layers on GPU: fused IQ1_M pair and
-  sum6 kernels beside the existing IQ2_XXS arms. One token takes 19.0 s
-  (~0.053 tok/s, output `"I"`), down from 65.9 s all-CPU. The 10 IQ2_XS layers
-  still take the CPU path. The IQ2_XS pair/sum6 kernels were attempted in
-  round 6 but changed the one-token output from `"I"` to `"The"` and were
-  rolled back; a unit-level kernel-vs-CPU gate is required before mapping
-  them. The next gate remains IQ2_XS correctness, then the 128-token x3
-  harness;
+  the Coder export now runs **all 40 layers on GPU**: the IQ1_M and IQ2_XS
+  pair/sum6 kernels pass their CPU gates, and one token takes **2.76 s**
+  (~0.362 tok/s, output `"I"`), down from 65.9 s all-CPU and 18.9 s with ten
+  CPU layers. The generated text matches the CPU fallback. This is still ~68x
+  below 24.8, so the next gate is the pinned 128-token x3 harness and the
+  4-slot/256K protocol;
 - latest: **6.754 tok/s** (8-run median) with the default 72-slot expert cache
   (~18.5 GiB) and output pool idle 128 / cap 1.5 GiB;
 - 96 slots is 24.72 GiB and thrashes the page cache (6.0–9.35 s/token); 80 and

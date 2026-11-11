@@ -1056,11 +1056,11 @@ pub fn decode_step<T: StepTap>(
         let (cpu_gate_ty, _, cpu_down_ty) = src.expert_types(il as usize)?;
         let cpu_moe = !matches!(
             cpu_gate_ty,
-            GgmlType::IQ1_S | GgmlType::IQ1_M | GgmlType::IQ2_XXS
+            GgmlType::IQ1_S | GgmlType::IQ1_M | GgmlType::IQ2_XXS | GgmlType::IQ2_XS
         )
             || !matches!(
                 cpu_down_ty,
-                GgmlType::IQ1_S | GgmlType::IQ1_M | GgmlType::IQ2_XXS | GgmlType::Q2_K
+                GgmlType::IQ1_S | GgmlType::IQ1_M | GgmlType::IQ2_XXS | GgmlType::IQ2_XS | GgmlType::Q2_K
             );
         let chained = phase_on(PHASE_MOE_TAIL) && !cpu_moe;
         let shared_sep = if chained {

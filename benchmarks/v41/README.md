@@ -17,22 +17,12 @@ median swing.
   GSQ-RCO Coder IQ2_XXS export (182.7 GB), `-ngl 99 --lazy-mode on -ub 512
   -np 4 -kvu -c 262144`, `cache_prompt` off, one warm-up discarded, median of
   three warmed 128-token generations.
-- Like-for-like status: the Coder export runs with **30 of 40 layers on GPU**.
-  The IQ1_M pair and sum6 kernels are live beside the existing IQ2_XXS arms;
-  one 5-token prompt to one token now takes **19.0 s** (~0.053 tok/s, output
-  `"I"`), down from 65.9 s on the all-CPU fallback. The 10 IQ2_XS layers still
-  take the CPU path, so this is not yet a serving result and remains far below
-  24.8. The next gate is the IQ2_XS pair and sum6 kernels, then the 128-token
-  x3 harness.
-- IQ2_XS GPU attempt (round 6): mapping the pair/sum6 kernels changed the
-  one-token output from `"I"` to `"The"`, so they were **rolled back**. The
-  30-layer IQ1_M/IQ2_XXS path is the validated baseline (18.8 s, `"I"`). A
-  unit-level kernel-vs-CPU gate is required before the IQ2_XS arms are mapped.
-- Latest: **6.754 tok/s** (default 72-slot expert cache, ~18.5 GiB, 8-run median)
-- Gap: 6.754 / 24.8 = **0.272** of the llama.cpp reference
-- Cache knee: 96 slots is **24.72 GiB** and thrashes the model page cache
-  (6.0–9.35 s/token), and 80/76 slots measured below 72, so 72 is the measured
-  knee. The output pool is pinned at idle 128 / cap 1.5 GiB.
+- Like-for-like status: **all 40 layers on GPU**. The IQ1_M and IQ2_XS
+  pair/sum6 kernels pass their CPU gates; one 5-token prompt to one token takes
+  **2.76 s** (~0.362 tok/s, output `"I"`), down from 65.9 s on the all-CPU
+  fallback and 18.9 s on the 30-layer path. The generated text matches the CPU
+  fallback. This is still ~68x below 24.8, so the next gate is the pinned
+  128-token x3 harness and the 4-slot/256K protocol.
 
 The V4.1 expert cache is on by default at 64 slots/layer; `DS4_V41_EXPERT_CACHE=0`
 disables it and `48` is the cheaper ~15 GiB setting. A round that is slower than the best stored measurement is rejected and does

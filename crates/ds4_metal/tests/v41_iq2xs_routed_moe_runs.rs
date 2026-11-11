@@ -25,7 +25,6 @@ fn floats(b: &[u8]) -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "IQ2_XS pair now matches CPU; the sum6 out still mismatches, so keep unmapped"]
 fn layer_39_iq2_xs_matches_a_cpu_decode() {
     let path = first_shard();
     if !path.exists() {
@@ -122,11 +121,20 @@ fn layer_39_iq2_xs_matches_a_cpu_decode() {
             cpu_mid[slot * ff as usize + row] = ((g / (1.0 + (-g).exp())) * u) as f32;
         }
     }
+    // The down tensor's rows are `ff` wide, not `d`: its row stride is
+    // (ff/256)*74, not the gate/up (d/256)*74. Using the gate stride here was
+    // the bug in the earlier out oracle, not in the kernel.
+    let down_row_bytes = (ff as usize / QK_K) * 74;
+    let down_expert_bytes = down_row_bytes * d as usize;
+    let decode_down = |sp: &ExpertSpan<'_>, expert: usize, row: usize| -> Vec<f32> {
+        let at = sp.offset + expert * down_expert_bytes + row * down_row_bytes;
+        dequant_iq2_xs(&sp.bytes[at..at + down_row_bytes])
+    };
     let mut worst_out = 0f64;
     for out_row in [0usize, 1, 7, 8, 5119] {
         let mut want = 0f64;
         for (slot, &e) in selected.iter().enumerate() {
-            let wd = decode_row(&span("ffn_down_exps"), e as usize, out_row);
+            let wd = decode_down(&span("ffn_down_exps"), e as usize, out_row);
             for j in 0..ff as usize {
                 want += wd[j] as f64 * moe.mid[slot * ff as usize + j] as f64;
             }
