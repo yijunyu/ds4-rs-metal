@@ -628,3 +628,19 @@ names, and exactly the change that measured 243 ms when it was tried with the
 wait removed. The ordering that has not been tried is: land the device split
 alone (no wait removed, text-gated), prove it neutral, and only then remove the
 wait.
+
+**The device split landed; deleting the wait does not pay (round 63).** The
+split the output chain's HC sum reads is now a device buffer
+(`HcProject::split_dev`), and `encode_hc_expand`/`encode_hc_mix_norm` take it
+directly; the host vector exists only for taps and for the compressor. That
+alone was text-identical and timing-neutral (163.16 ms against 160.11, inside
+the 151-177 run spread).
+
+Then the wait was dropped where no host consumer reads the split (the 32
+layers that are not index sources, keeping it on 2/8/14/20 and 24/28/32/36):
+**160.17 ms against 160.11**. Neutral. The idle a wait removes does not
+disappear, it moves to the next wait, because at those points the pipeline is
+encode-bound rather than wait-bound. So the 45.4 ms `drain` column is not
+recoverable by deleting waits one at a time; it is recoverable by issuing fewer
+dispatches or encoding them faster. The wait stays, the device split stays (it
+removes one upload a layer), and the "fewer waits" line is closed.

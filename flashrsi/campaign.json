@@ -95,9 +95,9 @@
     }
   },
   "open_mechanisms": [
-    "routed_moe: the top site in the SERVED process at 31.8 ms GPU (the test understated it at 22.6); its experts are IQ1_M and that kernel already uses the hoisted-min algebra",
-    "the 146-wait drain (45.4 ms): completion latency per waited submission, not a fixed tax (an empty CB is 0.024 ms, a production-shaped one ~0.30 ms). Device split is the prerequisite to merging the three per-layer sites; the untried ordering is split-alone first, merge after",
-    "B-way decode (docs/V41_BATCH_PLAN.md): shape, not constant -- but the dense-only first step needs decode_step to take B tokens, which is a rewrite rather than an edit",
+    "dispatch count: 2689 a token, of which kernel_dsv41_bf16_linear is 784 (29%) at 8.4 tg/dispatch; fewer dispatches is now the only drain lever left",
+    "routed_moe: top served site at 31.8 ms GPU; its IQ1_M kernel already uses the hoisted-min algebra",
+    "B-way decode (docs/V41_BATCH_PLAN.md): needs decode_step to take B tokens, a rewrite rather than an edit",
     "cross-request KV prefix reuse for V4.1 (unimplemented; 708 of 771 s at four slots)",
     "clean absolute baseline on a free machine (F5)"
   ],
@@ -112,7 +112,8 @@
     "routed NR0 4->8: wrong output (probe returned '-')",
     "cache 48/64/72/80/96, pool bucketing, grouped projections, no-copy experts, Q5 row/simdgroup changes, pread/memcpy swaps, slab depth",
     "fast-kernel NSG=4: 61.2 vs 55.4 GB/s grouped, 72.7 vs 68.3 plain, inside the 55-66 GB/s run-to-run spread",
-    "fast q5_K NR0=1 (llama.cpp's N_R0_Q5_K): 59.4 vs 56.9 GB/s grouped, 68.7 vs 67.6 plain, and identical rows -- within noise; NR0=2 stays"
+    "fast q5_K NR0=1 (llama.cpp's N_R0_Q5_K): 59.4 vs 56.9 GB/s grouped, 68.7 vs 67.6 plain, and identical rows -- within noise; NR0=2 stays",
+    "no-wait mix/project on the 32 non-index layers (device split in place): 160.17 vs 160.11 ms, neutral -- the idle moves to the next wait; the pipeline is encode-bound there"
   ],
   "feedback": {
     "queue": "benchmarks/tilecov/feedback.db",

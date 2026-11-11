@@ -827,6 +827,11 @@ pub struct HcProject {
     pub qr: Vec<f32>,
     pub q: metal::Buffer,
     pub kv: metal::Buffer,
+    /// The same split the host vector carries, still on the device. The output
+    /// chain reads its gates from HERE: the host readback exists only for taps
+    /// and for the compressor, so a caller that does not need it can skip the
+    /// wait without changing a single arithmetic operation.
+    pub split_dev: metal::Buffer,
 }
 
 impl V41Bridge {
@@ -3077,7 +3082,12 @@ impl V41Bridge {
             let kvbuf = self.counted_buffer_with_data(
                 kv.as_ptr() as *const _, (kv.len() * 4) as u64, shared,
             );
-            return Ok(HcProject { split, norm, qr, q: qbuf, kv: kvbuf });
+            let split_dev = self.counted_buffer_with_data(
+                split.as_ptr() as *const _,
+                (split.len() * 4) as u64,
+                MTLResourceOptions::StorageModeShared,
+            );
+            return Ok(HcProject { split, norm, qr, q: qbuf, kv: kvbuf, split_dev });
         }
 
         let hc_values = (n_hc * n_embd) as usize;
@@ -3111,6 +3121,7 @@ impl V41Bridge {
             hc_eps,
             eps,
             false,
+            None,
         )?;
         let (qrbuf, qbuf, kvbuf) = self.encode_attention_project(
             cb,
@@ -3152,6 +3163,7 @@ impl V41Bridge {
                 qr: Vec::new(),
                 q: qbuf,
                 kv: kvbuf,
+                split_dev: splitbuf.clone(),
             });
         }
         self.wait_and_charge_gpu(&cb);
@@ -3171,6 +3183,7 @@ impl V41Bridge {
             qr: read(&qrbuf, n_lora_q as usize),
             q: qbuf,
             kv: kvbuf,
+            split_dev: splitbuf.clone(),
         })
     }
 
@@ -3741,6 +3754,7 @@ impl V41Bridge {
             hc_eps,
             norm_eps,
             split_gates,
+            None,
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
@@ -3867,6 +3881,7 @@ impl V41Bridge {
             hc_eps,
             norm_eps,
             split_gates,
+            None,
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
@@ -3918,6 +3933,7 @@ impl V41Bridge {
         hc_eps: f32,
         norm_eps: f32,
         split_gates: bool,
+        gates_dev: Option<&metal::Buffer>,
     ) -> Result<(metal::Buffer, metal::Buffer)> {
         let hc_values = n_hc * n_embd;
         let mix_hc = 2 * n_hc + n_hc * n_hc;
@@ -3943,7 +3959,10 @@ impl V41Bridge {
             bail!("hc mix: {} norm weights for {n_embd}", norm_weight.len());
         }
         let want_gates = if split_gates { mix_hc } else { n_hc } as usize;
-        if gates.len() != want_gates {
+        // A chained caller passes the gates as a device buffer and may hand an
+        // empty host slice; validating the slice would reject the very case the
+        // device split exists for.
+        if gates_dev.is_none() && gates.len() != want_gates {
             bail!("hc mix: {} gates, want {want_gates}", gates.len());
         }
 
@@ -3998,7 +4017,13 @@ impl V41Bridge {
         let (wbuf, w_off) = self.weight_buffer(mix_weight);
         let scalebuf = mk(scale);
         let basebuf = mk(base);
-        let gatebuf = mk(gates);
+        // The gates are already a device buffer when the caller chained the
+        // split forward; uploading the host copy again would be the very round
+        // trip the device split exists to remove.
+        let gatebuf = match gates_dev {
+            Some(b) => b.clone(),
+            None => mk(gates),
+        };
         let nwbuf = mk(norm_weight);
         let hc_bytes = (hc_values as usize * 4) as u64;
         let embd_bytes = (n_embd as usize * 4) as u64;
@@ -5560,6 +5585,9 @@ impl V41Bridge {
         // The router, encoded into this same buffer. `ffn_norm` is handed over on the
         // device; the selection comes back in the sixth return value.
         router_after: Option<RouterAfter<'_>>,
+        // The split the output chain's HC sum reads, when the caller has it on
+        // the device. `None` falls back to uploading `attn_split`.
+        split_dev: Option<&metal::Buffer>,
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Option<RouterSelection>)> {
         // Unfused, and the only path when the mix weight is not F32, matching
         // `expand_then_mix_norm`'s own fallback condition.
@@ -5605,7 +5633,9 @@ impl V41Bridge {
             bail!("attn out + after: {} residual floats for {n_hc} x {n_embd}", residual_hc.len());
         }
         let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
-        if attn_split.len() != mix_hc {
+        // With the split already on the device the host copy may be empty: it is
+        // only validated when it is the thing the gates will come from.
+        if split_dev.is_none() && attn_split.len() != mix_hc {
             bail!("attn out + after: {} split floats for a {mix_hc}-wide row", attn_split.len());
         }
         if n_hc != 4 {
@@ -5620,7 +5650,10 @@ impl V41Bridge {
             self.counted_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
         };
         let rbuf = mk(residual_hc);
-        let sbuf = mk(attn_split);
+        let sbuf = match split_dev {
+            Some(b) => b.clone(),
+            None => mk(attn_split),
+        };
         let expanded = self.out_buffer((hc_values * 4) as u64, shared);
 
         let cb = self.command_buffer_at("attn_out_chain");
@@ -5690,6 +5723,7 @@ impl V41Bridge {
             hc_eps,
             norm_eps,
             true,
+            split_dev,
         )?;
         // Stage four, when the caller chained it: the router, whose logits matvec is
         // the only consumer of the `ffn_norm` the mix+norm just wrote. `obuf` goes

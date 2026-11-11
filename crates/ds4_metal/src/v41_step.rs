@@ -492,6 +492,12 @@ pub fn decode_step<T: StepTap>(
     for il in 0..N_LAYER {
         // The attention split is consumed by the output chain, so its host
         // read (and the wait) stays for now; q and kv are device buffers.
+        // The split is on the device (`split_dev`), so the output chain does
+        // not need the host copy -- but the compressor and indexer still read
+        // `norm`/`qr` on the index-source layers, and a capturing caller reads
+        // everything. Dropping the wait on the other 32 layers measured
+        // 160.17 ms against 160.11: the idle it removes is host-encode time
+        // moving to the next wait, not a recoverable queue tax. The wait stays.
         let need_host = true;
         let _ = capture;
         // `pre` is tapped as this layer's INPUT, which is where the reference
@@ -994,6 +1000,7 @@ pub fn decode_step<T: StepTap>(
                 } else {
                     None
                 },
+                Some(&proj.split_dev),
             )?;
         tap.see(pos, il, Stage::AttnLow, &low)?;
         tap.see(pos, il, Stage::Block, &block)?;
