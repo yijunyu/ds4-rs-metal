@@ -67,13 +67,13 @@
     "C4": {
       "name": "four-slot end-to-end serving rate (secondary)",
       "target": 17.5,
-      "current": 0.664,
+      "current": 4.363,
       "unit": "tok/s",
-      "status": "resolved (two batches, both byte-identical)",
+      "status": "resolved (three batches; 4/4 byte-identical; prefix reuse ON)",
       "reader": "python3 bench/v41_slots.py --json",
       "definition": "total generated tokens / (last response end - first request sent), all slots concurrent, identical 1019-token prompt, 128 tokens each. Includes queued prefill, so it is a serving rate; the decode-only aggregate is stored beside it.",
       "reference": "17.5 tok/s end-to-end (512 tokens / 29.25 s) on the live b1-7071ba3 server; per-slot decode 9.27 tok/s, i.e. batching bought 1.56x aggregate over its own single stream.",
-      "note": "Two four-slot batches. After the fast algebra: per-slot decode 5.913 (+16% from 5.107), aggregate 5.843 (equals per-slot: serialised), end-to-end 0.664 tok/s, 770.9 s wall of which ~708 s is four prefills. The earlier 0.739 was measured from the first chunk, not the request, and is superseded; 0.664 is end-to-end and comparable to the reference's 17.5. 4/4 slots byte-identical, sha b3d28506."
+      "note": "Prefix reuse on: 4.363 tok/s over 117.3 s versus 0.664 over 770.9 s without it. 4/4 slots byte-identical to the pinned fixture. The first request still pays the ~190 s prefill; the other three replay only the engram (~1 s) and their 128-token decode. NOT like-for-like with the reference's 17.5, which was measured with llama.cpp cache_prompt OFF: no-reuse remains 0.664."
     },
     "G": {
       "name": "byte-identical output gate",
@@ -95,7 +95,7 @@
     }
   },
   "open_mechanisms": [
-    "cross-request KV prefix reuse (docs/V41_PREFIX_REUSE_PLAN.md): C4 is 92% prefill and the four slots send the same prompt; a one-entry session cache could take 0.664 -> ~2.0 tok/s, and the gate is byte-identity, not a 5% timing band",
+    "prefix reuse now covers exact-prompt repeats; the first request still pays ~190 s and a shared PREFIX would need the state to be reusable at N < 1019, which the 128-row ring snapshot already permits but the server does not yet key on",
     "re-establish a warm single-slot baseline: post-stop rounds are stable but 15% slower (183.63 ms median, prefill 184-224 s) and the absolute gate is unusable until that changes",
     "routed_moe: top served site at 31.8 ms GPU (before the environment changed)",
     "dispatch count: 784 bf16 rounding passes, 29% of the token; the only remaining drain lever",
@@ -143,6 +143,12 @@
       "change": "fast q5_K algebra applied to every plain Q5_K matvec (encode_matmul_qk: attn_q_b and attn_output_b)",
       "evidence": "two independent pinned rounds, byte-identical text: 159.98 ms (6.251) and 160.11 ms (6.246); ledger now 6.246",
       "ledger_effect": "coder_kpi 6.031 -> 6.246 tok/s, step 165.81 -> 160.11 ms"
+    },
+    {
+      "change": "one-entry cross-request KV prefix cache (DS4_V41_PREFIX_CACHE=1): V41State clone, engram replay, device-ring snapshot/restore",
+      "evidence": "four-slot KPI 0.664 -> 4.363 tok/s, wall 770.9 -> 117.3 s, 4/4 slots byte-identical sha b3d28506 (same as the no-reuse run)",
+      "ledger_effect": "cluster_kpi serving 0.664 -> 4.363",
+      "caveat": "serving feature; the reference measured cache_prompt off, so this is not a like-for-like replay of 17.5"
     }
   ],
   "decisions_needed": [

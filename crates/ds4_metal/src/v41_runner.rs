@@ -233,6 +233,23 @@ impl V41DecodeRunner {
     }
 }
 
+/// A prefilled session's state, reusable by another session on the same prompt.
+///
+/// The KV rings, the compressed and indexer caches and the position are host
+/// vectors, so the fork is a clone; the device mirrors are rebuilt per step
+/// from those rings. `logits` is carried because it is the prefill's last
+/// output, the first token's distribution -- without it a reused session could
+/// not sample where it left off.
+#[derive(Clone)]
+pub struct V41PrefillSnapshot {
+    tokens: Vec<i32>,
+    state: V41State,
+    pos: u32,
+    logits: Vec<f32>,
+    /// The DEVICE rings at snapshot time; see `window_snapshot`.
+    rings: Vec<Option<Vec<f32>>>,
+}
+
 /// One conversation's worth of state.
 pub struct V41DecodeSession<'a> {
     runner: &'a V41DecodeRunner,
@@ -302,6 +319,48 @@ impl<'a> V41DecodeSession<'a> {
             self.step(*t)?;
         }
         Ok(&self.logits)
+    }
+
+    /// A snapshot of this session after prefilling `tokens`, for another
+    /// session that will be asked the same prompt.
+    pub fn snapshot(&self, tokens: &[i32]) -> V41PrefillSnapshot {
+        V41PrefillSnapshot {
+            tokens: tokens.to_vec(),
+            state: self.state.clone(),
+            pos: self.pos,
+            logits: self.logits.clone(),
+            rings: self.runner.bridge.window_snapshot(),
+        }
+    }
+
+    /// Adopt a snapshot instead of prefilling: clone its state, restore its
+    /// logits, and advance a fresh engram through the same tokens. The engram
+    /// is the one thing that is NOT in `V41State` -- it is a rolling history
+    /// behind a trait object -- so it is replayed rather than copied, which is
+    /// host work and leaves the once-per-position contract in one place.
+    pub fn adopt(&mut self, snap: &V41PrefillSnapshot) -> Result<()> {
+        if snap.pos as usize != snap.tokens.len() {
+            bail!(
+                "prefill snapshot: pos {} for {} tokens",
+                snap.pos,
+                snap.tokens.len()
+            );
+        }
+        self.state = snap.state.clone();
+        self.pos = snap.pos;
+        self.logits = snap.logits.clone();
+        self.pre.clear();
+        // The device rings are the live KV state (the host rings are the
+        // first-use template), and the 128-row window means a later session
+        // overwrites the prefix's oldest rows. Put the snapshot's rings back
+        // before decoding, and drop the key-cache mirror so its row count is
+        // rebuilt from the cloned host cache.
+        self.runner.bridge.window_restore(&snap.rings)?;
+        self.runner.bridge.reset_session_mirrors();
+        for t in &snap.tokens {
+            self.engram.rows_for(*t)?;
+        }
+        Ok(())
     }
 
     pub fn logits(&self) -> &[f32] {

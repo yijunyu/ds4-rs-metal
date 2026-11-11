@@ -8066,6 +8066,73 @@ impl V41Bridge {
         Ok(ws[layer].as_ref().unwrap().clone())
     }
 
+    /// Drop the per-layer window and per-owner key-cache DEVICE mirrors.
+    ///
+    /// They are single copies shared by every session: the window is uploaded
+    /// on first use and thereafter only the newly written slot is copied, and
+    /// the key cache is keyed by its row count. That is correct for sessions
+    /// that start at position 0 in order, and it is WRONG for a session that
+    /// adopts a prefilled state at position N -- the ring still holds another
+    /// session's later positions. A prefix-reuse adopt therefore resets the
+    /// mirrors and pays one full upload, which is 10.5 MB over all layers.
+    pub fn reset_session_mirrors(&self) {
+        for c in self.key_cache_dev.lock().unwrap().iter_mut() {
+            *c = None;
+        }
+    }
+
+    /// Copy every layer's DEVICE raw-KV ring out, for a prefill snapshot.
+    ///
+    /// The host rings are NOT the live state after the first step: the mix
+    /// chain blits each new row into the device ring and leaves the host copy as
+    /// the first-use template. The device ring is also only 128 rows deep, so a
+    /// session that decodes even one token overwrites the oldest rows of the
+    /// prefix it just prefilled. A reusable snapshot therefore has to carry the
+    /// rings themselves, not the stale host template.
+    pub fn window_snapshot(&self) -> Vec<Option<Vec<f32>>> {
+        let ws = self.window_dev.lock().unwrap();
+        ws.iter()
+            .map(|o| {
+                o.as_ref().map(|b| {
+                    let n = (b.length() / 4) as usize;
+                    let mut v = vec![0.0f32; n];
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            b.contents() as *const f32,
+                            v.as_mut_ptr(),
+                            n,
+                        );
+                    }
+                    v
+                })
+            })
+            .collect()
+    }
+
+    /// Put a snapshot's rings back into the device buffers before decoding.
+    pub fn window_restore(&self, rings: &[Option<Vec<f32>>]) -> Result<()> {
+        let mut ws = self.window_dev.lock().unwrap();
+        for (i, r) in rings.iter().enumerate() {
+            let Some(v) = r else { continue };
+            if i >= ws.len() {
+                bail!("window restore: layer {i} out of range");
+            }
+            if ws[i].is_none() {
+                ws[i] = Some(
+                    self.out_buffer_kept((v.len() * 4) as u64, MTLResourceOptions::StorageModeShared),
+                );
+            }
+            let b = ws[i].as_ref().unwrap();
+            if b.length() < (v.len() * 4) as u64 {
+                bail!("window restore: layer {i} buffer {} < {}", b.length(), v.len() * 4);
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(v.as_ptr(), b.contents() as *mut f32, v.len());
+            }
+        }
+        Ok(())
+    }
+
     /// Keep one layer's raw-KV ring current on the device. The host ring stays
     /// authoritative; only the slot just written is copied after the first use.
     pub fn sync_window(

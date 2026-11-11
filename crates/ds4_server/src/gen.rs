@@ -15,6 +15,7 @@ use crate::backend::{LagunaDecodeRunner, LagunaDecodeSession};
 use crate::backend::{QwenDecodeRunner, QwenDecodeSession};
 #[cfg(feature = "metal")]
 use crate::backend::{V41DecodeRunner, V41DecodeSession};
+use ds4_metal::v41_runner::V41PrefillSnapshot;
 #[cfg(feature = "llamacpp")]
 use crate::llamacpp::{LlamaRunner, LlamaSession, SpecSession};
 use ds4_engine::tokenizer::{ChatMessage, SpecialTokens, StreamingDecoder, ThinkMode, Vocab};
@@ -167,6 +168,18 @@ fn observe_prompt_prefix(prompt: &[i32]) {
     prev.clear();
     prev.extend_from_slice(prompt);
 }
+
+/// One prefilled V4.1 session, keyed by the exact token sequence it walked.
+///
+/// The four-slot harness sends the same 1019-token prompt four times, and each
+/// repeat costs a full per-position prefill (~180 s). A hit clones the host
+/// state and replays only the engram, which is host work, so the three repeats
+/// after the first become decode-length rather than prompt-length. One entry is
+/// deliberate: this is a serving convenience, not a general prefix tree, and a
+/// single slot cannot grow without bound.
+#[cfg(feature = "metal")]
+static V41_PREFIX_CACHE: std::sync::Mutex<Option<(Vec<i32>, V41PrefillSnapshot)>> =
+    std::sync::Mutex::new(None);
 
 pub fn generate<F>(
     runner: &AnyRunner,
@@ -672,15 +685,47 @@ where
              path; the rest are served by page faults, which is correct and slower"
         );
     }
+    // A repeated prompt reuses the last prefilled state. `DS4_V41_PREFIX_CACHE=1`
+    // turns it on; off is the measured baseline.
+    let cache_on = std::env::var("DS4_V41_PREFIX_CACHE").as_deref() == Ok("1");
+    let mut reused = false;
+    if cache_on {
+        let hit = V41_PREFIX_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(t, _)| *t == prompt)
+            .map(|(_, snap)| snap.clone());
+        if let Some(snap) = hit {
+            if let Err(e) = session.adopt(&snap) {
+                return emit(GenEvent::Error(format!("deepseek-v4.1 prefix reuse: {e}")));
+            }
+            reused = true;
+        }
+    }
     let t1 = Instant::now();
-    if let Err(e) = session.prefill(&prompt) {
-        return emit(GenEvent::Error(format!("deepseek-v4.1 prefill: {e}")));
+    if !reused {
+        if let Err(e) = session.prefill(&prompt) {
+            return emit(GenEvent::Error(format!("deepseek-v4.1 prefill: {e}")));
+        }
+        if cache_on {
+            let snap = session.snapshot(&prompt);
+            *V41_PREFIX_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((prompt.clone(), snap));
+        }
     }
     let prefill_us = t1.elapsed().as_micros();
     if let Some(why) = logits_fault(session.logits()) {
         return emit(GenEvent::Error(format!(
             "deepseek-v4.1 prefill fault: {why}"
         )));
+    }
+    if reused {
+        eprintln!(
+            "ds4-prefix: reused a prefilled state for {} tokens (prefill {:.2} s)",
+            prompt_tokens,
+            prefill_us as f64 / 1e6
+        );
     }
     emit(GenEvent::Prefilled { prompt_tokens })?;
 

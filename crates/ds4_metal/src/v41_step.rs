@@ -335,6 +335,7 @@ pub struct StepReport {
 }
 
 /// The state `ds41_gpu_graph` carries, both across layers and across positions.
+#[derive(Clone)]
 pub struct V41State {
     /// One 128-row raw KV ring per layer.
     window: Vec<Vec<f32>>,

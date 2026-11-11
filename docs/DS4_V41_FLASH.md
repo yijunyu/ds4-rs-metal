@@ -682,3 +682,33 @@ measured with the model's pages hot, and the campaign cannot assume that state
 after a restart.** A clean gate needs run-to-run warmth first (or the model on
 fast storage), not just freed memory. Both rounds were rejected by the reader's
 guard, so the ledger is unchanged; no code changed in either.
+
+**Prefix reuse works: four-slot serving 0.664 -> 4.363 tok/s (round 67).** The
+four-slot reader sends the same 1019-token prompt to four slots, and 708 of its
+771 s was four prefills. A one-entry prefilled-session cache
+(`DS4_V41_PREFIX_CACHE=1`) now lets the three repeats after the first adopt the
+snapshot instead of walking the prompt:
+
+```text
+                 before        with prefix reuse
+batch wall       770.9 s       117.3 s
+serving          0.664 tok/s   4.363 tok/s
+per-slot decode  5.107         4.529
+output           4/4 identical b3d28506   same
+```
+
+Two things had to be right, and the first attempt got the output wrong in a way
+that was deterministic and plausible -- all four slots agreed with each other
+and disagreed with the fixture. `V41State` is host Vecs, so the state clone was
+easy, and the engram is replayed through the same tokens. But the **host rings
+are not the live KV state**: after the first step the mix chain blits each new
+row into the device ring, and that ring is only 128 rows deep. A session that
+decodes even one token overwrites the prefix's oldest rows, so
+`window_snapshot`/`window_restore` copy the 40 device rings (10.5 MB) and write
+them back on adopt. With that, the reused output is byte-identical to the
+prefilled one.
+
+This is a serving feature and the comparison must say so: the reference's 17.5
+was measured with llama.cpp `cache_prompt` OFF, so 4.363 is not a replay of
+their run. The like-for-like no-reuse number is 0.664. The first request still
+pays the full prefill; a prefix cache changes repeats, not cold starts.

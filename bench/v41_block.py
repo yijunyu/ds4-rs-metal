@@ -32,6 +32,16 @@ def feedback_open() -> int | None:
     return sum(1 for line in out.stdout.splitlines() if line.startswith("open "))
 
 
+def four_slot_line(c4: dict) -> str:
+    if not c4:
+        return "UNMEASURED (bench/v41_slots.py)"
+    v = c4.get("serving_tok_s", c4.get("serving_tok_s_incl_prefill"))
+    if isinstance(v, list):
+        v = v[0] if v else None
+    tag = " (prefix reuse on)" if c4.get("prefix_cache") else ""
+    return f"{v}/17.5 tok/s end-to-end{tag}"
+
+
 def main() -> int:
     campaign = json.loads(CAMPAIGN.read_text())
     state = json.loads(STATE.read_text())
@@ -82,11 +92,7 @@ def main() -> int:
         "delta": None if delta is None else round(delta, 4),
         "step_ms": state.get("coder_kpi", {}).get("step_ms_median"),
         "gate": gate,
-        "four_slot": (
-            f"{c4.get('serving_tok_s', c4.get('serving_tok_s_incl_prefill'))}/17.5 tok/s end-to-end"
-            if c4
-            else "UNMEASURED (bench/v41_slots.py)"
-        ),
+        "four_slot": four_slot_line(c4),
         "open": len(mechanisms),
         "next": next_action,
         "feedback_open": open_fb,
