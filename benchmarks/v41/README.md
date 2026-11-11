@@ -17,12 +17,12 @@ median swing.
   GSQ-RCO Coder IQ2_XXS export (182.7 GB), `-ngl 99 --lazy-mode on -ub 512
   -np 4 -kvu -c 262144`, `cache_prompt` off, one warm-up discarded, median of
   three warmed 128-token generations.
-- Like-for-like status: **all 40 layers on GPU**. The IQ1_M and IQ2_XS
-  pair/sum6 kernels pass their CPU gates; one 5-token prompt to one token takes
-  **2.76 s** (~0.362 tok/s, output `"I"`), down from 65.9 s on the all-CPU
-  fallback and 18.9 s on the 30-layer path. The generated text matches the CPU
-  fallback. This is still ~68x below 24.8, so the next gate is the pinned
-  128-token x3 harness and the 4-slot/256K protocol.
+- Like-for-like status: **all 40 layers on GPU** and the **top-k merge** is
+  live. One warm-up discarded, three measured 128-token generations at a
+  1019-token prompt: median **210.80 ms/step = 4.744 tok/s**, outputs
+  identical. The llama.cpp target is 24.8, so the gap is **5.2x**; prefill is
+  still ~200 s against the reference's 207 t/s, and the server is single-slot
+  rather than four. Next: cut the 210.8 ms decode step toward 40 ms.
 
 The V4.1 expert cache is on by default at 64 slots/layer; `DS4_V41_EXPERT_CACHE=0`
 disables it and `48` is the cheaper ~15 GiB setting. A round that is slower than the best stored measurement is rejected and does

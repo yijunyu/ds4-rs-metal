@@ -130,10 +130,11 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
   pair/sum6 kernels pass their CPU gates, and one token takes **2.76 s**
   (~0.362 tok/s, output `"I"`), down from 65.9 s all-CPU and 18.9 s with ten
   CPU layers. The generated text matches the CPU fallback. This is still ~68x
-  below 24.8. A first 128-token all-GPU generation (878 prompt tokens) ran at
-  **3.10 tok/s decode** (322.5 ms/step, 193.5 s prefill, 234.8 s wall). The
-  top-k path is limited to 1024 scores, so the exact llama.cpp harness
-  (1005 prompt + 128 generated = 1133) needs the merge pass; then two more
+  below 24.8. The top-k merge now lifts the 1024-score limit; three measured
+  128-token generations at a 1019-token prompt give a median **210.80 ms/step
+  = 4.744 tok/s**, with identical outputs. The gap to 24.8 is **5.2x**; prefill
+  is ~200 s and the server is single-slot, so the next work is cutting the
+  decode step toward 40 ms and then the four-slot/256K comparison; then two more
   runs for the x3 median and the 4-slot/256K protocol;
 - latest: **6.754 tok/s** (8-run median) with the default 72-slot expert cache
   (~18.5 GiB) and output pool idle 128 / cap 1.5 GiB;
