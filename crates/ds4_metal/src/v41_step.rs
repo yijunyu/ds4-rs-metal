@@ -1197,6 +1197,10 @@ pub fn decode_step<T: StepTap>(
             .map(|i| (c.by_site[i].0, c.by_site[i].1, c.by_site_ns[i], c.by_site_gpu_ns[i], c.by_site_dispatch[i]))
             .collect();
         rows.sort_by(|a, b| b.2.cmp(&a.2));
+        let (spans, taken, declined) = bridge.pread_stats();
+        eprintln!(
+            "ds4-cost-pread: spans={spans} taken={taken} declined={declined}"
+        );
         eprintln!(
             "ds4-cost: cbs={} host_charges={} gpu_ms={:.1} out_alloc={} recycled={} expert_hits={} misses={}",
             c.command_buffers, c.host_charges, c.gpu_ns as f64 / 1e6,
