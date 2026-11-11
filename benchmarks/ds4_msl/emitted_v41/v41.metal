@@ -1122,8 +1122,8 @@ kernel void ds4_kernel_mul_mv_id_iq2_xs_pair_swiglu_f32(
                     su2 += yl[8 * l + j] * (float)gridu[j] * ((signu & ds4_metal_kmask_iq2xs[j]) ? -1.0f : 1.0f);
                 }
             }
-            sumg[row] += 0.25f * (d1g * sg1 + d2g * sg2);
-            sumu[row] += 0.25f * (d1u * su1 + d2u * su2);
+            sumg[row] += d1g * sg1 + d2g * sg2;
+            sumu[row] += d1u * su1 + d2u * su2;
 
             qg  = (device const uint16_t *)((device const char *)qg  + (uint)nb01);
             qu  = (device const uint16_t *)((device const char *)qu  + (uint)nb01);

@@ -25,7 +25,7 @@ fn floats(b: &[u8]) -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "IQ2_XS pair/sum6 mismatch the CPU decode; keep unmapped until fixed"]
+#[ignore = "IQ2_XS pair now matches CPU; the sum6 out still mismatches, so keep unmapped"]
 fn layer_39_iq2_xs_matches_a_cpu_decode() {
     let path = first_shard();
     if !path.exists() {
@@ -128,7 +128,7 @@ fn layer_39_iq2_xs_matches_a_cpu_decode() {
         for (slot, &e) in selected.iter().enumerate() {
             let wd = decode_row(&span("ffn_down_exps"), e as usize, out_row);
             for j in 0..ff as usize {
-                want += wd[j] as f64 * cpu_mid[slot * ff as usize + j] as f64;
+                want += wd[j] as f64 * moe.mid[slot * ff as usize + j] as f64;
             }
         }
         let got = moe.out[out_row] as f64;
