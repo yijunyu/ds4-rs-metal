@@ -17,6 +17,14 @@ median swing.
   GSQ-RCO Coder IQ2_XXS export (182.7 GB), `-ngl 99 --lazy-mode on -ub 512
   -np 4 -kvu -c 262144`, `cache_prompt` off, one warm-up discarded, median of
   three warmed 128-token generations.
+- Reference semantics resolved (2026-11-11): an already-running `b1-7071ba3`
+  server on `:8017` re-measured at **23.93 / 23.33 / 23.75 tok/s** on three
+  warmed single 128-token generations (1015-token prompt), so 24.8 is a
+  **per-request** rate, not a four-slot aggregate. Four concurrent generations
+  on the same server gave **17.5 tok/s end-to-end** (512 tokens / 29.25 s,
+  per-slot decode 9.27 tok/s): batching four rows costs ~2.6x a single step and
+  buys 1.56x aggregate. `bench/v41_slots.py` measures our side of that; see
+  `flashrsi/campaign.json`.
 - Like-for-like status: **all 40 layers on GPU** and the **top-k merge** is
   live. One warm-up discarded, three measured 128-token generations at a
   1019-token prompt: median **183.93 ms/step = 5.437 tok/s**, outputs
@@ -47,3 +55,11 @@ python3 bench/v41_coder_round.py             # write coder_kpi
 
 The model path can be overridden with `DS4_V41_MODEL`; the benchmark starts and
 stops its own server.
+
+Four-slot serving rate (four concurrent 1019-token requests, 128 generated,
+ctx 262144; the objective's concurrency protocol):
+
+```sh
+python3 bench/v41_slots.py --dry-run --json   # measure, do not write cluster_kpi
+python3 bench/v41_slots.py                    # write cluster_kpi
+```

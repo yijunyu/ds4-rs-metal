@@ -349,3 +349,21 @@ profile or optimize the existing V4.1 kernels as they stand. Using it would
 require porting the Q5_K / IQ1_M / IQ2_XS dequant-matvec kernels into the tile
 DSL first; that is a hand-written kernel project, not a `tile -O4` run. The
 attention-output and routed-MoE rewrite therefore stays hand-written MSL.
+
+**Reference re-measured: 24.8 is per-request (round 51).** The reference engine
+was still serving the same six-shard Coder export on `127.0.0.1:8017` (build
+`b1-7071ba3`, `total_slots=4`, `-np 4 -kvu -c 262144`), so the ambiguous 24.8
+was re-measured read-only instead of argued about. Three warmed single
+128-token generations at a 1015-token prompt gave **23.93 / 23.33 / 23.75
+tok/s** (median 23.75), byte-identical output, against **36 tok/s** warm
+prefill. 24.8 is therefore a **per-request** rate: the campaign's original
+reading was right, and the single-slot 6.031 is a genuine 4.11x gap (3.94x
+against the re-measure), not a protocol artefact.
+
+The same server measured **four concurrent 128-token generations** at
+**17.5 tok/s end-to-end** (512 tokens in 29.25 s, including 15.5 s of batched
+prefill). Per-slot decode fell to **9.27 tok/s** each (one slot finished at
+5.9), so batching four rows costs llama.cpp ~2.6x a single step and buys only
+**1.56x aggregate**, not 4x. The four-slot target for this engine's reader is
+17.5 tok/s end-to-end, and prefill plus per-token kernel cost dominate it.
+Both readings are in `flashrsi/campaign.json`; feedback F2 is resolved.

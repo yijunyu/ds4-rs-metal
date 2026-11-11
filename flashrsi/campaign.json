@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "campaign_id": "v41-flash-decode",
+  "created": "2026-11-11",
+  "repo": "/Users/yijun/ds4-rs-metal",
+  "declared_goal": "Raise served warm decode of DeepSeek-V4.1-Flash on the six-shard GSQ-RCO Coder IQ2_XXS export from the measured 6.031 tok/s to the recorded llama.cpp 24.8 tok/s, with byte-identical output, at 256K context and the campaign's four-slot concurrency protocol.",
+  "measured_goal": "single_slot_tok_s = 24.8 on the pinned 1019+128 protocol, byte-identical, with >=2 identical repeats; the four-slot aggregate is measured and reported beside it on the same protocol",
+  "reference": {
+    "engine": "stock llama.cpp b1-7071ba3, Metal",
+    "value": 24.8,
+    "unit": "tok/s",
+    "harness": "-ngl 99 --lazy-mode on -ub 512 -np 4 -kvu -c 262144, cache_prompt off, four slots, one warm-up discarded, median of three warmed 128-token generations; prefill 207 tok/s at 1005 tokens",
+    "export": "six-shard GSQ-RCO Coder IQ2_XXS (182.7 GB)",
+    "like_for_like": "RESOLVED 2026-11-11: 24.8 is a PER-REQUEST rate, not a four-slot aggregate. The reference engine itself was still serving on 127.0.0.1:8017 (build b1-7071ba3, total_slots=4, same Coder export); three warmed single 128-token generations at a 1015-token prompt measured 23.93/23.33/23.75 tok/s, median 23.75, with byte-identical output. The declared 24.8 is kept as recorded rather than re-based on one session's 23.75. The remaining mismatch is the export (the stored 6.031 is on the same Coder export) and the prompt length (1019 vs 1015) -- both minor.",
+    "live_reference_measurement": {
+      "date": "2026-11-11",
+      "endpoint": "127.0.0.1:8017 (process 78866, build b1-7071ba3, total_slots=4, --jinja --alias deepseek-v4.1-flash-coder)",
+      "single_stream_tok_s": [
+        23.93,
+        23.33,
+        23.75
+      ],
+      "single_stream_median_tok_s": 23.75,
+      "single_stream_prompt_tokens": 1015,
+      "warm_prefill_tok_s": 36.0,
+      "output_sha256_12": "11ab3675c990",
+      "four_slot_end_to_end_tok_s": 17.5,
+      "four_slot_batch_wall_s": 29.25,
+      "four_slot_generated_tokens": 512,
+      "four_slot_prefill_s": 15.5,
+      "four_slot_per_slot_decode_tok_s": [
+        9.27,
+        9.27,
+        9.27,
+        5.9
+      ],
+      "note": "One four-slot batch, not a median. Batching 4 rows costs llama.cpp ~2.6x a single step (23.75 -> 9.27 per slot), so its four-slot aggregate is ~1.56x single-stream, not 4x."
+    },
+    "local_reproduction": "the installed llama.cpp 0.4.1 has no deepseek41 architecture, but an already-running b1-7071ba3 Metal server on :8017 did serve the Coder export and was measured read-only; ds4.c still rejects both V4.1 exports with 'unsupported V4.1 Engram row encoding'"
+  },
+  "protocol": {
+    "prompt_tokens": 1019,
+    "generated": 128,
+    "context": 262144,
+    "slots": 4,
+    "runs": 3,
+    "warm_memcpy_slab": true,
+    "slab_pread": 0,
+    "expert_cache_slots": 72,
+    "slab_copy_threads": 18,
+    "model": "/Volumes/Data/coder/IQ2_XXS",
+    "prompt_fixture": "crates/ds4_metal/tests/v41_ref/real_prose_400.txt (doubled, 1019 tokens)",
+    "single_slot_reader": "python3 bench/v41_coder_round.py --dry-run",
+    "four_slot_reader": "python3 bench/v41_slots.py --json"
+  },
+  "kpis": {
+    "C": {
+      "name": "single-slot warm decode (primary)",
+      "target": 24.8,
+      "current": 6.031,
+      "unit": "tok/s",
+      "step_ms": 165.81,
+      "status": "resolved",
+      "reader": "python3 bench/v41_coder_round.py --dry-run",
+      "note": "Pinned 1019-token prompt, 128 generated, ctx 262144, 3 runs, byte-identical. Gap 4.11x against the declared 24.8 (3.94x against the live 23.75 re-measure). This is the denominator the campaign declared; it is not replaced by another reading."
+    },
+    "C4": {
+      "name": "four-slot end-to-end serving rate (secondary)",
+      "target": 17.5,
+      "current": 0.739,
+      "unit": "tok/s",
+      "status": "resolved (one batch; >=2 repeats still owed for a banked claim)",
+      "reader": "python3 bench/v41_slots.py --json",
+      "definition": "total generated tokens / (last response end - first request sent), all slots concurrent, identical 1019-token prompt, 128 tokens each. Includes queued prefill, so it is a serving rate; the decode-only aggregate is stored beside it.",
+      "reference": "17.5 tok/s end-to-end (512 tokens / 29.25 s) on the live b1-7071ba3 server; per-slot decode 9.27 tok/s, i.e. batching bought 1.56x aggregate over its own single stream.",
+      "note": "Measured: 0.739 tok/s end-to-end, per-slot decode 5.107, decode-only aggregate 5.091 (no overlap: the server serialises), 4/4 slots byte-identical. Reference on the same protocol: 17.5 end-to-end, 9.27 per-slot decode. 900.0 s batch wall is 800 s of queued prefill."
+    },
+    "G": {
+      "name": "byte-identical output gate",
+      "target": 1,
+      "current": 1,
+      "unit": "gate",
+      "status": "resolved",
+      "reader": "bench/v41_coder_round.py (pinned fixture text) and bench/v41_slots.py (all slots agree)",
+      "note": "A faster candidate with different tokens is rejected, not credited."
+    },
+    "P": {
+      "name": "prefill latency (diagnostic)",
+      "target": null,
+      "current": 164285.4,
+      "unit": "ms at 1019 prompt tokens",
+      "status": "resolved",
+      "reader": "bench/v41_coder_round.py --dry-run (prefill_ms_median)",
+      "note": "Not the KPI, but it gates round cost and the four-slot serving rate: our 1019-token prefill is ~164-205 s against the reference's 5.9 s warm (36 tok/s). Feedback F3: KV reuse reports 100% reusable and still pays it."
+    }
+  },
+  "open_mechanisms": [
+    "attention-output and routed-MoE kernel cost (attn_out_chain ~73 ms, routed_moe ~67 ms of ~106.5 ms GPU busy); the handoff's first mechanism and the one that moves C",
+    "four-slot continuous batching for the V4.1 step (the objective's concurrency requirement; reference batching buys 1.56x aggregate at B=4, so it is secondary to per-token kernel cost)",
+    "prefill: the 1019-token walk costs ~164-205 s with no batched prompt path against the reference's 5.9 s warm / 15.5 s batched; feedback F3 records that KV reuse reports 100% reusable yet still pays it"
+  ],
+  "rejected_do_not_repeat": [
+    "no-wait mix/project: 243.02 ms (GPU bubbles)",
+    "LFU expert cache: wrong output, 285.26 ms",
+    "llama.cpp ClassLRU/CRF: 196.65 ms",
+    "plan-protected LRU: 191.19 ms",
+    "fused BF16-round Q5_K/Q6_K matvec: 178.74 ms",
+    "expert prefetch at 256K: 182.13 ms",
+    "caller-owned pair/sum6 split + deferred down copy: 223.11 ms",
+    "routed NR0 4->8: wrong output (probe returned '-')",
+    "cache 48/64/72/80/96, pool bucketing, grouped projections, no-copy experts, Q5 row/simdgroup changes, pread/memcpy swaps, slab depth"
+  ],
+  "feedback": {
+    "queue": "benchmarks/tilecov/feedback.db",
+    "reader": "tilecov feedback --list",
+    "open": [
+      "F3 prefill paid despite 100% KV reuse"
+    ],
+    "closed": [
+      "F2 24.8 per-request vs aggregate (resolved: per-request, measured 23.75)",
+      "F1 mislabeled duplicate of F3"
+    ]
+  }
+}

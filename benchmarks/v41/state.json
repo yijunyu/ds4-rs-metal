@@ -300,5 +300,36 @@
   "reference_engines": {
     "llama_cpp": "24.8 tok/s decode / 207 t/s prefill recorded on the M1 Ultra (four slots, 256K context, six-shard GSQ-RCO Coder pack)",
     "ds4_c": "rejects both available exports at load with 'unsupported V4.1 Engram row encoding': the GSQ-RCO Coder pack and UD-IQ1_S. There is no ds4.c number for either; the 24.8 reference is llama.cpp on the Coder pack, and our engine is the only one here that loads it."
+  },
+  "cluster_kpi": {
+    "name": "v4.1-coder-four-slot-end-to-end",
+    "slots": 4,
+    "tokens_per_slot": 128,
+    "prompt_tokens": 1019,
+    "ctx": 262144,
+    "per_slot_tok_s_median": 5.107,
+    "per_slot_step_ms": 195.81,
+    "aggregate_decode_tok_s": 5.091,
+    "serving_tok_s": 0.739,
+    "batch_wall_s": 900.0,
+    "decode_windows_s": [
+      [
+        26.53,
+        26.57,
+        23.01,
+        23.68
+      ]
+    ],
+    "byte_identical_across_slots": true,
+    "output_sha256": "b3d28506bea89b19",
+    "reference": {
+      "serving_tok_s": 17.5,
+      "per_slot_decode_tok_s": 9.27,
+      "single_stream_tok_s": 23.75,
+      "source": "live b1-7071ba3 llama-server :8017, same export, measured 2026-11-11"
+    },
+    "protocol": "Four concurrent streaming /v1/completions, identical 1019-token prompts, greedy, 128 generated each, ctx 262144, 72-slot expert cache, memcpy slab, one warm-up discarded. serving = 512 tokens / (last end - first send); aggregate decode = sum(gen-1)/sum(end-first).",
+    "source": "bench/v41_slots.py --dry-run --json; the ledger was written from that report",
+    "note": "Serialisation confirmed: sum of the four decode windows is 100.8 s of the 900.0 s batch, and the decode-only aggregate (5.091) equals the per-slot rate (5.107), i.e. the windows do not overlap. The 0.739 tok/s end-to-end rate is dominated by 4 x ~200 s prefill against the reference's 15.5 s batched prefill, so prefill, not decode batching, is the first four-slot lever."
   }
 }

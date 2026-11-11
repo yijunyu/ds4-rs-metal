@@ -1,0 +1,34 @@
+{
+  "campaign_id": "v41-flash-decode",
+  "goal": "Raise served warm decode of DeepSeek-V4.1-Flash on the six-shard GSQ-RCO Coder IQ2_XXS export from 6.031 tok/s to the recorded llama.cpp 24.8 tok/s, byte-identical, 256K context, and measure the four-slot concurrency the objective requires. 24.8's per-request vs aggregate semantics is unresolved (F2) and both readings are kept visible; no progress is credited against 24.8 until the like-for-like reader has run.",
+  "interrupt": null,
+  "kpis": {
+    "C": "6.031/24.8",
+    "C4": "0.739/17.5",
+    "G": "1/1",
+    "P": "164285ms"
+  },
+  "kpis_note": "C = single-slot warm decode, 165.81 ms/step, 3-run median, byte-identical; 4.11x to the declared 24.8 and 3.94x to the live reference re-measure 23.75 (24.8 is per-request; F2 resolved). C4 = four-slot end-to-end serving rate, first measurement 0.739 tok/s vs the reference's 17.5 on the same protocol: four concurrent sessions serialise (decode-only aggregate 5.091 == per-slot 5.107) and 800 of the 900 s batch wall is 4 x ~200 s prefill. Per-slot decode also degrades 18% under four live sessions (195.8 vs 165.8 ms/step). P = prefill, the four-slot bottleneck and the round-cost driver; F3 records that 100% KV reuse still pays it.",
+  "loop": {
+    "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
+    "iteration": 2,
+    "next_action": "Iteration 2: price attn_out_chain at kernel granularity -- DS4_V41_CB_CENSUS=1 on crates/ds4_metal/tests/v41_decode_step_runs.rs with DS4_V41_IQ1S_DIR=/Volumes/Data/coder/IQ2_XXS -- to choose the one fusion the 73.11 ms site answers to (dispatch count vs tg/disp vs threads). In parallel, the four-slot result makes prefill the serving bottleneck (800 s of a 900 s batch); F3's 100%-reusable-yet-paid prefill is the cheapest measurable target there."
+  },
+  "pause_class": null,
+  "pause_need": null,
+  "repo": "/Users/yijun/ds4-rs-metal",
+  "status": "running",
+  "subgoals": [
+    {
+      "id": "four-slot-baseline",
+      "kpi": "C4",
+      "text": "bench/v41_slots.py committed and run: four concurrent 1019-token streaming requests, greedy, 128 tokens, ctx 262144. Reports per-slot step median, decode-only aggregate, end-to-end serving rate, and whether all four slots emitted identical bytes. Reference on the same protocol: 17.5 tok/s end-to-end, 9.27 tok/s per slot."
+    },
+    {
+      "id": "kernel-rewrite",
+      "kpi": "C",
+      "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
+    }
+  ],
+  "updated": "2026-11-11T12:19:15Z"
+}
