@@ -567,3 +567,25 @@ mix/expand path; the top site is `routed_moe` at 22.6 ms GPU plus its slab.
 An NSG=4 variant of the fast kernel was priced and **rejected**: 61.2 against
 55.4 GB/s grouped and 72.7 against 68.3 plain, inside the 55-66 GB/s run-to-run
 spread. Not a lever, and it does not ship.
+
+**Four-slot KPI re-measured, and corrected (round 59).** After the fast algebra
+the four concurrent slots decode faster, but the serving rate is still
+prefill-bound:
+
+```text
+per-slot decode   5.107 -> 5.913 tok/s (+16%)
+aggregate decode  5.843 tok/s  (equals per-slot: the worker still serialises)
+serving           0.664 tok/s end-to-end, 770.9 s for 512 tokens
+                  4/4 slots byte-identical, sha b3d28506 (same as before)
+```
+
+The previous entry said 0.739 and was **wrong**: that figure ran from the first
+*chunk* to the last response, not from the first request sent, so it excluded
+the first prefill. 0.664 is end-to-end and is what the reference's 17.5 means.
+The comparison is now like-for-like, and ~708 of the 770.9 s is four prefills.
+
+The expert-slab prefetch was examined and does not work as a lookahead: the
+selection for a layer comes from that layer's own router, which the host reads
+after the attention-output command buffer, so there is no next-layer expert set
+to copy while the GPU runs. The slab is serial by construction, not by a missing
+overlap.

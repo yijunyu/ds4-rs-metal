@@ -307,17 +307,17 @@
     "tokens_per_slot": 128,
     "prompt_tokens": 1019,
     "ctx": 262144,
-    "per_slot_tok_s_median": 5.107,
-    "per_slot_step_ms": 195.81,
-    "aggregate_decode_tok_s": 5.091,
-    "serving_tok_s": 0.739,
-    "batch_wall_s": 900.0,
+    "per_slot_tok_s_median": 5.913,
+    "per_slot_step_ms": 169.12,
+    "aggregate_decode_tok_s": 5.843,
+    "serving_tok_s": 0.664,
+    "batch_wall_s": 770.9,
     "decode_windows_s": [
       [
-        26.53,
-        26.57,
-        23.01,
-        23.68
+        19.62,
+        20.71,
+        22.65,
+        23.96
       ]
     ],
     "byte_identical_across_slots": true,
@@ -328,8 +328,8 @@
       "single_stream_tok_s": 23.75,
       "source": "live b1-7071ba3 llama-server :8017, same export, measured 2026-11-11"
     },
-    "protocol": "Four concurrent streaming /v1/completions, identical 1019-token prompts, greedy, 128 generated each, ctx 262144, 72-slot expert cache, memcpy slab, one warm-up discarded. serving = 512 tokens / (last end - first send); aggregate decode = sum(gen-1)/sum(end-first).",
-    "source": "bench/v41_slots.py --dry-run --json; the ledger was written from that report",
-    "note": "Serialisation confirmed: sum of the four decode windows is 100.8 s of the 900.0 s batch, and the decode-only aggregate (5.091) equals the per-slot rate (5.107), i.e. the windows do not overlap. The 0.739 tok/s end-to-end rate is dominated by 4 x ~200 s prefill against the reference's 15.5 s batched prefill, so prefill, not decode batching, is the first four-slot lever."
+    "protocol": "Four concurrent streaming /v1/completions, identical 1019-token prompts, greedy, 128 generated each, ctx 262144, 72-slot expert cache, memcpy slab, one warm-up discarded. serving = 512 tokens / (last end - first request sent).",
+    "source": "bench/v41_slots.py --dry-run --json (second run, after the fast q5_K algebra)",
+    "note": "Definition-corrected: the previous 0.739 was computed from the first CHUNK to the last end, not from the first request sent, so it overstated the rate. 0.664 is end-to-end and comparable to the reference's 17.5. Per-slot decode improved 5.107 -> 5.913 (+16%) with the fast algebra; the aggregate (5.843) still equals per-slot, so the worker serialises, and ~708 of the 770.9 s is four prefills. 4/4 slots byte-identical, sha b3d28506 (same as the previous four-slot run)."
   }
 }

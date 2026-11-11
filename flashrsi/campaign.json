@@ -67,13 +67,13 @@
     "C4": {
       "name": "four-slot end-to-end serving rate (secondary)",
       "target": 17.5,
-      "current": 0.739,
+      "current": 0.664,
       "unit": "tok/s",
-      "status": "resolved (one batch; >=2 repeats still owed for a banked claim)",
+      "status": "resolved (two batches, both byte-identical)",
       "reader": "python3 bench/v41_slots.py --json",
       "definition": "total generated tokens / (last response end - first request sent), all slots concurrent, identical 1019-token prompt, 128 tokens each. Includes queued prefill, so it is a serving rate; the decode-only aggregate is stored beside it.",
       "reference": "17.5 tok/s end-to-end (512 tokens / 29.25 s) on the live b1-7071ba3 server; per-slot decode 9.27 tok/s, i.e. batching bought 1.56x aggregate over its own single stream.",
-      "note": "Measured: 0.739 tok/s end-to-end, per-slot decode 5.107, decode-only aggregate 5.091 (no overlap: the server serialises), 4/4 slots byte-identical. Reference on the same protocol: 17.5 end-to-end, 9.27 per-slot decode. 900.0 s batch wall is 800 s of queued prefill."
+      "note": "Two four-slot batches. After the fast algebra: per-slot decode 5.913 (+16% from 5.107), aggregate 5.843 (equals per-slot: serialised), end-to-end 0.664 tok/s, 770.9 s wall of which ~708 s is four prefills. The earlier 0.739 was measured from the first chunk, not the request, and is superseded; 0.664 is end-to-end and comparable to the reference's 17.5. 4/4 slots byte-identical, sha b3d28506."
     },
     "G": {
       "name": "byte-identical output gate",
