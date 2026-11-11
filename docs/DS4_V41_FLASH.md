@@ -223,3 +223,19 @@ token.
 Phases 2-4 plausibly land near 90-110 ms (9-11 tok/s); reaching 40 ms needs
 phase 5 plus kernel-level parity with llama.cpp's hot matvec/attention
 kernels, not another configuration knob.
+
+### The GPU floor
+
+The per-step census puts GPU busy at about **102 ms** and the measured step at
+**206.8 ms**, so host/encode/drain is about **105 ms**. Deleting every host
+boundary would cap the Coder at **~9.8 tok/s** — still 2.5x short of 24.8.
+
+Reaching 40.3 ms therefore requires both:
+
+- host/queue work near zero (phases 2 and 5), and
+- roughly **2.5x less GPU kernel time** in the attention-output and routed-MoE
+  paths (phases 3 and 4), i.e. a kernel rewrite, not a scheduling tweak.
+
+This is the honest ceiling of the current kernel set. The 24.8 reference is a
+mature llama.cpp kernel stack; the only other reference engine here, ds4.c,
+cannot load either available V4.1 engram encoding.

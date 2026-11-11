@@ -156,7 +156,14 @@
         "decision": "accepted as the context-matched KPI; it is 5% slower than the 32768 run, so the target-context number is 4.836"
       }
     },
-    "ctx_tokens": 262144
+    "ctx_tokens": 262144,
+    "gpu_floor": {
+      "gpu_busy_ms_per_step": 102.0,
+      "host_ms_per_step": 104.8,
+      "measured_step_ms": 206.8,
+      "host_elimination_ceiling_tok_s": 9.8,
+      "note": "Even deleting all host time caps the Coder at ~9.8 tok/s (102 ms GPU busy). The 24.8 target needs a further ~2.5x reduction in GPU kernel time (attention/MoE), not host plumbing alone."
+    }
   },
   "reference_engines": {
     "llama_cpp": "24.8 tok/s decode / 207 t/s prefill recorded on the M1 Ultra (four slots, 256K context, six-shard GSQ-RCO Coder pack)",
