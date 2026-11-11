@@ -746,10 +746,12 @@ pub fn decode_step<T: StepTap>(
                 let iw = bridge.matmul_plain_round(ipw, ipk, d, idx_heads, &norm)?;
                 (iq, iw)
             };
-            let scores = bridge.indexer_score_one(
+            let key_dev = bridge.sync_key_cache(own, &state.index_cache[own], idx_dim)?;
+            let scores = bridge.indexer_score_one_dev(
                 &iq,
                 &iw,
                 &state.index_cache[own],
+                &key_dev,
                 n_comp,
                 idx_heads,
                 idx_dim,

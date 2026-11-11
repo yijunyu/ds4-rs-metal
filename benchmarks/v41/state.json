@@ -84,21 +84,21 @@
   },
   "coder_kpi": {
     "name": "v4.1-coder-served-decode",
-    "current": 4.836,
+    "current": 5.557,
     "target": 24.8,
     "prompt_tokens": 1019,
     "generated": 128,
     "runs": 3,
-    "step_ms_median": 206.79,
+    "step_ms_median": 179.96,
     "step_ms": [
-      239.36,
-      206.79,
-      175.3
+      171.71,
+      225.76,
+      179.96
     ],
-    "prefill_ms_median": 221801.3,
-    "wall_ms_median": 244291,
+    "prefill_ms_median": 191796.6,
+    "wall_ms_median": 219501,
     "text": "The harbour at dawn is a working place, not a view. ...",
-    "note": "Context-matched pinned harness: --ctx 262144, one warm-up and three 128-token runs at a 1019-token prompt. Median 206.79 ms = 4.836 tok/s, outputs identical. The earlier 5.086 was measured at the 32768 default context and is not the target context.",
+    "note": "First rewrite PR accepted: the per-owner index cache is mirrored on the device and indexer_score_one binds it instead of re-uploading the whole host cache. Pinned 3x128 at 256K: median 179.96 ms = 5.557 tok/s, outputs identical.",
     "cache_trials": {
       "72_slots_3run_median_ms": 183.93,
       "80_slots_one_run_ms": 178.46,
@@ -159,6 +159,16 @@
         "step_ms": 233.45,
         "tok_s": 4.284,
         "decision": "rejected: pread at 256K context measured 233.45 ms in one run against the 206.79 ms memcpy median; the warm memcpy stays"
+      },
+      "device_key_cache": {
+        "step_ms": [
+          171.71,
+          225.76,
+          179.96
+        ],
+        "median_ms": 179.96,
+        "tok_s": 5.557,
+        "decision": "accepted: 13% below the 206.79 ms target-context baseline; output identical. The raw-KV ring is still host-resident."
       }
     },
     "ctx_tokens": 262144,

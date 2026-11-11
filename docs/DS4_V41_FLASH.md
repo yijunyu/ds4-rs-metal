@@ -147,7 +147,9 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
   176.61 ms in separate-server runs. The committed one-warm-up x3 harness
   at the 32768 default. The context-matched run (`--ctx 262144`, now the
   harness default) measured **239.36/206.79/175.30 ms, median 206.79 ms =
-  4.836 tok/s**; that is the pinned target-context KPI. Pread remains the cold/UD
+  4.836 tok/s**. The first rewrite PR (device index-cache mirror) then
+  measured **171.71/225.76/179.96 ms, median 179.96 ms = 5.557 tok/s**, with
+  identical output. Pread remains the cold/UD
   default. The no-copy
   expert path serves a token but a 128-token generation did not finish in 10
   minutes (mmap page faults), so the copy stays. Q5_K at four rows per

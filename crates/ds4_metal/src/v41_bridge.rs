@@ -327,6 +327,10 @@ pub struct V41Bridge {
     /// reports is not the length it was requested at, and the lookup key never
     /// matched. The requested key travels with the buffer now.
     out_live: Mutex<Vec<((u64, u64), metal::Buffer)>>,
+    /// Per-owner index-cache mirror on the device. The host still owns the
+    /// authoritative rows; this only avoids re-uploading the whole cache on
+    /// every `indexer_score_one` call.
+    key_cache_dev: Mutex<Vec<Option<(metal::Buffer, usize)>>>,
     /// Read ONCE a token in `reset_cost`, not per allocation: `env::var`
     /// allocates, and 1648 of them a token is ~1.6 ms of the very quantity
     /// being measured. Per-token is also exactly the granularity the
@@ -863,6 +867,7 @@ impl V41Bridge {
             out_pool: Mutex::new(HashMap::new()),
             out_pool_token: std::sync::atomic::AtomicU64::new(0),
             out_live: Mutex::new(Vec::new()),
+            key_cache_dev: Mutex::new((0..4).map(|_| None).collect()),
             out_pool_on: std::sync::atomic::AtomicBool::new(false),
             out_pool_poison: std::sync::atomic::AtomicBool::new(false),
             out_poison_site: Mutex::new(None),
@@ -7812,6 +7817,82 @@ impl V41Bridge {
         scale: f32,
         chain: Option<IndexerChain<'_>>,
     ) -> Result<Vec<f32>> {
+        self.indexer_score_one_with_key(q, weights, key_cache, None, n_rows, n_head, head_dim, scale, chain)
+    }
+
+    pub fn indexer_score_one_dev(
+        &self,
+        q: &[f32],
+        weights: &[f32],
+        key_cache: &[f32],
+        key_dev: &metal::Buffer,
+        n_rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        scale: f32,
+        chain: Option<IndexerChain<'_>>,
+    ) -> Result<Vec<f32>> {
+        self.indexer_score_one_with_key(q, weights, key_cache, Some(key_dev), n_rows, n_head, head_dim, scale, chain)
+    }
+
+    /// Keep the per-owner key-cache mirror current. The host rows remain
+    /// authoritative; this copies only the new tail, or all rows after a rewind
+    /// or a grow. Returns the device buffer for `indexer_score_one_dev`.
+    pub fn sync_key_cache(
+        &self,
+        owner: usize,
+        host: &[f32],
+        head_dim: u32,
+    ) -> Result<metal::Buffer> {
+        if owner >= 4 || head_dim == 0 || host.len() % head_dim as usize != 0 {
+            bail!("key cache sync: owner {owner}, {} floats, head_dim {head_dim}", host.len());
+        }
+        let rows = host.len() / head_dim as usize;
+        let mut caches = self.key_cache_dev.lock().unwrap();
+        let entry = &mut caches[owner];
+        let need = (host.len() * 4) as u64;
+        if let Some((buf, have)) = entry {
+            if *have == rows {
+                return Ok(buf.clone());
+            }
+            if *have < rows && buf.length() >= need {
+                let from = *have * head_dim as usize;
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        host.as_ptr().add(from),
+                        buf.contents() as *mut f32,
+                        host.len() - from,
+                    );
+                }
+                *have = rows;
+                return Ok(buf.clone());
+            }
+        }
+        let cap = need.max(entry.as_ref().map(|(b, _)| b.length()).unwrap_or(0) * 2);
+        let buf = self.out_buffer_kept(cap, MTLResourceOptions::StorageModeShared);
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                host.as_ptr(),
+                buf.contents() as *mut f32,
+                host.len(),
+            );
+        }
+        *entry = Some((buf.clone(), rows));
+        Ok(buf)
+    }
+
+    fn indexer_score_one_with_key(
+        &self,
+        q: &[f32],
+        weights: &[f32],
+        key_cache: &[f32],
+        key_dev: Option<&metal::Buffer>,
+        n_rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        scale: f32,
+        chain: Option<IndexerChain<'_>>,
+    ) -> Result<Vec<f32>> {
         if chain.is_none() && q.len() != (n_head * head_dim) as usize {
             bail!("indexer score: {} q floats for {n_head} x {head_dim}", q.len());
         }
@@ -7842,7 +7923,10 @@ impl V41Bridge {
                 shared,
             )
         };
-        let cbuf = mk(key_cache);
+        let cbuf = match key_dev {
+            Some(b) => b.clone(),
+            None => mk(key_cache),
+        };
         let sbuf = self.out_buffer(n_rows as u64 * 4, shared);
         let max = pso.max_total_threads_per_threadgroup() as u64;
         if 32 * 4 > max {
