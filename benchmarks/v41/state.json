@@ -81,5 +81,18 @@
       "IQ2_XS pair",
       "IQ2_XS sum6"
     ]
+  },
+  "coder_kpi": {
+    "name": "v4.1-coder-served-decode",
+    "current": 3.1,
+    "target": 24.8,
+    "prompt_tokens": 878,
+    "generated": 128,
+    "runs": 1,
+    "step_ms": 322.49,
+    "prefill_ms": 193482.4,
+    "wall_ms": 234809,
+    "text": "The passage you've given is a set of short, self-contained paragraphs ...",
+    "note": "One 128-token generation on the all-GPU GSQ-RCO Coder path. 878 prompt tokens + 128 generated = 1006, under the engine's 1024 top-k limit. The llama.cpp target uses 1005 prompt + 128 generated = 1133, which still needs the top-k merge pass."
   }
 }
