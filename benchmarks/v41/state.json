@@ -189,6 +189,11 @@
         "median_ms": 176.17,
         "tok_s": 5.676,
         "decision": "rejected: slightly worse than the 72-slot 174.65 ms at 256K; 72 slots stays"
+      },
+      "slab_threads_12": {
+        "step_ms": 178.96,
+        "tok_s": 5.588,
+        "decision": "rejected: one run at 256K measured 178.96 ms against the 174.65 ms median with the default 18-thread copy; keep 18"
       }
     },
     "ctx_tokens": 262144,
