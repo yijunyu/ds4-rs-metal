@@ -134,7 +134,21 @@
       },
       "no_copy_experts": "rejected: MOE_SLAB=0 EXPERT_CACHE=0 runs one token but a 128-token generation did not finish in 10 minutes; mmap page faults dominate",
       "q5_nr0_4": "rejected: 196.44 ms/step in one 128-token run; more rows per threadgroup lost occupancy against the 176.61 ms warm-memcpy median",
-      "q5_nsg_4": "rejected: one-token output changed from \"I\" to \"letal\"; the Q5 kernel's 2-simdgroup assumptions do not survive NSG=4. Reverted."
+      "q5_nsg_4": "rejected: one-token output changed from \"I\" to \"letal\"; the Q5 kernel's 2-simdgroup assumptions do not survive NSG=4. Reverted.",
+      "cache_64_pinned": {
+        "step_ms": [
+          196.52,
+          183.62,
+          237.1
+        ],
+        "median_ms": 196.52,
+        "tok_s": 5.089,
+        "decision": "no change against the 72-slot 196.61 ms / 5.086 tok/s; the earlier one-run 174.94 ms was variance"
+      }
     }
+  },
+  "reference_engines": {
+    "llama_cpp": "24.8 tok/s decode / 207 t/s prefill recorded on the M1 Ultra (four slots, 256K context, six-shard GSQ-RCO Coder pack)",
+    "ds4_c": "rejects the GSQ-RCO Coder pack at load: 'unsupported V4.1 Engram row encoding'. No ds4.c number exists for this export; our engine ports antirez's V4.1 kernels but adds the Coder engram/IQ1_M/IQ2_XS support."
   }
 }

@@ -189,3 +189,35 @@ cargo build --release -p ds4_server --features metal
 
 The served `model` id is derived from the file stem. For a sharded export, give
 any shard (or its directory); `V41DecodeRunner` discovers the rest.
+
+## Catch-up plan to 24.8
+
+The pinned Coder harness is 196.6 ms/step (5.086 tok/s); 24.8 needs 40.3 ms,
+a 4.9x cut. The census splits the step into attention output (~70 ms),
+routed MoE (~63 ms), expert slab (~46 ms), attention projections (~34 ms),
+and the rest (~15 ms), with about 146 command buffers and 2,300 dispatches a
+token.
+
+1. **Pin the reference comparison.** Run the same 1019+128 protocol with
+   `-c 262144` and four-slot configuration; verify one warm-up + three runs.
+   `ds4.c` is not usable on this pack: it rejects the GSQ-RCO engram encoding.
+2. **Device-resident KV/index.** Move `raw_kv` and `index_cache` out of host
+   memory so the layer loop stops paying the 40 host-charge boundaries.
+   Target: 196 -> ~150 ms.
+3. **Attention-output fusion.** One grouped dispatch for the eight
+   `attn_output_a` groups, the output projection and the HC fold; the earlier
+   grouped trial kept two-row/two-simdgroup occupancy and was neutral, so this
+   needs a real fused kernel rather than a grid-dimension change.
+   Target: 104 -> ~50 ms for attention output + projections.
+4. **MoE scheduling.** Cut the 46 ms slab copy with a fused direct-read expert
+   kernel or overlap it with the previous layer's GPU work. Target:
+   109 -> ~55 ms for routed MoE + slab.
+5. **Host/queue overlap.** Double-buffer command buffers and remove the
+   per-stage waits that remain; target: another 1.3-1.5x.
+6. **Prefill batching.** The 1019-token prefill is ~190 s because it walks
+   1,019 decode steps; a batched prefill is required for usability, though it
+   does not change the decode KPI.
+
+Phases 2-4 plausibly land near 90-110 ms (9-11 tok/s); reaching 40 ms needs
+phase 5 plus kernel-level parity with llama.cpp's hot matvec/attention
+kernels, not another configuration knob.
