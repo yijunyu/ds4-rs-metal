@@ -154,6 +154,11 @@
         "median_ms": 206.79,
         "tok_s": 4.836,
         "decision": "accepted as the context-matched KPI; it is 5% slower than the 32768 run, so the target-context number is 4.836"
+      },
+      "pread_256k": {
+        "step_ms": 233.45,
+        "tok_s": 4.284,
+        "decision": "rejected: pread at 256K context measured 233.45 ms in one run against the 206.79 ms memcpy median; the warm memcpy stays"
       }
     },
     "ctx_tokens": 262144,
