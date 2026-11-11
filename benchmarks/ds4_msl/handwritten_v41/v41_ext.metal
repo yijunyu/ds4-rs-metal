@@ -270,4 +270,3 @@ kernel void ds4_laguna_q5_K_matvec_fast_f32(
     }
     (void)tid_unused;
 }
-

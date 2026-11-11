@@ -95,9 +95,9 @@
     }
   },
   "open_mechanisms": [
-    "re-census the step now that all Q5_K matvecs use the fast algebra: which site is next after attn_out_chain and attn_project drop",
-    "routed-MoE kernels (37.2 ms GPU before this round) and the 37 ms host slab copy at 23.7 GB/s",
-    "queue/drain: 146 command buffers and a 44 ms drain column; the dispatch floor rules out encoder sharing, so the lever is fewer submissions",
+    "queue structure: encode 56 ms + drain 48 ms now exceed the 78 ms of GPU, and encoder sharing is priced out, so the lever is fewer submissions -- chain the router/MoE encode into the attention-output command buffer (it already accepts router_after), saving ~40 waits a token",
+    "routed_moe: 22.6 ms GPU (top site) plus a 36 ms host slab copy at 21.9 GB/s",
+    "kernel_dsv41_bf16_linear: 784 dispatches, 29.2% of the token, at 8.4 threadgroups a dispatch -- the HC mix/expand path wants one batched dispatch",
     "four-slot batching (reference buys 1.56x aggregate at B=4; our side serialises and 800 of 900 s is prefill)",
     "cross-request KV prefix reuse for V4.1 (unimplemented; ~180 s of prefill a request)",
     "clean absolute baseline on a free machine (F5)"
@@ -111,7 +111,8 @@
     "expert prefetch at 256K: 182.13 ms",
     "caller-owned pair/sum6 split + deferred down copy: 223.11 ms",
     "routed NR0 4->8: wrong output (probe returned '-')",
-    "cache 48/64/72/80/96, pool bucketing, grouped projections, no-copy experts, Q5 row/simdgroup changes, pread/memcpy swaps, slab depth"
+    "cache 48/64/72/80/96, pool bucketing, grouped projections, no-copy experts, Q5 row/simdgroup changes, pread/memcpy swaps, slab depth",
+    "fast-kernel NSG=4: 61.2 vs 55.4 GB/s grouped, 72.7 vs 68.3 plain, inside the 55-66 GB/s run-to-run spread"
   ],
   "feedback": {
     "queue": "benchmarks/tilecov/feedback.db",

@@ -544,3 +544,26 @@ slower than the stored median by more than 2% now prints `REJECT` and does not
 overwrite the ledger (`--accept` overrides after a protocol change). Before
 this, `v41_coder_round.py` wrote whatever it measured, so a noisy round could
 have replaced a better number.
+
+**Census after the algebra change (round 58).** Same harness, same warm
+position; the step fell from 206 ms to 189 ms and GPU busy from 104 ms to
+**78 ms**, with the dispatch count 2969 -> 2689 and the q5_K matvec 523 -> 243
+dispatches (`fast`, 2482 tg/disp):
+
+```text
+site             wall     GPU    before (wall/GPU)
+attn_out_chain   41.0    19.6     63.9 / 41.0
+attn_project     26.4    11.7     32.9 / 18.5
+routed_moe       42.0    22.6     56.1 / 37.2
+moe_slab (host)  36      0.79 GB at 21.9 GB/s
+step             189 ms  encode 56  drain 48  upload 11
+```
+
+The shape of the problem has changed: **host is now the majority** -- encode 56
+plus drain 48 plus upload 11 against 78 ms of GPU. The top dispatch population
+is `kernel_dsv41_bf16_linear` (784, 29.2%, 8.4 threadgroups a dispatch), the HC
+mix/expand path; the top site is `routed_moe` at 22.6 ms GPU plus its slab.
+
+An NSG=4 variant of the fast kernel was priced and **rejected**: 61.2 against
+55.4 GB/s grouped and 72.7 against 68.3 plain, inside the 55-66 GB/s run-to-run
+spread. Not a lever, and it does not ship.
