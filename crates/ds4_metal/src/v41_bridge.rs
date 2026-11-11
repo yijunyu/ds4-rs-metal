@@ -7475,13 +7475,47 @@ impl V41Bridge {
             nth *= 2;
         }
         let npr = (n as u64 + nth - 1) / nth;
-        if npr > 1 {
-            bail!(
-                "top-k: {n} scores need {npr} argsort blocks of {nth} and the merge pass is \
-                 not ported"
-            );
+        if npr == 1 {
+            return self.indexer_topk_block(scores, top);
         }
-        let block_top_k = (top as u64).min(nth) as i32;
+        // The GPU merge kernel is still not ported. Above one block, sort each
+        // block on the GPU and merge the per-block top lists on the host: every
+        // global top-k element is in its own block's top-k, so this is exact,
+        // and the lists are at most `top` long each.
+        let mut merged: Vec<(f32, i32)> = Vec::new();
+        for b in 0..npr {
+            let start = (b * nth) as usize;
+            let end = ((b + 1) * nth).min(n as u64) as usize;
+            let want = (top as usize).min(end - start) as u32;
+            let part = self.indexer_topk_block(&scores[start..end], want)?;
+            for idx in part {
+                let global = start as i32 + idx;
+                merged.push((scores[global as usize], global));
+            }
+        }
+        merged.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        merged.truncate(top as usize);
+        Ok(merged.into_iter().map(|(_, i)| i).collect())
+    }
+
+    /// One block of the descending argsort: `scores.len()` must fit one
+    /// threadgroup's power-of-two width.
+    fn indexer_topk_block(&self, scores: &[f32], top: u32) -> Result<Vec<i32>> {
+        let n = scores.len() as u32;
+        if top == 0 || top > n {
+            bail!("top-k block: {top} of {n}");
+        }
+        let argsort = self.pipeline("kernel_argsort_f32_i32_desc")?;
+        let max_threads = argsort.max_total_threads_per_threadgroup() as u64;
+        let mut nth = 1u64;
+        while nth < n as u64 {
+            nth *= 2;
+        }
+        if nth > max_threads {
+            bail!("top-k block: {n} scores need {nth} threads, cap {max_threads}");
+        }
         let row_bytes = n as u64 * 4;
         let args = ArgsortArgs {
             ne00: n as i32,
@@ -7496,7 +7530,7 @@ impl V41Bridge {
             ne1: 1,
             ne2: 1,
             ne3: 1,
-            top_k: block_top_k,
+            top_k: top as i32,
             causal_start: 0,
             causal_ratio: 0,
         };
@@ -7518,7 +7552,7 @@ impl V41Bridge {
         enc.set_buffer(1, Some(&sbuf), 0);
         enc.set_buffer(2, Some(&obuf), 0);
         enc.set_threadgroup_memory_length(0, (nth * 8 + 15) & !15u64);
-        self.counted_dispatch(enc, MTLSize::new(npr, 1, 1), MTLSize::new(nth, 1, 1));
+        self.counted_dispatch(enc, MTLSize::new(1, 1, 1), MTLSize::new(nth, 1, 1));
         enc.end_encoding();
         cb.commit();
         self.wait_and_charge_gpu(&cb);

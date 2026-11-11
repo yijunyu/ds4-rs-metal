@@ -825,29 +825,37 @@ fn the_indexer_selection_matches_the_reference_over_sixty_six_rows() {
     );
 }
 
-/// The merge pass, pinned as NOT ported rather than left to be discovered.
-///
-/// Above 128 candidates `ds4_gpu_indexer_topk_tensor` sorts in blocks and then
-/// runs `kernel_argsort_merge_f32_i32_desc`. Our `indexer_topk` refuses that
-/// shape rather than sorting one block and calling it the answer. V4.1 reaches
-/// it at `n_comp > 128`, i.e. position 257 and up, so there is no reference row
-/// for it at any size this suite runs.
+/// The merge path: above one argsort block the per-block top lists are merged
+/// on the host. Every global top-k element is in its own block's top-k, so the
+/// result is exact.
 #[test]
-fn the_topk_refuses_the_shape_that_needs_a_merge_pass() {
+fn the_topk_merges_blocks_above_one_threadgroup() {
     let Ok(bridge) = V41Bridge::open() else {
-        eprintln!("SKIP the_topk_refuses_the_shape_that_needs_a_merge_pass: no bridge/device.");
+        eprintln!("SKIP the_topk_merges_blocks_above_one_threadgroup: no bridge/device.");
         return;
     };
-    // 66 fits one block; 3000 cannot, because the block doubles to at most half
-    // the threadgroup limit.
     let fits: Vec<f32> = (0..66).map(|i| (i as f32 * 0.37).sin()).collect();
     assert_eq!(bridge.indexer_topk(&fits, 66).expect("66 fits").len(), 66);
 
     let scores: Vec<f32> = (0..3000).map(|i| (i as f32 * 0.37).sin()).collect();
-    let err = bridge.indexer_topk(&scores, 512).expect_err(
-        "the top-k accepted 3000 scores; if the merge pass has been ported, gate it against a \
-         reference run long enough to reach n_comp > 128 and delete this test",
-    );
-    assert!(err.to_string().contains("merge"), "the refusal does not name the merge pass: {err}");
-    eprintln!("top-k: 66 candidates sort in one 128-wide block; 3000 need the unported merge");
+    let selected = bridge.indexer_topk(&scores, 512).expect("merged top-k");
+    assert_eq!(selected.len(), 512, "merged selection width");
+    for w in selected.windows(2) {
+        assert!(scores[w[0] as usize] >= scores[w[1] as usize], "not descending");
+    }
+    let mut uniq = selected.clone();
+    uniq.sort_unstable();
+    uniq.dedup();
+    assert_eq!(uniq.len(), 512, "the merged selection repeats an index");
+
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    order.sort_by(|&a, &b| scores[b].partial_cmp(&scores[a]).unwrap());
+    for (got, want) in selected.iter().zip(order.iter()) {
+        assert!(
+            (scores[*got as usize] - scores[*want]).abs() < 1e-6,
+            "merged top-k rank mismatch: got {got} ({}) want {want} ({})",
+            scores[*got as usize], scores[*want]
+        );
+    }
+    eprintln!("top-k: 3000 scores merged to 512 descending rows");
 }
