@@ -214,6 +214,16 @@
         "median_ms": 243.02,
         "tok_s": 4.115,
         "decision": "rejected: device split + no-wait mix/project was much slower (243 ms against 165.81 ms); encoding the next command buffer while the previous runs creates GPU bubbles. Reverted."
+      },
+      "lfu_cache": {
+        "step_ms": [
+          285.51,
+          285.26,
+          188.33
+        ],
+        "median_ms": 285.26,
+        "tok_s": 3.506,
+        "decision": "rejected: LFU changed the generated text on the first two runs (garbage/repetition) and was much slower; reverted to LRU. The LRU path remains the only validated one."
       }
     },
     "ctx_tokens": 262144,

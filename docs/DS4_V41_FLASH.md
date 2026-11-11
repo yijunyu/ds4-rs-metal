@@ -298,7 +298,9 @@ must fall below 174.65 ms; otherwise roll back. The expected saving is the
 non-indexer `capture=false` path correct, but it was much slower:
 243.02/211.92/243.03 ms (median 243.02, 4.115 tok/s) against 165.81 ms.
 Encoding the next command buffer while the mix runs creates GPU bubbles, so the
-change was reverted. The original failure was:
+change was reverted. An LFU expert-cache policy was also tried and rejected:
+it changed the generated text on the first two runs and measured 285.26 ms
+median. LRU is restored. The original failure was:
 
 ```text
 attn out + after: 0 split floats for a 24-wide row
