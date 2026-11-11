@@ -293,3 +293,17 @@ The PR will:
 Gate: the pinned 3 x 128 harness must stay byte-identical and the median step
 must fall below 174.65 ms; otherwise roll back. The expected saving is the
 32 non-indexer mix/project waits, roughly 10-25 ms.
+
+**Attempt result (round 40).** Running the non-indexer layers with
+`capture=false` fails immediately:
+
+```text
+attn out + after: 0 split floats for a 24-wide row
+```
+
+The attention split is not tap-only: it is the gate row consumed by
+`attention_output_then_after_attention` (and re-uploaded inside
+`encode_hc_mix_norm`). The no-wait path therefore needs a device `split`
+first: return `splitbuf` from the mix, add an optional device gates argument to
+`encode_hc_mix_norm`, and pass the device split from the output chain. Until
+that lands, `need_host` must stay true and the mix/project wait remains.
