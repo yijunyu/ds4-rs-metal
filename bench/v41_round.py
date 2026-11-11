@@ -130,8 +130,8 @@ def main() -> int:
                 for s in steps
             ],
             "note": (
-                "Warm served decode on UD-IQ1_S: 16 generated tokens after a 16-token "
-                "warm-up, 5-token prompt, greedy."
+                "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token "
+                "warm-ups, 5-token prompt, greedy."
             ),
         }
         STATE.write_text(json.dumps(state, indent=2) + "\n")
