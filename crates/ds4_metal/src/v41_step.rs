@@ -809,7 +809,10 @@ pub fn decode_step<T: StepTap>(
         let (bw, bk) = w.plain(&ob)?;
         // The router's own inputs, needed before the output chain rather than after
         // it, because the output chain is what encodes the router now.
-        let gate_inp = w.typed(&b("ffn_gate_inp.weight"), GgmlType::F32)?;
+        // The Coder export stores the router BF16 where the reference stores
+        // F32; both are plain matvec weights and the bridge widens BF16 on the
+        // host, so the type comes from the file rather than a hardcoded arm.
+        let (gate_inp, gate_kind) = w.plain(&b("ffn_gate_inp.weight"))?;
         let exp_bias = w.f32v(&b("exp_probs_b.bias"))?;
         let route_chained = phase_on(PHASE_ROUTER);
         // The router in the OUTPUT CHAIN's buffer. `ffn_norm` is the mix+norm's own
@@ -858,7 +861,7 @@ pub fn decode_step<T: StepTap>(
                 if router_after_chained {
                     Some(RouterAfter {
                         gate_inp,
-                        kind: PlainWeight::F32,
+                        kind: gate_kind,
                         n_expert,
                         bias: &exp_bias,
                         n_expert_used: used,
@@ -882,7 +885,7 @@ pub fn decode_step<T: StepTap>(
         let logits_sep = if route_chained {
             Vec::new()
         } else {
-            bridge.matmul_f32(gate_inp, d, n_expert, &ffn_norm)?
+            bridge.matmul_plain(gate_inp, gate_kind, d, n_expert, &ffn_norm)?
         };
         let sel = match sel_chained {
             Some(s) => s,
@@ -894,7 +897,7 @@ pub fn decode_step<T: StepTap>(
                 if route_chained {
                     Some(RouterLogits {
                         weight: gate_inp,
-                        kind: PlainWeight::F32,
+                        kind: gate_kind,
                         in_dim: d,
                         n_expert,
                         x: &ffn_norm,

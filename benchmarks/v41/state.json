@@ -7,7 +7,7 @@
     "current": 6.754,
     "target": 24.8,
     "unit": "tok/s",
-    "target_source": "llama.cpp recorded 24.8 tok/s decode on M1 Ultra 128 GB, four slots, 256K context, six-shard GSQ-RCO Coder export of DeepSeek-V4.1-Flash (prefill 207 tok/s). Not the same harness as this single-slot UD-IQ1_S 5-token/16-generated round; the like-for-like harness must be established before progress toward it is claimed."
+    "target_source": "Stock llama.cpp commit 7071ba3, Metal, on the six-shard GSQ-RCO Coder IQ2_XXS export (182.7 GB): -ngl 99 --lazy-mode on -ub 512 -np 4 -kvu -c 262144; cache_prompt off, one warm-up discarded, median of three warmed 128-token generations = 24.8 tok/s; prefill 207 tok/s at 1,005 tokens. Not the same harness as this single-slot UD-IQ1_S 5-token/16-generated round."
   },
   "revision": "d21af30",
   "rows": [
@@ -52,5 +52,12 @@
       "tok_s": 6.908
     }
   ],
-  "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement."
+  "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
+  "like_for_like": {
+    "status": "engine_type_gap",
+    "export": "/Volumes/Data/coder/IQ2_XXS",
+    "loaded": true,
+    "blocker": "first token: no fused gate/up kernel for IQ1_M experts",
+    "next": "add the IQ1_M emitter/kernel arm or reject the export with a named type gap"
+  }
 }

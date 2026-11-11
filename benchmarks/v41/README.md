@@ -13,10 +13,13 @@ median swing.
 - Round reader: `bench/v41_round.py`
 - Ledger: `benchmarks/v41/state.json`
 - Baseline: **5.146 tok/s**
-- Target: **24.8 tok/s** — the recorded stock-llama.cpp decode on an M1 Ultra
-  128 GB (six-shard GSQ-RCO Coder export, four slots, 256K context). That is a
-  different harness from this single-slot UD-IQ1_S round; a like-for-like
-  harness has to be established before progress toward it is claimed.
+- Target: **24.8 tok/s** — stock llama.cpp `7071ba3`, Metal, on the six-shard
+  GSQ-RCO Coder IQ2_XXS export (182.7 GB), `-ngl 99 --lazy-mode on -ub 512
+  -np 4 -kvu -c 262144`, `cache_prompt` off, one warm-up discarded, median of
+  three warmed 128-token generations.
+- Like-for-like status: the Coder export now **loads** on our engine, but the
+  first token stops at **no fused gate/up kernel for IQ1_M experts**. That is
+  the next gate; the single-slot UD-IQ1_S 6.754 is not evidence toward 24.8.
 - Latest: **6.754 tok/s** (default 72-slot expert cache, ~18.5 GiB, 8-run median)
 - Gap: 6.754 / 24.8 = **0.272** of the llama.cpp reference
 - Cache knee: 96 slots is **24.72 GiB** and thrashes the model page cache

@@ -521,8 +521,17 @@ pub fn embed_token_hc_from(
             }
             d / 256 * 210
         }
+        // The GSQ-RCO Coder export keeps token_embd at Q5_K where UD-IQ1_S uses
+        // Q6_K. Same 256-value super-block, 176 B instead of 210 B; the loader's
+        // own dequant is the oracle for the row.
+        gguf::GgmlType::Q5_K => {
+            if d % 256 != 0 {
+                bail!("a Q5_K embedding row needs d_embd ({d}) to be a multiple of 256");
+            }
+            d / 256 * 176
+        }
         other => bail!(
-            "token_embd is {other:?}; this path decodes F16 and Q6_K. Adding one means              decoding a ROW rather than the tensor, and checking it against the              reference's embed tap -- not widening a type list."
+            "token_embd is {other:?}; this path decodes F16, Q5_K and Q6_K. Adding one means              decoding a ROW rather than the tensor, and checking it against the              reference's embed tap -- not widening a type list."
         ),
     };
     // Bounded by the TENSOR now, not by the mapping: a token past the table can
@@ -553,6 +562,13 @@ pub fn embed_token_hc_from(
             let decoded = ds4_engine::glm5_stream::dequant_q6_k(&sp.bytes[base..end]);
             if decoded.len() != d {
                 bail!("a Q6_K embedding row decoded to {} values, not {d}", decoded.len());
+            }
+            decoded
+        }
+        gguf::GgmlType::Q5_K => {
+            let decoded = ds4_engine::glm5_stream::dequant_q5_k(&sp.bytes[base..end]);
+            if decoded.len() != d {
+                bail!("a Q5_K embedding row decoded to {} values, not {d}", decoded.len());
             }
             decoded
         }

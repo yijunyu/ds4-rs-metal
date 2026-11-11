@@ -359,9 +359,21 @@ impl EngramLayout {
     pub fn from_gguf(g: &crate::gguf::GgufFile) -> Result<Self> {
         let token_map = crate::gguf::meta_u32_array(g, "deepseek41.engram.token_map")
             .ok_or_else(|| anyhow::anyhow!("no deepseek41.engram.token_map"))?;
+        // The canonical exports carry `compressed_vocab_size`; the GSQ-RCO
+        // Coder pack omits it and lets the token map define the range. The map
+        // is the same fact stated exhaustively, so deriving max+1 is not a
+        // guess -- `validate` still checks every entry, the pad id and the
+        // hash bound against it.
         let compressed_vocab_size =
             crate::gguf::meta_u32(g, &["deepseek41.engram.compressed_vocab_size"])
-                .ok_or_else(|| anyhow::anyhow!("no engram.compressed_vocab_size"))?;
+                .or_else(|| {
+                    token_map
+                        .iter()
+                        .copied()
+                        .max()
+                        .and_then(|m| m.checked_add(1))
+                })
+                .ok_or_else(|| anyhow::anyhow!("no engram.compressed_vocab_size and empty token_map"))?;
         // Two spellings for the same field: our exports write `pad_id`, the upstream
         // converter writes `pad_token_id`.
         let pad_id = crate::gguf::meta_u32(
