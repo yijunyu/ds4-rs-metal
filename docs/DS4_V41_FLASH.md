@@ -644,3 +644,18 @@ encode-bound rather than wait-bound. So the 45.4 ms `drain` column is not
 recoverable by deleting waits one at a time; it is recoverable by issuing fewer
 dispatches or encoding them faster. The wait stays, the device split stays (it
 removes one upload a layer), and the "fewer waits" line is closed.
+
+**The noise band is wider than the changes (round 64).** Re-running the pinned
+protocol on the final tree gave **169.51 / 150.04 / 167.39 ms, median 167.39 =
+5.974 tok/s**, against the ledger's 160.11 (6.246). Nothing changed in the
+kernel between those runs except the gates-source plumbing that the previous
+round measured as neutral. Across the last six pinned rounds the three-run
+median has ranged **150-177 ms** while the underlying configuration moved by
+less than 3%.
+
+That has two consequences. The ledger's 160.11 is the best *measured* median
+and the contract keeps it (a slower round is rejected), but it is a favourable
+sample, not a reproducible one. And any future change smaller than ~5% cannot
+be verified on this machine: the run-to-run spread is larger than the effect.
+Feedback F5 -- the resident reference server holding 78 GiB -- is the leading
+candidate, since every absolute number taken while it runs sits in this band.

@@ -146,13 +146,14 @@
     }
   ],
   "decisions_needed": [
-    "Byte-identity gate: the algebra rewrite kept the text identical, so algebra-level kernels are viable. A more aggressive Q8_0 integer dot may not -- the next round can measure its divergence before the question needs an answer.",
-    "May the resident reference llama-server (PID 78866, :8017, 78.2 GiB wired) be stopped for absolute rounds? Left running (F5)."
+    "The resident reference llama-server (PID 78866, :8017, 78.2 GiB wired) is now blocking verification, not just speed: every absolute round sits in a 150-177 ms band. Stop it, or keep it and accept that only >5% changes can be verified.",
+    "Byte-identity gate for a kernel-class change: still open, but the algebra rewrite kept the text identical, so algebra-level work is viable."
   ],
   "measurement": {
     "single_slot": "python3 bench/v41_coder_round.py --dry-run",
     "four_slot": "python3 bench/v41_slots.py --json",
     "served_census": "DS4_V41_CB_CENSUS=1 ... bench/v41_served_bench.py",
-    "note": "Rank future work against the SERVED census, not the decode-step test: the test's encode column is ~25 ms inflated and its site ranking differs (test routed_moe 22.6 vs served 31.8)."
+    "note": "Rank future work against the SERVED census, not the decode-step test: the test's encode column is ~25 ms inflated and its site ranking differs (test routed_moe 22.6 vs served 31.8).",
+    "noise": "Three-run medians on the pinned protocol have ranged 150-177 ms over six rounds while the configuration moved <3%. 160.11 is the best measured, not a reproducible median. Changes below ~5% are not verifiable until F5 is resolved."
   }
 }
