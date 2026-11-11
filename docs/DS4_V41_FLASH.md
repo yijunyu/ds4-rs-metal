@@ -521,3 +521,26 @@ loop and the one-dispatch path share one implementation.
 
 The absolute number is still above the stored 165.81, so `coder_kpi` stays at
 6.031: the resident reference server (F5) is still the reason, not the kernel.
+
+**Banked: 6.031 -> 6.246 tok/s (round 57).** The fast algebra was extended from
+the grouped attention-output path to every plain Q5_K matvec
+(`encode_matmul_qk`, used by `attn_q_b` and the `attn_output_b` projection):
+same layout, same row mapping, `rank = out_dim` so the grouped kernel's group
+offset is zero. Two independent pinned rounds, both byte-identical to the
+stored fixture:
+
+```text
+round A  159.98 / 174.09 / 157.85   median 159.98 = 6.251 tok/s   (dry run)
+round B  160.11 / 157.56 / 161.82   median 160.11 = 6.246 tok/s   (ledger)
+```
+
+`coder_kpi` is now **6.246 tok/s at 160.11 ms/step**, down from 165.81 ms.
+This was measured with the resident reference server still holding 78 GiB
+(F5), so it is a lower bound on the free-machine figure: the eight-dispatch
+loop measured 206.46 ms in the same conditions.
+
+The reader gained the guard the campaign README already promised: a round
+slower than the stored median by more than 2% now prints `REJECT` and does not
+overwrite the ledger (`--accept` overrides after a protocol change). Before
+this, `v41_coder_round.py` wrote whatever it measured, so a noisy round could
+have replaced a better number.

@@ -84,21 +84,21 @@
   },
   "coder_kpi": {
     "name": "v4.1-coder-served-decode",
-    "current": 6.031,
+    "current": 6.246,
     "target": 24.8,
     "prompt_tokens": 1019,
     "generated": 128,
     "runs": 3,
-    "step_ms_median": 165.81,
+    "step_ms_median": 160.11,
     "step_ms": [
-      169.11,
-      165.69,
-      165.81
+      160.11,
+      157.56,
+      161.82
     ],
     "prefill_ms_median": 164285.4,
     "wall_ms_median": 185560,
     "text": "The harbour at dawn is a working place, not a view. ...",
-    "note": "Device Q buffer and KV window blit: the mix/project returns Q on the device and writes the KV row into the persistent window inside its own command buffer. Pinned 3x128 at 256K: median 165.81 ms = 6.031 tok/s, outputs identical. The attention split is still read to the host for the output chain, so the no-wait path is not enabled.",
+    "note": "Committed v41_coder_round.py: one warm-up, 128-token runs, warm memcpy slab.",
     "cache_trials": {
       "72_slots_3run_median_ms": 183.93,
       "80_slots_one_run_ms": 178.46,

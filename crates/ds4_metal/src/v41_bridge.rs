@@ -3345,9 +3345,14 @@ impl V41Bridge {
         obuf: &metal::Buffer,
         round: bool,
     ) -> Result<()> {
+        // Q5_K uses the fast algebra (hoisted min term, scale after the q*y
+        // sum): same layout and same row mapping, 1.5x on the kernel in
+        // tests/v41_q5k_microbench.rs, and byte-identical text on the pinned
+        // protocol. `rank = out_dim` means one group, so the grouped kernel's
+        // group offset is zero.
         let host_name = match ty {
             GgmlType::Q6_K => "laguna_q6_K_matmul_f32",
-            GgmlType::Q5_K => "laguna_q5_K_matvec_f32",
+            GgmlType::Q5_K => "laguna_q5_K_matvec_fast_f32",
             other => bail!("encode_matmul_qk: {other:?} is not a K-quant matvec"),
         };
         let row_bytes = MoeExpertQuant::row_bytes(ty, in_dim)?;
@@ -3370,6 +3375,9 @@ impl V41Bridge {
             enc.set_bytes((3 + i) as u64, 4, v as *const u32 as *const _);
         }
         enc.set_bytes(6, 8, &row_bytes as *const u64 as *const _);
+        if matches!(ty, GgmlType::Q5_K) {
+            enc.set_bytes(7, 4, &out_dim as *const u32 as *const _);
+        }
         let groups = (out_dim as u64 + NSG * NR0 - 1) / (NSG * NR0);
         self.counted_dispatch(enc, MTLSize::new(groups, 1, 1), MTLSize::new(width, 1, 1));
         enc.end_encoding();

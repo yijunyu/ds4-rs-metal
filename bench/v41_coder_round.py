@@ -32,6 +32,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--accept", action="store_true",
+                    help="write a slower measurement after a protocol change")
     args = ap.parse_args()
     text = FIXTURE.read_text()
     prompt = text + text[:2000]  # 1019 tokens, just under the 1024 prefill block
@@ -71,6 +73,18 @@ def main() -> int:
     )
     if not args.dry_run:
         state = json.loads(STATE.read_text())
+        # The campaign README promises this and the reader did not enforce it:
+        # a slower round must not overwrite the best stored measurement. The
+        # comparison is on the stored median, with a 2% band so ordinary noise
+        # is not a regression.
+        stored = float(state.get("coder_kpi", {}).get("step_ms_median") or 0.0)
+        if stored > 0 and median > stored * 1.02 and not args.accept:
+            print(
+                f"REJECT: {median:.2f} ms is slower than the stored {stored:.2f} ms; "
+                "ledger not overwritten (pass --accept after a protocol change)",
+                file=sys.stderr,
+            )
+            return 1
         state["coder_kpi"].update(
             {
                 "current": round(tok, 3),

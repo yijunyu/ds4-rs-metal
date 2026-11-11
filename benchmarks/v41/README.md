@@ -25,8 +25,13 @@ median swing.
   per-slot decode 9.27 tok/s): batching four rows costs ~2.6x a single step and
   buys 1.56x aggregate. `bench/v41_slots.py` measures our side of that; see
   `flashrsi/campaign.json`.
-- Like-for-like status: **all 40 layers on GPU** and the **top-k merge** is
-  live. One warm-up discarded, three measured 128-token generations at a
+- Current: **6.246 tok/s at 160.11 ms/step** -- two independent pinned rounds
+  (159.98 and 160.11 ms), byte-identical text, after llama.cpp's q5_K algebra
+  replaced the naive one in every Q5_K matvec. Measured while the resident
+  reference server held 78 GiB (F5), so it is a lower bound. Previous best:
+  6.031 at 165.81 ms.
+- Earlier like-for-like status (before the Q5_K algebra work): **all 40 layers
+  on GPU** and the **top-k merge** is live. One warm-up discarded, three measured 128-token generations at a
   1019-token prompt: median **183.93 ms/step = 5.437 tok/s**, outputs
   identical. The llama.cpp target is 24.8, so the gap is **4.56x**; prefill is
   still ~190 s against the reference's 207 t/s, and the server is single-slot

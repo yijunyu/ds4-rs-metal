@@ -57,12 +57,12 @@
     "C": {
       "name": "single-slot warm decode (primary)",
       "target": 24.8,
-      "current": 6.031,
+      "current": 6.246,
       "unit": "tok/s",
-      "step_ms": 165.81,
+      "step_ms": 160.11,
       "status": "resolved",
       "reader": "python3 bench/v41_coder_round.py --dry-run",
-      "note": "Pinned 1019-token prompt, 128 generated, ctx 262144, 3 runs, byte-identical. Gap 4.11x against the declared 24.8 (3.94x against the live 23.75 re-measure). This is the denominator the campaign declared; it is not replaced by another reading."
+      "note": "Pinned 1019-token prompt, 128 generated, ctx 262144, 3 runs, byte-identical. Two independent rounds after the fast-algebra extension: 159.98 and 160.11 ms medians. Still measured with the resident reference server (F5), so the free-machine figure is expected to be lower."
     },
     "C4": {
       "name": "four-slot end-to-end serving rate (secondary)",
@@ -95,11 +95,12 @@
     }
   },
   "open_mechanisms": [
-    "apply the same algebra to the remaining Q5_K sites (attn_project / q_b, MoE expert kernels) and re-census the dispatch and drain columns",
-    "clean absolute baseline: the resident reference llama-server wires 78.2 GiB and makes every absolute round 10-25% slow (F5)",
-    "routed-MoE scheduling (37.2 ms GPU + 37 ms host slab copy at 23.7 GB/s)",
+    "re-census the step now that all Q5_K matvecs use the fast algebra: which site is next after attn_out_chain and attn_project drop",
+    "routed-MoE kernels (37.2 ms GPU before this round) and the 37 ms host slab copy at 23.7 GB/s",
+    "queue/drain: 146 command buffers and a 44 ms drain column; the dispatch floor rules out encoder sharing, so the lever is fewer submissions",
     "four-slot batching (reference buys 1.56x aggregate at B=4; our side serialises and 800 of 900 s is prefill)",
-    "cross-request KV prefix reuse for V4.1 (unimplemented; ~180 s of prefill a request)"
+    "cross-request KV prefix reuse for V4.1 (unimplemented; ~180 s of prefill a request)",
+    "clean absolute baseline on a free machine (F5)"
   ],
   "rejected_do_not_repeat": [
     "no-wait mix/project: 243.02 ms (GPU bubbles)",
@@ -135,6 +136,11 @@
       "evidence": "grouped 4096x8192 microbench 0.656 -> 0.348 ms (1.88x), max rel 3.2e-7; pinned 3x128: 182.44/171.12/166.89 (median 171.12) vs 177.94 grouped-naive and 206.46 eight-dispatch loop; byte-identical text in all three arms",
       "ledger_effect": "none yet: 171.12 > the stored 165.81 under the resident reference server (F5)",
       "note": "hand-written kernels moved to benchmarks/ds4_msl/handwritten_v41/v41_ext.metal, concatenated by build.rs; the generated v41.metal is no longer edited"
+    },
+    {
+      "change": "fast q5_K algebra applied to every plain Q5_K matvec (encode_matmul_qk: attn_q_b and attn_output_b)",
+      "evidence": "two independent pinned rounds, byte-identical text: 159.98 ms (6.251) and 160.11 ms (6.246); ledger now 6.246",
+      "ledger_effect": "coder_kpi 6.031 -> 6.246 tok/s, step 165.81 -> 160.11 ms"
     }
   ],
   "decisions_needed": [
