@@ -95,11 +95,10 @@
     }
   },
   "open_mechanisms": [
-    "queue structure: encode 56 ms + drain 48 ms now exceed the 78 ms of GPU, and encoder sharing is priced out, so the lever is fewer submissions -- chain the router/MoE encode into the attention-output command buffer (it already accepts router_after), saving ~40 waits a token",
-    "routed_moe: 22.6 ms GPU (top site) plus a 36 ms host slab copy at 21.9 GB/s",
-    "kernel_dsv41_bf16_linear: 784 dispatches, 29.2% of the token, at 8.4 threadgroups a dispatch -- the HC mix/expand path wants one batched dispatch",
-    "four-slot batching (reference buys 1.56x aggregate at B=4; our side serialises and 800 of 900 s is prefill)",
-    "cross-request KV prefix reuse for V4.1 (unimplemented; ~180 s of prefill a request)",
+    "B-way decode (docs/V41_BATCH_PLAN.md): the only lever that changes the shape of the work. First step is a dense-stage-only batched step, pricing whether seven-tenths of the step amortises before building the MoE slot map",
+    "the MoE slot map / graph-level add (docs/MOE_HYBRID_PLAN.md): union the B routes, copy the expert union once, upload the slot map",
+    "queue structure: encode 56 + drain 48 ms, with encoder sharing priced out; the remaining lever is fewer submissions, blocked by the host-side expert-cache readback",
+    "cross-request KV prefix reuse for V4.1 (unimplemented; ~180 s of prefill a request, 708 of 771 s at four slots)",
     "clean absolute baseline on a free machine (F5)"
   ],
   "rejected_do_not_repeat": [
@@ -112,7 +111,8 @@
     "caller-owned pair/sum6 split + deferred down copy: 223.11 ms",
     "routed NR0 4->8: wrong output (probe returned '-')",
     "cache 48/64/72/80/96, pool bucketing, grouped projections, no-copy experts, Q5 row/simdgroup changes, pread/memcpy swaps, slab depth",
-    "fast-kernel NSG=4: 61.2 vs 55.4 GB/s grouped, 72.7 vs 68.3 plain, inside the 55-66 GB/s run-to-run spread"
+    "fast-kernel NSG=4: 61.2 vs 55.4 GB/s grouped, 72.7 vs 68.3 plain, inside the 55-66 GB/s run-to-run spread",
+    "fast q5_K NR0=1 (llama.cpp's N_R0_Q5_K): 59.4 vs 56.9 GB/s grouped, 68.7 vs 67.6 plain, and identical rows -- within noise; NR0=2 stays"
   ],
   "feedback": {
     "queue": "benchmarks/tilecov/feedback.db",
