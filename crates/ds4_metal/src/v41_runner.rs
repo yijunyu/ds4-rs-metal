@@ -280,6 +280,7 @@ impl<'a> V41DecodeSession<'a> {
             self.engram.as_mut(),
             &mut self.pre,
             &mut (),
+            false,
         )?;
         self.pos += 1;
         self.logits = out;

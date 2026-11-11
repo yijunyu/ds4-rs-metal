@@ -151,7 +151,9 @@ The served KPI is pinned in `benchmarks/v41/` and measured by
   measured **171.71/225.76/179.96 ms, median 179.96 ms = 5.557 tok/s**, with
   identical output. The device raw-KV ring then gave
   **168.76/181.67/174.65 ms, median 174.65 ms = 5.726 tok/s**, also identical.
-  A 64-slot recheck at 256K measured 176.17 ms median, so 72 slots stays. The
+  A device-Q/KV-window step took the pinned 3x128 median to
+  **165.81 ms = 6.031 tok/s**, outputs identical. A 64-slot recheck at 256K
+  measured 176.17 ms median, so 72 slots stays. The
   post-mirror census is GPU 106.5 ms / host 68 ms; attn_out 73 ms, routed_moe
   67 ms, slab 55 ms, attn_project 37 ms. A 12-thread slab copy measured
   178.96 ms, so the 18-thread default stays. Pread remains the cold/UD

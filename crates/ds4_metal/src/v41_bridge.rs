@@ -821,6 +821,14 @@ pub fn kernel_source(host_name: &str) -> KernelSource {
         .unwrap_or(KernelSource::Antirez)
 }
 
+pub struct HcProject {
+    pub split: Vec<f32>,
+    pub norm: Vec<f32>,
+    pub qr: Vec<f32>,
+    pub q: metal::Buffer,
+    pub kv: metal::Buffer,
+}
+
 impl V41Bridge {
     /// Distinct kernel names the dispatch census can attribute. The census has
     /// found 16; the headroom is so a new kernel does not silently land in
@@ -2998,7 +3006,9 @@ impl V41Bridge {
         compressed: bool,
         eps: f32,
         kv_format: u32,
-    ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>)> {
+        window: Option<(&metal::Buffer, usize)>,
+        capture: bool,
+    ) -> Result<HcProject> {
         if !phase_on(PHASE_PROJECT)
             || mix_kind != PlainWeight::F32
         {
@@ -3021,7 +3031,14 @@ impl V41Bridge {
                 &norm, q_a, q_a_kind, q_a_norm, q_b, q_b_kind, kv_w, kv_kind, kv_a_norm,
                 n_embd, n_lora_q, n_head, head_dim, pos, compressed, eps, kv_format,
             )?;
-            return Ok((split, norm, qr, q, kv));
+            let shared = MTLResourceOptions::StorageModeShared;
+            let qbuf = self.counted_buffer_with_data(
+                q.as_ptr() as *const _, (q.len() * 4) as u64, shared,
+            );
+            let kvbuf = self.counted_buffer_with_data(
+                kv.as_ptr() as *const _, (kv.len() * 4) as u64, shared,
+            );
+            return Ok(HcProject { split, norm, qr, q: qbuf, kv: kvbuf });
         }
 
         let hc_values = (n_hc * n_embd) as usize;
@@ -3077,7 +3094,27 @@ impl V41Bridge {
             eps,
             kv_format,
         )?;
+        if let Some((w, slot)) = window {
+            let blit = cb.new_blit_command_encoder();
+            blit.copy_from_buffer(
+                &kvbuf,
+                0,
+                w,
+                (slot * head_dim as usize * 4) as u64,
+                (head_dim as usize * 4) as u64,
+            );
+            blit.end_encoding();
+        }
         cb.commit();
+        if !capture {
+            return Ok(HcProject {
+                split: Vec::new(),
+                norm: Vec::new(),
+                qr: Vec::new(),
+                q: qbuf,
+                kv: kvbuf,
+            });
+        }
         self.wait_and_charge_gpu(&cb);
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the HC mix + attention-project command buffer failed");
@@ -3089,13 +3126,13 @@ impl V41Bridge {
             }
             v
         };
-        Ok((
-            read(&splitbuf, mix_hc),
-            read(&obuf, n_embd as usize),
-            read(&qrbuf, n_lora_q as usize),
-            read(&qbuf, q_dim),
-            read(&kvbuf, head_dim as usize),
-        ))
+        Ok(HcProject {
+            split: read(&splitbuf, mix_hc),
+            norm: read(&obuf, n_embd as usize),
+            qr: read(&qrbuf, n_lora_q as usize),
+            q: qbuf,
+            kv: kvbuf,
+        })
     }
 
     /// Encode `ds41_attention_project`'s two branches and the ropes after them
@@ -4820,6 +4857,7 @@ impl V41Bridge {
         let (obuf, out_len) = self.encode_attention_decode_heads(
             cb,
             q,
+            None,
             raw_kv,
             None,
             n_raw,
@@ -4849,6 +4887,7 @@ impl V41Bridge {
     pub fn attention_decode_heads_dev(
         &self,
         q: &[f32],
+        q_dev: Option<&metal::Buffer>,
         raw_kv: &[f32],
         raw_kv_dev: &metal::Buffer,
         n_raw: u32,
@@ -4863,7 +4902,7 @@ impl V41Bridge {
     ) -> Result<Vec<f32>> {
         let cb = self.command_buffer_at("attention");
         let (obuf, out_len) = self.encode_attention_decode_heads(
-            cb, q, raw_kv, Some(raw_kv_dev), n_raw, raw_cap, raw_start, comp_kv, sinks,
+            cb, q, q_dev, raw_kv, Some(raw_kv_dev), n_raw, raw_cap, raw_start, comp_kv, sinks,
             n_head, head_dim, round, gather,
         )?;
         cb.commit();
@@ -4892,6 +4931,7 @@ impl V41Bridge {
         &self,
         cb: &metal::CommandBufferRef,
         q: &[f32],
+        q_dev: Option<&metal::Buffer>,
         raw_kv: &[f32],
         raw_kv_dev: Option<&metal::Buffer>,
         n_raw: u32,
@@ -4924,7 +4964,7 @@ impl V41Bridge {
         if n_head == 0 || n_raw == 0 || raw_cap < n_raw || raw_start >= raw_cap {
             bail!("raw heads: n_head={n_head} n_raw={n_raw} raw_cap={raw_cap} raw_start={raw_start}");
         }
-        if q.len() != (n_head * head_dim) as usize {
+        if q_dev.is_none() && q.len() != (n_head * head_dim) as usize {
             bail!("raw heads: {} q floats for {n_head} x {head_dim}", q.len());
         }
         if raw_kv_dev.is_none() && raw_kv.len() != (raw_cap * head_dim) as usize {
@@ -4949,7 +4989,10 @@ impl V41Bridge {
         let mk = |v: &[f32]| {
             self.counted_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
         };
-        let qbuf = mk(q);
+        let qbuf = match q_dev {
+            Some(b) => b.clone(),
+            None => mk(q),
+        };
         let rawbuf = match raw_kv_dev {
             Some(b) => b.clone(),
             None => mk(raw_kv),
@@ -5505,6 +5548,7 @@ impl V41Bridge {
             Some(a) => self.encode_attention_decode_heads(
                 cb,
                 a.q,
+                a.q_dev,
                 a.raw_kv,
                 a.raw_kv_dev,
                 a.n_raw,
@@ -7878,6 +7922,32 @@ impl V41Bridge {
         self.indexer_score_one_with_key(q, weights, key_cache, Some(key_dev), n_rows, n_head, head_dim, scale, chain)
     }
 
+    /// Allocate (and on first use fill from the host ring) one layer's device
+    /// window, without copying a new KV row. The mix chain blits the row in.
+    pub fn ensure_window(
+        &self,
+        layer: usize,
+        host: &[f32],
+        head_dim: u32,
+    ) -> Result<metal::Buffer> {
+        let cap = 128usize * head_dim as usize;
+        if host.len() != cap {
+            bail!("ensure_window: layer {layer}, {} host floats for {cap}", host.len());
+        }
+        let mut ws = self.window_dev.lock().unwrap();
+        if layer >= ws.len() {
+            bail!("ensure_window: layer {layer} out of range");
+        }
+        if ws[layer].is_none() {
+            let b = self.out_buffer_kept((cap * 4) as u64, MTLResourceOptions::StorageModeShared);
+            unsafe {
+                std::ptr::copy_nonoverlapping(host.as_ptr(), b.contents() as *mut f32, cap);
+            }
+            ws[layer] = Some(b);
+        }
+        Ok(ws[layer].as_ref().unwrap().clone())
+    }
+
     /// Keep one layer's raw-KV ring current on the device. The host ring stays
     /// authoritative; only the slot just written is copied after the first use.
     pub fn sync_window(
@@ -8291,6 +8361,7 @@ pub fn phase_on(flag: &str) -> bool {
 #[derive(Clone, Copy)]
 pub struct AttentionDecode<'a> {
     pub q: &'a [f32],
+    pub q_dev: Option<&'a metal::Buffer>,
     pub raw_kv: &'a [f32],
     /// When present, the attention binds this ring instead of uploading `raw_kv`.
     pub raw_kv_dev: Option<&'a metal::Buffer>,

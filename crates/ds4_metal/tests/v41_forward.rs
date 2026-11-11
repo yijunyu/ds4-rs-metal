@@ -230,6 +230,7 @@ fn two_positions_reproduce_his_logits_through_all_forty_layers() {
             &mut engram,
             &mut pre,
             &mut tap,
+            true,
         )
         .expect("the decode step");
 

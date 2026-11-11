@@ -460,6 +460,7 @@ pub fn decode_step<T: StepTap>(
     engram: &mut dyn EngramRows,
     pre: &mut Vec<f32>,
     tap: &mut T,
+    capture: bool,
 ) -> Result<(Vec<f32>, StepReport)> {
     let w = Weights { src };
     // Once per step, before any layer: the history advances inside this call,
@@ -489,6 +490,10 @@ pub fn decode_step<T: StepTap>(
     pre[0] = 1.0;
 
     for il in 0..N_LAYER {
+        // The attention split is consumed by the output chain, so its host
+        // read (and the wait) stays for now; q and kv are device buffers.
+        let need_host = true;
+        let _ = capture;
         // `pre` is tapped as this layer's INPUT, which is where the reference
         // taps it. Ours emitted it at the END of the layer instead, so every
         // value was filed one layer early: our layer 0 `pre` hashed to his
@@ -529,7 +534,9 @@ pub fn decode_step<T: StepTap>(
         let (qaw, qak) = w.plain(&b("attn_q_a.weight"))?;
         let (qbw, qbk) = w.plain(&b("attn_q_b.weight"))?;
         let (kvw, kvk) = w.plain(&b("attn_kv.weight"))?;
-        let (attn_split, norm, qr, q, kv) = bridge.hc_mix_norm_then_project(
+        let window_slot = (pos % 128) as usize;
+        let window_dev = bridge.ensure_window(il as usize, &state.window[il as usize], head_dim)?;
+        let proj = bridge.hc_mix_norm_then_project(
             &residual,
             hcw,
             hck,
@@ -556,21 +563,20 @@ pub fn decode_step<T: StepTap>(
             ratio != 0,
             eps,
             1,
+            Some((&window_dev, window_slot)),
+            need_host,
         )?;
-        tap.see(pos, il, Stage::AttnNorm, &norm)?;
-        tap.see(pos, il, Stage::AttnSplit, &attn_split)?;
-        tap.see(pos, il, Stage::AttnQr, &qr)?;
+        let attn_split = proj.split;
+        let norm = proj.norm;
+        let qr = proj.qr;
+        if need_host {
+            tap.see(pos, il, Stage::AttnNorm, &norm)?;
+            tap.see(pos, il, Stage::AttnSplit, &attn_split)?;
+            tap.see(pos, il, Stage::AttnQr, &qr)?;
+        }
 
-        // put the roped, quantized kv in the ring at `pos % 128`.
-        let slot = (pos % 128) as usize * head_dim as usize;
-        state.window[il as usize][slot..slot + head_dim as usize].copy_from_slice(&kv);
-        let window_dev = bridge.sync_window(
-            il as usize,
-            &state.window[il as usize],
-            (pos % 128) as usize,
-            &kv,
-            head_dim,
-        )?;
+        // The mix chain has already blitted the current KV row into the device
+        // window at `pos % 128`; the host ring is only the first-use template.
 
         // ds41_attention_publish, at the four kv sources.
         if kv_source(il) {
@@ -818,8 +824,9 @@ pub fn decode_step<T: StepTap>(
         let out_fused = phase_on(PHASE_ATTN_OUT) && fk == PlainWeight::F32;
         let attn_chained = phase_on(PHASE_ATTN_HEADS) && out_fused;
         let attn_decode = AttentionDecode {
-            q: &q,
-            raw_kv: &state.window[il as usize],
+            q: &[],
+            q_dev: Some(&proj.q),
+            raw_kv: &[],
             raw_kv_dev: Some(&window_dev),
             n_raw,
             raw_cap: 128,
@@ -846,6 +853,7 @@ pub fn decode_step<T: StepTap>(
         } else {
             bridge.attention_decode_heads_dev(
                 attn_decode.q,
+                attn_decode.q_dev,
                 attn_decode.raw_kv,
                 &window_dev,
                 attn_decode.n_raw,

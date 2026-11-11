@@ -217,7 +217,7 @@ fn run_single(label: &str, path: &std::path::Path, tokens: &[i32]) -> Option<Run
         let started = std::time::Instant::now();
         let (out, report) = v41_step::decode_step(
             &bridge, &source, &shape, &mut state, pos, tokens[pos as usize],
-            &mut engram, &mut pre, &mut (),
+            &mut engram, &mut pre, &mut (), true,
         )
         .unwrap_or_else(|e| panic!("{label} position {pos}: {e}"));
         // Reported, never as a decode rate: every stage commits its own command
@@ -556,7 +556,7 @@ fn run_sharded(label: &str, dir: &std::path::Path, tokens: &[i32]) -> Option<Run
         let started = std::time::Instant::now();
         let (out, report) = v41_step::decode_step(
             &bridge, &source, &shape, &mut state, pos, seq[pos as usize],
-            engram.as_mut(), &mut pre, &mut (),
+            engram.as_mut(), &mut pre, &mut (), true,
         )
         .unwrap_or_else(|e| panic!("{label} position {pos}: {e}"));
         bridge.close_cost();
