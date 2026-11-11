@@ -267,3 +267,27 @@ Gate for the PR: the pinned `v41_coder_round.py --dry-run` output must stay
 byte-identical at 3 × 128 tokens, and the median step must fall below 196 ms
 (the same-run noise band is ±10 ms, so a smaller change is not claimable).
 Everything else in the catch-up plan follows only after this gate.
+
+### Next PR: device q/qr/norm and no-wait mix/project
+
+The first mirror PR is complete (174.65 ms, 5.726 tok/s). The next host
+boundary is `hc_mix_norm_then_project`: it reads `split`, `norm`, `qr`, `q`
+and `kv` back and therefore waits once per layer.
+
+The PR will:
+
+1. return the Q buffer from the projection chain instead of reading it to the
+   host; `AttentionDecode` gains `q_dev`, and the attention binds it.
+2. encode the current KV row into the persistent window with a blit inside the
+   mix chain, so the host `state.window` copy and `sync_window` are no longer
+   needed.
+3. when the layer is not an indexer source and no stage tap is active, commit
+   the mix/project command buffer **without waiting** and return only device
+   buffers. The attention's command buffer follows on the same queue; the
+   first wait is the attention/output chain.
+4. keep the host reads for indexer layers and for tests that request stage
+   taps, behind an explicit `capture` flag.
+
+Gate: the pinned 3 x 128 harness must stay byte-identical and the median step
+must fall below 174.65 ms; otherwise roll back. The expected saving is the
+32 non-indexer mix/project waits, roughly 10-25 ms.
