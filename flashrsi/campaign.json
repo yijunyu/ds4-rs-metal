@@ -95,8 +95,8 @@
     }
   },
   "open_mechanisms": [
-    "four-slot concurrency: prefills are now skipped, so B-way decode is the remaining C4 lever (aggregate 6.401 equals per-slot 6.544; the reference gets 1.56x from batching at B=4)",
-    "re-establish a warm single-slot baseline: post-stop rounds are stable but 15% slower (183.63 ms median, prefill 184-224 s) and the absolute gate is unusable until that changes",
+    "B-way decode (docs/V41_NTOKEN_SCOPE.md): kernels already take a token count; the HC mix/norm/expand encoders are the first single-row blocker, then the project and output chains. Dense-half prize at B=2 is ~14 ms GPU per pair; MoE and drain are unchanged until the slot map",
+    "drain 44.0 ms, now the largest single component of a 125.2 ms served step (GPU 48.6, encode 27.4); removing waits one at a time is measured neutral",
     "routed_moe: top served site at 31.8 ms GPU (before the environment changed)",
     "dispatch count: 784 bf16 rounding passes, 29% of the token; the only remaining drain lever",
     "B-way decode (docs/V41_BATCH_PLAN.md): a rewrite of decode_step, not an edit"

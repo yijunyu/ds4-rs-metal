@@ -788,3 +788,24 @@ spread that has covered 150-200 ms today. It is recorded as a candidate and
 closes this campaign, and 24.7 GiB is exactly the state that thrashed when the
 machine was 78 GiB busier. If the owner wants it, it is a new campaign with the
 cache size in its protocol, not an edit to this one.
+
+**Served census on the recovered machine, and the n_tokens scope (round 72).**
+Steady state at a 5-token prompt now reads:
+
+```text
+125.2 ms step, GPU 48.6, encode 27.4, drain 44.0, up 9.6
+routed_moe 18.4 GPU / 33.3 wall    attn_out_chain 17.1 / 39.1    attn_project 10.7 / 24.2
+```
+
+The GPU column has halved since the 78 ms reading, and **drain is now the
+largest single component** (44 ms against 48.6 of GPU). The site ranking is
+unchanged, and the earlier experiment that removed waits one at a time says that
+column is not recoverable that way.
+
+`docs/V41_NTOKEN_SCOPE.md` writes the `n_tokens = 2` slice down file by file:
+the kernels already take a token count, so what is single-row is everything
+that shapes a buffer on the host -- the HC mix/norm/expand encoders first, then
+the project and output chains, with attention staying one dispatch per sequence
+and the MoE unable to batch until the expert cache moves. Its prize estimate is
+concrete: if the two dense sites amortise at B=2, roughly **14 ms of GPU per
+pair of tokens**, with the MoE and the drain unchanged.
