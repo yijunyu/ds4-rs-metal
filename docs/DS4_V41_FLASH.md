@@ -885,3 +885,24 @@ correct: write distinct rings into two layers, snapshot, clobber them, restore,
 and compare bits. It runs without the model (2.4 s) and would have caught the
 first version's deterministic-but-wrong output, where every slot agreed with
 every other and none matched the fixture.
+
+**The prefix selftest found a real bug (round 77).** `bench/v41_prefix_selftest.py`
+runs three cases twice -- cache off, cache on -- and compares byte for byte:
+repeat (A then A), extend (A then A+tail), different (A then C, which must not
+reuse). On its first run it failed on `extend`:
+
+```text
+deepseek-v4.1 prefix reuse: prefill snapshot: pos 259 for 257 tokens
+```
+
+The cause: after a FULL-snapshot adoption the session is already at the end of
+the prompt, and the code still took a content snapshot there -- pairing this
+prompt's 257 content tokens with position 259. The next extension adopted it and
+failed its `pos == tokens` check. It is exactly the repeat-then-extend sequence
+an agent produces, and the four-slot harness never hit it because it only
+repeats. The snapshot is now taken only when the session is AT the content
+boundary.
+
+With that fixed, all three cases are byte-identical with the cache on and off.
+The suite runs in about eight minutes with a 400-token prompt and is the
+regression gate the reuse feature was missing.

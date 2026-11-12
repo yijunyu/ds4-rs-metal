@@ -748,7 +748,11 @@ where
             return emit(GenEvent::Error(format!("deepseek-v4.1 prefill: {e}")));
         }
     }
-    let content_snap = if cache_on && suffix > 0 && !have_content {
+    // Only at the content boundary. A full-snapshot adoption is already past it;
+    // snapshotting then would pair this prompt's content tokens with a later
+    // position, and the next extension would fail its pos == tokens check.
+    let at_content_boundary = session.position() as usize == content_len;
+    let content_snap = if cache_on && suffix > 0 && !have_content && at_content_boundary {
         Some(session.snapshot(&content))
     } else {
         None

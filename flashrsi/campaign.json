@@ -155,6 +155,11 @@
       "change": "template-aware shared-prefix reuse: key on the prompt without the closing [assistant, think] pair, snapshot before it, keep a full snapshot for exact repeats",
       "evidence": "A then A+tail: 218.08 s -> 8.36 s (adopted 1017 of 1052, prefilled 35), identical 16-token output; four-slot exact repeats 6.188 tok/s over 82.7 s, 4/4 byte-identical",
       "ledger_effect": "cluster_kpi serving 4.363 -> 6.188"
+    },
+    {
+      "change": "bench/v41_prefix_selftest.py + fix: content snapshot only at the content boundary",
+      "evidence": "selftest repeat/extend/different all byte-identical with the cache off and on; the first run caught a pos-259-for-257-tokens snapshot corruption after a full adoption",
+      "ledger_effect": "none (correctness + regression gate)"
     }
   ],
   "decisions_needed": [
