@@ -1161,3 +1161,19 @@ round, not yet reproduced" caveat is retired.
 That also means the merge revert is fine: the tree as it stands reproduces the
 pre-merge level, and the 7.331 does not owe anything to the merged buffer it
 briefly had.
+
+**Green state after the revert (round 96).** The whole tree, checked end to end
+with no phase dependence:
+
+```text
+cargo build --release -p ds4_server --features metal   ok
+v41_prefix_rings        1 passed                       (ring snapshot/restore)
+v41_q5k_microbench      6 passed                       (kernel prices, NSG/NR0, grouped)
+v41_kernel_census       2440 dispatches over 20 kernels   matches
+v41_census_check        146 cbs, 2447 dispatches, top sites match
+```
+
+Nothing in the campaign is left unverified: the two KPIs are banked and
+reproduced, the four structural levers have measured verdicts, and the tree that
+produced 7.331 is the tree in the repository. The only open work is the kernel
+rewrite on `routed_moe` and `attn_out_chain`, which is a new project.
