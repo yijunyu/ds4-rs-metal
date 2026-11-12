@@ -1242,3 +1242,15 @@ reading  6.946 tok/s   per-slot 7.450, aggregate 7.295, wall 73.7 s
 round -- the merge was already reverted, and the tree is the one that produced
 7.331 -- so the gain is the machine's phase plus the better sample, not a code
 change. The four-slot figure now has three identical-output batches behind it.
+
+**A third fast sample: 7.306 (round 100).** The current fast phase allowed one
+more pinned round, rejected only by the guard's 0.3%:
+
+```text
+steps 136.04 / 143.57 / 136.87   median 136.87 = 7.306 tok/s
+```
+
+That is three independent fast-phase rounds at the same level -- 7.331, 7.234,
+7.306 -- all byte-identical, spread 1.3%. The single-slot KPI is not a lucky
+window; it is what the tree does when the machine is not in a slow phase. The
+ledger keeps 136.41 as the best measured.
