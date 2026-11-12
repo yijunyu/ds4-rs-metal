@@ -1033,3 +1033,15 @@ measure at the same time.
 
 `v41_slots.py` gained the same no-regression guard as the single-slot reader, so
 a slower four-slot batch can no longer replace a better one.
+
+**The 6.621 four-slot figure now has its second repeat (round 87).** The
+campaign requires >=2 identical repeats for a serving claim, and the fast phase
+allowed them:
+
+```text
+batch 1: 6.642 tok/s, 4/4 identical, sha b3d28506 -> ok
+batch 2: 6.275 tok/s, 4/4 identical, sha b3d28506 -> ok
+```
+
+The banked 6.621 sits between them. The rates differ because the phase moves
+between batches; the OUTPUT does not, which is what the rule is for.

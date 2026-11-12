@@ -70,7 +70,7 @@
       "target": 17.5,
       "current": 6.621,
       "unit": "tok/s",
-      "status": "resolved (three batches; 4/4 byte-identical; prefix reuse ON)",
+      "status": "resolved (>=2 repeats: 6.642 and 6.275 around the banked 6.621; 4/4 identical each)",
       "reader": "python3 bench/v41_slots.py --json",
       "definition": "total generated tokens / (last response end - first request sent), all slots concurrent, identical 1019-token prompt, 128 tokens each. Includes queued prefill, so it is a serving rate; the decode-only aggregate is stored beside it.",
       "reference": "17.5 tok/s end-to-end (512 tokens / 29.25 s) on the live b1-7071ba3 server; per-slot decode 9.27 tok/s, i.e. batching bought 1.56x aggregate over its own single stream.",
