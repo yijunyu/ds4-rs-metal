@@ -906,3 +906,17 @@ boundary.
 With that fixed, all three cases are byte-identical with the cache on and off.
 The suite runs in about eight minutes with a 400-token prompt and is the
 regression gate the reuse feature was missing.
+
+**The four-slot repeat rule is enforced by a script now (round 78).**
+`v41_prefix_selftest.py --slots` runs two four-slot batches with the cache on
+and requires each batch to be identical across its four slots AND to match the
+pinned fixture sha, and the two batches to agree with each other:
+
+```text
+batch 1: 5.707 tok/s, identical across slots True, sha b3d28506 -> ok
+batch 2: 5.546 tok/s, identical across slots True, sha b3d28506 -> ok
+```
+
+Both pass. The rate is lower than the banked 6.188 because the machine is still
+in the slow phase (prefill 186-196 s); the ledger keeps the best measured, and
+the repeat requirement is no longer a hand check.

@@ -160,6 +160,11 @@
       "change": "bench/v41_prefix_selftest.py + fix: content snapshot only at the content boundary",
       "evidence": "selftest repeat/extend/different all byte-identical with the cache off and on; the first run caught a pos-259-for-257-tokens snapshot corruption after a full adoption",
       "ledger_effect": "none (correctness + regression gate)"
+    },
+    {
+      "change": "v41_prefix_selftest.py --slots: two four-slot batches must each be 4/4 identical to the pinned sha and to each other",
+      "evidence": "batch 1 5.707 tok/s sha b3d28506; batch 2 5.546 sha b3d28506; both ok",
+      "ledger_effect": "none (enforces the >=2-identical-repeats rule)"
     }
   ],
   "decisions_needed": [

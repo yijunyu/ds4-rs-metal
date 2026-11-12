@@ -12,6 +12,7 @@ compared byte for byte:
 Run it with the model free; it starts and stops its own server.
 
   python3 bench/v41_prefix_selftest.py
+  python3 bench/v41_prefix_selftest.py --slots   # the four-slot >=2 repeats rule
 """
 import http.client
 import json
@@ -79,7 +80,44 @@ def run(mode):
         log.close()
 
 
+PINNED_SHA = "b3d28506bea89b19"
+
+
+def slots_batch() -> dict:
+    """One four-slot batch with the cache on, parsed from the reader's JSON."""
+    env = dict(os.environ, DS4_V41_PREFIX_CACHE="1", DS4_V41_EXPERT_CACHE="96")
+    p = subprocess.run(
+        [sys.executable, str(ROOT / "bench/v41_slots.py"), "--dry-run", "--json"],
+        cwd=ROOT, env=env, capture_output=True, text=True,
+    )
+    if p.returncode != 0:
+        raise SystemExit(f"v41_slots failed: {p.stderr[-400:]}")
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def check_slots() -> int:
+    """The campaign requires >=2 identical repeats: two batches must agree."""
+    batches = [slots_batch(), slots_batch()]
+    bad = 0
+    for i, b in enumerate(batches, 1):
+        same = b.get("byte_identical_across_slots") and b.get("generated_text_sha256") == PINNED_SHA
+        print(
+            f"batch {i}: {b.get('serving_tok_s_incl_prefill')} tok/s, "
+            f"identical across slots {b.get('byte_identical_across_slots')}, "
+            f"sha {b.get('generated_text_sha256')} -> {'ok' if same else 'MISMATCH'}"
+        )
+        bad += 0 if same else 1
+    if len(batches) == 2 and batches[0].get("generated_text_sha256") != batches[1].get("generated_text_sha256"):
+        print("FAIL: the two batches disagree with each other", file=sys.stderr)
+        bad += 1
+    if bad:
+        print(f"FAIL: {bad} four-slot check(s)", file=sys.stderr)
+    return 1 if bad else 0
+
+
 def main():
+    if "--slots" in sys.argv:
+        return check_slots()
     off = run("0")
     on = run("1")
     bad = 0
