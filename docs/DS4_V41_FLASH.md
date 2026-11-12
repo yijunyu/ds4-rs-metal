@@ -997,3 +997,19 @@ other.
 This is the instrument the next fusion needs: carrying a BF16 round into an
 upstream F32/Q8_0 kernel must show the population move by exactly the expected
 count, or `--update` with a reason.
+
+**The fusion is verified on both paths (round 83).** The probe was slow again
+(194.6 s), so the round went to the regression the kernel change needed: the
+four-slot selftest, which exercises the same Q5_K kernels through the serving
+path.
+
+```text
+batch 1: 5.025 tok/s, identical across slots True, sha b3d28506 -> ok
+batch 2: 5.081 tok/s, identical across slots True, sha b3d28506 -> ok
+```
+
+Both match the pinned fixture and each other, so the BF16 epilogue did not move
+the four-slot output either. The remaining rounding fusions (an F32 and a Q8_0
+upstream kernel, 143 and 80 dispatches) are each worth ~1 ms and need a copied
+rounded kernel; they are deferred behind a fast-phase bank of the 242-dispatch
+change already in the tree.
