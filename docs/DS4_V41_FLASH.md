@@ -824,3 +824,24 @@ That is a rewrite, not an iteration. It is left in `docs/V41_NTOKEN_SCOPE.md`
 as the plan it is, and this campaign's remaining choice is the one the numbers
 actually support: whether to adopt the 96-slot expert cache (7.4% in a
 same-session A/B) as a protocol change.
+
+**Protocol amended to 96 slots; the absolute number could not follow (round
+74).** With the owner's approval the pinned protocol now uses a 96-slot expert
+cache, pinned in both readers. Two same-session A/B pairs both favour it:
+
+```text
+pair 1   96: 151.70 ms   72: 163.78 ms   (-7.4%)
+pair 2   96: 173.92 ms   72: 187.08 ms   (-7.0%)
+```
+
+The second pair was run because the first 96-slot bank attempt was REJECTED by
+the reader's guard at **173.92 ms** against the stored 157.25. That is the
+machine moving, not the cache: the 72-slot control run immediately after also
+measured 187.08 ms, and prefill had gone back up to 176-177 s from 157-160 s.
+The direction of the cache change replicates; the absolute figure does not,
+because the machine is in a slow phase.
+
+`coder_kpi` therefore stays at **6.359 / 157.25 ms**, a 72-slot sample, and the
+contract records that. The 96-slot protocol's best measured sample is 151.70 ms
+(6.592, dry-run); re-baselining needs a round taken in a fast phase, not another
+`--accept` over a slow one.

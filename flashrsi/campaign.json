@@ -46,12 +46,13 @@
     "runs": 3,
     "warm_memcpy_slab": true,
     "slab_pread": 0,
-    "expert_cache_slots": 72,
+    "expert_cache_slots": 96,
     "slab_copy_threads": 18,
     "model": "/Volumes/Data/coder/IQ2_XXS",
     "prompt_fixture": "crates/ds4_metal/tests/v41_ref/real_prose_400.txt (doubled, 1019 tokens)",
     "single_slot_reader": "python3 bench/v41_coder_round.py --dry-run",
-    "four_slot_reader": "python3 bench/v41_slots.py --json"
+    "four_slot_reader": "python3 bench/v41_slots.py --json",
+    "expert_cache_amendment": "2026-11-12, owner-approved: 72 -> 96 slots, pinned in bench/v41_coder_round.py and bench/v41_slots.py. Two same-session A/B pairs favour 96 by 7.4% and 7.0%. The ledger's 6.359 was measured at 72 and stays until a 96-slot round lands in a fast phase."
   },
   "kpis": {
     "C": {
@@ -168,5 +169,5 @@
     "note": "Rank future work against the SERVED census, not the decode-step test: the test's encode column is ~25 ms inflated and its site ranking differs (test routed_moe 22.6 vs served 31.8).",
     "noise": "Three-run medians on the pinned protocol have ranged 150-177 ms over six rounds while the configuration moved <3%. 160.11 is the best measured, not a reproducible median. Changes below ~5% are not verifiable until F5 is resolved. After the owner-approved stop of the reference server, two rounds measured 191.65 and 199.82 ms and prefill grew to 190-203 s: the old server's 78 GiB had been warming THIS model's pages, and the cold cache dominates. A new llama-server (PID 24908) reappeared after the stop and is idle at 3.3 GiB wired. After the restart, three consecutive rounds measured 190.24, 183.63 ms with prefill 184-224 s -- stable, but 15% slower than the 160.11 era. The server (PID 7772) is restarted within 30 s of any kill by something outside this session, so the environment cannot be controlled from here. The machine recovered on its own: a re-gate with no code change measured 157.25 ms median (prefill 157-160 s) against the post-stop 183-200 ms, and coder_kpi moved 6.246 -> 6.359."
   },
-  "cache_trials": "96 slots now completes and measures 151.70 ms (6.592) against a same-session 72-slot control of 163.78 ms (6.106): 7.4% faster with the reference server idle. NOT adopted -- the 72-slot cache is pinned protocol, 24.7 GiB is the state that thrashed under memory pressure, and the difference sits inside today's 150-200 ms spread."
+  "cache_trials": "96 vs 72, same-session pairs: 151.70 vs 163.78 (-7.4%), 173.92 vs 187.08 (-7.0%). Both favour 96; the absolute level moved with the machine (prefill 157-160 s vs 176-177 s). Adopted as a protocol amendment; the ledger's 6.359 remains a 72-slot sample."
 }

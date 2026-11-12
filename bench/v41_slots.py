@@ -160,7 +160,13 @@ def main() -> int:
     if LOG.exists():
         LOG.unlink()
     log = LOG.open("w")
-    env = dict(os.environ, DS4_SERVER_PROFILE="1", DS4_V41_SLAB_PREAD="0")
+    env = dict(
+        os.environ,
+        DS4_SERVER_PROFILE="1",
+        DS4_V41_SLAB_PREAD="0",
+        # Protocol amendment 2026-11-12: 96 slots, as in v41_coder_round.py.
+        DS4_V41_EXPERT_CACHE=os.environ.get("DS4_V41_EXPERT_CACHE", "96"),
+    )
     argv = [str(BIN), "--model", str(MODEL), "--port", str(PORT), "--ctx", str(args.ctx)]
     proc = subprocess.Popen(
         argv, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env

@@ -38,7 +38,9 @@ median swing.
   rather than four. The per-step census now shows attn_out ~70 ms, routed_moe
   ~63 ms, moe_slab ~46 ms and attn_project ~34 ms; those are the next targets.
 
-The V4.1 expert cache is on by default at 64 slots/layer; `DS4_V41_EXPERT_CACHE=0`
+The V4.1 expert cache is pinned at **96 slots/layer** since 2026-11-12
+(owner-approved amendment; two same-session A/B pairs favoured it by 7.4%
+and 7.0%). `DS4_V41_EXPERT_CACHE=0`
 disables it and `48` is the cheaper ~15 GiB setting. A round that is slower than the best stored measurement is rejected and does
 not overwrite the ledger; the baseline is the campaign start, the current is the
 best configuration measured so far.
