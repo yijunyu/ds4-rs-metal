@@ -70,7 +70,7 @@ def main() -> int:
     print(f"prewarm: {len(ss)} shards, {grand / 2**30:.1f} GiB at {MODEL}")
     print(f"prewarm: total RAM is smaller than the working set; report is per-shard\n")
 
-    cold = []
+    cold, partial = [], []
     for s in ss:
         n, mbs = read_shard(s, args.check)
         # Measured regimes on this machine (history iter 54): a fully-cold region
@@ -86,12 +86,21 @@ def main() -> int:
         print(f"  {s.name[-24:]}: {n / 2**20:6.1f} MiB  {mbs:8.1f} MB/s  {ver}", flush=True)
         if mbs <= 1000:
             cold.append(s.name)
+        elif mbs <= 12000:
+            partial.append(s.name)
 
     print()
-    if args.check:
-        print(f"check: {len(cold)} shard(s) read cold" + (f": {cold}" if cold else " -- all warm"))
-    else:
-        print("prewarm: done; a shard that read >1 GB/s was already hot and stays hot")
+    what = "check" if args.check else "prewarm"
+    print(f"{what}: {len(ss) - len(cold) - len(partial)} warm, "
+          f"{len(partial)} partial, {len(cold)} cold")
+    if cold:
+        print(f"{what}: COLD shards: {cold}")
+    if partial:
+        # Partial is the dangerous case: it reads fast enough to look fine yet
+        # still faults a real fraction of its pages, which is the phase.
+        print(f"{what}: partial shards still faulting pages: {partial}")
+    if not cold and not partial:
+        print(f"{what}: all shards read fully warm; safe to compare arms")
     return 0
 
 
