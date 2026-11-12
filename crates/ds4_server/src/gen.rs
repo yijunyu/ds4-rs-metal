@@ -854,6 +854,44 @@ where
                     .census_summary(&format!("tok{}", sink.completion_tokens), step_us as f64 / 1e3)
             );
         }
+        // `DS4_V41_KERNEL_GEOM=1` adds the per-kernel geometry ranking on the
+        // SERVED path. The count alone cannot rank the work: `bf16_linear` is
+        // 26% of dispatches and worth under 2 ms, while the MoE is a third of
+        // the dispatches and most of the time. The step test that prints this
+        // needs an IQ1_S reference fixture this machine does not have, so a
+        // campaign round cannot otherwise see it; here it costs one gated
+        // eprintln behind the knob that already turns the census on.
+        //
+        // `tg/disp` is how much of the machine one dispatch asks for. It is a
+        // real signal but NOT a price: this dump carries no per-kernel time,
+        // whereas `ds4-census` does (`attn_out_chain` 73.1 ms, `routed_moe`
+        // 66.6 ms). Round 58 ranked by `tg/disp` alone and named the rms_norm
+        // family first; round 59 measured that lever at ~7.9 ms of a 197.5 ms
+        // step, i.e. 5.27 tok/s best case against a 24.8 target. Price a
+        // candidate in ms before acting on this ranking.
+        if std::env::var("DS4_V41_KERNEL_GEOM").as_deref() == Ok("1") {
+            let (geom, total, conflicts) = runner.bridge().kernel_geometry();
+            eprintln!(
+                "ds4-geom tok{}: {} dispatches attributed, {conflicts} conflicts{}",
+                sink.completion_tokens,
+                total,
+                if conflicts == 0 {
+                    ""
+                } else {
+                    "  <-- the ranking below is NOT usable"
+                }
+            );
+            for (name, n, tg, th) in geom.iter().take(24) {
+                eprintln!(
+                    "ds4-geom tok{}:   {name:<46} {n:5} disp ({:4.1}%)  {:8.1} tg/disp  {:4} thr/tg  {:9} threads",
+                    sink.completion_tokens,
+                    *n as f64 * 100.0 / total.max(1) as f64,
+                    *tg as f64 / (*n).max(1) as f64,
+                    if *tg > 0 { th / tg } else { 0 },
+                    th,
+                );
+            }
+        }
     }
     sink.flush_tail()?;
     sink.resolve_tools()?;
