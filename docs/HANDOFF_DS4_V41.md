@@ -13,12 +13,13 @@ and measure the four-slot end-to-end serving rate against the reference's 17.5.
 
 | KPI | value | how |
 |---|---|---|
-| single-slot decode | **6.359 tok/s, 157.25 ms/step** | `coder_kpi`, a 72-slot sample |
-| four-slot serving | **6.188 tok/s over 82.7 s** | prefix reuse on, 4/4 byte-identical |
+| single-slot decode | **7.331 tok/s, 136.41 ms/step** | best measured, reproduced at 7.234 (-1.3%) |
+| four-slot serving | **6.621 tok/s over 77.3 s** | prefix reuse on; 3 identical batches |
 | gate | byte-identical | `b3d28506…` on the pinned fixture |
 
-24.8 is not reached. The gap is 3.9x and no incremental change is left in
-either direction; see "What is actually left".
+24.8 is not reached. The gap is 3.4x, and every structural lever has been
+tried and either rejected or exhausted; see "What is actually left". The
+last stable figure before the fast phase banked 7.331 was 6.359 at 157.25 ms.
 
 ## Reproduce
 
@@ -79,8 +80,16 @@ made rounds colder, not faster. Do not fight the restarter.
 - **Host dataflow** (the 44 ms drain) is not recoverable wait-by-wait: removing
   the project wait on 32 layers measured 160.17 vs 160.11. It needs device-
   resident stage outputs, i.e. the same rewrite.
+- **Merging submissions is rejected**: project+attention+output+router in one
+  buffer measured 182.16 ms against 138.45 with it off, back to back. A longer
+  buffer delays the GPU start by more than the saved commits; the census's
+  drain drop was real and irrelevant.
+- **The MoE slot map is rejected by measurement**: the expert cache hits 90%
+  (216 hits / 24 misses, 0.199 GiB slab), so host-computed misses would trade
+  ~10 ms of copy for ~20 ms of CPU matvec. The all-CPU path measures 0.362 tok/s.
 - **The single-slot 24.8 target** needs ~40 ms/step against a 78 ms GPU busy and
-  ~30 ms of encode; that is a dataflow rewrite plus kernel parity, not a knob.
+  ~30 ms of encode; that is kernel parity on `routed_moe` (31 ms) and
+  `attn_out_chain` (26 ms), not a knob.
 - **Ascend**: the harness shape is already mirrored in `crates/ds4_ascend`
   (`DecodeRunner`/`DecodeSession`, server seam), but the V4.1 kernel set exists
   only in `mlir_to_msl.rs`; `mlir_to_pto.rs` has no deepseek41/laguna emitters,
