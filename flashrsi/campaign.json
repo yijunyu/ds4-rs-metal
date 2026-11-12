@@ -63,7 +63,7 @@
       "step_ms": 136.41,
       "status": "resolved",
       "reader": "python3 bench/v41_coder_round.py --dry-run",
-      "note": "Pinned 1019+128, ctx 262144, 3 runs, byte-identical. Latest: 7.331 at 136.41 ms (145.96/136.18/136.41), prefill 144.6 s -- the fastest phase measured. Includes the BF16-epilogue fusion and the 96-slot protocol."
+      "note": "Pinned 1019+128, ctx 262144, 3 runs, byte-identical. Latest: 7.331 at 136.41 ms (145.96/136.18/136.41), prefill 144.6 s -- the fastest phase measured. Includes the BF16-epilogue fusion and the 96-slot protocol. REPRODUCIBILITY: a second fast-phase attempt was rejected at 170.94 ms (prefill fell 195 -> 140 s inside the round). 7.331 is a single internally-clean round, not yet reproduced; quote it as the best measured sample."
     },
     "C4": {
       "name": "four-slot end-to-end serving rate (secondary)",

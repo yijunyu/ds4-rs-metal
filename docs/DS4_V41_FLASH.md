@@ -1045,3 +1045,21 @@ batch 2: 6.275 tok/s, 4/4 identical, sha b3d28506 -> ok
 
 The banked 6.621 sits between them. The rates differ because the phase moves
 between batches; the OUTPUT does not, which is what the rule is for.
+
+**The fast window closed mid-round (round 88).** A second single-slot attempt to
+confirm 7.331 was rejected by the strict guard:
+
+```text
+steps 171.96 / 170.94 / 145.32   median 170.94 = 5.850 tok/s
+prefill 195.0 -> 162.8 -> 139.9 s within the same round
+```
+
+Prefill fell to 140 s by the third run, but the median was already decided by the
+first two. The ledger keeps 136.41 / 7.331.
+
+The honest reading: **7.331 is a single fast-phase round, not yet reproduced.**
+Its three internal runs were byte-identical and tightly clustered, so the sample
+is internally clean, but the phase moved by 55 s of prefill inside one round and
+the outer repeat failed. A second fast-phase round should confirm it before the
+number is quoted as stable; the same is true of 6.621, whose two repeats
+(6.642, 6.275) bracket it but were taken minutes apart in a settling phase.
