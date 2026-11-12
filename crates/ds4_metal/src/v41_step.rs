@@ -494,13 +494,15 @@ pub fn decode_step<T: StepTap>(
         // The attention split is consumed by the output chain, so its host
         // read (and the wait) stays for now; q and kv are device buffers.
         // The split is on the device (`split_dev`), so the output chain does
-        // not need the host copy. The compressor and indexer still read
+        // not need the host copy -- but the compressor and indexer still read
         // `norm`/`qr` on the index-source layers, and a capturing caller reads
-        // everything, so those keep the readback. On the other 32 layers the
-        // project does not commit at all: it hands its command buffer to the
-        // attention/output chain and the layer pays ONE submission (the
-        // stage-dataflow merge in docs/V41_DATAFLOW_PLAN.md).
-        let need_host = capture || index_source(il);
+        // everything. The two-submission path STAYS: merging the project's
+        // buffer into the attention/output chain measured 182.16 ms against
+        // 138.45 with the merge off, back to back in one invocation, because
+        // the GPU cannot start until the longer buffer is committed -- the same
+        // bubble the no-wait attempt found. See the rejected list.
+        let need_host = true;
+        let _ = capture;
         // `pre` is tapped as this layer's INPUT, which is where the reference
         // taps it. Ours emitted it at the END of the layer instead, so every
         // value was filed one layer early: our layer 0 `pre` hashed to his

@@ -1105,3 +1105,27 @@ the timing claim waits for two consecutive fast probes.
 
 Both baselines are updated through their gates, so the structural change is
 recorded rather than drifting.
+
+**The merge is rejected: 182 ms against 138 with it off (round 92).** The paired
+A/B the fast-window rule was waiting for finally ran, both arms in ONE
+invocation so the phase drift cancels:
+
+```text
+base (merge on)     180.51 / 183.81 ms   median 182.16 = 5.490 tok/s
+DS4_V41_MERGE=0     140.79 / 136.11 ms   median 138.45 = 7.223 tok/s
+                    override faster by 24.0%
+```
+
+So the command-buffer merge is a regression, and the census's drain drop
+(43.1 -> 29.9 ms) was real but irrelevant: merging makes the buffer longer, and
+the GPU cannot start until the host has committed all of it. The 32 saved
+commits cost less than the delayed start. That is the same bubble the no-wait
+attempt hit in round 41, now with a controlled measurement and a mechanism.
+
+The merge is reverted (`need_host` is unconditional again), the served census
+baseline is back to 146 command buffers, and the engine is byte-identical to the
+7.331 tree. `docs/V41_DATAFLOW_PLAN.md` is wrong on its central hypothesis:
+fewer submissions is not the drain lever, because each submission's host encode
+delays the device. The remaining candidate is the opposite -- give the GPU work
+sooner and overlap the host -- which the current dataflow cannot do without the
+MoE slot map.

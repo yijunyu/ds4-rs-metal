@@ -96,7 +96,7 @@
     }
   },
   "open_mechanisms": [
-    "stage-dataflow rewrite (docs/V41_DATAFLOW_PLAN.md, owner-selected): merge project+attention+output+router into one submission on the 32 non-index layers; 146 cbs -> ~106. Step 1 is splitting the encoders from their commits, behaviour-identical",
+    "the 45 ms drain is NOT recoverable by merging submissions (182.16 vs 138.45) or by removing waits (neutral). The remaining candidate is to give the GPU work sooner and overlap the host, which needs the MoE slot map / graph-level add",
     "the MoE slot map (docs/MOE_HYBRID_PLAN.md): `x_dev` plus a device selection, needed before stage 3 can join; larger than stages 1+2",
     "B-way decode (docs/V41_NTOKEN_SCOPE.md): the four-slot concurrency lever, a kernel refactor",
     "cross-request prefix reuse now covers exact prompts and extensions; shared-prefix-before-suffix would need checkpoints"
@@ -113,7 +113,8 @@
     "cache 48/64/72/80/96, pool bucketing, grouped projections, no-copy experts, Q5 row/simdgroup changes, pread/memcpy swaps, slab depth",
     "fast-kernel NSG=4: 61.2 vs 55.4 GB/s grouped, 72.7 vs 68.3 plain, inside the 55-66 GB/s run-to-run spread",
     "fast q5_K NR0=1 (llama.cpp's N_R0_Q5_K): 59.4 vs 56.9 GB/s grouped, 68.7 vs 67.6 plain, and identical rows -- within noise; NR0=2 stays",
-    "no-wait mix/project on the 32 non-index layers (device split in place): 160.17 vs 160.11 ms, neutral -- the idle moves to the next wait; the pipeline is encode-bound there"
+    "no-wait mix/project on the 32 non-index layers (device split in place): 160.17 vs 160.11 ms, neutral -- the idle moves to the next wait; the pipeline is encode-bound there",
+    "merging project+attention+output+router into one submission: 182.16 vs 138.45 ms in a paired A/B; the longer buffer delays the GPU start by more than the saved commits"
   ],
   "feedback": {
     "queue": "benchmarks/tilecov/feedback.db",
@@ -169,11 +170,6 @@
       "change": "BF16 round fused into the q5_K fast kernel's epilogue (ds4_laguna_q5_K_matvec_fast_r_f32); encode_bf16 skipped on both Q5_K paths",
       "evidence": "dispatches 2689 -> 2447 (-242, -9.0%), 146 cbs unchanged, text 3/3 byte-identical to the pinned fixture and three earlier runs",
       "ledger_effect": "coder_kpi 6.359 -> 7.331 (the fusion's effect is now measured in the same round as the fast phase)"
-    },
-    {
-      "change": "stage-dataflow merge: project's uncommitted cb carries the attention+output+router on the 32 non-index layers",
-      "evidence": "cbs 146 -> 114 (-32), dispatches and kernel population unchanged, text 3/3 identical, drain 43.1 -> 29.9 ms in the census sample",
-      "ledger_effect": "pending: the round's phase swung 200 ms; the timing claim needs two consecutive fast probes"
     }
   ],
   "decisions_needed": [
