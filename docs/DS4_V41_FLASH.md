@@ -1273,3 +1273,24 @@ next step is `sum6_kernel` returning this name for `MoeExpertQuant::Iq2Xxs` plus
 a check that the host's `down_groups` matches this kernel's NR0=4 x NSG=2
 geometry -- the one place a wrong assumption would show up as a wrong answer
 rather than a build error.
+
+**The IQ2_XXS sum6 port broke the bridge and was reverted (round 102).** The
+kernel compiled at build time, but the server could not open the Metal bridge:
+
+```text
+ds4-server: loading /Volumes/Data/coder/IQ2_XXS …
+ds4-server: model load failed: opening the Metal bridge
+```
+
+The cause is not visible: the server prints only the `opening the Metal bridge`
+context, not the `the V4.1 bridge does not compile: <metal log>` error that
+`V41Bridge::open` builds. Worse, the decode-step test opens the bridge and
+passes, so the failure is specific to the server's path and nothing in the
+diagnostics says why. Two MSL casts were corrected
+(`(const device uchar *)` -> `(device const uchar *)`) with no effect.
+
+Reverted to the pre-port `v41_ext.metal`; the server loads again (`model
+ready`). The lesson is the diagnostic one: the bridge's compile error is
+already constructed and then dropped at the server boundary, so a kernel that
+fails to compile is indistinguishable from a model or device failure. Fixing
+that comes before retrying the port.
