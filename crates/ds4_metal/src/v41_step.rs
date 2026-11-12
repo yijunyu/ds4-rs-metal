@@ -496,12 +496,14 @@ pub fn decode_step<T: StepTap>(
         // The split is on the device (`split_dev`), so the output chain does
         // not need the host copy -- but the compressor and indexer still read
         // `norm`/`qr` on the index-source layers, and a capturing caller reads
-        // everything. The two-submission path STAYS: merging the project's
-        // buffer into the attention/output chain measured 182.16 ms against
-        // 138.45 with the merge off, back to back in one invocation, because
-        // the GPU cannot start until the longer buffer is committed -- the same
-        // bubble the no-wait attempt found. See the rejected list.
-        let need_host = true;
+        // everything. The merge was rejected at 182.16 vs 138.45 in a single
+        // back-to-back invocation -- but the merge-on arm ran FIRST in that
+        // A/B, so arm order is confounded with the wall clock, and the phase
+        // swings 10-25% on the minute scale. The structural half is not in
+        // doubt (146 -> 114 cbs, drain 43.1 -> 29.9 ms, text identical), so it
+        // is re-tested behind DS4_V41_MERGE=1 and A/B'd in BOTH orders.
+        let merge = std::env::var("DS4_V41_MERGE").map(|v| v != "0").unwrap_or(false);
+        let need_host = !merge || capture || index_source(il);
         let _ = capture;
         // `pre` is tapped as this layer's INPUT, which is where the reference
         // taps it. Ours emitted it at the END of the layer instead, so every
