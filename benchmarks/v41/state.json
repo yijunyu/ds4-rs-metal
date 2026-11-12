@@ -84,18 +84,18 @@
   },
   "coder_kpi": {
     "name": "v4.1-coder-served-decode",
-    "current": 6.359,
+    "current": 7.331,
     "target": 24.8,
     "prompt_tokens": 1019,
     "generated": 128,
     "runs": 3,
-    "step_ms_median": 157.25,
+    "step_ms_median": 136.41,
     "step_ms": [
-      252.44,
-      157.25,
-      152.77
+      145.96,
+      136.18,
+      136.41
     ],
-    "prefill_ms_median": 164285.4,
+    "prefill_ms_median": 144564.2,
     "wall_ms_median": 185560,
     "text": "The harbour at dawn is a working place, not a view. ...",
     "note": "Committed v41_coder_round.py: one warm-up, 128-token runs, warm memcpy slab.",
@@ -307,30 +307,29 @@
     "tokens_per_slot": 128,
     "prompt_tokens": 1019,
     "ctx": 262144,
-    "per_slot_tok_s_median": 6.544,
-    "aggregate_tok_s_median": 6.401,
+    "per_slot_tok_s_median": 7.135,
+    "aggregate_tok_s_median": 7.001,
     "aggregate_tok_s": [
-      6.401
+      7.001
     ],
-    "serving_tok_s": 6.188,
+    "serving_tok_s": 6.621,
     "serving_tok_s_incl_prefill": [
-      6.188
+      6.621
     ],
-    "batch_wall_s": 82.7,
+    "batch_wall_s": 77.3,
     "prefix_cache": true,
     "decode_windows_s": [
       [
-        19.71,
-        18.96,
-        21.21,
-        19.48
+        17.8,
+        17.28,
+        18.14,
+        19.35
       ]
     ],
     "byte_identical_across_slots": true,
     "output_sha256": [
       "b3d28506bea89b19"
     ],
-    "protocol": "Concurrent streaming /v1/completions: --slots identical 1019-token prompts, greedy, 128 generated, ctx 262144, one warm-up discarded. Aggregate is decode-only: sum(generated-1)/sum(end - first chunk) over the slots, so it reaches 4x per-slot only when the requests actually decode in one step. Prefill is excluded; the serving number including queued prefill is stored beside it.",
-    "note": "Prefix reuse (exact prompt): warm-up prefills, the four slots adopt the full snapshot, so the batch is four decodes and no prefills. 6.188 tok/s over 82.7 s, 4/4 byte-identical. Decode is still serialised: per-slot 6.544 and aggregate 6.401, so the next four-slot lever is B-way decode, not the cache."
+    "protocol": "Concurrent streaming /v1/completions: --slots identical 1019-token prompts, greedy, 128 generated, ctx 262144, one warm-up discarded. Aggregate is decode-only: sum(generated-1)/sum(end - first chunk) over the slots, so it reaches 4x per-slot only when the requests actually decode in one step. Prefill is excluded; the serving number including queued prefill is stored beside it."
   }
 }

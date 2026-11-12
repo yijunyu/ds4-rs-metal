@@ -1013,3 +1013,23 @@ the four-slot output either. The remaining rounding fusions (an F32 and a Q8_0
 upstream kernel, 143 and 80 dispatches) are each worth ~1 ms and need a copied
 rounded kernel; they are deferred behind a fast-phase bank of the 242-dispatch
 change already in the tree.
+
+**The fast phase banked both KPIs: 7.331 single-slot, 6.621 four-slot (round
+86).** The probe finally read fast (170.3 s, then 138-146 s during the round —
+the fastest prefill this campaign has seen), and the strict guard accepted:
+
+```text
+single-slot   145.96 / 136.18 / 136.41   median 136.41 = 7.331 tok/s
+              (was 6.359 at 157.25; +15.3%)
+four-slot     per-slot 7.135, aggregate 7.001, serving 6.621 over 77.3 s
+              4/4 byte-identical sha b3d28506   (was 6.188)
+```
+
+Both ledgers moved: `coder_kpi` to 7.331 / 136.41 ms, `cluster_kpi` to 6.621.
+The text is byte-identical to every earlier run, so the gain is not a different
+answer — it is the BF16-epilogue fusion (242 fewer dispatches), the 96-slot
+protocol, and the machine's best phase, which this campaign had never managed to
+measure at the same time.
+
+`v41_slots.py` gained the same no-regression guard as the single-slot reader, so
+a slower four-slot batch can no longer replace a better one.

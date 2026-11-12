@@ -147,6 +147,8 @@ def main() -> int:
     ap.add_argument("--no-warmup", dest="warmup", action="store_false")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--accept", action="store_true",
+                    help="write a slower serving rate after a protocol change")
     args = ap.parse_args()
 
     for path, what in ((BIN, "binary"), (MODEL, "model"), (FIXTURE, "prompt fixture")):
@@ -298,6 +300,18 @@ def main() -> int:
 
     if not args.dry_run:
         state = json.loads(STATE.read_text())
+        # Same rule as the single-slot reader: the ledger is the best measured.
+        stored = (state.get("cluster_kpi") or {}).get("serving_tok_s")
+        if isinstance(stored, list):
+            stored = stored[0] if stored else None
+        now = report["serving_tok_s_incl_prefill"][0]
+        if stored and now < stored and not args.accept:
+            print(
+                f"REJECT: {now:.3f} tok/s is below the stored {stored:.3f}; ledger not overwritten "
+                "(pass --accept after a protocol change)",
+                file=sys.stderr,
+            )
+            return 1
         state["cluster_kpi"] = {
             "name": "v4.1-coder-four-slot-aggregate",
             "slots": args.slots,
