@@ -809,3 +809,18 @@ the project and output chains, with attention staying one dispatch per sequence
 and the MoE unable to batch until the expert cache moves. Its prize estimate is
 concrete: if the two dense sites amortise at B=2, roughly **14 ms of GPU per
 pair of tokens**, with the MoE and the drain unchanged.
+
+**The n_tokens slice is a kernel refactor, not a host change (round 73).**
+Reading `encode_hc_mix_norm` to add the rows axis showed what the scope doc
+understated: every stage in the HC chain hardcodes one row, and each one is a
+different struct -- `HcWeightedSumArgs { n_tokens: 1 }`, a sinkhorn dispatch of
+ONE threadgroup and ONE thread, `NormArgs` over `hc_values`, and a matvec whose
+`MatvecArgs` carries no token count. A rows axis therefore means touching four
+kernels and their argument structs, then the project and output chains, before
+the first measurement -- and the measured prize for the dense half is ~14 ms of
+GPU per pair of tokens, with the MoE and drain unchanged.
+
+That is a rewrite, not an iteration. It is left in `docs/V41_NTOKEN_SCOPE.md`
+as the plan it is, and this campaign's remaining choice is the one the numbers
+actually support: whether to adopt the 96-slot expert cache (7.4% in a
+same-session A/B) as a protocol change.

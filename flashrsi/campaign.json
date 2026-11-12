@@ -95,7 +95,7 @@
     }
   },
   "open_mechanisms": [
-    "B-way decode (docs/V41_NTOKEN_SCOPE.md): kernels already take a token count; the HC mix/norm/expand encoders are the first single-row blocker, then the project and output chains. Dense-half prize at B=2 is ~14 ms GPU per pair; MoE and drain are unchanged until the slot map",
+    "B-way decode is a kernel refactor (four HC/project/output kernels and their arg structs before the first measurement), not a host change; docs/V41_NTOKEN_SCOPE.md holds the plan",
     "drain 44.0 ms, now the largest single component of a 125.2 ms served step (GPU 48.6, encode 27.4); removing waits one at a time is measured neutral",
     "routed_moe: top served site at 31.8 ms GPU (before the environment changed)",
     "dispatch count: 784 bf16 rounding passes, 29% of the token; the only remaining drain lever",
