@@ -920,3 +920,21 @@ batch 2: 5.546 tok/s, identical across slots True, sha b3d28506 -> ok
 Both pass. The rate is lower than the banked 6.188 because the machine is still
 in the slow phase (prefill 186-196 s); the ledger keeps the best measured, and
 the repeat requirement is no longer a hand check.
+
+**A 3-minute phase probe and a census regression gate (round 79).** Two
+instruments, both gate-free:
+
+- `v41_coder_round.py --probe` runs one warm-up prefill and reports the phase
+  (fast under 175 s, slow above). It costs ~3.5 min against 13 for a round that
+  would be rejected anyway. First use: **194.5 s, slow phase**.
+- `v41_census_check.py` compares the served census against
+  `benchmarks/v41/census_baseline.json` on the invariants that must not drift
+  silently -- command buffers, host charges, dispatch count, and the set of top
+  three sites by GPU. Times are deliberately not gated, because they swing with
+  the machine. It passed: `146 cbs, 2689 dispatches, top [routed_moe,
+  attn_out_chain, attn_project]`.
+
+The census run itself is a useful reminder of how fast the machine changes: the
+probe before it measured a 194.5 s prefill, and the census ten minutes later
+measured a 156.5 ms step with 76.9 ms of GPU. Neither is a code change; that is
+why the campaign now gates structure and records phase.

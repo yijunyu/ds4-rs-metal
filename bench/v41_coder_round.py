@@ -92,7 +92,40 @@ def main() -> int:
                     help="write a slower measurement after a protocol change")
     ap.add_argument("--ab", metavar="KEY=VALUE", default=None,
                     help="run base then this env override, print both, write nothing")
+    ap.add_argument("--probe", action="store_true",
+                    help="one warm-up prefill only; report the phase and exit (no ledger)")
     args = ap.parse_args()
+
+    if args.probe:
+        # The machine swings 10-20% between phases and prefill is the tell:
+        # ~157-160 s is fast, 186-196 s is slow. One prefill costs ~3 min,
+        # against 13 for a round that would be rejected anyway.
+        text = FIXTURE.read_text()
+        env = dict(os.environ)
+        env.update({
+            "DS4_V41_MODEL": str(MODEL),
+            "DS4_V41_PROMPT": text + text[:2000],
+            "DS4_V41_MAX_TOKENS": "1",
+            "DS4_V41_WARMUP_TOKENS": "1",
+            "DS4_V41_WARMUP_PASSES": "1",
+            "DS4_V41_RUNS": "0",
+            "DS4_V41_SLAB_PREAD": "0",
+            "DS4_V41_EXPERT_CACHE": os.environ.get("DS4_V41_EXPERT_CACHE", "96"),
+            "DS4_V41_CTX": "262144",
+            "DS4_V41_LOG": str(LOG),
+        })
+        subprocess.run([sys.executable, str(ROOT / "bench/v41_served_bench.py")],
+                       cwd=ROOT, env=env, check=True)
+        log = LOG.read_text(errors="replace")
+        pre = [float(x) for x in re.findall(r"prefill=([0-9.]+)ms", log)]
+        if not pre:
+            print("probe: no prefill line", file=sys.stderr)
+            return 1
+        ms = pre[-1]
+        phase = "fast" if ms < 175000 else "slow"
+        print(f"probe: prefill {ms / 1e3:.1f} s -> {phase} phase "
+              f"({'bank 96 slots' if phase == 'fast' else 'gate-free work'})")
+        return 0
 
     if args.ab:
         if "=" not in args.ab:
