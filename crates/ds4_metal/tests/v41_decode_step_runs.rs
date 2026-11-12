@@ -712,7 +712,10 @@ fn run_sharded(label: &str, dir: &std::path::Path, tokens: &[i32]) -> Option<Run
                 // of a handful of threadgroups cannot fill it however many
                 // times it is issued, and THAT is what a fusion would fix.
                 let (geom, _, _) = bridge.kernel_geometry();
-                for (name, n, tg, th) in geom.iter().take(20) {
+                // ALL of them, not the first 20: the cap silently hid the
+                // routed-expert kernels from a gate that was supposed to cover
+                // the whole token, and the MoE is the top site.
+                for (name, n, tg, th) in geom.iter().take(64) {
                     eprintln!(
                         "{label} position {pos}:   {name:<46} {n:5} disp ({:4.1}%)  \
                          {:8.1} tg/disp  {:4} thr/tg  {:9} threads",

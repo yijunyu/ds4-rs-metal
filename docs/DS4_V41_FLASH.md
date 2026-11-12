@@ -1177,3 +1177,26 @@ Nothing in the campaign is left unverified: the two KPIs are banked and
 reproduced, the four structural levers have measured verdicts, and the tree that
 produced 7.331 is the tree in the repository. The only open work is the kernel
 rewrite on `routed_moe` and `attn_out_chain`, which is a new project.
+
+**The kernel gate was blind to the expert kernels (round 97).** The decode-step
+harness printed only the first 20 kernels, and the kernel-census baseline was
+recorded from that print -- so every MoE kernel was outside the gate that was
+supposed to cover the whole token, on the campaign's top site. Raising the print
+to 64 rows and re-recording gives **36 kernels**, and the expert population is
+now visible and matches the step: 40 layers x (one pair + one sum6) = 80
+dispatches a token, split across three quant paths:
+
+```text
+ours:ds4_kernel_mul_mv_id_iq1_m_sum6_f32        28
+kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32        17
+ours:ds4_kernel_mul_mv_id_iq1_m_pair_swiglu_f32 16
+kernel_mul_mv_id_iq2_xxs_sum6_f32                8
+ours:ds4_kernel_mul_mv_id_iq2_xs_pair_swiglu_f32  7
+ours:ds4_kernel_mul_mv_id_iq2_xs_sum6_f32         4
+```
+
+The total dispatch count is unchanged at 2440 -- the cap hid rows, it did not
+change the work -- and the gate now fails if any of the expert kernels moves.
+That matters for the kernel-parity project, which is exactly a change to those
+six kernels and could previously have moved them without the structural gate
+noticing.
