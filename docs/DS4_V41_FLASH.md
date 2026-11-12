@@ -1294,3 +1294,33 @@ ready`). The lesson is the diagnostic one: the bridge's compile error is
 already constructed and then dropped at the server boundary, so a kernel that
 fails to compile is indistinguishable from a model or device failure. Fixing
 that comes before retrying the port.
+
+**The compile error is now visible, and it was an address-space cast (round
+103).** Printing the anyhow chain (`{e:#}`) at the server's model-load boundary
+turned the useless "opening the Metal bridge" into the compiler's own message:
+
+```text
+our emitted V4.1 library does not compile:
+  program_source:2262:53: error: C-style cast from 'threadgroup ulong *' to
+  'const device uchar *' converts between mismatching address spaces
+```
+
+`(device const uchar *)(svalues + i)` was casting a THREADGROUP table pointer to
+a device pointer; the grid lookup needs `threadgroup const uchar *`. With that
+fixed the server reaches `model ready` with the IQ2_XXS sum6 kernel in the
+library.
+
+The A/B against antirez's kernel then ran (both arms byte-identical text, so the
+dequant and the NR0=4 x NSG=2 geometry are right):
+
+```text
+base (antirez sum6)  159.12 / 138.99   median 149.06 ms
+ours  (iq2_xxs sum6) 141.42 / 191.52   median 166.47 ms   +11.7% slower
+```
+
+A second, order-reversed A/B did not finish: prefill went past 15 minutes with
+the machine's page cache cold again. The first comparison is enough to keep the
+kernel UNWIRED -- it is correct, it is priced at not-faster, and the honest
+conclusion is that a straight port of the reference's own arithmetic does not
+beat it. Any gain has to come from changing the arithmetic or the tiling, which
+is the actual research.

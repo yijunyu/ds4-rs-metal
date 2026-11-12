@@ -293,14 +293,14 @@ pub fn run_with_shutdown(cfg: Config, handle: ServerHandle) -> anyhow::Result<()
             cfg.spec_type.clone(),
             cfg.draft_model.clone(),
         )
-        .map_err(|e| anyhow::anyhow!("ds4-server: llama.cpp model load failed: {e}"))?
+        .map_err(|e| anyhow::anyhow!("ds4-server: llama.cpp model load failed: {e:#}"))?
     } else {
         AnyRunner::open(Path::new(&model), raw_cap, cfg.ctx)
-            .map_err(|e| anyhow::anyhow!("ds4-server: model load failed: {e}"))?
+            .map_err(|e| anyhow::anyhow!("ds4-server: model load failed: {e:#}"))?
     };
     #[cfg(not(feature = "llamacpp"))]
     let mut runner = AnyRunner::open(Path::new(&model), raw_cap, cfg.ctx)
-        .map_err(|e| anyhow::anyhow!("ds4-server: model load failed: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("ds4-server: model load failed: {e:#}"))?;
     // Tokenizer source is format-dependent: GGUF-embedded vocab, or (for a
     // safetensors model) the sibling tokenizer.json — both yield an identical
     // `Vocab` (verified byte-equal), so the rest of the pipeline is unchanged.
