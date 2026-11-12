@@ -1143,3 +1143,21 @@ Trading a ~10 ms slab copy for ~960M MACs of host matvec (~20 ms at best) is a
 loss, and the all-CPU path already measured 0.362 tok/s on this export. The
 MoE's real cost is its GPU kernels. The plan stays documented as a fallback for
 miss-heavy routing, not as a lever here.
+
+**7.331 is reproduced: 7.234 in a second fast round (round 94).** Two consecutive
+probes read under 150 s (142.2, 145.1), so the frozen-sampling rule allowed the
+confirmation, and it landed where the first sample said it should:
+
+```text
+first  145.96 / 136.18 / 136.41   median 136.41 = 7.331
+second 133.32 / 138.23 / 142.73   median 138.23 = 7.234   (-1.3%)
+```
+
+The strict guard keeps the better number (138.23 > 136.41), but the
+reproducibility question is answered: two independent fast-phase rounds, one
+week apart in phase terms, both byte-identical, within 1.3%. The earlier "single
+round, not yet reproduced" caveat is retired.
+
+That also means the merge revert is fine: the tree as it stands reproduces the
+pre-merge level, and the 7.331 does not owe anything to the merged buffer it
+briefly had.
