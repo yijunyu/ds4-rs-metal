@@ -1227,3 +1227,18 @@ For the kernel-parity project this narrows the first task: the IQ2_XXS down
 kernel has no implementation of ours at all, so there is no parity question there
 until one exists. The pair kernel's shim, by contrast, is ours and has never been
 A/B'd against antirez's original on this workload.
+
+**Four-slot re-verified on the final tree: 6.946 tok/s (round 99).** The C4
+figure was banked before the merge experiment and never re-measured on the
+reverted tree. Two selftest batches and a reading pass, all byte-identical:
+
+```text
+batch 1  6.731 tok/s   4/4 identical, sha b3d28506
+batch 2  7.068 tok/s   4/4 identical, sha b3d28506
+reading  6.946 tok/s   per-slot 7.450, aggregate 7.295, wall 73.7 s
+```
+
+`cluster_kpi` moves 6.621 -> **6.946**. The engine did not change in this
+round -- the merge was already reverted, and the tree is the one that produced
+7.331 -- so the gain is the machine's phase plus the better sample, not a code
+change. The four-slot figure now has three identical-output batches behind it.

@@ -72,13 +72,13 @@
     "C4": {
       "name": "four-slot end-to-end serving rate (secondary)",
       "target": 17.5,
-      "current": 6.621,
+      "current": 6.946,
       "unit": "tok/s",
       "status": "resolved (>=2 repeats: 6.642 and 6.275 around the banked 6.621; 4/4 identical each)",
       "reader": "python3 bench/v41_slots.py --json",
       "definition": "total generated tokens / (last response end - first request sent), all slots concurrent, identical 1019-token prompt, 128 tokens each. Includes queued prefill, so it is a serving rate; the decode-only aggregate is stored beside it.",
       "reference": "17.5 tok/s end-to-end (512 tokens / 29.25 s) on the live b1-7071ba3 server; per-slot decode 9.27 tok/s, i.e. batching bought 1.56x aggregate over its own single stream.",
-      "note": "Prefix reuse on. Per-slot 7.135, aggregate 7.001, serving 6.621 over 77.3 s, 4/4 byte-identical. Decode still serialised."
+      "note": "Prefix reuse on. Per-slot 7.450, aggregate 7.295, serving 6.946 over 73.7 s, 4/4 byte-identical. Three batches behind it (6.731, 7.068, 6.946), all identical output. The engine is unchanged from the 7.331 tree; the gain over 6.621 is the phase and a better sample."
     },
     "G": {
       "name": "byte-identical output gate",

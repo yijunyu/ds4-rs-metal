@@ -307,23 +307,23 @@
     "tokens_per_slot": 128,
     "prompt_tokens": 1019,
     "ctx": 262144,
-    "per_slot_tok_s_median": 7.135,
-    "aggregate_tok_s_median": 7.001,
+    "per_slot_tok_s_median": 7.45,
+    "aggregate_tok_s_median": 7.295,
     "aggregate_tok_s": [
-      7.001
+      7.295
     ],
-    "serving_tok_s": 6.621,
+    "serving_tok_s": 6.946,
     "serving_tok_s_incl_prefill": [
-      6.621
+      6.946
     ],
-    "batch_wall_s": 77.3,
+    "batch_wall_s": 73.7,
     "prefix_cache": true,
     "decode_windows_s": [
       [
-        17.8,
-        17.28,
-        18.14,
-        19.35
+        17.1,
+        17.32,
+        17.07,
+        18.15
       ]
     ],
     "byte_identical_across_slots": true,
