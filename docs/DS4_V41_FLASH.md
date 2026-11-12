@@ -956,3 +956,23 @@ cost was encode, and the census gate records the structural change with
 `--update` rather than letting it drift silently. The timing benefit cannot be
 read in this slow phase, so `coder_kpi` stays at 6.359 and the change waits for
 a fast round.
+
+**After the fusion: what the dispatch population looks like (round 81).** The
+decode-step census on the same tree, at a warm position:
+
+```text
+2447 dispatches, 146 cbs
+kernel_dsv41_bf16_linear      542 (22.1%, 7.9 tg/dispatch)   was 784 before the fusion
+kernel_rms_norm_mul_f32_4     163 ( 6.7%)
+kernel_mul_mv_f32_f32_4       143 ( 5.8%)
+kernel_dsv41_rope             130 ( 5.3%)
+hc_weighted_sum / expand / sinkhorn   81 + 80 + 80
+kernel_mul_mv_q8_0_f32         80 ( 3.3%)
+```
+
+The fusion removed exactly the 242 predicted and left the rounding passes as the
+largest population. At ~12 us of encode a dispatch, the whole remaining 542 is
+worth at most ~6.5 ms (4%), and each further fusion needs a rounded copy of an
+UPSTREAM kernel (F32, Q8_0) rather than one of ours. Recorded, not started: the
+next round is better spent banking the 242-dispatch win when the machine is
+fast, rather than chasing 1-2 ms in a phase where the median moves 20%.

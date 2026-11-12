@@ -97,7 +97,7 @@
   },
   "open_mechanisms": [
     "B-way decode is a kernel refactor (four HC/project/output kernels and their arg structs before the first measurement), not a host change; docs/V41_NTOKEN_SCOPE.md holds the plan",
-    "drain 44.0 ms, now the largest single component of a 125.2 ms served step (GPU 48.6, encode 27.4); removing waits one at a time is measured neutral",
+    "the remaining 542 bf16 rounding dispatches (22.1%): ~6.5 ms of encode at most, and each further fusion needs a rounded copy of an upstream F32/Q8_0 kernel, not one of ours",
     "routed_moe: top served site at 31.8 ms GPU (before the environment changed)",
     "dispatch count: 784 bf16 rounding passes, 29% of the token; the only remaining drain lever",
     "B-way decode (docs/V41_BATCH_PLAN.md): a rewrite of decode_step, not an edit"
