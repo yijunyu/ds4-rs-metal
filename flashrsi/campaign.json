@@ -96,10 +96,9 @@
     }
   },
   "open_mechanisms": [
-    "the 45 ms drain is NOT recoverable by merging submissions (182.16 vs 138.45) or by removing waits (neutral). The remaining candidate is to give the GPU work sooner and overlap the host, which needs the MoE slot map / graph-level add",
-    "the MoE slot map (docs/MOE_HYBRID_PLAN.md): `x_dev` plus a device selection, needed before stage 3 can join; larger than stages 1+2",
+    "kernel parity on the top sites (routed_moe 31.2 ms GPU, attn_out_chain 25.7): the only remaining lever on either KPI; llama.cpp's stack is the reference",
     "B-way decode (docs/V41_NTOKEN_SCOPE.md): the four-slot concurrency lever, a kernel refactor",
-    "cross-request prefix reuse now covers exact prompts and extensions; shared-prefix-before-suffix would need checkpoints"
+    "prefix reuse covers exact prompts and extensions; shared-prefix-before-suffix would need checkpoints"
   ],
   "rejected_do_not_repeat": [
     "no-wait mix/project: 243.02 ms (GPU bubbles)",
@@ -114,7 +113,8 @@
     "fast-kernel NSG=4: 61.2 vs 55.4 GB/s grouped, 72.7 vs 68.3 plain, inside the 55-66 GB/s run-to-run spread",
     "fast q5_K NR0=1 (llama.cpp's N_R0_Q5_K): 59.4 vs 56.9 GB/s grouped, 68.7 vs 67.6 plain, and identical rows -- within noise; NR0=2 stays",
     "no-wait mix/project on the 32 non-index layers (device split in place): 160.17 vs 160.11 ms, neutral -- the idle moves to the next wait; the pipeline is encode-bound there",
-    "merging project+attention+output+router into one submission: 182.16 vs 138.45 ms in a paired A/B; the longer buffer delays the GPU start by more than the saved commits"
+    "merging project+attention+output+router into one submission: 182.16 vs 138.45 ms in a paired A/B; the longer buffer delays the GPU start by more than the saved commits",
+    "hybrid MoE slot map / host-computed misses: at 90% hit rate the slab is 0.2 GiB (~10 ms) and host misses are ~960M MACs (~20 ms); the all-CPU path measured 0.362 tok/s"
   ],
   "feedback": {
     "queue": "benchmarks/tilecov/feedback.db",

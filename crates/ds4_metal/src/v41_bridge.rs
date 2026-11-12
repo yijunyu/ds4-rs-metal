@@ -1054,6 +1054,17 @@ impl V41Bridge {
             c.upload_ns as f64 / 1e6,
             c.bytes_up as f64 / (1u64 << 30) as f64,
         );
+        s.push_str(&format!(
+            "\n  experts: {} hits / {} misses ({:.1}% hit), slab {:.3} GiB",
+            c.expert_hits,
+            c.expert_misses,
+            if c.expert_hits + c.expert_misses > 0 {
+                100.0 * c.expert_hits as f64 / (c.expert_hits + c.expert_misses) as f64
+            } else {
+                0.0
+            },
+            c.slab_bytes as f64 / (1u64 << 30) as f64,
+        ));
         for (l, wall, site_gpu, d) in rows.iter().take(6) {
             s.push_str(&format!(
                 "\n  {l:<18} {:6.1} ms GPU  {:6.1} ms wall  {d:4} disp",

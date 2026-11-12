@@ -75,3 +75,25 @@ was ported and rejected (196.65 ms) because the policy is not the lever.
    extra wait dominates; the single command buffer stays.
 3. CPU miss path and GPU add before the tail (the llama.cpp hybrid).
 4. Four-slot/256K harness and the attention-output kernel rewrite.
+
+## Measured before building it: the hit rate makes host misses a loss
+
+The plan's premise is that misses are rare enough to compute on the host. The
+served census now reports the counters (90.0% in this sample):
+
+```text
+experts: 216 hits / 24 misses (90.0% hit), slab 0.199 GiB
+routed_moe  31.2 ms GPU   49.1 ms wall   440 disp
+```
+
+At 24 misses a token, the slab copy is 0.2 GiB (~10 ms at 20 GB/s), while host
+misses would be ~960M MACs per token (24 experts x ~40M) -- tens of milliseconds
+of CPU even with SIMD, against a GPU MoE of 31 ms. Trading a ~10 ms copy for a
+~20 ms CPU matvec is not a win, and the earlier all-CPU path measured 0.362
+tok/s (2.76 s/token) on this export, which is the same arithmetic without the
+cache in front of it.
+
+So the hybrid slot-map design is **not worth building at the current 90% hit
+rate**. Its remaining value would be as a fallback for miss-heavy routing, not as
+a lever on this workload. The MoE's cost is its GPU kernels (31 ms), which is the
+kernel-parity problem, not a host-side structure.

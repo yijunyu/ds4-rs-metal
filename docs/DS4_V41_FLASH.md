@@ -1129,3 +1129,17 @@ fewer submissions is not the drain lever, because each submission's host encode
 delays the device. The remaining candidate is the opposite -- give the GPU work
 sooner and overlap the host -- which the current dataflow cannot do without the
 MoE slot map.
+
+**The MoE slot map is not worth building at 90% hits (round 93).** The served
+census now reports the expert counters, and they settle the hybrid plan's
+premise:
+
+```text
+experts 216 hits / 24 misses (90.0%), slab 0.199 GiB
+routed_moe 31.2 ms GPU / 49.1 ms wall
+```
+
+Trading a ~10 ms slab copy for ~960M MACs of host matvec (~20 ms at best) is a
+loss, and the all-CPU path already measured 0.362 tok/s on this export. The
+MoE's real cost is its GPU kernels. The plan stays documented as a fallback for
+miss-heavy routing, not as a lever here.
