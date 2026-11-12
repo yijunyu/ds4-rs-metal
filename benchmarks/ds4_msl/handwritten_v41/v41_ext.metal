@@ -393,3 +393,108 @@ kernel void ds4_laguna_q5_K_matvec_fast_r_f32(
     }
     (void)tid_unused;
 }
+
+// IQ2_XXS sum6, the ours-side counterpart of what the Coder export's IQ2_XXS
+// layers run today (antirez's kernel). Same ABI as the emitted IQ2_XS twin:
+// p0 weights, p1 expert activations, p2 dst, p3 ids, eight scalars. It loops the
+// six slots itself because the ours binding passes no nei0.
+//
+// Dequant per 32 values, from antirez's kernel (llama.cpp's layout):
+//   aux32 = q2[2] | q2[3] << 16;  d = dh * (0.5 + (aux32 >> 28));
+//   grid index = aux8[l] (0..255);  sign index = (aux32 >> 7*l) & 127;
+//   the grid is pre-multiplied by four, so the sum is scaled by 0.25 once.
+kernel void ds4_kernel_mul_mv_id_iq2_xxs_sum6_f32(
+    device const  char* p0 [[ buffer(0) ]],
+    device const  char* p1 [[ buffer(1) ]],
+    device  char* p2 [[ buffer(2) ]],
+    device const  char* p3 [[ buffer(3) ]],
+    constant uint&  ne00   [[ buffer(4) ]],
+    constant uint&  ne0    [[ buffer(5) ]],
+    constant uint&  nbi1   [[ buffer(6) ]],
+    constant uint&  nb01   [[ buffer(7) ]],
+    constant uint&  nb02   [[ buffer(8) ]],
+    constant uint&  nb11   [[ buffer(9) ]],
+    constant uint&  nb12   [[ buffer(10) ]],
+    constant uint&  nb1    [[ buffer(11) ]],
+    uint3 tgpig    [[ threadgroup_position_in_grid ]],
+    uint tid       [[ thread_index_in_threadgroup ]],
+    uint simd_lane [[ thread_index_in_simdgroup ]],
+    uint simd_id   [[ simdgroup_index_in_threadgroup ]]
+)
+{
+    constexpr short NW  = 32;
+    constexpr short NSG = 2;
+    constexpr short NR0 = 4;
+    constexpr int QK_K = 256;
+    constexpr uint IQ2XXS_BLOCK_BYTES = 66u;
+
+    threadgroup ulong svalues[256];
+    threadgroup uchar ssigns[128];
+
+    const ushort tiisg = (ushort)simd_lane;
+    const ushort sgitg = (ushort)simd_id;
+
+    {
+        const int pos = (32 * (int)sgitg + (int)tiisg) * 4;
+        for (int i = 0; i < 4; ++i) svalues[pos + i] = ds4_metal_iq2xxs_grid[pos + i];
+        const int pos2 = (32 * (int)sgitg + (int)tiisg) * 2;
+        for (int i = 0; i < 2; ++i) ssigns[pos2 + i] = ds4_metal_ksigns_iq2xs[pos2 + i];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    const uint token = tgpig.y;
+    device const int32_t * token_ids  = (device const int32_t *)(p3 + (uint64_t)token * (uint64_t)nbi1);
+    device const char    * token_src1 = p1 + (uint64_t)token * (uint64_t)nb12;
+
+    const int nb   = (int)ne00 / QK_K;
+    const int nb32 = nb * (QK_K / 32);
+    const int first_row = ((int)tgpig.x * NSG + (int)sgitg) * NR0;
+    const int ix = (int)tiisg;
+
+    float sumf[NR0] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+    for (int expert_slot = 0; expert_slot < 6; ++expert_slot) {
+        const int32_t expert = token_ids[expert_slot];
+        device const char  * x_base = p0 + (uint64_t)expert * (uint64_t)nb02 + (uint64_t)first_row * (uint64_t)nb01;
+        device const float * y      = (device const float *)(token_src1 + (uint64_t)expert_slot * (uint64_t)nb11);
+        device const float * y4     = y + 32 * ix;
+
+        float yl[32];
+        for (int ib32 = ix; ib32 < nb32; ib32 += 32) {
+            for (short i = 0; i < 32; ++i) yl[i] = y4[i];
+
+            const int  ibl = ib32 / (QK_K / 32);
+            const int  ib  = ib32 % (QK_K / 32);
+
+            for (short row = 0; row < NR0; ++row) {
+                if (first_row + (int)row < (int)ne0) {
+                    device const char * rr = x_base + (uint)row * (uint)nb01 + (uint)ibl * IQ2XXS_BLOCK_BYTES;
+                    device const uint16_t * q2 = (device const uint16_t *)(rr + 2u) + (uint)(4 * ib);
+                    device const half     * dh = (device const half     *)(rr);
+                    const device uchar * aux8 = (const device uchar *)q2;
+                    const uint32_t aux32 = (uint32_t)q2[2] | ((uint32_t)q2[3] << 16);
+                    const float d = (float)dh[0] * (0.5f + (float)(aux32 >> 28));
+                    float s = 0.0f;
+                    for (short l = 0; l < 4; ++l) {
+                        const device uchar * grid = (const device uchar *)(svalues + (aux8[l]));
+                        const uchar sign = ssigns[(aux32 >> (7 * l)) & 127];
+                        for (short j = 0; j < 8; ++j) {
+                            s += yl[8 * l + j] * (float)grid[j] *
+                                 ((sign & ds4_metal_kmask_iq2xs[j]) ? -1.0f : 1.0f);
+                        }
+                    }
+                    sumf[row] += d * s;
+                }
+            }
+            y4 += 32 * 32;
+        }
+    }
+
+    device float * dst_f32 = (device float *)(p2 + (uint64_t)token * (uint64_t)nb1);
+    for (short row = 0; row < NR0 && first_row + (int)row < (int)ne0; ++row) {
+        const float tot = simd_sum(sumf[row]);
+        if (tiisg == 0) dst_f32[first_row + (int)row] = tot * 0.25f;
+    }
+    (void)NW;
+    (void)tid;
+}

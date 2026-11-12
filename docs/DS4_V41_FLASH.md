@@ -1254,3 +1254,22 @@ That is three independent fast-phase rounds at the same level -- 7.331, 7.234,
 7.306 -- all byte-identical, spread 1.3%. The single-slot KPI is not a lucky
 window; it is what the tree does when the machine is not in a slow phase. The
 ledger keeps 136.41 as the best measured.
+
+**The missing IQ2_XXS sum6 now exists in our library (round 101).** Written as
+`ds4_kernel_mul_mv_id_iq2_xxs_sum6_f32` in `handwritten_v41/v41_ext.metal`, in
+the same tile-rs ABI as its IQ2_XS twin (`p0` weights, `p1` activations, `p2`
+dst, `p3` ids, eight scalars) and looping the six slots itself, because the
+"ours" binding passes no `nei0`.
+
+It uses the emitted library's own `ds4_metal_iq2xxs_grid[256]` and
+`ds4_metal_ksigns_iq2xs[128]` tables, and the dequant is antirez's layout: 66
+bytes a block, `aux32 = q2[2] | q2[3] << 16`, scale `d * (0.5 + aux32 >> 28)`,
+grid index `aux8[l]`, sign index `(aux32 >> 7l) & 127`, one `* 0.25` at the end.
+
+The shader compiles (build.rs registers the ext file as a rerun input, so the
+metallib was rebuilt), and it is deliberately **not wired**: no source selection
+change, no binding change, so the served path is byte-for-byte what it was. The
+next step is `sum6_kernel` returning this name for `MoeExpertQuant::Iq2Xxs` plus
+a check that the host's `down_groups` matches this kernel's NR0=4 x NSG=2
+geometry -- the one place a wrong assumption would show up as a wrong answer
+rather than a build error.
