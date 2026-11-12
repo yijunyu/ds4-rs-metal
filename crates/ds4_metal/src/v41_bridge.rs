@@ -832,6 +832,12 @@ pub struct HcProject {
     /// and for the compressor, so a caller that does not need it can skip the
     /// wait without changing a single arithmetic operation.
     pub split_dev: metal::Buffer,
+    /// The project's command buffer, UNCOMMITTED, when the caller asked for no
+    /// host readback. The caller appends the attention and output chain to it
+    /// and commits once, which is the stage-dataflow merge: one submission
+    /// where there were two. `None` means the buffer was already committed and
+    /// waited here, as the capture path does.
+    pub cb: Option<metal::CommandBuffer>,
 }
 
 impl V41Bridge {
@@ -3087,7 +3093,7 @@ impl V41Bridge {
                 (split.len() * 4) as u64,
                 MTLResourceOptions::StorageModeShared,
             );
-            return Ok(HcProject { split, norm, qr, q: qbuf, kv: kvbuf, split_dev });
+            return Ok(HcProject { split, norm, qr, q: qbuf, kv: kvbuf, split_dev, cb: None });
         }
 
         let hc_values = (n_hc * n_embd) as usize;
@@ -3155,8 +3161,9 @@ impl V41Bridge {
             );
             blit.end_encoding();
         }
-        cb.commit();
         if !capture {
+            // NOT committed: the caller chains the attention and output chain
+            // into this buffer and commits once.
             return Ok(HcProject {
                 split: Vec::new(),
                 norm: Vec::new(),
@@ -3164,8 +3171,10 @@ impl V41Bridge {
                 q: qbuf,
                 kv: kvbuf,
                 split_dev: splitbuf.clone(),
+                cb: Some(cb.to_owned()),
             });
         }
+        cb.commit();
         self.wait_and_charge_gpu(&cb);
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the HC mix + attention-project command buffer failed");
@@ -3184,6 +3193,7 @@ impl V41Bridge {
             q: qbuf,
             kv: kvbuf,
             split_dev: splitbuf.clone(),
+            cb: None,
         })
     }
 
@@ -5594,6 +5604,9 @@ impl V41Bridge {
         // The split the output chain's HC sum reads, when the caller has it on
         // the device. `None` falls back to uploading `attn_split`.
         split_dev: Option<&metal::Buffer>,
+        // The project's uncommitted command buffer, when the caller chained the
+        // two stages. This function commits and waits it.
+        cb_in: Option<metal::CommandBuffer>,
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Option<RouterSelection>)> {
         // Unfused, and the only path when the mix weight is not F32, matching
         // `expand_then_mix_norm`'s own fallback condition.
@@ -5662,7 +5675,10 @@ impl V41Bridge {
         };
         let expanded = self.out_buffer((hc_values * 4) as u64, shared);
 
-        let cb = self.command_buffer_at("attn_out_chain");
+        let cb: &metal::CommandBufferRef = match cb_in {
+            Some(ref c) => &**c,
+            None => self.command_buffer_at("attn_out_chain"),
+        };
         // Stage ZERO, when the caller chained it: the attention itself, writing the
         // head rows into a buffer stage one reads on the device. This is the whole
         // saving -- one submission where there were two -- and it is why

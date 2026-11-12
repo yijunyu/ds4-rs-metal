@@ -1083,3 +1083,25 @@ probes read under 150 s, rounds will not spend 13 minutes chasing a window that
 closes during the run. The campaign's remaining work is structural (the
 stage-dataflow rewrite), and its gate is byte-identity plus the census, not a
 stopwatch.
+
+**The merge works: 146 -> 114 command buffers, drain 43 -> 30 ms (round 91).**
+The project now hands its uncommitted command buffer to the attention/output
+chain on the 32 non-index layers, so those layers pay ONE submission instead of
+two. The checks that do not depend on the machine's phase all pass:
+
+```text
+served census   146 -> 114 cbs (-32, exactly the non-index layers)
+                dispatches 2447 unchanged, kernels 2440 / 20 unchanged
+                drain 43.1 -> 29.9 ms in the sample   (-13.2)
+text            3/3 byte-identical to the 7.331 run
+```
+
+That is the first evidence that the drain is partly the COMMIT and completion
+delivery, not only the wait: the no-wait experiment removed the wait and moved
+nothing, and this removes the submission and takes ~0.4 ms per saved buffer off
+the drain column. The step median could not be banked -- the round measured
+213.82 / 207.87 / 134.22 in a phase that swung 200 ms across three runs -- so
+the timing claim waits for two consecutive fast probes.
+
+Both baselines are updated through their gates, so the structural change is
+recorded rather than drifting.

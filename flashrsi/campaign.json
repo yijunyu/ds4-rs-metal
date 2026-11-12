@@ -169,6 +169,11 @@
       "change": "BF16 round fused into the q5_K fast kernel's epilogue (ds4_laguna_q5_K_matvec_fast_r_f32); encode_bf16 skipped on both Q5_K paths",
       "evidence": "dispatches 2689 -> 2447 (-242, -9.0%), 146 cbs unchanged, text 3/3 byte-identical to the pinned fixture and three earlier runs",
       "ledger_effect": "coder_kpi 6.359 -> 7.331 (the fusion's effect is now measured in the same round as the fast phase)"
+    },
+    {
+      "change": "stage-dataflow merge: project's uncommitted cb carries the attention+output+router on the 32 non-index layers",
+      "evidence": "cbs 146 -> 114 (-32), dispatches and kernel population unchanged, text 3/3 identical, drain 43.1 -> 29.9 ms in the census sample",
+      "ledger_effect": "pending: the round's phase swung 200 ms; the timing claim needs two consecutive fast probes"
     }
   ],
   "decisions_needed": [

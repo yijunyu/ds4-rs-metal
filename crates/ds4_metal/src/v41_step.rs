@@ -494,13 +494,13 @@ pub fn decode_step<T: StepTap>(
         // The attention split is consumed by the output chain, so its host
         // read (and the wait) stays for now; q and kv are device buffers.
         // The split is on the device (`split_dev`), so the output chain does
-        // not need the host copy -- but the compressor and indexer still read
+        // not need the host copy. The compressor and indexer still read
         // `norm`/`qr` on the index-source layers, and a capturing caller reads
-        // everything. Dropping the wait on the other 32 layers measured
-        // 160.17 ms against 160.11: the idle it removes is host-encode time
-        // moving to the next wait, not a recoverable queue tax. The wait stays.
-        let need_host = true;
-        let _ = capture;
+        // everything, so those keep the readback. On the other 32 layers the
+        // project does not commit at all: it hands its command buffer to the
+        // attention/output chain and the layer pays ONE submission (the
+        // stage-dataflow merge in docs/V41_DATAFLOW_PLAN.md).
+        let need_host = capture || index_source(il);
         // `pre` is tapped as this layer's INPUT, which is where the reference
         // taps it. Ours emitted it at the END of the layer instead, so every
         // value was filed one layer early: our layer 0 `pre` hashed to his
@@ -1002,6 +1002,11 @@ pub fn decode_step<T: StepTap>(
                     None
                 },
                 Some(&proj.split_dev),
+                // The project does not commit when it has no host readback, so
+                // the attention and output chain ride in its buffer and the
+                // layer pays one submission instead of two. Zero on the four
+                // index-source layers, where the compressor/indexer read norm/qr.
+                proj.cb,
             )?;
         tap.see(pos, il, Stage::AttnLow, &low)?;
         tap.see(pos, il, Stage::Block, &block)?;
