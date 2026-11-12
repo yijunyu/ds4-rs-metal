@@ -3404,6 +3404,7 @@ impl V41Bridge {
         // group offset is zero.
         let host_name = match ty {
             GgmlType::Q6_K => "laguna_q6_K_matmul_f32",
+            GgmlType::Q5_K if round => "laguna_q5_K_matvec_fast_r_f32",
             GgmlType::Q5_K => "laguna_q5_K_matvec_fast_f32",
             other => bail!("encode_matmul_qk: {other:?} is not a K-quant matvec"),
         };
@@ -3433,7 +3434,7 @@ impl V41Bridge {
         let groups = (out_dim as u64 + NSG * NR0 - 1) / (NSG * NR0);
         self.counted_dispatch(enc, MTLSize::new(groups, 1, 1), MTLSize::new(width, 1, 1));
         enc.end_encoding();
-        if round {
+        if round && !matches!(ty, GgmlType::Q5_K) {
             self.encode_bf16(cb, obuf, out_dim as u64)?;
         }
         Ok(())
@@ -5397,7 +5398,14 @@ impl V41Bridge {
             && rank % 4 == 0
             && std::env::var("DS4_V41_GROUPED_Q5K").as_deref() != Ok("0")
         {
-            let pso = self.ours_pipeline("laguna_q5_K_matvec_fast_f32")?;
+            // With `round`, the BF16 round rides in the kernel's epilogue and
+            // the separate pass is dropped -- one dispatch fewer a call.
+            let kernel = if round {
+                "laguna_q5_K_matvec_fast_r_f32"
+            } else {
+                "laguna_q5_K_matvec_fast_f32"
+            };
+            let pso = self.ours_pipeline(kernel)?;
             const NSG: u64 = 2;
             const NR0: u64 = 2;
             let width = 32 * NSG;
@@ -5419,9 +5427,7 @@ impl V41Bridge {
             let tg = (groups as u64 * rank as u64) / (NSG * NR0);
             self.counted_dispatch(enc, MTLSize::new(tg, 1, 1), MTLSize::new(width, 1, 1));
             enc.end_encoding();
-            if round {
-                self.encode_bf16(cb, obuf, (groups * rank) as u64)?;
-            }
+            // `round` was carried by the kernel; nothing to append.
             return Ok(());
         }
         let pso = self.ours_pipeline(host_name)?;

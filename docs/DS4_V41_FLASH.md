@@ -938,3 +938,21 @@ The census run itself is a useful reminder of how fast the machine changes: the
 probe before it measured a 194.5 s prefill, and the census ten minutes later
 measured a 156.5 ms step with 76.9 ms of GPU. Neither is a code change; that is
 why the campaign now gates structure and records phase.
+
+**The BF16 round rides in the q5_K epilogue: 2689 -> 2447 dispatches (round
+80).** `ds4_laguna_q5_K_matvec_fast_r_f32` is the fast kernel with
+`kernel_dsv41_bf16_linear`'s exact round-to-nearest-even in its store, so every
+Q5_K matvec that asked for `round` no longer needs a second dispatch. The plain
+and grouped paths both pick the rounding variant and skip `encode_bf16`.
+
+```text
+before  146 cbs, 2689 dispatches
+after   146 cbs, 2447 dispatches   (-242, -9.0%)
+text    3/3 byte-identical to the pinned fixture (and to three earlier runs)
+```
+
+The dropped dispatches were cheap on the GPU (77.6 ms before and after); their
+cost was encode, and the census gate records the structural change with
+`--update` rather than letting it drift silently. The timing benefit cannot be
+read in this slow phase, so `coder_kpi` stays at 6.359 and the change waits for
+a fast round.

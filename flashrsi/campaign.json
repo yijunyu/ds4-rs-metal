@@ -165,6 +165,11 @@
       "change": "v41_prefix_selftest.py --slots: two four-slot batches must each be 4/4 identical to the pinned sha and to each other",
       "evidence": "batch 1 5.707 tok/s sha b3d28506; batch 2 5.546 sha b3d28506; both ok",
       "ledger_effect": "none (enforces the >=2-identical-repeats rule)"
+    },
+    {
+      "change": "BF16 round fused into the q5_K fast kernel's epilogue (ds4_laguna_q5_K_matvec_fast_r_f32); encode_bf16 skipped on both Q5_K paths",
+      "evidence": "dispatches 2689 -> 2447 (-242, -9.0%), 146 cbs unchanged, text 3/3 byte-identical to the pinned fixture and three earlier runs",
+      "ledger_effect": "pending: timing unreadable in the slow phase; coder_kpi stays 6.359"
     }
   ],
   "decisions_needed": [

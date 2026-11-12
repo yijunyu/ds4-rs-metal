@@ -1,10 +1,49 @@
 {
   "command_buffers": 146,
   "host_charges": 40,
-  "dispatches": 2689,
+  "dispatches": 2447,
   "top_sites": [
     "routed_moe",
     "attn_out_chain",
     "attn_project"
-  ]
+  ],
+  "sites": [
+    {
+      "name": "routed_moe",
+      "gpu_ms": 31.5,
+      "wall_ms": 53.8,
+      "dispatches": 440
+    },
+    {
+      "name": "attn_out_chain",
+      "gpu_ms": 26.9,
+      "wall_ms": 63.1,
+      "dispatches": 1156
+    },
+    {
+      "name": "attn_project",
+      "gpu_ms": 16.2,
+      "wall_ms": 36.5,
+      "dispatches": 760
+    },
+    {
+      "name": "matvec_q5_K",
+      "gpu_ms": 2.1,
+      "wall_ms": 1.4,
+      "dispatches": 3
+    },
+    {
+      "name": "indexer_score",
+      "gpu_ms": 1.1,
+      "wall_ms": 11.0,
+      "dispatches": 56
+    },
+    {
+      "name": "engram_pool",
+      "gpu_ms": 0.4,
+      "wall_ms": 1.0,
+      "dispatches": 2
+    }
+  ],
+  "line": "ds4-census tok16: 198.1 ms step, 146 cbs + 40 host charges, 2447 dispatches, GPU 78.7 ms, encode 52.6, drain 58.4, up 17.0 (0.59 GiB)"
 }
