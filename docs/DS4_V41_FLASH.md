@@ -976,3 +976,24 @@ worth at most ~6.5 ms (4%), and each further fusion needs a rounded copy of an
 UPSTREAM kernel (F32, Q8_0) rather than one of ours. Recorded, not started: the
 next round is better spent banking the 242-dispatch win when the machine is
 fast, rather than chasing 1-2 ms in a phase where the median moves 20%.
+
+**A kernel-granular census gate (round 82).** The site census says where time
+goes; `bench/v41_kernel_census.py` says which kernels the token is made of, and
+is the check a fusion must move. It runs the decode-step harness with
+`DS4_V41_CB_CENSUS=1` and compares per-kernel dispatch counts against
+`benchmarks/v41/kernel_baseline.json`:
+
+```text
+kernel census matches: 2440 dispatches over 20 kernels
+```
+
+Two runs agree exactly, so the gate is stable at fixed tokens. Note the two
+baselines are different protocols on purpose: the SERVED census (146 cbs, 2447
+dispatches) is a 16-token served run, the KERNEL census (2440) is the
+decode-step harness at its four fixed positions. The seven-dispatch difference
+is data-dependent routing, not noise, and neither gate may be compared to the
+other.
+
+This is the instrument the next fusion needs: carrying a BF16 round into an
+upstream F32/Q8_0 kernel must show the population move by exactly the expected
+count, or `--update` with a reason.

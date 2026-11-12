@@ -1,0 +1,25 @@
+{
+  "dispatches": 2440,
+  "kernels": {
+    "kernel_argsort_f32_i32_desc": 48,
+    "kernel_bin_fuse_f32_f32_f32_s1300=0_s1301=1_b1302=0_b1303=0": 40,
+    "kernel_bin_fuse_f32_f32_f32_s1300=2_s1301=1_b1302=0_b1303=1": 40,
+    "kernel_bin_fuse_f32_f32_f32_s1300=3_s1301=1_b1302=0_b1303=1": 40,
+    "kernel_cpy_contig_f32_f16_4": 78,
+    "kernel_dsv41_bf16_linear": 551,
+    "kernel_dsv41_quantize": 56,
+    "kernel_dsv41_rope": 136,
+    "kernel_dsv4_hc_expand4": 80,
+    "kernel_dsv4_hc_split_sinkhorn": 80,
+    "kernel_dsv4_hc_weighted_sum": 81,
+    "kernel_flash_attn_ext_pad_b100=1_i125=32": 40,
+    "kernel_flash_attn_ext_vec_f16_dk512_dv512_b400=1_b401=1_b402=0_b403=0_b404=1_b405=0_i420=512_i421=512_i422=1_i423=32": 40,
+    "kernel_flash_attn_ext_vec_reduce_i500=512_i501=32": 40,
+    "kernel_get_rows_f32": 78,
+    "kernel_mul_mv_f32_f32_4_nsg=8": 143,
+    "kernel_mul_mv_q8_0_f32_nsg=4": 80,
+    "kernel_rms_norm_f32_4": 80,
+    "kernel_rms_norm_mul_f32_4": 169,
+    "ours:ds4_laguna_q5_K_matvec_fast_r_f32": 242
+  }
+}
