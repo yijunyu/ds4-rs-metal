@@ -11,6 +11,15 @@ Usage:
   python3 bench/v41_coder_round.py --dry-run
   python3 bench/v41_coder_round.py
   python3 bench/v41_coder_round.py --runs 1 --dry-run   # smoke the harness
+
+  # Paired A/B in one invocation, same machine phase for both arms:
+  python3 bench/v41_coder_round.py --ab DS4_V41_EXPERT_CACHE=72
+
+The machine drifts by 10-20% between half-hours, which is wider than most
+changes this campaign makes. `--ab` exists so a comparison does not have to be
+reconstructed from two rounds taken at different times: it runs the same
+protocol twice, base then override, prints both medians and the delta, and
+never touches the ledger.
 """
 import argparse
 import json
@@ -28,13 +37,8 @@ LOG = Path("/tmp/ds4-coder-round.log")
 MODEL = Path(os.environ.get("DS4_V41_MODEL", "/Volumes/Data/coder/IQ2_XXS"))
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--runs", type=int, default=3)
-    ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--accept", action="store_true",
-                    help="write a slower measurement after a protocol change")
-    args = ap.parse_args()
+def measure(args: argparse.Namespace, extra: dict[str, str]) -> tuple[float, list, int, list]:
+    """One full round. Prints the reader line and returns (median, steps, tokens, prefills)."""
     text = FIXTURE.read_text()
     prompt = text + text[:2000]  # 1019 tokens, just under the 1024 prefill block
     env = dict(os.environ)
@@ -55,6 +59,7 @@ def main() -> int:
             "DS4_V41_LOG": str(LOG),
         }
     )
+    env.update(extra)
     subprocess.run(
         [sys.executable, str(ROOT / "bench/v41_served_bench.py")],
         cwd=ROOT,
@@ -64,11 +69,9 @@ def main() -> int:
     log = LOG.read_text(errors="replace")
     steps = [float(x) for x in re.findall(r"step\(engine\)=([0-9.]+)ms", log)]
     if len(steps) < args.runs:
-        print(f"expected {args.runs} profiles, found {len(steps)}", file=sys.stderr)
-        return 1
+        raise SystemExit(f"expected {args.runs} profiles, found {len(steps)}")
     steps = steps[-args.runs :]
     median = statistics.median(steps)
-    tok = 1000.0 / median
     prompts = [int(x) for x in re.findall(r"prompt=(\d+)tok", log)]
     # The ledger's prefill figure must follow the same protocol as the step: the
     # last `runs` prefill times, not whatever an older harness left behind.
@@ -76,16 +79,45 @@ def main() -> int:
     prompt_tokens = prompts[-1] if prompts else 0
     print(
         f"coder round: {len(steps)} x 128 tokens, prompt {prompt_tokens}, "
-        f"steps {[round(s, 2) for s in steps]}, median {median:.2f} ms = {tok:.3f} tok/s"
+        f"steps {[round(s, 2) for s in steps]}, median {median:.2f} ms = {1000.0 / median:.3f} tok/s"
     )
+    return median, steps, prompt_tokens, prefills
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--accept", action="store_true",
+                    help="write a slower measurement after a protocol change")
+    ap.add_argument("--ab", metavar="KEY=VALUE", default=None,
+                    help="run base then this env override, print both, write nothing")
+    args = ap.parse_args()
+
+    if args.ab:
+        if "=" not in args.ab:
+            ap.error("--ab wants KEY=VALUE")
+        key, value = args.ab.split("=", 1)
+        base, _, _, _ = measure(args, {})
+        override, _, _, _ = measure(args, {key: value})
+        delta = (override - base) / base * 100.0
+        verdict = "override faster" if delta < 0 else "override slower"
+        print(
+            f"ab: base {base:.2f} ms ({1000.0 / base:.3f} tok/s) vs {key}={value} "
+            f"{override:.2f} ms ({1000.0 / override:.3f} tok/s): {delta:+.2f}% ({verdict})"
+        )
+        return 0
+
+    median, steps, prompt_tokens, prefills = measure(args, {})
+    tok = 1000.0 / median
     if not args.dry_run:
         state = json.loads(STATE.read_text())
         # The campaign README promises this and the reader did not enforce it:
         # a slower round must not overwrite the best stored measurement. The
-        # comparison is on the stored median, with a 2% band so ordinary noise
-        # is not a regression.
+        # comparison is STRICT on the stored median -- the ledger is the best
+        # measured, and a 2% band let a slowed machine replace a good sample.
         stored = float(state.get("coder_kpi", {}).get("step_ms_median") or 0.0)
-        if stored > 0 and median > stored * 1.02 and not args.accept:
+        if stored > 0 and median > stored and not args.accept:
             print(
                 f"REJECT: {median:.2f} ms is slower than the stored {stored:.2f} ms; "
                 "ledger not overwritten (pass --accept after a protocol change)",

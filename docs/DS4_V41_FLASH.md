@@ -845,3 +845,24 @@ because the machine is in a slow phase.
 contract records that. The 96-slot protocol's best measured sample is 151.70 ms
 (6.592, dry-run); re-baselining needs a round taken in a fast phase, not another
 `--accept` over a slow one.
+
+**A paired A/B mode, and a strict guard (round 75).** The machine now swings
+10-20% between half-hours, which is wider than most of this campaign's changes,
+so `v41_coder_round.py` grew a `--ab KEY=VALUE` mode: it runs the same protocol
+twice -- base, then the override -- prints both medians and the delta, and never
+touches the ledger. The first use, one run an arm during a slow phase:
+
+```text
+ab: base (96 slots) 183.01 ms (5.464 tok/s) vs DS4_V41_EXPERT_CACHE=72
+    191.27 ms (5.228 tok/s): +4.51% (override slower)
+```
+
+That is a third independent pair favouring 96 slots, still in the slow phase
+(prefill 195-197 s). The ledger guard was also made strict: a round slower than
+the stored median is rejected outright, with no 2% band. The band had let a
+slowed machine replace a good sample, which is the opposite of "the ledger is
+the best measured".
+
+`coder_kpi` remains **6.359 / 157.25 ms** (a 72-slot sample). The 96-slot
+re-baseline attempts were rejected at 173.92 and 186.14 ms; the 96-slot best
+measured is still 151.70 ms from a fast phase.
