@@ -102,7 +102,8 @@
   "open_mechanisms": [
     "kernel parity on the top sites (routed_moe 31.2 ms GPU, attn_out_chain 25.7): the only remaining lever on either KPI; llama.cpp's stack is the reference",
     "B-way decode (docs/V41_NTOKEN_SCOPE.md): the four-slot concurrency lever, a kernel refactor",
-    "prefix reuse covers exact prompts and extensions; shared-prefix-before-suffix would need checkpoints"
+    "prefix reuse covers exact prompts and extensions; shared-prefix-before-suffix would need checkpoints",
+    "kernel provenance is mixed on the MoE: IQ2_XXS pair uses the bridge shim, IQ2_XXS sum6 has no ours/emitted implementation at all, so a source A/B is impossible until one exists"
   ],
   "rejected_do_not_repeat": [
     "no-wait mix/project: 243.02 ms (GPU bubbles)",

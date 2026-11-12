@@ -1200,3 +1200,30 @@ change the work -- and the gate now fails if any of the expert kernels moves.
 That matters for the kernel-parity project, which is exactly a change to those
 six kernels and could previously have moved them without the structural gate
 noticing.
+
+**The expert kernels' provenance is mixed, and the source switch cannot A/B them
+(round 98).** Trying to compare our library with antirez's on the MoE failed in a
+way that is itself the finding:
+
+```text
+DS4_V41_KERNELS=ours
+  ds4_kernel_mul_mv_id_iq2_xxs_sum6_f32 is not in our emitted library
+DS4_V41_KERNEL_kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32=ours
+  ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32 is not in our emitted library
+```
+
+`ours_pipeline` searches the EMITTED library; the IQ2_XXS pair shim lives in the
+BRIDGE library, where `build.rs` rewrites the antirez kernel to
+`ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32` (the build warning says so). So:
+
+- IQ2_XXS **pair** (gate/up): the shim is already active in the bridge; there is
+  nothing to switch to.
+- IQ2_XXS **sum6** (down): there is no shim and no emitted kernel. **The down
+  projection on those layers is antirez's original kernel.**
+- The row-level `DS4_V41_KERNEL_<host>` switch works for emitted kernels and for
+  the bridge's raw ones, but not as an A/B between the two libraries for these.
+
+For the kernel-parity project this narrows the first task: the IQ2_XXS down
+kernel has no implementation of ours at all, so there is no parity question there
+until one exists. The pair kernel's shim, by contrast, is ours and has never been
+A/B'd against antirez's original on this workload.
