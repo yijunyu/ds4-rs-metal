@@ -63,7 +63,7 @@
       "step_ms": 136.41,
       "status": "resolved",
       "reader": "python3 bench/v41_coder_round.py --dry-run",
-      "note": "Pinned 1019+128, ctx 262144, 3 runs, byte-identical. Latest: 7.331 at 136.41 ms (145.96/136.18/136.41), prefill 144.6 s -- the fastest phase measured. Includes the BF16-epilogue fusion and the 96-slot protocol. REPRODUCIBILITY: a second fast-phase attempt was rejected at 170.94 ms (prefill fell 195 -> 140 s inside the round). 7.331 is a single internally-clean round, not yet reproduced; quote it as the best measured sample."
+      "note": "Pinned 1019+128, ctx 262144, 3 runs, byte-identical. Latest: 7.331 at 136.41 ms (145.96/136.18/136.41), prefill 144.6 s -- the fastest phase measured. Includes the BF16-epilogue fusion and the 96-slot protocol. REPRODUCIBILITY: a second fast-phase attempt was rejected at 170.94 ms (prefill fell 195 -> 140 s inside the round). 7.331 is a single internally-clean round, not yet reproduced; quote it as the best measured sample. Two confirmation attempts failed (170.94 and 190.49 ms) with prefill moving inside the round; 7.331 is best-of-window and the last stable figure is 6.359 at 157.25 ms."
     },
     "C4": {
       "name": "four-slot end-to-end serving rate (secondary)",
@@ -186,7 +186,8 @@
     "ab": "python3 bench/v41_coder_round.py --ab DS4_V41_EXPERT_CACHE=72 -- runs base then the override, prints both medians and the delta, writes nothing",
     "probe": "python3 bench/v41_coder_round.py --probe  (one prefill; fast < 175 s)",
     "census_gate": "python3 bench/v41_census_check.py (structure vs benchmarks/v41/census_baseline.json)",
-    "kernel_census_gate": "python3 bench/v41_kernel_census.py (per-kernel dispatch counts vs benchmarks/v41/kernel_baseline.json; 2440 over 20 kernels)"
+    "kernel_census_gate": "python3 bench/v41_kernel_census.py (per-kernel dispatch counts vs benchmarks/v41/kernel_baseline.json; 2440 over 20 kernels)",
+    "phase_policy": "Probe before every timing round. The phase moves on the scale of minutes: a fast probe does not imply a fast round (158.9 s probe -> 190 s prefill in the same round). KPI re-sampling is frozen until two consecutive probes read under 150 s."
   },
   "cache_trials": "96 vs 72, same-session pairs: 151.70 vs 163.78 (-7.4%), 173.92 vs 187.08 (-7.0%). Both favour 96; the absolute level moved with the machine (prefill 157-160 s vs 176-177 s). Adopted as a protocol amendment; the ledger's 6.359 remains a 72-slot sample. Third pair (runs=1, slow phase): 96 183.01 vs 72 191.27, override slower by 4.51%. Slow-phase control: 96 188.47 ms vs 72 189.20 ms with the same 186-196 s prefill -- indistinguishable, so 96 is not the cause of the slow phase and its advantage is conditional on the machine."
 }

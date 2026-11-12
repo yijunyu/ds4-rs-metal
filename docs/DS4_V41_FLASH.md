@@ -1063,3 +1063,23 @@ is internally clean, but the phase moved by 55 s of prefill inside one round and
 the outer repeat failed. A second fast-phase round should confirm it before the
 number is quoted as stable; the same is true of 6.621, whose two repeats
 (6.642, 6.275) bracket it but were taken minutes apart in a settling phase.
+
+**The confirmation failed again, and the policy has to change (round 89).** The
+probe read 158.9 s, then the round itself saw prefill 175.7 -> 184.4 -> 190.2 s
+and a 190.49 ms median (5.250 tok/s), rejected by the guard:
+
+```text
+steps 173.08 / 194.26 / 190.49   median 190.49
+prefill 175.7 -> 184.4 -> 190.2 s
+```
+
+So the phase moves on the scale of MINUTES, not half-hours: a probe that reads
+fast does not mean the next round is fast, and 7.331 cannot be reproduced by
+re-sampling. The ledger keeps 136.41 / 7.331 as the best measured; the last
+stable figure remains 6.359 (157.25 ms).
+
+Consequence for the loop: **KPI re-sampling is frozen.** Until two consecutive
+probes read under 150 s, rounds will not spend 13 minutes chasing a window that
+closes during the run. The campaign's remaining work is structural (the
+stage-dataflow rewrite), and its gate is byte-identity plus the census, not a
+stopwatch.
