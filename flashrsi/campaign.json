@@ -96,11 +96,10 @@
     }
   },
   "open_mechanisms": [
-    "B-way decode is a kernel refactor (four HC/project/output kernels and their arg structs before the first measurement), not a host change; docs/V41_NTOKEN_SCOPE.md holds the plan",
-    "the remaining 542 bf16 rounding dispatches (22.1%): ~6.5 ms of encode at most, and each further fusion needs a rounded copy of an upstream F32/Q8_0 kernel, not one of ours",
-    "routed_moe: top served site at 31.8 ms GPU (before the environment changed)",
-    "dispatch count: 784 bf16 rounding passes, 29% of the token; the only remaining drain lever",
-    "B-way decode (docs/V41_BATCH_PLAN.md): a rewrite of decode_step, not an edit"
+    "stage-dataflow rewrite (docs/V41_DATAFLOW_PLAN.md, owner-selected): merge project+attention+output+router into one submission on the 32 non-index layers; 146 cbs -> ~106. Step 1 is splitting the encoders from their commits, behaviour-identical",
+    "the MoE slot map (docs/MOE_HYBRID_PLAN.md): `x_dev` plus a device selection, needed before stage 3 can join; larger than stages 1+2",
+    "B-way decode (docs/V41_NTOKEN_SCOPE.md): the four-slot concurrency lever, a kernel refactor",
+    "cross-request prefix reuse now covers exact prompts and extensions; shared-prefix-before-suffix would need checkpoints"
   ],
   "rejected_do_not_repeat": [
     "no-wait mix/project: 243.02 ms (GPU bubbles)",
