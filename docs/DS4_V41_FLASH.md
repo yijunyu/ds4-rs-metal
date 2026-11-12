@@ -771,3 +771,20 @@ what prompted the re-gate.
 The reader now records `prefill_ms_median` too. It had been writing `step_ms`
 and leaving `prefill_ms_median` at a value from an earlier harness, so the
 ledger's prefill figure was stale by two protocols.
+
+**96-slot expert cache is viable again, and faster -- but it is a protocol
+change (round 71).** With the reference server idle and ~33 GiB free, the
+configuration that once thrashed ("a 128-token run did not finish in 10
+minutes") now completes and measures faster:
+
+```text
+96 slots   151.70 / 162.55 / 148.32   median 151.70 = 6.592 tok/s
+72 slots   159.35 / 163.80 / 163.78   median 163.78 = 6.106 tok/s   (control, same session)
+```
+
+That is 7.4% on the medians, in the expected direction, against a run-to-run
+spread that has covered 150-200 ms today. It is recorded as a candidate and
+**not adopted**: the 72-slot cache is part of the pinned protocol, changing it
+closes this campaign, and 24.7 GiB is exactly the state that thrashed when the
+machine was 78 GiB busier. If the owner wants it, it is a new campaign with the
+cache size in its protocol, not an edit to this one.
