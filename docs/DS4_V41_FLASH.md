@@ -866,3 +866,22 @@ the best measured".
 `coder_kpi` remains **6.359 / 157.25 ms** (a 72-slot sample). The 96-slot
 re-baseline attempts were rejected at 173.92 and 186.14 ms; the 96-slot best
 measured is still 151.70 ms from a fast phase.
+
+**The slow phase is the machine, not the cache -- and a reuse regression test
+(round 76).** Four 96-slot attempts in a row were rejected (173.92, 186.14,
+188.47 ms) with prefill at 189-196 s. The control that settles the cause:
+
+```text
+96 slots   188.47 ms   prefill 189-190 s
+72 slots   189.20 ms   prefill 186-191 s
+```
+
+Identical within noise. The 96-slot advantage appears only in a fast phase
+(151.70 vs 163.78), so it is conditional on the machine's memory state, not a
+constant win -- and it is not the cause of the slow prefill.
+
+`tests/v41_prefix_rings.rs` now covers the mechanism that made prefix reuse
+correct: write distinct rings into two layers, snapshot, clobber them, restore,
+and compare bits. It runs without the model (2.4 s) and would have caught the
+first version's deterministic-but-wrong output, where every slot agreed with
+every other and none matched the fixture.
