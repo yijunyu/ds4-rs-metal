@@ -8,11 +8,11 @@
     "G": "1/1",
     "P": "218700ms"
   },
-  "kpis_note": "C met on the amended per-slot target (banked 64.7). C4 open; kernel axis exhausted (65.0); objective impossibility re-proven on warm data (65.1). Needs continuous batching (64.9) - a scheduler feature.",
+  "kpis_note": "C as recorded 6.492/6.20 MET, but the 6.20 target is an ARTIFACT: the reference is 23.75 per-request (2026-11-11 live measurement) and a live re-measurement this round gives 16.95 single-stream under contention. Real gap 3.2-3.7x. C4 6.946/17.5 unchanged. Kernel rewrite still arithmetically impossible (65.1). Constraint is the serial host submit path + serial scheduler (64.8/64.9).",
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "Kernel axis exhausted (65.0) and the objective arithmetic RE-PROVEN on warm data (65.1): even with zero GPU, encode+drain+host = 80.70 ms exceeds the 40.32 ms whole-step budget for 24.8 tok/s by 40.38 ms. The literal objective cannot succeed; 24.8 is a four-slot aggregate (-np 4) whose per-slot equivalent is 6.20 tok/s, already exceeded by the banked per-slot 6.492. Also corrected: GPU=0 ceiling is 8.585 tok/s (not 9.34), and the 199.19 ms census figure is a COLD run (raw_cap=128 warm=false, 79.2% expert hit), not comparable to the warm banked 136.41 ms. The C4 decision from 64.9 remains the only gating item: (a) authorize continuous batching; (b) accept C4 out of scope and close with C=6.492/6.20 met; (c) re-scope C4. Do not begin the batching rewrite before the owner decides."
+    "next_action": "C4 decision unchanged in substance, but restate the framing: campaign.json contains a refuted premise. reference.like_for_like (RESOLVED 2026-11-11) already established 24.8 is PER-REQUEST, and a live re-measurement this round confirms it: single stream 16.95 tok/s (3/3 byte-identical), 2.7x the ~6.20 the aggregate reading predicts. So the C retarget to 6.20 rests on an error and the real single-stream gap is 3.2-3.7x, not 1/8.9%. The kernel-rewrite premise is STILL dead (encode+drain+host = 80.70 ms vs the 40.32 ms budget for 24.8), so the constraint remains architectural: continuous batching for C4, and the serial host submit path for single stream. Owner must decide: (a) authorize continuous batching; (b) close -- now weaker, since C met status is an artifact; (c) re-scope. Also: stop the contended resident reference server (PID 7772) so absolute rounds are measurable, and decide how to amend the contradictory owner_decision_2026_11_13 block."
   },
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T08:25:00Z",
+  "updated": "2026-11-13T09:08:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -797,6 +797,19 @@
       "gross_scale": "banked 136.41 ms; 24.8 needs the ENTIRE step at 40.32 ms = a 3.4x whole-step reduction, while kernels are under 2/3 of the step.",
       "consistency": "warm census 6.207, banked coder 7.331, banked C4 6.946 - bracket each other within the cache-warmth regime. No contradiction.",
       "consequence": "Objective still cannot succeed, now on warm data. Kernel axis exhausted (65.0); only remaining path to C4=17.5 is continuous batching, a scheduler feature (64.9)."
+    },
+    "round65_2_reference_reading_corrected": {
+      "severity": "HIGH -- invalidates the C retarget and my own 65.1 conclusion",
+      "contradiction_in_contract": "campaign.json reference.like_for_like (RESOLVED 2026-11-11, live single-stream 23.93/23.33/23.75) says 24.8 is PER-REQUEST. owner_decision_2026_11_13 says it is a FOUR-SLOT AGGREGATE (6.20/slot) and that the 3.67x gap was not real. Both are in the same file.",
+      "resolution_method": "LIVE measurement against the reference engine itself, not flag-reading.",
+      "reference_server": "PID 7772, llama-server b1-7071ba3, cmdline confirms -np 4 -kvu -c 262144 on the same six-shard Coder IQ2_XXS export, :8017.",
+      "measurement": "warm-up 16 discarded; three 128-token generations at temp 0: 16.95 / 16.93 / 17.02 tok/s, median 16.95, all sha ab91ffef0341 (3/3 byte-identical).",
+      "verdict": "PER-REQUEST confirmed. Aggregate hypothesis predicts ~6.20 single-stream; measured 16.95 is 2.7x that and inside the per-request band 17-24.",
+      "level_vs_interpretation": "Our 16.95 < recorded 23.75 because the resident reference server is contended (campaign.decisions_needed: absolute rounds sit in a 150-177 ms band). That explains the level, not the reading; 16.95 is nowhere near 6.20.",
+      "consequence": "C was retargeted to 6.20 on a refuted premise. True like-for-like is our single-slot 6.492-7.331 vs reference per-request 23.75 (declared 24.8): a REAL 3.2-3.7x gap. The recorded 6.492/6.20 MET status measures us against a number the reference never produced.",
+      "self_correction": "65.1 endorsed the aggregate reading and leaned toward closing the campaign. Wrong. reference.like_for_like was in the same file and I had not read it. Corrected here.",
+      "unaffected": "The 65.1 impossibility result is INDEPENDENT of the reference reading and still stands: encode+drain+host 80.70 ms (warm slice) vs 40.32 ms budget. Both hold -- the gap is real AND kernels cannot close it.",
+      "action_taken": "Recorded in history 65.2 and here. The owner decision record was NOT silently rewritten."
     }
   }
 }
