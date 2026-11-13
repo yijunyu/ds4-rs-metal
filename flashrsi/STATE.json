@@ -11,8 +11,8 @@
   "kpis_note": "C = single-slot warm decode 6.031/24.8 (165.81 ms/step, byte-identical). C4 = four-slot end-to-end 0.739/17.5. Round 52 census: warm step GPU 104 ms of 206, encode 53, drain 44; attn_out_chain 41.0 ms GPU, routed_moe 37.2, attn_project 18.5. The unfused arm prices the attention-output low-rank matvec at 24.0 ms GPU moving ~2.07 GB of Q5_K (attn_output_a [4096,8192] + attn_output_b [8192,5120], 40 layers) at ~86 GB/s; attn_project runs at ~62 GB/s and routed_moe at ~21 GB/s, so every Q5_K matvec is 9-40x below the device's streaming rate and the sites are kernel-bound, not bandwidth-bound. Encoder sharing priced and rejected (0.3 us/dispatch). F4 open: the unfused attn-out fallback changes the argmax on this export. Round 54: the eight grouped Q5_K attention-output dispatches are now one, bit-identical and 14% faster in a same-session A/B (177.94 vs 206.46 ms), but 177.94 still exceeds the stored 165.81, so the ledger is unchanged. The reason is environmental: the reference llama-server is resident and wires 78.2 GiB; with our cache the run put wired at 107 GiB, free 3.3 GiB (F5). Round 55: a load-only variant prices the Q5_K dequant -- real 0.22 ms device time vs 0.09 ms for loads alone at 4096x8192, so the arithmetic is ~60% and the load ceiling is ~255 GB/s. The integer-dot rewrite that removes it changes rounding and meets the byte-identity gate; that decision is now recorded, with the speed/divergence measurement queued for the next round. Round 56: llama.cpp's q5_K algebra in the grouped kernel is 1.88x on the stage in the microbench and 171.12 ms median on the pinned protocol (vs 177.94 grouped-naive, 206.46 loop), with byte-identical text in all arms. Still above the stored 165.81, so the ledger is unchanged; F5 (resident reference server) is the reason. Hand-written kernels now live in benchmarks/ds4_msl/handwritten_v41/v41_ext.metal via build.rs. Round 57 BANKED: the fast q5_K algebra now covers every plain Q5_K matvec (attn_q_b, attn_output_b) and the grouped attention-output path. Two independent pinned rounds, byte-identical: 159.98 and 160.11 ms. coder_kpi 6.031 -> 6.246 tok/s, step 165.81 -> 160.11 ms. Measured with F5 still resident, so this is a lower bound on the free-machine figure. Round 58 census: GPU 78 ms (from 104), step 189 ms; attn_out_chain 41.0/19.6, attn_project 26.4/11.7, routed_moe 42.0/22.6; host is now the majority (encode 56 + drain 48 + upload 11). NSG=4 priced and rejected. Top site is routed_moe; top dispatch population is bf16_linear (784, 29%). Round 59: four-slot re-measured. Per-slot decode 5.107 -> 5.913 (+16%), aggregate 5.843 (serialised), end-to-end 0.664/17.5 (the previous 0.739 ran from the first chunk, not the request, and is superseded). ~708 of the 770.9 s is four prefills. Also established that an expert-slab prefetch cannot work: the selection comes from the same layer's router, so there is no lookahead to copy. Round 60: q5_K row-count tuning exhausted -- NR0=1 (llama.cpp's own N_R0_Q5_K) measures 59.4 vs 56.9 GB/s grouped and 68.7 vs 67.6 plain, identical values, inside noise; rejected. The kernel is ~190 GB/s of device time once the 0.30 ms commit-and-wait is subtracted. Remaining levers are structural: B-way decode (docs/V41_BATCH_PLAN.md) and the MoE slot map. Round 61: the served path has its own census. tok16 = 159.4 ms step, GPU 77.6, encode 30.7, drain 45.4, up 10.6, 146 cbs / 2689 dispatches; routed_moe 31.8 GPU is the top site, then attn_out 26.1 and attn_project 15.4. The decode-step test's encode (56) is ~25 ms inflated and its ranking differs, so future work is ranked against the served census. Round 62: priced the drain. An empty command buffer's commit+wait is 0.024 ms, but a production-shaped one carries ~0.30 ms of wait over its GPU time -- the drain is completion latency per waited submission, not a fixed tax, so it scales with waits. Merging the three per-layer sites could save ~24 ms but needs the device split; the untried order is split-alone, prove neutral, then remove the wait. Round 63: the split is now device-resident (HcProject::split_dev) and the output chain reads its gates there -- text-identical, neutral (163.16 vs 160.11). Dropping the project wait on the 32 non-index layers measured 160.17 vs 160.11: neutral, so the idle moves to the next wait and the drain is not recoverable by deleting waits. That line is closed; the remaining drain lever is fewer dispatches. Round 64: the final tree re-measured 167.39 ms (169.51/150.04/167.39) against the ledger's 160.11. Nothing moved in the kernel but the neutral gates-source plumbing; over six rounds the 3-run median has ranged 150-177 ms. 160.11 is the best measured, not reproducible; <5% changes are no longer verifiable while F5 (the resident reference server, 78.2 GiB) is in place. Round 65: F5 resolved by owner (server 78866 stopped, wired 78.3 -> 3.3 GiB), but the next two gates were WORSE: 191.65 and 199.82 ms, prefill 190-203 s. Stopping the server dropped the 78 GiB of model pages it had warmed; our 22 GiB working set did not re-warm in two rounds. A new llama-server (PID 24908) reappeared. The ledger stays at 160.11; both rounds were rejected by the guard. Round 66: warmth does not return -- three rounds at 190.24/183.63 ms with prefill 184-224 s, 15% slower than the 160.11 era. The restarted server (PID 7772) is re-launched within 30 s of a kill by something outside this session. Absolute gates are parked; the campaign pivots to cross-request prefix reuse, whose effect on C4 is a factor and whose gate is byte-identity. Round 67: cross-request prefix reuse works. Four-slot serving 0.664 -> 4.363 tok/s (wall 770.9 -> 117.3 s), 4/4 slots byte-identical sha b3d28506. V41State clones; the engram replays; the DEVICE rings must be snapshotted because the host rings are only the first-use template and the 128-row window is overwritten by any later session. The first request still pays the prefill, and the reference's 17.5 was cache_prompt off, so the like-for-like no-reuse number stays 0.664. Round 68: the cache was extended to token-prefixes, but the chat template's terminator means a prompt is not a prefix of itself plus a tail (common=1017 of 1019, 'diverged'), so the extension does not trigger and the request falls back to a full prefill with identical output. The fix is the content/template split, not the cache check. Exact-prompt reuse (the four-slot 4.363 tok/s) is unaffected. Round 69: template-aware prefix reuse. A -> A+tail went 218.08 s -> 8.36 s with identical output (adopted 1017 of 1052, prefilled 35). Exact repeats: four-slot serving 6.188 over 82.7 s, 4/4 identical. Decode is still serialised (per-slot 6.544 vs aggregate 6.401), so B-way decode is the remaining C4 lever. Round 70: the machine recovered (prefill 157-160 s) and a no-code-change re-gate measured 157.25 ms median = 6.359 tok/s; coder_kpi 6.246 -> 6.359. The reader now also records prefill_ms_median instead of leaving it at an older protocol. Round 71: 96-slot expert cache now completes and measured 151.70 ms (6.592) against a same-session 72-slot control of 163.78 (6.106) -- 7.4% faster with the server idle. Not adopted: 72 slots is pinned protocol, 24.7 GiB thrashed before, and today's spread is 150-200 ms. Round 72: served census on the recovered machine -- 125.2 ms step at a 5-token prompt, GPU 48.6, encode 27.4, drain 44.0, up 9.6; routed_moe 18.4 GPU, attn_out 17.1, attn_project 10.7. Drain is now the largest component. docs/V41_NTOKEN_SCOPE.md lists the n_tokens=2 work file by file; dense-half prize ~14 ms GPU per pair. Round 73: the n_tokens slice is a kernel refactor -- the HC chain hardcodes one row in four different structs (HcWeightedSumArgs n_tokens:1, a one-threadgroup sinkhorn, NormArgs, a MatvecArgs without a token count), so it is a rewrite rather than an iteration. The in-campaign choice left is the 96-slot cache. Round 74: protocol amended to 96 slots (owner-approved). Two A/B pairs favour 96 by 7.4% and 7.0%, but the 96-slot bank attempt was rejected at 173.92 ms against the stored 157.25 and the 72-slot control right after measured 187.08 -- the machine is in a slow phase (prefill 176-177 s). coder_kpi stays 6.359/157.25, a 72-slot sample; the 96-slot best measured is 151.70. Round 75: added --ab (paired A/B, no ledger write) and made the guard strict (a slower round is rejected outright, no 2% band). Third independent pair favours 96 slots: 183.01 vs 191.27 in a slow phase. coder_kpi stays 6.359/157.25 (72-slot sample); 96-slot attempts rejected at 173.92 and 186.14. Round 76: the slow phase is machine-wide -- 96 slots 188.47 ms vs 72 slots 189.20 ms, same 186-196 s prefill. The 96-slot advantage (151.70 vs 163.78) is conditional on a fast phase, not constant. Added tests/v41_prefix_rings.rs, a model-free regression test for the ring snapshot/restore that made reuse correct. Round 77: added bench/v41_prefix_selftest.py (repeat/extend/different, cache off vs on). It caught a real bug on its first run: after a full-snapshot adoption the content snapshot was taken at the prompt end (pos 259 for 257 tokens), breaking repeat-then-extend. Fixed to snapshot only at the content boundary; all three cases now byte-identical. Round 78: v41_prefix_selftest.py --slots enforces the four-slot repeat rule; two batches both 4/4 identical to sha b3d28506 and to each other (5.707 and 5.546 tok/s in the slow phase). C4 stays 6.188 best measured. Round 79: added --probe (one prefill, fast < 175 s; first use 194.5 s slow) and v41_census_check.py (146 cbs / 2689 dispatches / top-3 sites vs a committed baseline; passing). Times are not gated, only structure. Round 80: fused the BF16 round into the q5_K fast kernel's epilogue. Dispatches 2689 -> 2447 (-9.0%), 146 cbs unchanged, text byte-identical to the pinned fixture and three earlier runs. GPU barely moved; the saving is encode, and the timing has to be read in a fast phase. coder_kpi stays 6.359. Round 81: post-fusion kernel census -- 2447 dispatches, bf16_linear 542 (22.1%, was 784), rms_norm_mul 163, f32 matvec 143, rope 130, q8_0 80. The remaining rounds are worth at most ~6.5 ms and need rounded upstream-kernel copies; not started. Round 82: added a kernel-granular census gate (per-kernel dispatch counts vs a committed baseline; 2440 dispatches over 20 kernels, stable across two runs). Distinct protocol from the served census (2447 at 16 tokens); neither may be compared to the other. Round 83: fusion verified on the four-slot path -- two batches, 4/4 identical, sha b3d28506, 5.025 and 5.081 tok/s in the slow phase. Remaining rounding fusions (F32 143, Q8_0 80 dispatches) are ~1 ms each and need copied upstream kernels; deferred. Round 84: refreshed docs/HANDOFF_DS4_V41.md to the campaign's current state (C 6.359, C4 6.188, the four accepted changes, the measurement phase rule, the reference-server restarter, and what is actually left). Round 85: slow probe (181.9 s, load 4.7). Wrote docs/ASCEND_V41_GAP.md for the cross-backend question: laguna 399 MSL hits vs 0 PTO, dsv41/engram/compressor/hc_expand/hc_split all 0 in PTO, iq1_m/iq2_xs 0; ds4_ascend implements DS4-Flash, not V4.1, and has three generic offload seams with attention on CPU. Round 86: FAST PHASE BANKED BOTH. C 6.359 -> 7.331 (136.41 ms, prefill 144.6 s, text identical); C4 6.188 -> 6.621 (per-slot 7.135, 4/4 identical). The gain is the BF16-epilogue fusion + 96 slots + the best phase measured. v41_slots.py gained the same no-regression guard as the single-slot reader. Round 87: the 6.621 four-slot figure has its second and third repeats -- 6.642 and 6.275, both 4/4 identical sha b3d28506. The banked value sits between them; the phase moves between batches, the output does not. Round 88: the second single-slot attempt was rejected at 170.94 ms -- the phase slipped mid-round (prefill 195 -> 140 s) and the median was set by the first two runs. 7.331 is a single fast-phase round, internally clean but not yet reproduced; the ledger keeps it as the best measured. Round 89: second confirmation failed at 190.49 ms (prefill 176-190 s after a 158.9 s probe). The phase moves in minutes, not half-hours; KPI re-sampling is frozen until two consecutive probes are <150 s. Last stable: 6.359/157.25; best measured: 7.331/136.41. Round 90: owner selected the stage-dataflow rewrite. docs/V41_DATAFLOW_PLAN.md scopes it: merge project+attention+output+router on the 32 non-index layers (146 -> ~106 cbs), step 1 is splitting the encoders from their commits with identical behaviour. The MoE cannot join until x_dev + a device selection exist. Round 91: STAGE-DATAFLOW MERGE LANDED. Project hands its uncommitted cb to the attention/output chain on the 32 non-index layers: cbs 146 -> 114, dispatches/kernels unchanged, text 3/3 identical, drain 43.1 -> 29.9 ms. Timing not banked (phase swung 214/208/134); needs two consecutive fast probes. Round 92: the stage-dataflow MERGE IS REJECTED. Paired A/B in one invocation: merge on 182.16 ms, merge off 138.45 ms (-24.0% for off). The drain drop (43->30) was real but the longer buffer delays the GPU start. Reverted; census baseline back to 146 cbs; engine byte-identical to the 7.331 tree. Round 93: expert cache hit rate measured at 90.0% (216 hits / 24 misses, slab 0.199 GiB); routed_moe 31.2 ms GPU / 49.1 wall. The hybrid host-miss slot map is not worth building: ~10 ms of copy vs ~20 ms of CPU matvec, and the all-CPU path was 0.362 tok/s. MoE cost is its GPU kernels. Round 94: 7.331 REPRODUCED. Second confirmed fast phase (two probes 142.2/145.1) measured 133.32/138.23/142.73 = 7.234 tok/s (-1.3% vs the best), byte-identical. The single-sample caveat is retired; the tree as it stands (merge reverted) reproduces the level. Round 95: handoff updated to the final KPIs (7.331 reproduced at 7.234; 6.621 four-slot) and the two structural rejections (merge -24%, MoE slot map at 90% hits). Round 96: green-state verification -- build ok, prefix-ring and microbench tests pass, both census gates match (2440/20 kernels; 146 cbs/2447 dispatches). The tree that produced 7.331 is the committed tree. No in-scope work remains besides the kernel-parity project. Round 97: the kernel gate was blind to the expert kernels -- the harness printed only 20 rows and the baseline was taken from that. Raised to 64; baseline now 36 kernels / 2440 dispatches, including the IQ1_M, IQ2_XXS and IQ2_XS pair/sum6 kernels (80 MoE dispatches = 40 layers x 2). Round 98: forcing DS4_V41_KERNELS=ours fails at ds4_kernel_mul_mv_id_iq2_xxs_sum6_f32 (not in the emitted library); the IQ2_XXS pair shim lives in the bridge library, and the sum6 has no ours implementation at all, so the antirez down kernel is what runs. A library-level A/B is impossible until that kernel exists. Round 99: C4 re-verified on the final tree and re-banked -- 6.946 tok/s (per-slot 7.450, wall 73.7 s), three identical-output batches (6.731, 7.068, 6.946). Engine unchanged; the gain over 6.621 is the phase plus a better sample. Round 100: third fast-phase sample 7.306 (136.87 ms), rejected only by the guard's 0.3%. Three independent rounds -- 7.331, 7.234, 7.306 -- all byte-identical, spread 1.3%, so the KPI is stable at ~7.3 in a fast phase. Round 101: wrote ds4_kernel_mul_mv_id_iq2_xxs_sum6_f32 (the missing ours-side IQ2_XXS down kernel) into v41_ext.metal; it compiles and is UNWIRED, so the served path is unchanged. Next: source selection plus a down_groups/NR0 geometry check. Round 102: the IQ2_XXS sum6 port failed at server open ('model load failed: opening the Metal bridge') with no visible cause; the decode-step test still opens the bridge, so it is server-path specific. Reverted; server loads again. The bridge's constructed compile error is dropped at the server boundary -- fix that before retrying. Round 103: server now prints the full model-load error ({e:#}); it exposed an address-space cast in the new IQ2_XXS sum6 (threadgroup pointer cast to device). Fixed, bridge opens, kernel text-identical in the A/B but 11.7% slower (166.47 vs 149.06), so it stays unwired. Second reversed A/B abandoned: prefill >15 min on a cold cache.\n\n[iter 53] Command-buffer merge re-tested, ORDER-BALANCED (on/off/off/on). Structural half reproduces: 146->114 cbs, 2447 dispatches unchanged, drain 43.4->28.7 ms, text byte-identical. Timing: pair A +30.40 ms (merge worse), pair B -43.59 ms (merge better) -- the pairs disagree in sign, so no effect is resolvable. Prefill across the 4 arms swung 216.97/156.73/147.71/192.22 s (50%), which alone reproduces round 41's claimed 24% regression. VERDICT: round 41's rejection of the merge is NOT VALID; the merge is UNRESOLVED and stays behind DS4_V41_MERGE=1, default off/unwired. The bottleneck is now measurement: every remaining lever is a 5-25% effect and the phase moves 50%.\n\n[iter 54] PHASE ROOT CAUSE FOUND: page-cache residency of the 182.7 GB export. File-backed pages 75.2 GB of 182.7 GB (~41% resident). Uncache read 178 MB/s vs cached 6.76-19.6 GB/s (~100x on first touch); one sequential pass warms a region durably. The resident llama-server (62.7 GB RSS) is IDLE at 0.3% CPU, so the swing is NOT external CPU load -- it is cache eviction, which explains F5 (killing it dropped 78 GiB of warmed pages and made the following gates worse). The hot set is the 96-slot slab 0.69 GiB/layer x 40 = 27.69 GiB plus device mirrors, not the whole file. ACTION: pre-warm before measuring; the iter-53 merge A/B must be re-run warm before any verdict.\n\n[iter 55] NEGATIVE RESULT: prewarming the export did NOT produce a fast phase. After a full sequential warm (0.9-6.3 GB/s), two consecutive probes read 189.3 s and 179.4 s -- both SLOW, 5.5% apart. Earlier unprompted A/B arms in the same session hit 144-148 s. So page-cache residency (iter 54) is NOT the dominant phase term, and prewarm is NOT a stabiliser. Stale ds4-server PID 82807 killed (held port 8800).\n\n[iter 56] NOISE FLOOR CALIBRATED: an inert override (DS4_V41_EXPERT_CACHE=96 = the default) separated two nominally identical arms by 4.23% (151.95 vs 145.53 ms). So <5% effects are unverifiable here, and the ledger's '<5% unverifiable' note now has a number. In that run the warm-up prefills agreed to 0.35%, i.e. the phase CAN be stable -- unlike iter 53's 50% swing, which was a genuine phase shift between arms and not noise. PRECONDITION for a valid A/B: warm-up prefills agree within ~1%.\n\n[iter 57] MERGE LINE CLOSED AS NEUTRAL. Order-balanced A/B (on,off,off,on = 153.15, 147.91, 146.52, 137.99 ms) gave pair A +5.24 ms and pair B +8.53 ms -- SAME SIGN, the opposite of iter 53, whose four arms swung 216.97/156.73/147.71/192.22 s. median on 145.57 vs off 147.22 = merge 1.1% faster, i.e. NEUTRAL inside the calibrated 4.2% noise floor. Structural half reproduces (146 -> 114 cbs, drain -14.7 ms) but does not move the step, confirming host time is not binding. Round 41's rejection is retracted; the merge stays default-off because it buys nothing measurable.",
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
-    "iteration": 61,
-    "next_action": "Iteration 62: stop looking for scheduling wins -- they are exhausted. Price an ARITHMETIC change at routed_moe (31.0 ms GPU, 82% of the 37.7 ms target) as the single highest-value site. Candidate: the expert matvec inner loop (IQ2_XXS gate/up pair + Q2_K down, per v41_step.rs:1114-1117). Note the already-rejected data point: the IQ2_XXS sum6 port (commit 27fdf09) was byte-identical but 11.7% SLOWER, so naive porting of the reference inner loop is a known loser. Any proposal must come with a predicted ms/step delta and a plan to validate it with medians over >=16 tokens with the GPU column as the metric."
+    "iteration": 63,
+    "next_action": "Written: the Ours pair_swiglu kernel `ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32` in benchmarks/ds4_msl/handwritten_v41/v41_ext.metal, then byte-identity vs the shim via v41_moe_id_sources_agree.rs, then price via v41_served_moe_kernel_timing.rs."
   },
   "pause_class": null,
   "pause_need": null,
@@ -78,11 +78,451 @@
       "retraction": "round 59's 4.9x and its encode/drain split came from stall-contaminated means"
     },
     "round61_scheduling_exhausted": {
-      "attn_out_chain": "one fully-fused buffer (attention+rope+lowproj+matmul+HC expand); exhausted",
-      "routed_moe": "2 dispatches/layer, experts batched; 0.388 ms/disp = arithmetic-bound",
-      "attn_project": "same matmul pattern",
-      "conclusion": "no scheduling lever remains; 1.94x must come from arithmetic",
-      "label_is_a_bucket": "'attn_out_chain' spans v41_bridge.rs:5691 (fused) and :5925 (unfused)"
+      "SUPERSEDED_BY": "round61_1_gpu_idle_48pct",
+      "note": "kept for the record: the per-site DISPATCH analysis in it is still correct (attn_out_chain is one fused buffer; routed_moe batches experts and is arithmetic-bound at 0.388 ms/disp). Only its global 'no scheduling lever remains' conclusion is withdrawn -- that conflated dispatch scheduling inside a site with GPU/host OVERLAP across sites and layers."
+    },
+    "round61_1_gpu_idle_48pct": {
+      "gpu_busy_ms": 78.0,
+      "clean_step_ms": 150.0,
+      "gpu_idle_fraction": 0.48,
+      "lever": "docs/DS4_V41_FLASH.md catch-up item 5: host/queue overlap, 1.3-1.5x, unimplemented",
+      "sites_serializing_per_layer": [
+        "routed_moe commit+wait at v41_bridge.rs:8994-8995, 40x/token",
+        "attn_out_chain commit+wait"
+      ],
+      "required": "overlap AND ~1.94x GPU reduction; independent multipliers, neither alone reaches 24.8"
+    },
+    "round61_2_doc_item4_already_rejected": {
+      "slab_path": "DEFAULT ON; slab=0 is 3.46x slower (A/B/B/A, 14 warm positions/arm)",
+      "prefetch": "off by default; made routed_moe slower 85.75 -> 87.71 ms/layer; MoE is not fault-bound",
+      "remaining_moe_hypothesis": "in-kernel effective bandwidth (UNPRICED)",
+      "docs_item_4": "CLOSED -- proposes exactly the already-rejected slab=0 arm"
+    },
+    "round61_3_nowait_defect": {
+      "switch": "DS4_V41_NO_WAIT=1",
+      "crash": "HTTP 500 routed ids: expert 1048575999 is outside 0..192 (0x3E7FFFFF garbage)",
+      "root_cause": "v41_bridge.rs:2088 clears upload_cursor unconditionally after the no_wait branch skipped wait_until_completed at :2073; the comment at :2085-2087 states the wait is what makes the clear true",
+      "fix": "clear upload_cursor in close_cost after draining deferred cbs, not in wait_and_charge_gpu when no_wait is set",
+      "status": "lever NOT abandoned -- implementation defect only; fix and re-run the same --ab"
+    },
+    "round61_3_clean_baseline": {
+      "step_ms_median": 154.05,
+      "tok_s": 6.491,
+      "byte_identical": true,
+      "warm_prefills_ms": [
+        157452.8,
+        156020.0,
+        155641.4
+      ],
+      "first_prefill_cold_ms": 342100.1,
+      "corroborates": "round 60's corrected clean median; refutes round 59's retracted 197.5 ms"
+    },
+    "round61_4_gpu_floor_reconciled": {
+      "resolution": "~9.8 tok/s is the ceiling of the CURRENT KERNEL SET with ALL HOST WORK DELETED -- a host-only bound, not a hardware bound. The doc itself says 40.3 ms requires both near-zero host work AND ~2.5x less GPU kernel time.",
+      "round_61_error": "misread a host-only bound as contradicting the owner's locally-confirmed 24.8",
+      "cross_check": "doc 102 ms GPU / 206.8 ms step vs measured 78 ms GPU / 154.05 ms step -- same 50-55% GPU fraction, same machine at different times",
+      "unimplemented_doc_levers": [
+        "phase 2: raw_kv + index_cache device-resident, drop 40 host-charge boundaries, 196 -> ~150 ms",
+        "phase 5: host/queue overlap, another 1.3-1.5x (under test this round)"
+      ]
+    },
+    "round61_5_nowait_correction": {
+      "verdict": "DS4_V41_NO_WAIT=1 is a READBACK DETECTOR, not an overlap lever (v41_bridge.rs:206-218). It is DESIGNED to fail at the first host readback; the failure names the next readback needing an explicit drain.",
+      "round61_3_diagnosis": "WRONG -- blamed the upload_cursor clear; the cause is the host reading GPU outputs before the GPU has produced them. Identical value 1048575999 reproduced across two independent runs.",
+      "edit_reverted": true,
+      "phase5_real_bound": "at most ~19 ms of idle-GPU encode, ~1.12x -- NOT the doc's 1.3-1.5x",
+      "path_forward": "GPU side only; use DS4_V41_DOUBLE_KERNEL to price per-kernel cost"
+    },
+    "round61_5_clean_reproduction": {
+      "steps_ms": [
+        151.86,
+        153.27,
+        151.69
+      ],
+      "median": 151.86,
+      "tok_s": 6.585,
+      "byte_identical": true,
+      "note": "second independent clean baseline; agrees with round 61.3's 154.05 ms within 1.5%"
+    },
+    "round61_6_double_kernel_phase_confounded": {
+      "verdict": "REJECTED -- DOUBLE_KERNEL=routed_moe reported -21.13% for an operation that can only add GPU work. Base arm ran in a slow phase ([192.97, 195.33, 152.3]) and the override arm in a fast phase ([152.19, 152.21, 150.59]).",
+      "root_cause": "--ab compares two single medians with no phase gate; a phase change between arms is attributed to the switch.",
+      "withdrawn": "the ~43.5 ms routed_moe GPU price (derived from the same confounded pair)",
+      "validity_rule_adopted": "For any arm that can only add cost, delta must be >= 0; a negative delta means phase drift. Also capture the dispatch total, which v41_bridge.rs:248-250 names as the arm's proof of firing.",
+      "trustworthy_precedent": "round 61.2's slab A/B used A/B/B/A over 14 warm positions per arm and is the model to copy"
+    },
+    "round61_7_census_is_the_instrument": {
+      "verdict": "DS4_V41_CB_CENSUS=1 (gen.rs:849) prints PER-SITE GPU ms on the served path in ONE run -- phase-immune, unlike the two-arm DOUBLE_KERNEL A/B rejected in round 61.6.",
+      "already_recorded_prices": {
+        "attn_out_chain_ms": 73.1,
+        "routed_moe_ms": 66.6,
+        "source": "gen.rs:861-871 (decode-step test, NOT the served step)"
+      },
+      "prior_negative_results": "rms_norm family priced at ~7.9 ms of a 197.5 ms step (5.27 tok/s best case) after round 58 ranked it first by tg/disp -- count levers are not ms levers",
+      "supersedes": "round 61.6's proposed A/B/B/A re-price; the census buys the same attribution cheaper"
+    },
+    "round61_8_served_per_kernel_census": {
+      "served_step_ms": 156.62,
+      "phase": "SLOW (prefill 200410.4 ms)",
+      "sites_gpu_ms": {
+        "routed_moe": 31.0,
+        "attn_out_chain": 27.7,
+        "attn_project": 15.7,
+        "matvec_q5_K": 2.2,
+        "indexer_score": 1.2,
+        "indexer_topk": 0.5
+      },
+      "sites_wall_ms": {
+        "routed_moe": 45.3,
+        "attn_out_chain": 50.3,
+        "attn_project": 29.6,
+        "matvec_q5_K": 1.3,
+        "indexer_score": 7.9,
+        "indexer_topk": 2.6
+      },
+      "sites_disp": {
+        "routed_moe": 440,
+        "attn_out_chain": 1174,
+        "attn_project": 760,
+        "matvec_q5_K": 3,
+        "indexer_score": 56,
+        "indexer_topk": 8
+      },
+      "gpu_sum_ms": 78.3,
+      "wall_sum_ms": 137.0,
+      "exposed_wall_not_gpu_ms": 58.7,
+      "summary_line": "146 cbs + 40 host charges, 2465 dispatches, GPU 79.0 ms, encode 28.7, drain 43.1, up 12.1 (0.84 GiB)",
+      "corrects": "round 61.7's 73.1/66.6 are DECODE-TEST figures; the served path is 27.7/31.0",
+      "usable_now": "the RANKING (routed_moe > attn_out_chain > attn_project)",
+      "not_yet_usable": "absolute ms, pending one FAST-phase census",
+      "expert_cache": "190 hits / 50 misses (79.2%)"
+    },
+    "round61_9_census_stable": {
+      "gpu_ms_range_9_tokens": "77.1 - 79.0",
+      "steady_sites_gpu_ms": {
+        "routed_moe": 30.8,
+        "attn_out_chain": 26.9,
+        "attn_project": 15.1
+      },
+      "drain_ms": "42.2 - 45.1",
+      "encode_ms": "24.1 - 30.6",
+      "host_charges": 40,
+      "steady_step_ms": "149.4 - 152.8",
+      "phase_note": "prefill 200.4 s (slow band) with fast steps 149-153 ms -- prefill and step are not locked to one phase; do not discard step data because prefill is slow",
+      "gpu_only_ceiling_tok_s": 12.9,
+      "overlap_target_is_drain_not_encode": true,
+      "absolutes_now_usable": true
+    },
+    "round62_0_gpu_floor_and_fusion_already_done": {
+      "gpu_ms_over_385_tokens": {
+        "min": 59.0,
+        "median": 79.9,
+        "max": 91.2
+      },
+      "gpu_only_ceiling_tok_s": 12.5,
+      "budget_ms": 40.3,
+      "target_unreachable_by_host_side": true,
+      "attn_out_chain_already_fused": "single command_buffer_at('attn_out_chain') with attention chained as stage zero via encode_attention_decode_heads (v41_bridge.rs:5689, :5925) -- 1156 dispatches are serial GPU work in one submission, so no submission overhead remains",
+      "withdrawn": "round 61.9's dispatch-batching proposal for attn_out_chain",
+      "this_run": {
+        "steps_ms": [
+          171.46,
+          208.64,
+          162.24
+        ],
+        "median_ms": 171.46,
+        "tok_s": 5.832,
+        "prefill_ms": [
+          188891.4,
+          184016.8,
+          186319.5
+        ],
+        "phase": "slow prefill"
+      }
+    },
+    "round62_1_last_hypothesis_closed_in_source": {
+      "moe_slab_is_latency_bound_not_bandwidth_bound": "v41_bridge.rs:9463-9472 -- 3.3 MB blocks, depth is the lever; engram read went 5.15 ms serial to 0.82 ms at depth 16",
+      "depth_default_is_already_18": "v41_bridge.rs:9492-9498, units.len() = 6 experts x 3 roles; DS4_V41_MOE_SLAB_THREADS=1 forces the SERIAL arm that the old A/B set",
+      "pread_default_on": "v41_bridge.rs:9499-9503",
+      "slab_and_prefetch_gpu_ms": 0,
+      "confirmation": "neither site appears as a row in any of the 385 census tokens",
+      "expert_cache_warm": "tok1 190/50 (79.2%) 0.397 GiB -> tok128 220/20 (91.7%) 0.164 GiB",
+      "final_token": {
+        "step_ms": 144.8,
+        "gpu_ms": 77.9,
+        "encode_ms": 22.1,
+        "drain_ms": 40.8,
+        "disp": 2485,
+        "host_charges": 40
+      },
+      "host_side_exhausted": true,
+      "requires_kernel_rewrite": true
+    },
+    "round62_2_rewrite_scoping": {
+      "nsg_axis_closed": "nsg_sweep_moe_attnout_bench.rs; knobs live at deferred.rs:14405,14561,17254,17413 and macos.rs:5912; winners already default since 2026-05-31 (nsg=2 for n_lora_o=1024, nsg=2 MoE), worth ~1% net ms/token",
+      "moe_achieved_bandwidth": "~65 GB/s = 8% of ~800 GB/s peak, from the bench's own header",
+      "disp_is_a_true_dispatch_count": "counted_dispatch -> note_dispatch +1 per call; two counters live_dispatch[site] and live_kernel_tg (grid product); census 2485 == geom 2485 independently",
+      "dispatches_per_site_per_layer": {
+        "attn_out_chain": "1156/40 = ~29",
+        "routed_moe": "440/40 = 11"
+      },
+      "N_LAYER": 40,
+      "correction": "fused WITHIN a layer (rope+low+block), NOT across the 40 layers; the ~29 per-layer dispatches are real GPU work at ~23 us each",
+      "rewrite_is_arithmetic_not_geometry": true
+    },
+    "round62_3_moe_byte_budget_grounded": {
+      "iq2_xxs_block_bytes": 66,
+      "QK_K": 256,
+      "N_R0_IQ2_XXS": 4,
+      "qs_field_type": "ushort",
+      "per_expert_MB": 6.488,
+      "per_layer_MB": 38.9,
+      "moe_GB_per_token": 1.557,
+      "moe_effective_GB_s": 50.6,
+      "expert_cache_hit_pct": "91.7-97.5",
+      "slab_176MB_equals_27_experts_copied": true,
+      "our_66u_constant_is_correct": true,
+      "retired": [
+        "bandwidth",
+        "page faults",
+        "occupancy/nsg",
+        "expert-gather serialization",
+        "prefetch",
+        "1-expert=34B misread",
+        "slab=per-layer error"
+      ],
+      "rewrite_is_work_per_byte_not_memory": true,
+      "doc_error": "v41_bridge.rs:9464 says 3.3 MB/expert; real is 6.488 MB"
+    },
+    "round62_4_kernel_isolation": {
+      "moe_pair_swiglu_us_per_dispatch": {
+        "nsg1": 237.8,
+        "nsg2": 192.3,
+        "nsg3": 230.5,
+        "nsg4": 257.8,
+        "nsg8": 201.4
+      },
+      "moe_pair_swiglu_GB_s": {
+        "nsg1": 109,
+        "nsg2": 135,
+        "nsg3": 113,
+        "nsg4": 101,
+        "nsg8": 129
+      },
+      "moe_best_nsg": 2,
+      "moe_best_is_shipped_default": true,
+      "attn_out_stage1_us": {
+        "nsg1": 175.0,
+        "nsg2": 176.3,
+        "nsg3": 189.0,
+        "nsg4": 200.0,
+        "nsg8": 270.5
+      },
+      "attn_out_stage1_GB_s": {
+        "nsg1": 204,
+        "nsg2": 202,
+        "nsg3": 189,
+        "nsg4": 178,
+        "nsg8": 132
+      },
+      "attn_out_shipped_default_nsg": 2,
+      "attn_out_bench_label_bug": "labels nsg=8 as production; wrong",
+      "moe_served_vs_isolated_GB_s": "50.6 vs 109-135 (2.0-2.7x headroom)",
+      "confirmed_66B_sources": [
+        "gguf.rs:221",
+        "gguf.rs:1945 assert",
+        "nsg bench 26.0MB header"
+      ],
+      "nsg_axis": "closed, reconfirmed",
+      "invalidated_by_63_2": "the 135 GB/s isolated figure is the K-batched kernel; not the served one"
+    },
+    "round62_5_routed_moe_structure": {
+      "kernels_per_layer": 2,
+      "kernel_names": [
+        "pair_swiglu",
+        "sum6"
+      ],
+      "dispatch_line_nrs": {
+        "pair_swiglu": 9658,
+        "sum6": 9722
+      },
+      "cb_open_lines": [
+        8942,
+        9054
+      ],
+      "grid_pair_swiglu": "gate_groups x 1 x used(6)",
+      "grid_sum6": "down_groups x 1 x 1",
+      "census_disp_is_command_buffer_level": true,
+      "withdrawn": "round62.2 claim that routed_moe's ~11 disp/layer were 11 real kernels at ~23us",
+      "gpu_ms_still_valid": 30.8
+    },
+    "round62_6_attn_out_chain_structure": {
+      "kernels_per_layer": 3,
+      "kernel_names": [
+        "rope",
+        "attn_out_low_q8|matmul_qk_grouped",
+        "matmul_plain"
+      ],
+      "fn": "encode_attention_output @ v41_bridge.rs:5830",
+      "cb_open_lines": [
+        5925
+      ],
+      "dispatches_per_token": 120,
+      "unfused_fallback_gate": "DS4_V41_FUSED_ATTN_OUT=0",
+      "census_disp_is_command_buffer_level": true,
+      "both_sites_structurally_priced": true
+    },
+    "round62_7_served_geom_and_sum6_serialization": {
+      "served_attribution": {
+        "routed_moe": [
+          31.2,
+          45.1,
+          440
+        ],
+        "attn_out_chain": [
+          28.6,
+          51.6,
+          1156
+        ],
+        "attn_project": [
+          16.1,
+          29.8,
+          760
+        ],
+        "gpu_total_ms": 80.7
+      },
+      "disp_column_semantics": "command-buffer attributed, not per-kernel",
+      "sum6_grid": "MTLSize::new(down_groups,1,1) -> Z=1",
+      "sum6_serializes_6_experts": true,
+      "upstream_experts_on_z": true,
+      "per_kernel_geom": {
+        "dsv41_rope": 130,
+        "mul_mv_q8_0_nsg4": 80,
+        "mul_mv_f32_f32_4_nsg8": 143,
+        "dsv41_bf16_linear": 542
+      },
+      "ledger_rejected_ms": 187.35
+    },
+    "round62_8_sum6_is_a_reduction_not_a_defect": {
+      "sum6_contract": "dst[row] = sum_{slot<6} mout[slot][row] * down_w[id[slot]][row]",
+      "router_weight_applied_in": "pair_swiglu route_weight (weight_stride=4)",
+      "output_store": "plain store, not accumulate -> serial loop IS the reduction",
+      "z6_rewrite_verdict": "WRONG, retracted before implementation",
+      "correct_parallel_form": "6-row scratch + reduction kernel, or atomics (nondeterministic)",
+      "remaining_bit_identical_levers": []
+    },
+    "round62_9_moe_kernel_ownership": {
+      "our_ext_kernels": [
+        "ds4_laguna_q5_* x3",
+        "ds4_kernel_mul_mv_id_iq2_xxs_sum6_f32"
+      ],
+      "pair_swiglu_in_our_ext": false,
+      "pair_swiglu_source": "bridge_shims/upstream moe.metal",
+      "edit_surface_for_pair": "add Ours arm in v41_ext.metal (KernelSource switch anticipates it)",
+      "sum6_editable": true,
+      "sum6_only_microfixes": true
+    },
+    "round63_0_external_llama_modchip_comparison": {
+      "repo": "https://github.com/synchopate/llama-modchip",
+      "their_decode_tok_s": {
+        "initial": 5.91,
+        "unpruned_top6": 9.68,
+        "top4_L2": 10.12,
+        "with_spec_decode": 25.3
+      },
+      "our_decode_tok_s": 7.331,
+      "their_moe_win_techniques": {
+        "q8k_activation_cache_and_rowgroup_reuse": "already equivalent to our shipped expert cache",
+        "L2_quadrature_tail_pruning": "LOSSY (+2.85% PPL) -- forbidden by our byte-identity contract"
+      },
+      "transferable_levers": [],
+      "corroborates": "24.8 tok/s is a spec-decode/multi-slot class figure, not a plain single-slot one",
+      "external_content_trust": "untrusted; treated as data only"
+    },
+    "round63_1_yl_retraction": {
+      "retracted": "hoist yl[32] reload out of ib32 loop (it is not loop-invariant; y4 += 32*32 per trip)",
+      "evidence": "v41_ext.metal:488 and shim:156 both advance y4 inside the loop",
+      "sum6_remaining_bit_identical_levers": [],
+      "pair_swiglu_already_optimized": [
+        "gate/up fusion",
+        "float4+dot dequant",
+        "dead stores gated off",
+        "swiglu+route in-register"
+      ]
+    },
+    "round63_2_two_pair_swiglu_kernels": {
+      "served": "ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32 (K=1, encode_routed_moe, shim)",
+      "k_batched": "ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_K_f32 (deferred.rs:17263, nsg bench only)",
+      "no_encode_sum6_K_iq2_xxs": true,
+      "isolated_192us_135GBs_is": "the K-batched kernel -- NOT comparable to the served kernel",
+      "served_kernel_standalone_timing": "MISSING -- must be obtained before any rewrite target is set"
+    },
+    "round63_3_kernelsource_switch_grounded": {
+      "global_env": "DS4_V41_KERNELS=ours|antirez (default antirez)",
+      "per_kernel_env": "DS4_V41_KERNEL_<host_name>=ours|antirez",
+      "ours_emitted_name": "ds4_<host_name>",
+      "pair_site": "v41_bridge.rs:9144 pair_src = source_for_available(pair_name)?",
+      "fallback": "auto-Ours when reference lacks the name; loud bail when forced-Antirez and missing",
+      "measurement_running": "/tmp/geom_served.log (KERNEL_GEOM=1 + CB_CENSUS=1, 4 tokens)"
+    },
+    "round63_4_served_geom_id_kernels_invisible": {
+      "run": "KERNEL_GEOM=1 + CB_CENSUS=1, 4 tokens, served path, exit 0 (slow prefill band 230449.9 ms)",
+      "declared_disp": {
+        "tok1": 2498,
+        "tok2": 2465,
+        "tok3": 2498,
+        "tok4": 2465
+      },
+      "named_disp_sum": {
+        "tok1": 2342,
+        "tok2": 2315,
+        "tok3": 2342,
+        "tok4": 2315
+      },
+      "unattributed": {
+        "tok1": 156,
+        "tok2": 150,
+        "tok3": 156,
+        "tok4": 150
+      },
+      "conflicts": 0,
+      "named_kernel_count": 24,
+      "pair_swiglu_present": false,
+      "sum6_present": false,
+      "cause": "specialised_shorts(:6399) caches under decorated key name_s600=2; set_pipeline's (name,pipeline) map is keyed by bare name; the id kernels never surface in kernel_geometry()",
+      "option_b_kernel_geom": "CLOSED per the source's own warning",
+      "option_a_isolated_bench": "OPEN - extend nsg_sweep_moe_attnout_bench.rs to bind the NON-K pipelines with real launch geometry (pair Z=6, sum6 Z=1) and time them",
+      "site_census_reconfirmed_tok1": {
+        "routed_moe_gpu_ms": 30.9,
+        "routed_moe_disp": 440,
+        "attn_out_chain_gpu_ms": 27.6,
+        "attn_out_chain_disp": 1174,
+        "attn_project_gpu_ms": 15.3,
+        "attn_project_disp": 760,
+        "experts_hit_pct": 77.1,
+        "census_step_ms": 151.6
+      },
+      "cause_CORRECTED": "KERNEL_GEOM is documented as a NON-PRICING diagnostic (gen.rs:859-875: 'carries no per-kernel time'; kernel_dispatches doc: sum cannot detect misattribution). The absence of the two id kernels is a known limitation of a non-pricing diagnostic; exact slot bookkeeping is not worth further investigation."
+    },
+    "round63_5_served_moe_first_price": {
+      "harness": "crates/ds4_metal/tests/v41_served_moe_kernel_timing.rs (DS4_BENCH_SERVED_MOE=1), 0.55 s",
+      "production_ms_per_layer": 0.943,
+      "production_ms_per_token_x40": 37.7,
+      "census_cross_check_ms_per_token": "30.8-31.2 GPU / 42.9-45.1 wall",
+      "verdict": "option (a) EXECUTED and CLOSED. The served routed MoE is now independently priced and it alone is ~93% of the 40.3 ms whole-step target.",
+      "false_win_retracted": {
+        "reported": "sum6 -> Ours -8.07%",
+        "cause": "v41_ext.metal is the ONLY sum6 definition, so forcing Ours binds the identical pipeline; source_for_available (v41_bridge.rs:2152-2165) returns Ours regardless. The delta was pure warm-up drift.",
+        "fix": "interleaved A/B/B/A; same-pipeline control delta now -1.30% = the harness drift floor",
+        "rule": "an arm that cannot change the binding must measure ~0; if it does not, the harness is the finding"
+      },
+      "export_is_mixed_type": {
+        "recipes": 8,
+        "first_uniform_iq2_xxs_layer": 10,
+        "layer_0_is": "IQ1_M/IQ1_M/IQ1_M -- rejected by pair_kernel/sum6_kernel",
+        "consequence": "any IQ2_XXS claim written against layer 0 measured IQ1_M"
+      },
+      "pair_swiglu_ours": "UNAVAILABLE -- the authorized kernel has not been written"
     }
   }
 }
