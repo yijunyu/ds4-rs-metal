@@ -12,7 +12,7 @@
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "BANKED ROUND 65.8 (ranking only, prices nothing). The per-kernel dispatch census is valid (0 conflicts, 2498 dispatches, corroborated by the round-13 census) and shows the objective named targets routed_moe / attn_out_chain are NOT dispatch-heavy; no IQ2_XXS kernel is in the top 24. DO NOT act on dispatch share as cost - gen.rs:856-866 prices bf16_linear (22.1% of dispatches) under 2 ms. NEXT, when the host allows: price the objective two named targets with a valid instrument before any rewrite. The source already prices the whole routed MoE at ~0.943 ms/layer (~37.7 ms/40 layers, 1.77x below the census attribution) and records that its obvious lever NSG=4 is illegal and byte-fatal. MACHINE-BLOCKED for timing: swap 7240/8192 MB, prefill 977.7 s. Do NOT launch another timing A/B until swap is cleared; a reboot is the only known remedy (owner call). OWNER DECISIONS (prioritized): (1) reboot to clear swap; (2) re-scope or retire the two-kernel-rewrite objective now that both the 77.9 ms premise and the routed_moe priority are doubted; (3) continuous batching for C4; (4) amend owner_decision_2026_11_13."
+    "next_action": "ROUND 65.9 CLOSES THE DISPATCH-REDUCTION MECHANISM. 53-token census, 0 conflicts throughout. Commit ef1da57 already executed the fusion this census would suggest -- 242 dispatches removed, byte-identical, and GPU 77.6 ms before AND after. The objective 77.9 ms premise IS that same measurement (0.3 ms apart). REMAINING UNREFUTED MECHANISM, from the source own ordering: OCCUPANCY (occupancy is what is left now). 65.8 shows many unity-threadgroup kernels (1.0 tg/disp); ds4_laguna_q5_K_matvec_fast_r_f32 shows 2359 tg/disp. Different problems, NEITHER PRICED. DO NOT pick occupancy work from dispatch share or tg/disp alone -- the source prices bf16_linear (22.1% of dispatches) under 2 ms and says explicitly to price candidates in ms first. MACHINE-BLOCKED for timing: prefill 977.7 s, swap 7240/8192 MB. No timing A/B until swap cleared; reboot is the only known remedy (owner call). OWNER DECISIONS (prioritized): (1) reboot to clear swap; (2) re-scope or retire the two-kernel-rewrite objective now that its premise number is proven insensitive to the dispatch lever; (3) continuous batching for C4; (4) amend owner_decision_2026_11_13."
   },
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T18:59:00Z",
+  "updated": "2026-11-13T19:21:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -958,6 +958,27 @@
       "latency_bound_shapes": "Many rows are unity-threadgroup dispatches (1.0 tg/disp): rms_norm_mul_f32_4, hc_split_sinkhorn, argsort, three bin_fuse variants, sum_rows, several unary variants. Each pays full launch cost for tiny work.",
       "premise_warning": "The objective states GPU busy time 77.9 ms -> 40.3 ms budget. Round 65.6 retracted the basis for treating per-site GPU attributions as decomposable busy time (ownership, not critical path). Neither 77.9 nor 40.3 has validated provenance. Recorded, not acted on unilaterally.",
       "timing_still_blocked": "This run prefill = 977724.6 ms (977.7 s) vs ~155 s fast / ~230 s slow band. Swap 7240.50 / 8192.00 MB. Counts valid; timings not.",
+      "no_source_change": true
+    },
+    "round65_9_dispatch_lever_refuted_in_tree": {
+      "instrument": "DS4_V41_KERNEL_GEOM=1 over 53 tokens of the served path (no source change) + git history.",
+      "validity": "conflicts min 0, max 0, nonzero count 0 across ALL 53 tokens. The ranking is usable for the entire decode, not just token 1.",
+      "per_token_counts": {
+        "min": 2440,
+        "max": 2498,
+        "median": 2465,
+        "mean": 2469.2
+      },
+      "structure": "After a 5-token transient the dispatch total settles into a clean period-2 alternation: 2485, 2452, 2485, 2452... held for 46 consecutive tokens. Two alternating token classes.",
+      "only_varying_kernel": "kernel_dsv41_bf16_linear is the ONLY top-24 kernel whose count varies: 551 on high tokens (26), 542 on low (26). The rest of the 45-dispatch swing is in the unprinted tail (.take(24)).",
+      "DECISIVE_FINDING": "Commit ef1da57 already ran the experiment this census would suggest. It fused the BF16 round into ds4_laguna_q5_K_matvec_fast_r_f32, removing 242 dispatches (-9.0%, 2689 -> 2447), byte-identically (3/3 to the pinned fixture). Recorded GPU result: 77.6 ms BEFORE and 77.6 ms AFTER. The dropped dispatches cost encode, not GPU execution.",
+      "THE_PREMISE_IS_THAT_SAME_NUMBER": "The objective states GPU busy time 77.9 ms. ef1da57 measured 77.6 ms before and after a 9.0% dispatch cut -- a 0.3 ms difference. The objective premise and the in-tree refutation are the same measurement.",
+      "EXACT_INTEGER_CORROBORATION": "ef1da57 removed exactly 242 dispatches into ds4_laguna_q5_K_matvec_fast_r_f32; the fresh census reads ours:ds4_laguna_q5_K_matvec_fast_r_f32 at exactly 242 dispatches (#2 by count). The census reproduces the commit at integer precision.",
+      "STALE_COMMENT_TRAP": "The BF16_SKIP doc (c18f667, 2026-11-10) says bf16_linear holds 793 of 3002 dispatches. The census reads 551 of 2498. Ratios differ (1.202 vs 1.439), so the drop is disproportionate and explained by ef1da57 and the wider fusion programme. The comment predates the work it argues for.",
+      "CEILING_ARGUMENT": "The source states it: folding the round into each producer can save at most what DELETING it saves, and deleting it was measured at 77.6 ms before and after. The surviving 551 sit outside the Q5_K path (skip condition is round && !matches!(ty, Q5_K)), so extending the fusion inherits a measured-zero ceiling.",
+      "SOURCE_ITSELF_CONCEDES": "kernel_geometry doc: occupancy is what is left now that the largest population by count has been priced at under 2 ms.",
+      "what_this_does_not_say": "It does not price routed_moe or attn_out_chain by execution time. It removes the DISPATCH-COUNT mechanism by which reducing them would help -- which is what the 40.3 ms framing implies.",
+      "timing_still_blocked": "prefill 977724.6 ms, second consecutive run above 975 s vs ~155 s fast band. Swap 7240.50/8192.00 MB. All numbers here are counts or git facts and survive the machine state.",
       "no_source_change": true
     }
   }
