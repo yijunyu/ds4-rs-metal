@@ -8,11 +8,11 @@
     "G": "1/1",
     "P": "218700ms"
   },
-  "kpis_note": "C as recorded 6.492/6.20 MET, but 6.20 is an ARTIFACT: the reference is 23.40-23.75 PER-REQUEST (re-measured 65.3, 3/3 identical), so the real single-stream gap is ~3.3x. C4 6.946/17.5 unchanged and architectural (our batching gain 0.979x vs reference 1.56x). Kernel rewrite still arithmetically impossible (65.1).",
+  "kpis_note": "C as recorded 6.492/6.20 MET, but 6.20 is an ARTIFACT: reference is 23.40-23.75 PER-REQUEST (65.3, 3/3 identical), so the real single-stream gap is ~3.3x. C4 6.946/17.5 is architectural. Kernel rewrite impossible on two regimes (65.1 cold, 65.4 warm).",
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "Reference settled by correct measurement: 23.40 tok/s decode-only, 3/3 identical, reproducing the recorded 23.75. 24.8 is PER-REQUEST; the real single-stream gap is ~3.3x, and it is not closable by kernel work (encode+drain+host 80.70 ms vs the 40.32 ms budget for 24.8 - 65.1, unaffected). C4 gap is architectural: our aggregate/per_slot is 0.979x vs the reference batching gain of ~1.56x. OWNER DECISIONS: (a) authorize continuous batching for C4 -- the only path to 17.5; (b) close -- weaker now, since the C-met status rests on the refuted 6.20 retarget; (c) re-scope. Plus: how to amend owner_decision_2026_11_13, which contradicts reference.like_for_like in the same file."
+    "next_action": "Kernel-rewrite objective is arithmetically impossible on two independent regimes (cold non-GPU 116.48 ms, warm 139.93 ms, both vs a 40.32 ms whole-step budget for 24.8 tok/s; GPU would need to be NEGATIVE). Not closable by any kernel change. OWNER DECISIONS: (1) C4 17.5 requires continuous batching - architectural, our aggregate/per_slot 0.979x vs reference ~1.56x; (2) amend owner_decision_2026_11_13, refuted by reference.like_for_like in the same file. OPERATIONAL: the reference server (restarted PID 45725) costs ~37.8 GB and degrades our absolute timings 1.6x; stop it before any banked round."
   },
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T09:47:00Z",
+  "updated": "2026-11-13T14:23:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -820,6 +820,34 @@
         "verdict": "24.8 is PER-REQUEST, confirmed. 23.40 is 3.8x the ~6.20 the aggregate hypothesis predicts."
       },
       "net_conclusion": "65.2 central finding STANDS (24.8 is per-request; owner_decision_2026_11_13 premise refuted; real gap 3.2-3.7x), but 65.2 s supporting number and its contention explanation are both withdrawn. Use the repo readers (bench/v41_coder_round.py) for any future reference comparison - my ad-hoc prompt construction did not reproduce the frozen 1019-token protocol."
+    },
+    "round65_4_warm_census": {
+      "what": "First WARM-regime census, matched to the KPI run. All prior decompositions were cold; the KPI came from a warm run - two regimes never reconciled.",
+      "method": "DS4_V41_CB_CENSUS=1 via bench/v41_coder_round.py --ab (writes no ledger), reference server stopped first.",
+      "rows": 385,
+      "step_range_ms": "146.5-300.4 (max 300.4 => no prefill contamination)",
+      "means_ms": {
+        "step": 227.9,
+        "gpu": 87.97,
+        "encode": 58.76,
+        "drain": 71.35,
+        "residual": 9.82
+      },
+      "medians_ms": {
+        "step": 237.7,
+        "gpu": 89.9,
+        "encode": 62.5,
+        "drain": 74.6
+      },
+      "host_charges_per_token": 40,
+      "additivity_violations": "0/385",
+      "non_gpu_ms": "139.93 mean / 146.92 median",
+      "zero_gpu_ceiling_tok_s": "7.15 mean / 6.81 median",
+      "gpu_needed_for_24.8_ms": "NEGATIVE (-99.61 to -106.60)",
+      "byte_identical_runs": 6,
+      "ab_overhead": "-1.79% (within noise) - census instrumentation is output-neutral",
+      "machine_state": "reference llama-server held 37.8 GB wired; 531M swapins, 7.7/9.2 GB swap used, 24d uptime => 1.64-1.68x slower than the banked 136.41 ms. Machine state, NOT a code change.",
+      "conclusion": "Impossibility confirmed on a second, cleaner, independent regime. In BOTH regimes the non-GPU path alone exceeds the entire 40.32 ms budget for 24.8 tok/s (cold 116.48, warm 139.93). The warm sample is stronger: it is clean and it is the regime that produces the KPI."
     }
   }
 }
