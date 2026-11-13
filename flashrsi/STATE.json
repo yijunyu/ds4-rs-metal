@@ -8,11 +8,11 @@
     "G": "1/1",
     "P": "218700ms"
   },
-  "kpis_note": "C met on the amended per-slot target (banked 64.7). C4 open: round 64.8 measured four slots at 0.99x the aggregate of one slot vs the reference's 1.888x, so the C4 gap is dominated by a concurrency/scheduling defect (one worker, one command queue, blocking waits), not by kernel speed.",
+  "kpis_note": "C met on the amended per-slot target (banked 64.7). C4 open and now known to require continuous batching: measured batching factor 0.99x vs the reference 1.888x (64.8), cause identified as serial serving plus no batch axis in the V4.1 decode path (64.9). No kernel rewrite is indicated.",
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "C4 is the one legitimately open KPI, and round 64.8 identified its binding constraint by measurement: four slots give 0.99x the aggregate of one slot, where the reference gets 1.888x. Decode is serialized by one worker thread (gen.rs:138) plus one shared command queue (v41_bridge.rs:174/:865) with a blocking wait per buffer (:2072). Next: (1) price which term dominates -- the queue can be probed with the existing DS4_V41_NO_WAIT=1 ceiling arm, which defers instead of blocking (v41_bridge.rs:2064-2067) and is a readback probe by design; (2) if the queue dominates, give each slot its own command queue; (3) if the worker dominates, batch the four slots' tokens into one decode step. All are commit/batching-layer changes; all must preserve byte-identity, which currently holds at 1 and 4 slots with hash b3d28506bea89b19. No kernel rewrite is indicated."
+    "next_action": "C4 is now fully characterized and requires a CONCURRENCY FEATURE, not tuning: the server serves requests strictly serially (lib.rs:455, lib.rs:263) and v41_step::decode_step takes one token/pos/state (v41_step.rs:454) so there is no batch axis to enable. Continuous batching exists in the repo (batched_decode.rs) but on the incompatible ds4flash stack and is documented raw-flash-only. Round 64.9 banked this and requested an owner decision among: (a) authorize continuous batching on the V4.1 stack; (b) accept C4 as out of scope and close with C=6.492/6.20 met; (c) re-scope C4. Do not begin the rewrite before the decision."
   },
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T06:50:00Z",
+  "updated": "2026-11-13T07:14:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -745,6 +745,31 @@
       "honest_limitation": "Absolute numbers are slow-phase (warm-up 218.7 s; batch walls 992.1/998.5 s vs the stored run's 73.7 s). 4.521 is NOT like-for-like against the stored 6.946. The like-for-like evidence is the within-session RATIO 6.432 -> 4.521 (0.99x).",
       "tool_trap": "v41_slots.py exits 1 with 'REJECT: 0.516 tok/s ... below the stored 6.946'. That is serving_tok_s_incl_prefill, not the decode KPI (same trap recorded in 64.7).",
       "no_gain_claimed": true
+    },
+    "round64_9_c4_structural_cause": {
+      "finding": "C4 (17.5 four-slot aggregate) requires continuous batching. The server serves requests strictly serially and the V4.1 decode path has no batch axis.",
+      "evidence": {
+        "server_serial_by_construction": [
+          "lib.rs:455-456 -- \"Worker loop: process inference serially on this (Metal) thread.\"",
+          "lib.rs:263 -- startup: \"KV prefix reuse ENABLED (single GPU worker serialises sessions; DS4_KV_REUSE=0 to disable)\"",
+          "lib.rs:492 -- serve_inference() runs to completion before the next recv_timeout()"
+        ],
+        "v41_has_no_batch_axis": [
+          "v41_step.rs:454 -- decode_step(..., pos: u32, token: i32, state: &mut V41State, ...): ONE token, ONE pos, ONE state",
+          "v41_runner.rs:284 -- step(&mut self, token: i32)",
+          "no B dimension, no sequence index, no per-sequence KV ring in this stack"
+        ],
+        "batching_exists_elsewhere_incompatible": [
+          "batched_decode.rs (523 lines) implements real B-way decode: BatchedDecoder::step, BatchSeqState, encode_batched_layers, per-(seq,layer) KV ring",
+          "exported at ds4_metal/src/lib.rs:55; product test tests/batched_real_decode.rs",
+          "BUT built on DecodeRunner/MetalDispatcher/ComposedModelWeights (ds4flash), not V41Runner/V41Bridge",
+          "ZERO references to BatchedDecoder in ds4_server",
+          "module doc: \"M1 scope (raw-flash path only): prompts must fit within raw_cap (no compressor ring; comp=None)\" -- so it cannot serve the ctx 262144 compressor-path protocol even if ported"
+        ]
+      },
+      "consequence": "C4=17.5 needs a new batch axis in decode_step + per-seq state + a collecting scheduler + preserved byte-identity. Architectural feature, not tuning.",
+      "decision_requested_of_owner": "The effort class changed. Asked owner to choose: (a) authorize continuous batching on the V4.1 stack (large); (b) accept C4 as out of scope and close with C=6.492/6.20 met; (c) re-scope C4 to a target serial serving can honestly reach.",
+      "no_kernel_work_indicated_or_performed": true
     }
   }
 }
