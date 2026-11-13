@@ -261,6 +261,103 @@ fn served_routed_moe_kernels_are_priced() {
         }
     };
 
+    // ── BYTE-IDENTITY GATE ──────────────────────────────────────────────────
+    // Speed is worthless here unless the bytes match the shim exactly: the
+    // campaign requires identical output. `RoutedMoe::mid` is precisely what
+    // this kernel writes (silu(min(g,c)) * clamp(u,-c,c) * route_weight), so it
+    // is the tensor to compare -- not the final `out`, which would let two
+    // different mid errors cancel through the down projection.
+    if pair_ms.is_some() {
+        let host = "kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32";
+        let mid_of = |force_ours: bool| -> (Vec<f32>, Vec<f32>) {
+            bridge.force_one_kernel_source(host, if force_ours { Some(KernelSource::Ours) } else { None });
+            let r = bridge
+                .routed_moe_ids(
+                    quant, gs, us, ds, &selected, layer as u32, &x, &weights, ff, d, n_expert,
+                    CLAMP, None,
+                )
+                .expect("routed_moe_ids");
+            bridge.force_one_kernel_source(host, None);
+            (r.mid.clone(), r.out.clone())
+        };
+        let (mid_ref, out_ref) = mid_of(false);
+        let (mid_ours, out_ours) = mid_of(true);
+        // Which kernels did each arm ACTUALLY take? Without this the comparison
+        // cannot distinguish "our kernel reproduces the shim" from "our binding
+        // was ignored and both arms ran the same pipeline".
+        let taken = bridge.sources_taken();
+        eprintln!("  sources taken: ours={:?} antirez={:?}", taken.0, taken.1);
+        let h = |v: &[f32]| -> u64 {
+            let mut x = 0xcbf2_9ce4_8422_2325u64;
+            for f in v {
+                for b in f.to_le_bytes() {
+                    x ^= b as u64;
+                    x = x.wrapping_mul(0x100_0000_01b3);
+                }
+            }
+            x
+        };
+        eprintln!(
+            "  hashes: mid antirez={:#x} ours={:#x} | out antirez={:#x} ours={:#x}",
+            h(&mid_ref), h(&mid_ours), h(&out_ref), h(&out_ours)
+        );
+        let diff = |a: &[f32], b: &[f32]| -> (usize, f64) {
+            assert_eq!(a.len(), b.len(), "length mismatch");
+            let mut n = 0usize;
+            let mut worst = 0f64;
+            for (p, q) in a.iter().zip(b.iter()) {
+                if p.to_bits() != q.to_bits() {
+                    n += 1;
+                    worst = worst.max((p - q).abs() as f64);
+                }
+            }
+            (n, worst)
+        };
+        let (mn, mw) = diff(&mid_ref, &mid_ours);
+        // WHERE do they differ? `mid` is [n_expert_used][mid_dim]. If the
+        // differing indices cluster at particular positions within a row they
+        // are a reduction-boundary artifact; if they are spread uniformly they
+        // are scheduler noise. This distinguishes "findable bug" from
+        // "cross-library inlining" without another model load.
+        if mn > 0 {
+            let mid_dim = mid_ref.len() / 6.max(1);
+            let mut per_row = vec![0usize; 6.min(mid_ref.len())];
+            let mut first: Vec<usize> = Vec::new();
+            let mut last = 0usize;
+            for (i, (p, q)) in mid_ref.iter().zip(mid_ours.iter()).enumerate() {
+                if p.to_bits() != q.to_bits() {
+                    if i / mid_dim < per_row.len() {
+                        per_row[i / mid_dim] += 1;
+                    }
+                    if first.len() < 12 {
+                        first.push(i);
+                    }
+                    last = i;
+                }
+            }
+            eprintln!(
+                "  differing mid indices: first {:?} … last {}",
+                first, last
+            );
+            eprintln!(
+                "  differing per expert (mid_dim={}): {:?}",
+                mid_dim, per_row
+            );
+            let pos: Vec<usize> = first.iter().map(|i| i % mid_dim).collect();
+            eprintln!("  their in-row positions: {:?}", pos);
+        }
+        let (on, ow) = diff(&out_ref, &out_ours);
+        eprintln!(
+            "\n  BYTE-IDENTITY vs the shim: mid {} of {} differ (worst |d| {:.3e}); out {} of {} differ (worst |d| {:.3e})",
+            mn, mid_ref.len(), mw, on, out_ref.len(), ow
+        );
+        if mn == 0 && on == 0 {
+            eprintln!("  => BITE-IDENTICAL. The 11.8% is a real, admissible win.");
+        } else {
+            eprintln!("  => NOT byte-identical. The speedup is NOT admissible and must not be recorded as a KPI gain.");
+        }
+    }
+
     eprintln!(
         "\nInterpretation: the production number above is the first independent price of the\n\
          served routed-MoE path -- it comes from the production entry point at the production\n\

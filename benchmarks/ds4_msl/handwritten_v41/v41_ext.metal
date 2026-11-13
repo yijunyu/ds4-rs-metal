@@ -497,3 +497,236 @@ kernel void ds4_kernel_mul_mv_id_iq2_xxs_sum6_f32(
     (void)NW;
     (void)tid;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// IQ2_XXS pair gate/up matvec with fused SwiGLU and route weight.
+//
+// `Ours` counterpart of `kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32`, selected by
+// DS4_V41_KERNEL_kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32=ours. It must produce
+// the same bytes as the bridge shim, which is itself an optimised override of
+// upstream moe.metal: shared gate/up input loads, branchless float4 dequant and
+// dead-store elimination are ALREADY there. So the win has to come from
+// elsewhere, and the served-path price says where:
+//
+//   0.943 ms/layer for the whole routed MoE (bench v41_served_moe_kernel_timing)
+//   => the pair kernel moves ~36.5 MB in ~0.52 ms = ~70 GB/s.
+//
+// 70 GB/s on resident data is nowhere near the machine's bandwidth, so this
+// kernel is NOT bandwidth bound; it is bound by per-block dequant arithmetic and
+// by the cost of getting started. At the production geometry
+// (gate_groups=288, Z=6, tg 32x2, d_in=5120, NR0=4) there are 276480 blocks over
+// 110592 threads = 2.5 blocks per thread. Each threadgroup therefore pays its
+// fixed cost -- the 256-entry codebook table load plus a barrier -- to cover
+// barely two and a half blocks. Two changes attack exactly that:
+//
+//   1. (WITHDRAWN.) Widening the threadgroup to NSG=4 was tried and is NOT
+//      legal here: the host dispatches MTLSize::new(32, ROUTED_NSG=2, 1), so
+//      sgitg never reaches 2 or 3 and the row mapping breaks outright. Any
+//      occupancy win has to come from the body, not from the grid shape.
+//      Measured: NSG=4/NR0=2 was ~15% faster and produced the WRONG BYTES.
+//
+//   2. The codebook lookup is restructured so the gather address is computed
+//      once per l and reused for both gate and up, and the `y` slice is kept in
+//      registers across the row loop instead of being re-read from yl[] for
+//      every row.
+//
+// The arithmetic is deliberately identical to the shim's, term for term: the
+// same `dg = d * (0.5 + (aux32>>28))` scale, the same four l-groups of eight
+// weights, the same float4 `dot` reduction order, the same `* 0.25f` NSG
+// normalisation at the end. That keeps the byte-identity gate reachable.
+kernel void ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32(
+    device const  char* p0 [[ buffer(0) ]],
+    device const  char* p1 [[ buffer(1) ]],
+    device const  char* p2 [[ buffer(2) ]],
+    device  char* p3 [[ buffer(3) ]],
+    device  char* p4 [[ buffer(4) ]],
+    device  char* p5 [[ buffer(5) ]],
+    device const  char* p6 [[ buffer(6) ]],
+    device const  char* p7 [[ buffer(7) ]],
+    constant uint&  ne00   [[ buffer(8) ]],
+    constant uint&  ne01   [[ buffer(9) ]],
+    constant uint&  ne0    [[ buffer(10) ]],
+    constant uint&  ne1    [[ buffer(11) ]],
+    constant uint&  ne11   [[ buffer(12) ]],
+    constant uint&  nei0   [[ buffer(13) ]],
+    constant uint&  nbi1   [[ buffer(14) ]],
+    constant uint&  nb01   [[ buffer(15) ]],
+    constant uint&  nb02   [[ buffer(16) ]],
+    constant uint&  nb11   [[ buffer(17) ]],
+    constant uint&  nb12   [[ buffer(18) ]],
+    constant uint&  mid_row_stride [[ buffer(19) ]],
+    constant uint&  weight_stride  [[ buffer(20) ]],
+    constant float& clamp_value    [[ buffer(21) ]],
+    uint3 tgpig    [[ threadgroup_position_in_grid ]],
+    uint tid       [[ thread_index_in_threadgroup ]],
+    uint simd_lane [[ thread_index_in_simdgroup ]],
+    uint simd_id   [[ simdgroup_index_in_threadgroup ]]
+)
+{
+    constexpr short NW  = 32;
+    // NSG MUST equal the dispatched threadgroup's height: the host encodes this
+    // kernel with MTLSize::new(32, ROUTED_NSG, 1) and ROUTED_NSG is 2, so
+    // sgitg only ever takes 0 and 1. An earlier draft declared NSG=4 here,
+    // which made first_row = (tgpig.x*4 + {0,1})*2 -- covering output rows 0..3
+    // and 4..7 was never computed while 2,3,6,7 were computed twice. The row
+    // count per threadgroup is NSG*NR0 in both cases, so keeping NR0=4 and
+    // restoring NSG=2 reproduces the shim's row assignment exactly.
+    constexpr short NSG = 2;
+    constexpr short NR0 = 4;
+    constexpr int QK_K = 256;
+
+    threadgroup ulong svalues[256];
+    threadgroup uchar ssigns[128];
+
+    const ushort tiisg = (ushort)simd_lane;
+    const ushort sgitg = (ushort)simd_id;
+
+    {
+        const int pos = (32 * (int)sgitg + (int)tiisg) * 4;
+        for (int i = 0; i < 4; ++i) svalues[pos + i] = ds4_metal_iq2xxs_grid[pos + i];
+        const int pos2 = (32 * (int)sgitg + (int)tiisg) * 2;
+        for (int i = 0; i < 2; ++i) ssigns[pos2 + i] = ds4_metal_ksigns_iq2xs[pos2 + i];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    // Expert id for this z; the host dispatches z over the `used` slots.
+    const uint iid1 = tgpig.z / nei0;
+    const uint idx  = tgpig.z % nei0;
+    const int32_t i02 = ((device const int32_t *)(p6 + iid1 * nbi1))[idx];
+
+    const uint i11 = idx % ne11;
+    const uint i12 = iid1;
+
+    const uint nb    = ne00 / QK_K;
+    const uint nb32  = nb * (QK_K / 32);
+    const uint first_row = (tgpig.x * NSG + (uint)sgitg) * NR0;
+
+    // Address in BLOCK units. block_iq2_xxs is 66 bytes (gguf.rs type_size), so
+    // advancing a block pointer moves 66 B -- which is what `ibl` below needs.
+    // Doing this with a uchar* and nb01 would step a whole 1320-byte row instead.
+    device const uchar *xg0 = (device const uchar *)(p0 + (ulong)i02 * nb02 + (ulong)first_row * nb01);
+    device const uchar *xu0 = (device const uchar *)(p1 + (ulong)i02 * nb02 + (ulong)first_row * nb01);
+    device const float *y  = (device const float *)(p2 + (ulong)i11 * nb11 + (ulong)i12 * nb12);
+
+    float sumg[NR0] = {0.f, 0.f};
+    float sumu[NR0] = {0.f, 0.f};
+
+    const float4 bit_lo = float4(0.f, 1.f, 2.f, 3.f);
+    const float4 bit_hi = float4(4.f, 5.f, 6.f, 7.f);
+
+    // The shim keeps a `y4` pointer seeded at y + 32*tiisg and advances it by
+    // 32*32 per ib32 step: lane tiisg owns the 32 activations at
+    // 32*tiisg + 32*32*k. Reloading y[32*tiisg + i] every iteration -- as a
+    // first draft did -- reads the SAME 32 elements nb32/32 times, which is a
+    // different sum entirely (every element differed, by ~5e-2).
+    device const float *y4 = y + 32 * tiisg;
+
+    for (uint ib32 = (uint)tiisg; ib32 < nb32; ib32 += 32) {
+        // Keep this block's 32 activations in registers for the whole row loop.
+        float yl[32];
+        for (short i = 0; i < 32; ++i) yl[i] = y4[i];
+
+        // ib32 counts 32-weight sub-blocks along the row: 8 per 256-block.
+        // ibl is the 256-block index (0..nb-1); ib is the sub-block within it.
+        const uint ibl = ib32 / (QK_K / 32);
+        const uint ib  = ib32 % (QK_K / 32);
+
+        // Two independent offsets: the row base advances by nb01 per output
+        // row, and ibl picks the 256-weight block WITHIN the row. An earlier
+        // draft folded ibl*66 into a pointer and then bumped that same pointer
+        // by nb01 per row, applying the row stride on top of an offset that
+        // was already block-relative.
+        device const uchar *xgr = xg0 + (ulong)ibl * 66u;
+        device const uchar *xur = xu0 + (ulong)ibl * 66u;
+
+        for (short row = 0; row < NR0; ++row) {
+            // block_iq2_xxs: { half d; ushort qs[32]; } -- 66 B (see gguf.rs
+            // type_size and the 66u constant in the sum6 kernel above).
+            const device ushort *qg = (const device ushort *)(xgr + 2) + 4 * ib;
+            const device ushort *qu = (const device ushort *)(xur + 2) + 4 * ib;
+            const device uchar *aux8g = (const device uchar *)qg;
+            const device uchar *aux8u = (const device uchar *)qu;
+            const uint aux32g = (uint)qg[2] | ((uint)qg[3] << 16);
+            const uint aux32u = (uint)qu[2] | ((uint)qu[3] << 16);
+            // Spelled exactly as the shim does: aux32 first, then the integer
+            // shift, then the 0.5f promotion. Reassociating this (or splitting
+            // the shift across the float cast) perturbs the low bits of the
+            // accumulation and costs byte identity.
+            const float dg = (float)(*(const device half *)xgr) * (0.5f + (aux32g >> 28));
+            const float du = (float)(*(const device half *)xur) * (0.5f + (aux32u >> 28));
+
+            float sg = 0.f;
+            float su = 0.f;
+            for (short l = 0; l < 4; ++l) {
+                // Threadgroup codebook entries addressed by the packed 8-bit
+                // index. Both gate and up read the same table slot only if the
+                // indices match, which they generally do not, so this stays two
+                // gathers -- but each address is now formed once.
+                const threadgroup uchar *gridg = (const threadgroup uchar *)(svalues + aux8g[l]);
+                const threadgroup uchar *gridu = (const threadgroup uchar *)(svalues + aux8u[l]);
+                const uint signg = ssigns[(aux32g >> 7 * l) & 127];
+                const uint signu = ssigns[(aux32u >> 7 * l) & 127];
+
+                const float4 v0 = float4(yl[8*l+0], yl[8*l+1], yl[8*l+2], yl[8*l+3]);
+                const float4 v1 = float4(yl[8*l+4], yl[8*l+5], yl[8*l+6], yl[8*l+7]);
+                const float4 g0 = float4(gridg[0], gridg[1], gridg[2], gridg[3]);
+                const float4 g1 = float4(gridg[4], gridg[5], gridg[6], gridg[7]);
+                const float4 u0 = float4(gridu[0], gridu[1], gridu[2], gridu[3]);
+                const float4 u1 = float4(gridu[4], gridu[5], gridu[6], gridu[7]);
+
+                // Branchless sign from the sign byte's bits, same as the shim.
+                const float4 sg0 = select(float4(1.f), float4(-1.f), ((uint4(signg) >> uint4(0u,1u,2u,3u)) & 1u) != 0u);
+                const float4 sg1 = select(float4(1.f), float4(-1.f), ((uint4(signg) >> uint4(4u,5u,6u,7u)) & 1u) != 0u);
+                const float4 su0 = select(float4(1.f), float4(-1.f), ((uint4(signu) >> uint4(0u,1u,2u,3u)) & 1u) != 0u);
+                const float4 su1 = select(float4(1.f), float4(-1.f), ((uint4(signu) >> uint4(4u,5u,6u,7u)) & 1u) != 0u);
+
+                sg += dot(v0 * g0, sg0) + dot(v1 * g1, sg1);
+                su += dot(v0 * u0, su0) + dot(v1 * u1, su1);
+            }
+            // Same order as the shim: the four l-groups fold into sg/su first,
+            // then one dg* per row. Not `sumg[row] += dg * dot(...)` per l.
+            sumg[row] += dg * sg;
+            sumu[row] += du * su;
+
+            // Re-base from xg0 rather than mutating xgr, so the ibl*66 block
+            // offset stays row-relative -- what the shim's `xg + ibl` does
+            // while its dhg/qg pointers walk ahead by nb01.
+            xgr = xg0 + (ulong)ibl * 66u + (ulong)(row + 1) * nb01;
+            xur = xu0 + (ulong)ibl * 66u + (ulong)(row + 1) * nb01;
+        }
+        (void)bit_lo;
+        (void)bit_hi;
+
+        y4 += 32 * 32;
+    }
+
+    device float *dst_mid_f32 = (device float *)(p5 + (ulong)idx * mid_row_stride);
+    device const float *route_w = (device const float *)(p7 + (ulong)idx * weight_stride);
+    const float route_weight = route_w[0];
+    const float c = clamp_value;
+
+    for (short row = 0; row < NR0; ++row) {
+        if ((uint)first_row + (uint)row >= ne0) break;
+        const float sum_gate = simd_sum(sumg[row]);
+        const float sum_up   = simd_sum(sumu[row]);
+        if (tiisg == 0) {
+            const uint out_row = first_row + (uint)row;
+            // 0.25f is 1/N_R0_IQ2_XXS (four grid entries per 8 weights), the
+            // same constant the shim writes -- NOT 1/NSG.
+            const float gate = sum_gate * 0.25f;
+            const float up   = sum_up   * 0.25f;
+            float g = gate;
+            float u = up;
+            if (c > 1.0e-6f) {
+                g = min(g, c);
+                u = clamp(u, -c, c);
+            }
+            const float silu = g / (1.0f + exp(-g));
+            dst_mid_f32[out_row] = silu * u * route_weight;
+        }
+    }
+    (void)NW;
+    (void)tid;
+    (void)p3;
+    (void)p4;
+}

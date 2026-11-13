@@ -12,7 +12,7 @@
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 63,
-    "next_action": "Written: the Ours pair_swiglu kernel `ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32` in benchmarks/ds4_msl/handwritten_v41/v41_ext.metal, then byte-identity vs the shim via v41_moe_id_sources_agree.rs, then price via v41_served_moe_kernel_timing.rs."
+    "next_action": "pair_swiglu CLOSED (63.6-63.8): at parity (+2.0%/+6.1% slower), and the exact-bit gate is unreachable because the shim and the Ours kernel are compiled into two SEPARATE MTLLibrary objects (v41_bridge.rs:789-791) whose simd_sum reductions inline differently -- proven by a VERBATIM copy of the shim's inner loop reproducing the residual to the last digit (151/13824, worst |d| 3.725e-9, uniform across all 6 experts, deterministic per binary). PIVOT to attn_out_chain, the campaign's second authorized site: 27.9 ms GPU median / 52.3 ms wall / 1156 dispatches per token, the LARGEST wall-GPU exposure of any site (24.4 ms). DS4_V41_FUSED_ATTN_OUT=0 is NOT an alternative algorithm (same three ops, same order) so that branch holds nothing. The real lever is dispatch count: 1156 dispatches for 27.9 ms GPU vs routed_moe's 440 for 31.1 ms. Price per-kernel with DS4_V41_CB_CENSUS=1 first; encode_attn_out_low_q8 runs nsg=4/nr0=2 and the Q8_0 convention (v41_bridge.rs:5525) makes nsg a FREE knob there, unlike MoE where geometry couples to row assignment."
   },
   "pause_class": null,
   "pause_need": null,
@@ -523,6 +523,28 @@
         "consequence": "any IQ2_XXS claim written against layer 0 measured IQ1_M"
       },
       "pair_swiglu_ours": "UNAVAILABLE -- the authorized kernel has not been written"
+    },
+    "pair_swiglu_ours": "CLOSED -- written, scheduled, and at parity (+2.01% prod 0.925 / Ours 0.943; +6.14% prod 0.879 / Ours 0.933). Not byte-identical: 151 of 13824 mid elements differ at worst |d| 3.725e-9. The residual is INVARIANT across three source variants including a verbatim transcription of the shim, so it is a cross-MTLLibrary simd_sum inlining difference, not a source defect. All negative deltas ever measured for this kernel (-16.22%, -13.53%, -11.32%, -6.92%, -15.47%) are VOID: taken with NSG=4/NR0=2 against a host dispatching a 2-simdgroup threadgroup, so rows 4..7 were never computed.",
+    "round63_6_to_63_8_pair_swiglu_closed": {
+      "defects_found_and_fixed": 3,
+      "defect_1": "y4 reloaded per iteration instead of advanced by 32*32 -- fixed",
+      "defect_2": "row stride applied twice (ibl*66 AND nb01 on the same pointer) -- fixed",
+      "defect_3": "NSG=4/NR0=2 kernel vs MTLSize::new(32, ROUTED_NSG=2, 1) host -- rows 4..7 never computed -- fixed to NSG=2/NR0=4",
+      "residual": "151/13824, worst |d| 3.725e-9, uniform across experts, deterministic per binary",
+      "root_cause": "two separate MTLLibrary objects (v41_bridge.rs:789-791); simd_sum inlines differently",
+      "proof": "a VERBATIM copy of the shim's inner loop reproduces the identical residual and the identical index list",
+      "verdict": "gate well-posed, kernel ~correct (3.7e-9 is ~7 orders below the IQ2_XXS step), but NOT admissible and NOT faster",
+      "do_not_relabel_the_gate": true
+    },
+    "round63_9_attn_out_chain_is_the_pivot": {
+      "gpu_ms_median": 27.9,
+      "wall_ms_median": 52.3,
+      "dispatches_median": 1156,
+      "n": 385,
+      "wall_minus_gpu_exposed_ms": 24.4,
+      "note": "largest wall-GPU exposure of any site; 1156 dispatches for 27.9 ms GPU vs routed_moe 440 for 31.1",
+      "fused_attn_out_branch_is_not_a_lever": "DS4_V41_FUSED_ATTN_OUT=0 runs the SAME three ops in the SAME order, just across separate command buffers; the fused path already IS the optimization",
+      "nsg_is_free_here": "encode_attn_out_low_q8 uses nsg=4/nr0=2 and the Q8_0 convention (v41_bridge.rs:5525: a threadgroup covers nr0 rows, NOT nr0*nsg), so nsg does not couple to row assignment as it does in MoE"
     }
   }
 }
