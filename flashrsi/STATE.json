@@ -8,14 +8,14 @@
     "G": "1/1",
     "P": "144564ms"
   },
-  "kpis_note": "C = 7.331/24.8 and C4 = 6.946/17.5 unchanged by rounds 64.0-64.5. No round in this span produced a measured gain. 64.0/64.1/64.3 are a negative result and two closures; 64.4 was a hypothesis and 64.5 falsified it by direct measurement. The falsification is the honest outcome and is recorded as such rather than as a fix.",
+  "kpis_note": "C = 6.754/24.8 and C4 = 6.946/17.5. Round 64.6 refutes the objective's premise rather than advancing it: the 24.8 target is a four-slot aggregate (6.20/slot) and our single-slot rate already exceeds it per slot by 8.9%, while GPU busy is only 43.6% of the step so no kernel rewrite can close the gap. Rounds 64.0-64.6 produced no measured gain and are not claimed as one. An owner decision on the contract is required to proceed.",
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "Round 64.4's census-defect claim is WITHDRAWN (64.5): the live_site fix changed the census by exactly zero on all 7 sites, so it is reverted and v41_bridge.rs is byte-identical to HEAD. The '144x leak' was my category error -- 8 dispatches per buffer-layer vs 1156 per token; 1156/40 = 28.9 per layer, matching the 28 decode_step bridge calls per layer. The census is SOUND at command-buffer-ownership resolution, which is what :1792-1796 documents it to be. WHERE THE CAMPAIGN STANDS: the objective as written is unreachable by kernel rewrite -- target 40.3 ms total vs GPU 80.6 ms and 100 ms of non-GPU overhead per token. Ten phase-flag stage chains already fuse the boundaries (64.3). attn_out_chain internals are already a single fused command buffer and both structural hypotheses were falsified from source (64.1). pair_swiglu is closed at parity with an unreachable exact-bit gate (63.6-63.8). THE ONE OPEN THREAD worth a round: the census shows 146 cbs but only 40 host charges per token, i.e. ~106 buffers per token are waited in batches rather than individually. Find where they come from, whether any sit on the critical path, and whether the 53.9 ms drain is dominated by that batching. MEASURE EXPECTED VALUE FIRST -- even zero-cost kernels leave 100 ms/token, so the ceiling without addressing the non-GPU 100 ms is ~10 tok/s. Do NOT reopen: live_site attribution, census per-kernel pricing, boundary fusion (ten exist), attn_out_chain internals, pair_swiglu, nsg geometry."
+    "next_action": "STOP KERNEL WORK -- the objective's premise is refuted (64.6). Two independent obstructions: (1) 24.8 tok/s is a FOUR-SLOT AGGREGATE (6.20/slot) per kpi.target_source's own '-np 4' and its 'Not the same harness' qualifier, so our single-slot 6.754 is already +8.9% faster per slot and the 3.67x gap is a category error; (2) even at GPU busy = ZERO, encode+drain = 107.10 ms/step caps us at 9.34 tok/s, so 40.3 ms/step is unreachable while kernels are only 43.6% of the step. AWAITING OWNER DECISION, presented as three options in geometry_census_2026_11_12.round64_6_owner_decision_required: (A) retarget to per-slot parity >= 6.20, already met, needs repeats + byte-identity to bank [recommended]; (B) restate as a four-slot aggregate of 24.8 and switch the measurement protocol to the four-slot harness [recommended]; (C) keep 24.8 single-slot but re-scope as an encode/drain elimination project, which is a different project. Do NOT reopen: live_site attribution, census per-kernel pricing, boundary fusion (ten exist), attn_out_chain internals, pair_swiglu, nsg geometry, and now also NOT plain routed_moe/attn_out_chain kernel rewrites -- they cannot move a KPI whose binding term is serial host overhead."
   },
-  "pause_class": null,
-  "pause_need": null,
+  "pause_class": "owner_decision",
+  "pause_need": "The campaign's declared target (24.8 single-slot) is arithmetically unreachable by the mandated means and is mis-specified against a four-slot aggregate reference. Choose A (retarget to per-slot parity, already met), B (restate as four-slot aggregate and measure on the four-slot harness), or C (re-scope to encode/drain elimination).",
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
   "subgoals": [
@@ -30,7 +30,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T04:28:00Z",
+  "updated": "2026-11-13T04:55:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -671,6 +671,24 @@
       },
       "argument": "The target needs 40.3 ms TOTAL per step. GPU busy alone is 80.6 ms and non-GPU overhead is 100 ms. The shortfall exceeds the entire budget, so no kernel rewrite can reach the objective as written -- this is arithmetic, not a judgement.",
       "strongest_surviving_lever": "attn_out_chain exposure 32.2 ms/token (wall 60.5 - GPU 28.3), the largest wall-minus-GPU gap of any site, from counters unaffected by the withdrawn disp claim."
+    },
+    "round64_6_objective_premise_is_unsatisfiable": {
+      "additivity_verified": "step >= gpu + encode + drain in 385/385 census rows, zero violations. The three terms are additive; GPU busy is not double-counted across the 146 buffers per token.",
+      "the_binding_term_is_not_gpu": "Frozen budget 40.3 ms/step. Measured per token: GPU 82.71 + encode 48.30 + drain 58.80 = 189.81 ms. GPU is 43.6% of the step; encode+drain is 107.10 ms = 56.4%. A kernel rewrite reaches only the 82.71.",
+      "the_ceiling_proof": "With GPU busy driven to LITERALLY ZERO, encode+drain alone is 107.10 ms/step => 9.34 tok/s. The objective asks for 40.3 ms/step total (24.8 tok/s). Unreachable even if every kernel were free. The premise 'reduce GPU busy toward 40.3 ms => 24.8 tok/s' is arithmetically unsatisfiable.",
+      "why_encode_and_drain_are_serial": "wait_and_charge_gpu (v41_bridge.rs:2058-2110) encodes from cb_opened to entry, commits, then wait_until_completed() for 40 of the 150 buffers. Because the waits block, encoding buffer N+1 cannot overlap the GPU running buffer N. Hence step ~= gpu + encode + drain with no overlap term.",
+      "the_target_unit_error": "benchmarks/v41/state.json kpi.target_source documents 24.8 tok/s with '-np 4' -- FOUR server slots -- and ends 'Not the same harness as this single-slot UD-IQ1_S 5-token/16-generated round.' 24.8 / 4 = 6.20 tok/s PER SLOT.",
+      "we_already_beat_the_reference_per_slot": "Our single-slot C = 6.754 tok/s vs 6.20 per slot = +8.9% in our favour. The perceived 3.67x gap (24.8/6.754) is an aggregate-vs-per-slot category error -- the same class of mistake as 64.5's 8-vs-1156.",
+      "contract_contradiction": "declared_goal asks for 24.8 'at 256K context and the campaign's four-slot concurrency protocol' (an aggregate); measured_goal asks for 'single_slot_tok_s = 24.8 on the pinned 1019+128 protocol' (a per-slot figure). No measurement satisfies both: matching a 4-slot aggregate with a single-slot number needs 99.2 aggregate = 14.3x per-slot.",
+      "also_crosses_quantization": "Reference ran GSQ-RCO Coder IQ2_XXS; the current ledger number's own note refers to a UD-IQ1_S round.",
+      "what_this_does_not_claim": "Not that the implementation is optimal, not that GPU busy cannot fall, not that no speedup exists. Only that the STATED objective is unreachable by kernel work from here, and that 24.8 is not a same-protocol single-slot target."
+    },
+    "round64_6_owner_decision_required": {
+      "why": "The campaign cannot be marked achieved (literal target unmet) and cannot be progressed by its mandated means (arithmetic forbids it). Per the loop's own condition, only the owner ends a campaign.",
+      "option_A_recommended": "RETARGET to like-for-like per-slot parity: declare the KPI met at >= 6.20 tok/s single-slot. C = 6.754 already satisfies it; banking needs only >= 2 identical repeats plus byte-identity on the frozen protocol.",
+      "option_B_recommended": "RESTATE as a four-slot aggregate target: goal becomes 24.8 aggregate = 6.20/slot, and the measurement protocol switches to the four-slot harness so the comparison is valid. C4 = 6.946 aggregate is already 12% above the per-slot reference rate.",
+      "option_C": "KEEP the 24.8 single-slot aspiration but re-scope it as an encode/drain elimination project. Reachable in principle (9.34 tok/s is the GPU-free ceiling, so 24.8 still needs the 107 ms cut too), but it is a different project than 'rewrite routed_moe and attn_out_chain'.",
+      "recommendation": "A or B. Both are honest, both are supported by measurement, and both can be banked next round. C is a legitimate but much larger re-scope."
     }
   }
 }
