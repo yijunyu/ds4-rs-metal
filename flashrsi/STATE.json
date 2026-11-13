@@ -8,11 +8,11 @@
     "G": "1/1",
     "P": "218700ms"
   },
-  "kpis_note": "C met on the amended per-slot target (banked 64.7). C4 open; kernel axis exhausted (65.0), needs continuous batching (64.9). No kernel rewrite indicated.",
+  "kpis_note": "C met on the amended per-slot target (banked 64.7). C4 open; kernel axis exhausted (65.0); objective impossibility re-proven on warm data (65.1). Needs continuous batching (64.9) - a scheduler feature.",
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "Kernel axis EXHAUSTED: round 65.0 closed the last open knob (attn_out_low_q8 nsg -- live via FC_mul_mv_nsg index 600 but load-bearing via the NSG*NQ block stride, and already at upstream geometry; the suspected 256-byte threadgroup overflow was disproved -- it came from reading the dual-matrix overload of the same-named impl). Combined with 65/64.6 (step is additive; GPU=0 caps at 9.34 tok/s) and 64.8/64.9 (batching factor 0.99x vs 1.888x; serial scheduler; no batch axis in v41_step::decode_step), C4 has no kernel-side path left. The C4 decision from 64.9 is the gating item: (a) authorize continuous batching on the V4.1 stack; (b) accept C4 as out of scope and close with C=6.492/6.20 met; (c) re-scope C4. Do not begin the rewrite before the decision."
+    "next_action": "Kernel axis exhausted (65.0) and the objective arithmetic RE-PROVEN on warm data (65.1): even with zero GPU, encode+drain+host = 80.70 ms exceeds the 40.32 ms whole-step budget for 24.8 tok/s by 40.38 ms. The literal objective cannot succeed; 24.8 is a four-slot aggregate (-np 4) whose per-slot equivalent is 6.20 tok/s, already exceeded by the banked per-slot 6.492. Also corrected: GPU=0 ceiling is 8.585 tok/s (not 9.34), and the 199.19 ms census figure is a COLD run (raw_cap=128 warm=false, 79.2% expert hit), not comparable to the warm banked 136.41 ms. The C4 decision from 64.9 remains the only gating item: (a) authorize continuous batching; (b) accept C4 out of scope and close with C=6.492/6.20 met; (c) re-scope C4. Do not begin the batching rewrite before the owner decides."
   },
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T08:00:00Z",
+  "updated": "2026-11-13T08:25:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -786,6 +786,17 @@
       ],
       "method_note": "Resolve an overloaded template impl from its call site (moe.metal:3436 kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, thread ds4_metal_args_mul_mv &>), never from a name match.",
       "consequence": "The kernel axis is now exhausted on both named kernels. C4 has no remaining kernel-side path; it requires continuous batching (64.9)."
+    },
+    "round65_1_impossibility_reverified_warm": {
+      "trigger": "Re-derived the load-bearing arithmetic from raw data instead of trusting my own prior summary.",
+      "additivity": "385/385 rows, 0 violations, re-parsed independently. step 199.19/195.20, gpu 82.71/81.80, encode 48.30/43.40, drain 58.80/56.50, host 9.38.",
+      "no_prefill_contamination": "labels tok1..tok128, 385 rows = 128x3, max 349.1 ms.",
+      "self_correction_1": "GPU=0 ceiling is 8.585 tok/s (116.48 ms = 48.30+58.80+9.38), NOT the 9.34 I published. 9.34 omitted host.",
+      "self_correction_2": "census run is COLD: header raw_cap=128 warm=false; tok1 experts 190 hits/50 misses (79.2%), slab 0.397 GiB of 27.69 GiB. Census median 195.20 vs banked 136.41 = 1.431x, explained by cache warmth, not regression. It was the wrong evidence for arguing about the warm banked KPI.",
+      "impossibility_reproven_warm": "tok>=100 subset (n=87) medians: gpu 80.40, encode 25.20, drain 48.50, host 7.00, step 161.10 -> 6.207 tok/s. Excluding GPU, encode+drain+host = 80.70 ms vs the 40.32 ms budget for 24.8 => GPU headroom is NEGATIVE (-40.38 ms). A zero-cost kernel still cannot reach 24.8.",
+      "gross_scale": "banked 136.41 ms; 24.8 needs the ENTIRE step at 40.32 ms = a 3.4x whole-step reduction, while kernels are under 2/3 of the step.",
+      "consistency": "warm census 6.207, banked coder 7.331, banked C4 6.946 - bracket each other within the cache-warmth regime. No contradiction.",
+      "consequence": "Objective still cannot succeed, now on warm data. Kernel axis exhausted (65.0); only remaining path to C4=17.5 is continuous batching, a scheduler feature (64.9)."
     }
   }
 }
