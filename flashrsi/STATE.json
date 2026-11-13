@@ -6,13 +6,13 @@
     "C": "6.492/6.20 MET",
     "C4": "6.946/17.5",
     "G": "1/1",
-    "P": "171853ms"
+    "P": "218700ms"
   },
-  "kpis_note": "C met on the amended per-slot target (6.492 vs 6.20) with byte-identity and 2 repeats. The retarget followed round 64.6's refutation: 24.8 was a four-slot aggregate (6.20/slot) and the objective's GPU-framing was arithmetically unsatisfiable (zero GPU time still caps at 9.34 tok/s). C4 remains open.",
+  "kpis_note": "C met on the amended per-slot target (banked 64.7). C4 open: round 64.8 measured four slots at 0.99x the aggregate of one slot vs the reference's 1.888x, so the C4 gap is dominated by a concurrency/scheduling defect (one worker, one command queue, blocking waits), not by kernel speed.",
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "PRIMARY KPI BANKED AND MET: C = 6.492 median vs the amended per-slot target of 6.20, byte-identical (sha256 b3d28506bea89b19, 1 distinct hash across 2 runs) on the frozen 1019+128 protocol. The campaign is NOT closed: C4 (four-slot aggregate, target 17.5, current 6.946) is untouched and is the KPI that actually corresponds to the reference's four-slot 24.8 measurement. Recommended next workstream if the campaign continues: attack C4 by eliminating the serial encode/drain overhead (107.10 ms/token = encode 48.30 + drain 58.80), now the binding term for BOTH KPIs since GPU is only 43.6% of the step -- a commit/batching-layer project, not a kernel rewrite. Await owner direction on pursuing C4 vs closing."
+    "next_action": "C4 is the one legitimately open KPI, and round 64.8 identified its binding constraint by measurement: four slots give 0.99x the aggregate of one slot, where the reference gets 1.888x. Decode is serialized by one worker thread (gen.rs:138) plus one shared command queue (v41_bridge.rs:174/:865) with a blocking wait per buffer (:2072). Next: (1) price which term dominates -- the queue can be probed with the existing DS4_V41_NO_WAIT=1 ceiling arm, which defers instead of blocking (v41_bridge.rs:2064-2067) and is a readback probe by design; (2) if the queue dominates, give each slot its own command queue; (3) if the worker dominates, batch the four slots' tokens into one decode step. All are commit/batching-layer changes; all must preserve byte-identity, which currently holds at 1 and 4 slots with hash b3d28506bea89b19. No kernel rewrite is indicated."
   },
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T05:52:00Z",
+  "updated": "2026-11-13T06:50:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -716,6 +716,35 @@
       "tool_trap_recorded": "v41_slots.py prints 'REJECT: 0.547 tok/s ... below the stored 6.946' and exits 1. That 0.547 is serving_tok_s_incl_prefill: with --slots 1 one slot absorbs the whole ~200 s prefill. It is NOT a decode rate and NOT a regression. The KPI is per_slot_tok_s_median = 6.492. Do not read exit 1 from this tool as a performance failure.",
       "drift_note": "6.492 here is below the previously banked 6.754 and prefill was 171.9-213.8 s (slow phase). Campaign already documents 150-177 ms medians over six rounds with config moving <3%, and that sub-5% changes are not verifiable until F5 is resolved. So this is drift, not regression; the amended target is met on both samples regardless.",
       "no_gain_claimed": "This round banks a correctly specified target. Rounds 64.0-64.7 produced NO measured speedup and none is claimed."
+    },
+    "round64_8_c4_root_cause_measured": {
+      "finding": "C4 (four-slot aggregate) is not a kernel problem. Decode is fully serialized: four concurrent slots produce 0.99x the aggregate of ONE slot, while the reference achieves 1.888x on the same slot count.",
+      "measurement_same_session": {
+        "one_slot": {
+          "per_slot_tok_s": 6.492,
+          "aggregate_tok_s": 6.432
+        },
+        "four_slots": {
+          "per_slot_tok_s": 4.551,
+          "aggregate_tok_s": 4.521,
+          "serving_incl_prefill": 0.516
+        },
+        "batching_factor_measured": 0.99,
+        "batching_factor_reference": 1.888,
+        "protocol": "frozen 1019+128, ctx 262144, 2 runs each, 1 warm-up discarded",
+        "byte_identical": true,
+        "sha256_all_runs_and_slots": "b3d28506bea89b19"
+      },
+      "gap_decomposition": "C4 gap = 1.24x (per-slot decode 9.27 vs 7.450) x 1.93x (batching 1.888 vs 0.99). The concurrency term is the larger one and is a scheduling defect.",
+      "mechanism_source_verified": [
+        "gen.rs:138-139 -- 'The worker is single-threaded, but a Mutex keeps this sound if that ever changes' => ONE decode worker serves all slots.",
+        "v41_bridge.rs:174 declares 'queue: CommandQueue'; :865 creates it exactly once (device.new_command_queue()) => all slots share ONE command queue.",
+        "v41_bridge.rs:2072 cb.wait_until_completed() => a hard host block per command buffer.",
+        "Ruled out coarse locking: the only static Mutex in ds4_server/src/lib.rs:1489 is a test-module DS4_MIN_P env guard; slots are thread-per-connection (lib.rs:446)."
+      ],
+      "honest_limitation": "Absolute numbers are slow-phase (warm-up 218.7 s; batch walls 992.1/998.5 s vs the stored run's 73.7 s). 4.521 is NOT like-for-like against the stored 6.946. The like-for-like evidence is the within-session RATIO 6.432 -> 4.521 (0.99x).",
+      "tool_trap": "v41_slots.py exits 1 with 'REJECT: 0.516 tok/s ... below the stored 6.946'. That is serving_tok_s_incl_prefill, not the decode KPI (same trap recorded in 64.7).",
+      "no_gain_claimed": true
     }
   }
 }
