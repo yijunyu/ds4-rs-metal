@@ -12,7 +12,7 @@
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "Kernel rewrite CLOSED THREE WAYS: (1) cold non-GPU 116.48 ms > 40.32 budget; (2) warm non-GPU 139.93 ms > budget; (3) even ZERO host cost leaves GPU at 87.98 ms = 11.37 tok/s vs a 42.74 ms reference step (2.06x). Do NOT start the rewrite. ACTIONABLE: round-trip collapse - add cb_in: Option<CommandBuffer> to served sites, starting with indexer_score (20.13 ms wall / 1.39 ms GPU) and compressor (10.37 / 0.67). Headroom up to 2.6x. Byte-identity gate already exists. OWNER DECISIONS: (1) continuous batching for C4; (2) amend owner_decision_2026_11_13 (refuted by reference.like_for_like). OPERATIONAL: stop the reference server (PID 45725, ~37.8 GB) before any banked round - it degrades our timings ~1.6x."
+    "next_action": "CORRECTED: the round-65.5 GPU-floor closure is RETRACTED (per-site GPU column is an association, not an attribution; direct DOUBLE_KERNEL measurement prices routed_moe at 1.46 ms vs 32.36 ms attributed). NEXT: price attn_out_chain and attn_project with a phase-gated interleaved A/B/B/A on a SETTLED machine (within-run step spread < ~15 ms or discard the arm). If both also price small, 87.98 ms global GPU occupancy is command-buffer overhead => the 40.3 ms budget is reachable by round-trip collapse, and the kernel rewrite should be dropped. If they price large, the kernel rewrite is back on the table for those sites. OWNER DECISIONS: (1) continuous batching for C4; (2) amend owner_decision_2026_11_13 (refuted by reference.like_for_like). OPERATIONAL: reference server stopped for measurement; restart from /tmp/ref_cmdline.txt when needed."
   },
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T14:52:00Z",
+  "updated": "2026-11-13T17:06:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -915,6 +915,17 @@
       "DECISIVE": "With ZERO host cost, GPU alone is 11.366 tok/s. Reference step is 42.74 ms. 87.98/42.74 = 2.06x over budget. The kernel-rewrite objective is closed a third way.",
       "available_lever": "Round-trip collapse (give served sites cb_in like attn_out_chain). Up to 2.6x (4.39 -> 11.37 tok/s). Not forbidden by arithmetic. Still does not reach 24.8.",
       "counters": "PER-STEP, not cumulative - verified by differencing consecutive token rows (deltas ~0)."
+    },
+    "round65_6_attribution_retraction": {
+      "RETRACTED": "round 65.5 claim: GPU-only floor 87.98 ms => 11.37 tok/s => 2.06x over budget. NOT ESTABLISHED.",
+      "why": "I read the GLOBAL gpu=87.98 ms from the census summary (Metal per-command-buffer clock, sound) then SUMMED THE PER-SITE gpu column as if it decomposed it. The per-site column is an association, not an attribution - the DOUBLE_KERNEL doc says so explicitly.",
+      "direct_measurement": "Phase-gated interleaved A/B/B/A, DS4_V41_DOUBLE_KERNEL=routed_moe, settled machine: base 147.72 -> double 149.18 ms = +1.46 ms = +0.99%. Doubling a kernel dispatches makes the wall delta its own serial GPU cost. routed_moe ~= 1.46 ms GPU.",
+      "attribution_overstatement": "census attributes 32.36 ms GPU to routed_moe; direct measurement 1.46 ms => 22.2x overstated.",
+      "drift_warning": "First three arms unusable: within-arm step spread up to 87 ms vs between-arm effects. Only the settled arm (spread 1.5 ms) is admissible. Admit no arm with within-run spread > ~15 ms.",
+      "what_survives": "(a) site wall sums to 216.47 of 227.86 ms - wall is host-side, unaffected; (b) 146 command buffers + 40 host charges per token from 38 cb.commit() sites - source-verified count; (c) global non-GPU 139.93 ms measured against Metal clock; (d) indexer_score round-trip count verified in source, but its 14.5x figure used the discredited column.",
+      "implication": "If routed_moe really is ~1.46 ms, the 87.98 ms global GPU occupancy is dominated by command-buffer overhead/occupancy, not kernel execution - which makes the objective 40.3 ms GPU budget POSSIBLY reachable by reducing submission count, the lever 65.5 wrongly dismissed.",
+      "do_not_overclaim": "One kernel, one settled arm. attn_out_chain and attn_project are NOT yet priced this way.",
+      "next": "Price attn_out_chain and attn_project with the same instrument on a settled machine before writing about GPU floors again."
     }
   }
 }
