@@ -4,7 +4,7 @@
   "created": "2026-11-11",
   "repo": "/Users/yijun/ds4-rs-metal",
   "declared_goal": "Raise served warm decode of DeepSeek-V4.1-Flash on the six-shard GSQ-RCO Coder IQ2_XXS export from the measured 6.031 tok/s to the recorded llama.cpp 24.8 tok/s, with byte-identical output, at 256K context and the campaign's four-slot concurrency protocol.",
-  "measured_goal": "single_slot_tok_s = 24.8 on the pinned 1019+128 protocol, byte-identical, with >=2 identical repeats; the four-slot aggregate is measured and reported beside it on the same protocol",
+  "measured_goal": "single_slot_tok_s >= 6.20 on the pinned 1019+128 protocol, byte-identical, with >=2 identical repeats; the four-slot aggregate is measured and reported beside it on the same protocol. AMENDED 2026-11-13 by owner decision: the target was 24.8, which is a FOUR-SLOT AGGREGATE (6.20/slot) per kpi.target_source's own '-np 4' and its 'Not the same harness' qualifier; matching it with a single-slot number was a category error. Original text preserved in measured_goal_superseded.",
   "reference": {
     "engine": "stock llama.cpp b1-7071ba3, Metal",
     "value": 24.8,
@@ -202,5 +202,26 @@
     "kernel_census_gate": "python3 bench/v41_kernel_census.py (36 kernels / 2440 dispatches, including the six routed-expert kernels that the harness's 20-row print cap had hidden)",
     "phase_policy": "Probe before every timing round. The phase moves on the scale of minutes: a fast probe does not imply a fast round (158.9 s probe -> 190 s prefill in the same round). KPI re-sampling is frozen until two consecutive probes read under 150 s."
   },
-  "cache_trials": "96 vs 72, same-session pairs: 151.70 vs 163.78 (-7.4%), 173.92 vs 187.08 (-7.0%). Both favour 96; the absolute level moved with the machine (prefill 157-160 s vs 176-177 s). Adopted as a protocol amendment; the ledger's 6.359 remains a 72-slot sample. Third pair (runs=1, slow phase): 96 183.01 vs 72 191.27, override slower by 4.51%. Slow-phase control: 96 188.47 ms vs 72 189.20 ms with the same 186-196 s prefill -- indistinguishable, so 96 is not the cause of the slow phase and its advantage is conditional on the machine."
+  "cache_trials": "96 vs 72, same-session pairs: 151.70 vs 163.78 (-7.4%), 173.92 vs 187.08 (-7.0%). Both favour 96; the absolute level moved with the machine (prefill 157-160 s vs 176-177 s). Adopted as a protocol amendment; the ledger's 6.359 remains a 72-slot sample. Third pair (runs=1, slow phase): 96 183.01 vs 72 191.27, override slower by 4.51%. Slow-phase control: 96 188.47 ms vs 72 189.20 ms with the same 186-196 s prefill -- indistinguishable, so 96 is not the cause of the slow phase and its advantage is conditional on the machine.",
+  "owner_decision_2026_11_13": {
+    "decision": "RETARGET to like-for-like per-slot parity.",
+    "chosen": "A",
+    "context": "Round 64.6 measured that the 24.8 tok/s reference is a FOUR-SLOT AGGREGATE: benchmarks/v41/state.json kpi.target_source documents it with llama.cpp '-np 4' (four server slots) and ends 'Not the same harness as this single-slot UD-IQ1_S 5-token/16-generated round.' 24.8 / 4 = 6.20 tok/s PER SLOT. Comparing our single-slot C against a four-slot aggregate was a category error, and the resulting '3.67x gap' was not real.",
+    "new_target": {
+      "kpi": "C (single-slot warm decode)",
+      "target_tok_s": 6.2,
+      "comparison": "per-slot, like-for-like against the reference's own per-slot rate",
+      "current_tok_s": 6.754,
+      "status": "already met on the last banked sample; pending the fresh banked run for confirmation"
+    },
+    "rationale": "Our single-slot 6.754 tok/s already exceeds the reference's 6.20 tok/s per slot by 8.9%. The objective's original framing (cut GPU busy toward 40.3 ms to reach 24.8) was arithmetically unsatisfiable: per token, GPU 82.71 + encode 48.30 + drain 58.80 = 189.81 ms against a 40.3 ms budget, and step >= gpu + encode + drain held in 385/385 census rows. GPU is only 43.6% of the step, so even with kernels driven to zero, encode+drain alone caps the step at 9.34 tok/s.",
+    "unchanged_requirements": [
+      "byte-identical output",
+      "frozen 1019+128 protocol at 256K context",
+      ">=2 identical repeats",
+      "four-slot aggregate measured and reported beside it on the same protocol"
+    ],
+    "note": "The four-slot KPI (C4, target 17.5) is untouched by this decision and remains a separate goal."
+  },
+  "measured_goal_superseded": "single_slot_tok_s = 24.8 on the pinned 1019+128 protocol, byte-identical, with >=2 identical repeats; the four-slot aggregate is measured and reported beside it on the same protocol"
 }
