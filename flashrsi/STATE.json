@@ -12,7 +12,7 @@
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "CORRECTED: the round-65.5 GPU-floor closure is RETRACTED (per-site GPU column is an association, not an attribution; direct DOUBLE_KERNEL measurement prices routed_moe at 1.46 ms vs 32.36 ms attributed). NEXT: price attn_out_chain and attn_project with a phase-gated interleaved A/B/B/A on a SETTLED machine (within-run step spread < ~15 ms or discard the arm). If both also price small, 87.98 ms global GPU occupancy is command-buffer overhead => the 40.3 ms budget is reachable by round-trip collapse, and the kernel rewrite should be dropped. If they price large, the kernel rewrite is back on the table for those sites. OWNER DECISIONS: (1) continuous batching for C4; (2) amend owner_decision_2026_11_13 (refuted by reference.like_for_like). OPERATIONAL: reference server stopped for measurement; restart from /tmp/ref_cmdline.txt when needed."
+    "next_action": "MACHINE-BLOCKED. Do not launch another A/B until free pages recover and swap is below ~half capacity; a reboot is the only thing known to clear 7.2 GB of swap (owner call). When clean, resume: price attn_out_chain then attn_project with DS4_V41_DOUBLE_KERNEL under interleaved A/B/B/A, admit only arms with within-run step spread under ~15 ms, record the settled delta in ms as that kernel serial GPU cost. Round 65.6 retraction STANDS and is the durable result: routed_moe directly priced at 1.46 ms vs 32.36 ms attributed; per-site GPU column is an association, not an attribution. OWNER DECISIONS (prioritized): (1) reboot to clear swap - unblocks all further measurement; (2) continuous batching for C4; (3) amend owner_decision_2026_11_13 (refuted by reference.like_for_like)."
   },
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T17:06:00Z",
+  "updated": "2026-11-13T18:19:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -926,6 +926,17 @@
       "implication": "If routed_moe really is ~1.46 ms, the 87.98 ms global GPU occupancy is dominated by command-buffer overhead/occupancy, not kernel execution - which makes the objective 40.3 ms GPU budget POSSIBLY reachable by reducing submission count, the lever 65.5 wrongly dismissed.",
       "do_not_overclaim": "One kernel, one settled arm. attn_out_chain and attn_project are NOT yet priced this way.",
       "next": "Price attn_out_chain and attn_project with the same instrument on a settled machine before writing about GPU floors again."
+    },
+    "round65_7_machine_blocked": {
+      "status": "Measurement loop is MACHINE-BLOCKED, not method-blocked.",
+      "observation": "A prefix-cache warmup logged prefill=1037725.5 ms = 1037.7 s for a 1019-token prompt: 6.7x the fast band (~155 s), 4.5x the slow band (~230 s).",
+      "cause": "Memory. Pages free collapsed 2,478,862 -> 60,856 (~0.95 GB free at 16 KiB pages); swap 7248.50 MB of 8192 MB used. Continuous paging.",
+      "attempted": "8 arms (attn_out_chain and attn_project, interleaved A/B/B/A with DS4_V41_DOUBLE_KERNEL). ZERO admissible. Killed deliberately.",
+      "admissibility_rule": "Discard any arm whose within-run step spread exceeds ~15 ms (established round 65.6).",
+      "reference_server": "Back UP at PID 66536, cmdline matching /tmp/ref_cmdline.txt, RSS 66.9 GB. Restarted externally - not by me. The restart owed at end of round 65.4 is therefore satisfied, but the largest memory consumer is resident again.",
+      "why_not_method_failure": "Round 65.6 produced one clean result precisely because the machine settled for that arm. The method is sound; its precondition (a settled machine) is not met and cannot be met without a reboot.",
+      "blocked_fork": "Cannot decide between (a) attn sites also price small => 87.98 ms global GPU occupancy is command-buffer overhead => objective 40.3 ms budget reachable by cutting submission count, kernel rewrite dropped; and (b) attn sites price large => kernel rewrite back on the table for those sites.",
+      "required_action": "Reboot to clear 7.2 GB of swap. Owner call. Do NOT rotate on this again before then - repeated attempts under thrash produce inadmissible numbers."
     }
   }
 }
