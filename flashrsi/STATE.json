@@ -12,7 +12,7 @@
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "Kernel-rewrite objective is arithmetically impossible on two independent regimes (cold non-GPU 116.48 ms, warm 139.93 ms, both vs a 40.32 ms whole-step budget for 24.8 tok/s; GPU would need to be NEGATIVE). Not closable by any kernel change. OWNER DECISIONS: (1) C4 17.5 requires continuous batching - architectural, our aggregate/per_slot 0.979x vs reference ~1.56x; (2) amend owner_decision_2026_11_13, refuted by reference.like_for_like in the same file. OPERATIONAL: the reference server (restarted PID 45725) costs ~37.8 GB and degrades our absolute timings 1.6x; stop it before any banked round."
+    "next_action": "Kernel rewrite CLOSED THREE WAYS: (1) cold non-GPU 116.48 ms > 40.32 budget; (2) warm non-GPU 139.93 ms > budget; (3) even ZERO host cost leaves GPU at 87.98 ms = 11.37 tok/s vs a 42.74 ms reference step (2.06x). Do NOT start the rewrite. ACTIONABLE: round-trip collapse - add cb_in: Option<CommandBuffer> to served sites, starting with indexer_score (20.13 ms wall / 1.39 ms GPU) and compressor (10.37 / 0.67). Headroom up to 2.6x. Byte-identity gate already exists. OWNER DECISIONS: (1) continuous batching for C4; (2) amend owner_decision_2026_11_13 (refuted by reference.like_for_like). OPERATIONAL: stop the reference server (PID 45725, ~37.8 GB) before any banked round - it degrades our timings ~1.6x."
   },
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T14:23:00Z",
+  "updated": "2026-11-13T14:52:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -848,6 +848,73 @@
       "ab_overhead": "-1.79% (within noise) - census instrumentation is output-neutral",
       "machine_state": "reference llama-server held 37.8 GB wired; 531M swapins, 7.7/9.2 GB swap used, 24d uptime => 1.64-1.68x slower than the banked 136.41 ms. Machine state, NOT a code change.",
       "conclusion": "Impossibility confirmed on a second, cleaner, independent regime. In BOTH regimes the non-GPU path alone exceeds the entire 40.32 ms budget for 24.8 tok/s (cold 116.48, warm 139.93). The warm sample is stronger: it is clean and it is the regime that produces the KPI."
+    },
+    "round65_5_roundtrip_tax": {
+      "what": "Per-site decomposition of the warm census. Located the dominant inefficiency as submission round-trip COUNT, not GPU work and not any single kernel.",
+      "per_site_ms_gpu_wall_exposed_disp": {
+        "attn_out_chain": [
+          32.5,
+          79.75,
+          47.24,
+          1156.2
+        ],
+        "routed_moe": [
+          32.36,
+          55.81,
+          23.45,
+          440.0
+        ],
+        "attn_project": [
+          17.77,
+          42.46,
+          24.69,
+          760.0
+        ],
+        "indexer_score": [
+          1.39,
+          20.13,
+          18.74,
+          56.0
+        ],
+        "compressor": [
+          0.67,
+          10.37,
+          9.69,
+          51.0
+        ],
+        "indexer_topk": [
+          0.71,
+          6.25,
+          5.54,
+          12.9
+        ],
+        "matvec_q5_K": [
+          2.34,
+          1.71,
+          -0.63,
+          3.0
+        ]
+      },
+      "site_wall_sum_ms": 216.47,
+      "step_ms": 227.86,
+      "coverage": "95.0%",
+      "step_composition_pct": {
+        "gpu": 38.6,
+        "encode": 25.8,
+        "drain": 31.3,
+        "residual": 4.3
+      },
+      "mechanism": "146 command buffers + 40 host charges per token; 38 cb.commit() sites. Each served site does command_buffer_at(label) -> commit -> wait_and_charge_gpu. indexer_score burns 20.13 ms wall for 1.39 ms GPU (14.5x).",
+      "fix_pattern_already_in_file": "attn_out_chain takes cb_in: Option<CommandBuffer> (:5596-5601) and reuses the caller buffer at :5700. indexer_score_one_with_key has no such param - its chain: Option<IndexerChain> fuses stages into its OWN new buffer, saving encoders but not round trips.",
+      "ceiling_table": {
+        "gpu_only_zero_host": "87.98 ms -> 11.366 tok/s",
+        "one_round_trip": "104.24 -> 9.593",
+        "half_host": "157.94 -> 6.331",
+        "measured": "227.91 -> 4.388"
+      },
+      "DECISIVE": "With ZERO host cost, GPU alone is 11.366 tok/s. Reference step is 42.74 ms. 87.98/42.74 = 2.06x over budget. The kernel-rewrite objective is closed a third way.",
+      "available_lever": "Round-trip collapse (give served sites cb_in like attn_out_chain). Up to 2.6x (4.39 -> 11.37 tok/s). Not forbidden by arithmetic. Still does not reach 24.8.",
+      "counters": "PER-STEP, not cumulative - verified by differencing consecutive token rows (deltas ~0)."
     }
   }
 }
