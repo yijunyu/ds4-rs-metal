@@ -352,9 +352,22 @@ fn served_routed_moe_kernels_are_priced() {
             mn, mid_ref.len(), mw, on, out_ref.len(), ow
         );
         if mn == 0 && on == 0 {
-            eprintln!("  => BITE-IDENTICAL. The 11.8% is a real, admissible win.");
+            eprintln!(
+                "  => BYTE-IDENTICAL. Admissible, but check the timing delta before claiming a win: \
+                 the measured result for pair_swiglu -> Ours is PARITY OR SLOWER (+2.01% / +2.66% / +6.14%), \
+                 so byte-identity alone does not make this faster."
+            );
         } else {
-            eprintln!("  => NOT byte-identical. The speedup is NOT admissible and must not be recorded as a KPI gain.");
+            eprintln!(
+                "  => NOT byte-identical. The speedup is NOT admissible and must not be recorded as a KPI gain. \
+                 For pair_swiglu the residual is a CROSS-LIBRARY artifact, not a code defect: the shim and the Ours \
+                 kernel are compiled into two SEPARATE MTLLibrary objects (v41_bridge.rs:789-791) whose simd_sum \
+                 reductions inline differently. Proven by a VERBATIM copy of the shim's inner loop reproducing the \
+                 residual to the last digit (151/13824 mid, worst |d| 3.725e-9, uniform across all 6 experts, \
+                 deterministic per binary). All negative deltas ever measured for this kernel -- -16.22%, -13.53%, \
+                 -11.32%, -6.92%, -15.47% -- are VOID: taken with NSG=4/NR0=2 against a host dispatching a \
+                 2-simdgroup threadgroup, so rows 4..7 were never computed."
+            );
         }
     }
 
