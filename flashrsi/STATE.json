@@ -8,11 +8,11 @@
     "G": "1/1",
     "P": "218700ms"
   },
-  "kpis_note": "C met on the amended per-slot target (banked 64.7). C4 open and now known to require continuous batching: measured batching factor 0.99x vs the reference 1.888x (64.8), cause identified as serial serving plus no batch axis in the V4.1 decode path (64.9). No kernel rewrite is indicated.",
+  "kpis_note": "C met on the amended per-slot target (banked 64.7). C4 open; kernel axis exhausted (65.0), needs continuous batching (64.9). No kernel rewrite indicated.",
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "C4 is now fully characterized and requires a CONCURRENCY FEATURE, not tuning: the server serves requests strictly serially (lib.rs:455, lib.rs:263) and v41_step::decode_step takes one token/pos/state (v41_step.rs:454) so there is no batch axis to enable. Continuous batching exists in the repo (batched_decode.rs) but on the incompatible ds4flash stack and is documented raw-flash-only. Round 64.9 banked this and requested an owner decision among: (a) authorize continuous batching on the V4.1 stack; (b) accept C4 as out of scope and close with C=6.492/6.20 met; (c) re-scope C4. Do not begin the rewrite before the decision."
+    "next_action": "Kernel axis EXHAUSTED: round 65.0 closed the last open knob (attn_out_low_q8 nsg -- live via FC_mul_mv_nsg index 600 but load-bearing via the NSG*NQ block stride, and already at upstream geometry; the suspected 256-byte threadgroup overflow was disproved -- it came from reading the dual-matrix overload of the same-named impl). Combined with 65/64.6 (step is additive; GPU=0 caps at 9.34 tok/s) and 64.8/64.9 (batching factor 0.99x vs 1.888x; serial scheduler; no batch axis in v41_step::decode_step), C4 has no kernel-side path left. The C4 decision from 64.9 is the gating item: (a) authorize continuous batching on the V4.1 stack; (b) accept C4 as out of scope and close with C=6.492/6.20 met; (c) re-scope C4. Do not begin the rewrite before the decision."
   },
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T07:14:00Z",
+  "updated": "2026-11-13T08:00:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -770,6 +770,22 @@
       "consequence": "C4=17.5 needs a new batch axis in decode_step + per-seq state + a collecting scheduler + preserved byte-identity. Architectural feature, not tuning.",
       "decision_requested_of_owner": "The effort class changed. Asked owner to choose: (a) authorize continuous batching on the V4.1 stack (large); (b) accept C4 as out of scope and close with C=6.492/6.20 met; (c) re-scope C4 to a target serial serving can honestly reach.",
       "no_kernel_work_indicated_or_performed": true
+    },
+    "round65_0_attn_out_nsg_closed": {
+      "question": "Is nsg on attn_out_low_q8 (v41_bridge.rs:5522) a free tuning knob?",
+      "answer": "No -- it is live but load-bearing; the kernel is already at upstream geometry.",
+      "resolved": {
+        "nsg_wiring": "FC_mul_mv_nsg = function_constant(FC_MUL_MV+0), FC_MUL_MV=600 (ds4_metal.m:4697); mv_pipeline sets Short index 600 (v41_bridge.rs:2363-2367). host nsg=4 matches upstream get_mul_mv_pipeline(...,4).",
+        "nsg_not_free": "dense.metal:161 for(ib=ib0; ib<nb; ib+=NSG*NQ) -- block stride is NSG*NQ, so NSG must equal the true simdgroup count; host nsg and MTLSize(32,nsg,1) must agree, and they do.",
+        "threadgroup_mem_256_correct": "helper_mv_reduce_and_write<NR0> (dense.metal:74) uses NR0=2 planes at stride NW=32 -> 32*2*4=256 bytes. Upstream passes the same 32u*2u*sizeof(float) at ds4_metal.m:26100. Our v41_bridge.rs:5538 matches. NO overflow.",
+        "row_coverage_consistent": "kernel r0=tgpig.x*N_R0_Q8_0 (macro=2, ds4_metal.m:4695) vs host row_groups=rank/args.nr0 (nr0:2). Same value. No skipped rows."
+      },
+      "disproved_hypotheses": [
+        "threadgroup-memory overflow (512 needed vs 256 allocated) -- arose from reading the WRONG impl: dense.metal has two kernel_mul_mv_q8_0_f32_impl overloads, at :116 (single-matrix, used) and :352 (dual-matrix, not used).",
+        "N_R0_Q8_0 vs args.nr0 row-coverage mismatch -- both are 2."
+      ],
+      "method_note": "Resolve an overloaded template impl from its call site (moe.metal:3436 kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, thread ds4_metal_args_mul_mv &>), never from a name match.",
+      "consequence": "The kernel axis is now exhausted on both named kernels. C4 has no remaining kernel-side path; it requires continuous batching (64.9)."
     }
   }
 }
