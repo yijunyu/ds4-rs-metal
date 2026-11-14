@@ -10095,6 +10095,38 @@ impl MoeExpertQuant {
         Ok(n as u64 / bs * ts)
     }
 
+    /// Refuse a name the emitted library does not actually define.
+    ///
+    /// The two selectors below used to be pure name lookups: they mapped a
+    /// `GgmlType` to a symbol and returned `Ok`, whether or not any kernel of
+    /// that name existed. The failure then surfaced far away as
+    ///
+    ///     ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32 is not in our emitted
+    ///     library: Function '...' does not exist
+    ///
+    /// raised by `ours_pipeline` at load, after the layer had already been
+    /// admitted. IQ1_S was in exactly that state: named since the emitter arm
+    /// landed, defined nowhere. Checking here makes the same defect a load-time
+    /// error with the offending symbol named, which is what the guard test
+    /// `v41_moe_quant_table` asserts and what the bridge's own contract at
+    /// `:2160` claims.
+    ///
+    /// The check is over the concatenated emitted source (`v41.metal` plus the
+    /// handwritten `v41_ext.metal`), i.e. exactly what gets compiled, so it
+    /// needs no GPU and no model file.
+    fn require_defined(name: &str) -> Result<()> {
+        let ours = ours_name(name);
+        let needle = format!("kernel void {ours}(");
+        if !crate::v41_source::v41_emitted_source().contains(&needle) {
+            bail!(
+                "the emitted library does not define {ours} -- {name} is named but \
+                 unimplemented; add the kernel to \
+                 benchmarks/ds4_msl/handwritten_v41/v41_ext.metal before admitting the type"
+            );
+        }
+        Ok(())
+    }
+
     /// The fused gate+up kernel for this layer, and its row stride.
     pub fn pair_kernel(&self, in_dim: u32) -> Result<(&'static str, u64)> {
         let name = match self.gate_up {
@@ -10107,6 +10139,7 @@ impl MoeExpertQuant {
                  before admitting the type, or the model loads and bails mid-decode"
             ),
         };
+        Self::require_defined(name)?;
         Ok((name, Self::row_bytes(self.gate_up, in_dim)?))
     }
 
@@ -10123,6 +10156,7 @@ impl MoeExpertQuant {
                  admitting the type"
             ),
         };
+        Self::require_defined(name)?;
         Ok((name, Self::row_bytes(self.down, mid_dim)?))
     }
 }

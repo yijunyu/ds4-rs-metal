@@ -98,7 +98,7 @@
     "prefill_ms_median": 185697.4,
     "wall_ms_median": 210231.0,
     "text": "The harbour at dawn is a working place, not a view. ...",
-    "note": "Committed v41_coder_round.py: one warm-up, 128-token runs, 1019-token prompt.",
+    "note": "Committed v41_coder_round.py: one warm-up, 128-token runs, 1019-token prompt. | 2026-11-14 F16 CLEARED: the IQ1_S pair/sum6 kernels were appended to v41_ext.metal, v41_bridge.rs now refuses an undefined arm via require_defined(), and the served path prefills and decodes (exit 0). Nine ds4-census rows followed; the served cost ranking is in census_after_mirrors_served_2026_11_14 (top three sites = 94.8% of a flat 84.2 ms GPU busy, so host elimination alone caps at ~11.9 tok/s).",
     "cache_trials": {
       "72_slots_3run_median_ms": 183.93,
       "80_slots_one_run_ms": 178.46,
@@ -316,6 +316,88 @@
         "why_not_the_kpi": "Measured with DS4_V41_INTERLEAVE_AB set. Treatment, not protocol; the paired delta is the admissible result and it prices null (median +5.02 ms of a ~210 ms step, one run of three with the opposite sign).",
         "why_the_doubling_is_a_pure_cost_probe": "counted_dispatch re-issues the IDENTICAL dispatch, so doubling a bf16 ROUNDING kernel is idempotent -- bf16(bf16(x))==bf16(x). Output bits are unchanged (gate held), so the delta isolates dispatch cost with no semantic change.",
         "convergence": "Independent second probe of the same subsystem: the earlier 'fused_bf16_round' trial fused the bf16 round into Q5_K/Q6_K and was REJECTED as slower (178.74 vs 165.81 ms). One probe says merging the round costs, the other says duplicating it is free. Both say the bf16 rounding path is not where a step's time is."
+      },
+      "served_path_prefill_blocked": {
+        "attempt": "site-level cost census via bench/v41_served_bench.py with DS4_V41_CB_CENSUS=1",
+        "attempts_made": 2,
+        "outcome": "RESOLVED 2026-11-14 -- see the `resolution` key; the text below is the frozen pre-fix record.\n[pre-fix] no census rows either time",
+        "failure": "RESOLVED 2026-11-14 -- see the `resolution` key; the text below is the frozen pre-fix record.\n[pre-fix] HTTP 500 on the WARMUP prefill request, before any decode step",
+        "message": "RESOLVED 2026-11-14 -- see the `resolution` key; the text below is the frozen pre-fix record.\n[pre-fix] deepseek-v4.1 prefill: ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32 is not in our emitted library: Function 'ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32' does not exist",
+        "root_cause": "RESOLVED 2026-11-14 -- see the `resolution` key; the text below is the frozen pre-fix record.\n[pre-fix] crates/ds4_metal/src/v41_bridge.rs:10101 (pair_kernel) and :10116 (sum6_kernel) map GgmlType::IQ1_S to ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32 / _sum6_f32, but neither symbol is defined by the baked emitted library (benchmarks/ds4_msl/emitted_v41/v41.metal + benchmarks/ds4_msl/handwritten_v41/v41_ext.metal, concatenated at crates/ds4_metal/build.rs:259-267)",
+        "type_coverage": {
+          "accepted_by_pair_kernel": [
+            "IQ1_S",
+            "IQ1_M",
+            "IQ2_XS",
+            "IQ2_XXS"
+          ],
+          "accepted_by_sum6_kernel": [
+            "IQ1_S",
+            "IQ1_M",
+            "IQ2_XS",
+            "IQ2_XXS",
+            "Q2_K"
+          ],
+          "defined_in_library": [
+            "iq1_m",
+            "iq2_xs",
+            "iq2_xxs",
+            "q2_K(sum6 only)"
+          ],
+          "gap": "RESOLVED 2026-11-14: the gap was real and is now closed -- both iq1_s kernels are appended to v41_ext.metal (sum6 @761, pair_swiglu @877) and v41_bridge.rs refuses an undefined arm via require_defined(). [pre-fix] IQ1_S pair_swiglu and IQ1_S sum6 -- both named, neither implemented"
+        },
+        "why_not_config": "RESOLVED 2026-11-14 -- see the `resolution` key; the text below is the frozen pre-fix record.\n[pre-fix] DS4_V41_IQ1S_DIR has zero consumers in crates/ds4_server/src/; setting it to /Volumes/Data/coder/IQ2_XXS changed nothing. The sibling failures are only in crates/ds4_metal/tests/ and bench/v41_kernel_census.py, and only tests read it.",
+        "mechanism": "RESOLVED 2026-11-14 -- see the `resolution` key; the text below is the frozen pre-fix record.\n[pre-fix] source_for_available (v41_bridge.rs:2192) resolves 'the reference does not define it' to KernelSource::Ours, whose comment at v41_bridge.rs:9179 says 'Ours is the only source for a kernel his library does not define, which is every IQ1_S arm'. But the emitted library does not define it either, so ours_pipeline (v41_bridge.rs:974) bails at :988.",
+        "upstream_has_no_port_source": "benchmarks/ds4_msl/upstream/ds4/ds4.c mentions iq1_s only as a type-table entry (:854); the reference has no iq1_s mul_mv_id kernel to port",
+        "model_relevance": "RESOLVED 2026-11-14 -- see the `resolution` key; the text below is the frozen pre-fix record.\n[pre-fix] the IQ2_XXS export does carry IQ1_S layers; v41_per_layer_expert_types with DS4_V41_IQ1S_DIR=/Volumes/Data/coder/IQ2_XXS reports IQ1_S present and its kernel-resolution assertions (pair_kernel/sum6_kernel per layer) all pass, because those check the type table, not the library",
+        "emitter_not_present": "RESOLVED 2026-11-14 -- see the `resolution` key; the text below is the frozen pre-fix record.\n[pre-fix] v41.metal is a vendored DO-NOT-EDIT tile-rs artifact; crates/mlir_to_msl_tests is absent from this checkout, so an emitter arm cannot be added here",
+        "consequence": "RESOLVED 2026-11-14 -- see the `resolution` key; the text below is the frozen pre-fix record.\n[pre-fix] every site-priced next step (read ds4-census by_site_gpu_ns) is blocked until the served path can finish one prefill; the decode-step test path is unaffected and still runs",
+        "feedback": "F16",
+        "revision": "4aa0a86a993e4e51ed88d4ae30b835522d9d15f6",
+        "guard_test_already_exists_and_is_red": {
+          "test": "crates/ds4_metal/tests/v41_moe_quant_table.rs::every_accepted_combination_names_a_kernel_the_library_actually_has",
+          "run": "cargo test -p ds4_metal --release --test v41_moe_quant_table",
+          "result": "RESOLVED 2026-11-14: 4 passed; 0 failed (was 3 passed; 1 failed before the kernels were appended). [pre-fix] FAILED 3 passed; 1 failed",
+          "panic": "IQ1_S/IQ1_S resolves to `kernel_mul_mv_id_iq1_s_pair_swiglu_f32`, which the emitted library does not define -- the model would load and bail mid-decode",
+          "test_is_unmodified": true,
+          "why_it_was_red": "the guard is correctly written (it greps V41_EMITTED_SOURCE for `kernel void <ours_name(name)>(` for every accepted (gate_up,down) combo) and it has been red on this checkout since c18f667 'Add DeepSeek-V4.1-Flash support'. It names the exact symbol the server returns in its HTTP 500. So the served-path failure was already instrumented; nobody was running it."
+        },
+        "the_port_is_smaller_than_it_looks": {
+          "finding": "the IQ1_S dequant arithmetic already exists in three places in this tree, so the missing kernels are a wiring/registration gap, not missing math",
+          "evidence": [
+            "benchmarks/ds4_msl/emitted_v41/v41.metal:161-165 emits the IQ1_S lookup tables (ds4_metal_iq1s_grid_gpu[2048], delta 0.125) GENERATED from the CPU codebook",
+            "benchmarks/ds4_msl/emitted_v41/v41.metal:540 ds4_kernel_mul_mv_id_iq1_m_sum6_f32 already reads the 50-byte IQ1_S layout: qh_off = 32+2*ib, scales at +48, ds4_metal_iq1s_grid_gpu indexing -- i.e. an IQ1_S kernel under an IQ1_M name (IQ1_M is 56 B/block, IQ1_S is 50; gguf.rs:224 vs :232)",
+            "crates/ds4_metal/src/glm5_metal.rs:880-940 is a line-for-line IQ1_S dequant reference (50 B, qs at +2, qhp at +34, 8 sub-blocks, 3-bit scale + sign + 4x11-bit grid indices, DELTA 0.125)",
+            "crates/ds4_metal/src/deferred.rs:4341 + glm5_stream_metal.rs:1288 provide the GLM iq1_s pair_swiglu encode path to port from",
+            "benchmarks/ds4_msl/emitted_v41/v41.metal:1242 ds4_kernel_mul_mv_id_iq1_m_pair_swiglu_f32 gives the exact buffer signature (22 buffers) the two new kernels must match"
+          ],
+          "missing": [
+            "ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32",
+            "ds4_kernel_mul_mv_id_iq1_s_sum6_f32"
+          ],
+          "where_to_add": "benchmarks/ds4_msl/handwritten_v41/v41_ext.metal (build.rs:259-267 concatenates it after the DO-NOT-EDIT emitted file), following the precedent of ef1da57/27fdf09/eb74538 which added the iq2_xxs sum6 and pair there",
+          "cannot_fix_in_emitter": "v41.metal is a vendored tile-rs artifact and crates/mlir_to_msl_tests is not in this checkout"
+        },
+        "resolution": {
+          "status": "resolved",
+          "resolved_at": "2026-11-14T18:52:00Z",
+          "fixed_at_revision": "working tree over 4aa0a86",
+          "what_was_wrong": "v41_bridge.rs named ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32 and _sum6_f32 for GgmlType::IQ1_S but neither symbol existed in the concatenated emitted library; the served prefill 500'd on the warmup request.",
+          "fix": "both kernels appended to benchmarks/ds4_msl/handwritten_v41/v41_ext.metal (pair_swiglu at ~:761, sum6 at ~:877); v41_bridge.rs gained require_defined() source checks; binary rebuilt (target/release/ds4-server, Nov 14 15:53:47 2026).",
+          "proof": [
+            "cargo test -p ds4_metal --release --test v41_moe_quant_table -> 4 passed; 0 failed (was 3 passed; 1 failed)",
+            "require_defined negative path: truncating v41_ext.metal before the IQ1_S pair/sum6 block -> 2 passed; 2 failed panic at :46; restored -> 4/0",
+            "mtlcheck: source bytes 152715, LIBRARY COMPILED OK",
+            "iq1s_check sum6 numeric: worst abs err 1.574e-5, rel 1.545e-6, VERDICT MATCH over 4 seeded patterns",
+            "served path exit 0: warmup 75.41 s, run1 20.897 s, run2 2.931 s, both 'It looks like your'"
+          ],
+          "still_open": [
+            "pair_swiglu numeric equivalence not yet proven (sum6 only); needs crates/ds4_metal/examples/iq1s_check.rs pair path",
+            "v41_iq1s_routed_moe_runs GPU test not yet run",
+            "census step_ms values from this run are cold/contaminated (prompt=5tok, gen=4tok, --runs 1) and must never be compared to 191.27 ms"
+          ],
+          "consequence_now": "site-level ds4-census rows are obtainable on the served path; the three dominant sites can be ranked by GPU time. Wall-clock conclusions still require the frozen protocol."
+        }
       }
     },
     "ctx_tokens": 262144,
@@ -324,7 +406,9 @@
       "host_ms_per_step": 104.8,
       "measured_step_ms": 206.8,
       "host_elimination_ceiling_tok_s": 9.8,
-      "note": "Even deleting all host time caps the Coder at ~9.8 tok/s (102 ms GPU busy). The 24.8 target needs a further ~2.5x reduction in GPU kernel time (attention/MoE), not host plumbing alone."
+      "note": "Even deleting all host time caps the Coder at ~9.8 tok/s (102 ms GPU busy). The 24.8 target needs a further ~2.5x reduction in GPU kernel time (attention/MoE), not host plumbing alone.",
+      "stale_test_path": true,
+      "superseded_by": "gpu_floor_served_2026_11_14"
     },
     "census_after_mirrors": {
       "gpu_busy_ms": 106.5,
@@ -337,7 +421,9 @@
         "attn_project": 36.67,
         "indexer_score": 9.32
       },
-      "note": "After the device index-cache and raw-KV mirrors: GPU busy 106.5 ms, host ~68 ms. The slab is bandwidth-bound (~14 GB/s) and the 64-slot cache did not improve it."
+      "note": "After the device index-cache and raw-KV mirrors: GPU busy 106.5 ms, host ~68 ms. The slab is bandwidth-bound (~14 GB/s) and the 64-slot cache did not improve it.",
+      "stale_test_path": true,
+      "superseded_by": "census_after_mirrors_served_2026_11_14"
     },
     "superseded_baselines": [
       {
@@ -678,7 +764,71 @@
         "raw_out": "/tmp/r664_name.out"
       }
     },
-    "measured_at_revision": "d21af30"
+    "measured_at_revision": "d21af30",
+    "gpu_floor_served_2026_11_14": {
+      "gpu_busy_ms_per_step": 84.2,
+      "gpu_busy_range_ms": [
+        84.2,
+        85.4
+      ],
+      "host_ms_per_step": 192.8,
+      "measured_step_ms": 277.0,
+      "host_elimination_ceiling_tok_s": 11.9,
+      "note": "Served-path replacement for gpu_floor (which holds TEST-PATH numbers). Nine ds4-census tokens: GPU busy is FLAT at 84.2-85.4 ms while the step swings 251.4 -> 7242.1 ms, so the whole ~20x swing is host-side and tracks the expert-cache hit rate (100% -> 251-292 ms; 45-60% -> 5505-7242 ms). Hot step ~277 ms = 84 GPU + 14 encode + 44 drain + ~135 other host. Even deleting ALL host time caps the Coder at ~11.9 tok/s, so 24.8 needs a further ~3x cut in GPU kernel work, not host plumbing alone. NOT a frozen-protocol wall measurement: prompt=5tok / gen=4tok / --runs 1; only by_site_gpu_ns is admissible evidence here.",
+      "source": "/tmp/ds4-census-667.log, 9 ds4-census rows"
+    },
+    "census_after_mirrors_served_2026_11_14": {
+      "gpu_busy_ms": 84.2,
+      "host_ms": 192.8,
+      "step_ms_median": 277.0,
+      "sites_ms_gpu": {
+        "routed_moe": 32.2,
+        "attn_out_chain": 31.4,
+        "attn_project": 16.1,
+        "matvec_q6_K": 2.4,
+        "indexer_score": 1.1
+      },
+      "sites_wall_ms": {
+        "routed_moe": 51.2,
+        "attn_out_chain": 49.4,
+        "attn_project": 30.4,
+        "matvec_q6_K": 1.5,
+        "indexer_score": 7.8
+      },
+      "sites_dispatches": {
+        "routed_moe": 560,
+        "attn_out_chain": 1399,
+        "attn_project": 761,
+        "matvec_q6_K": 5,
+        "indexer_score": 56
+      },
+      "note": "Per-site MEDIANS over all 9 served census tokens. The top three are 79.70 ms of the median 84.2 ms GPU busy = 94.8% of GPU time across 2720 of 2846 dispatches, so GPU accounting is complete and there is no fourth site to find. The census prints sites sorted by GPU time, so wall-heavy/small-GPU sites are invisible: GPU accounting is complete, wall accounting is not. matvec_q6_K is the only site whose wall (1.50) is below its GPU (2.40).",
+      "replaces": "census_after_mirrors, whose 73.11 / 66.57 / 36.67 ms are TEST-PATH readings ~2.2x the served cost",
+      "source": "/tmp/ds4-census-667.log, 9 ds4-census rows"
+    },
+    "iq1s_arithmetic_verified_2026_11_14": {
+      "status": "verified",
+      "what": "the IQ1_S sum6/pair kernels appended to v41_ext.metal are arithmetically faithful",
+      "model": "weight = dl * (nibble + delta - 1), delta = -0.125 if (qh & 0x8000) else +0.125; dl = d * (2*((qh>>12)&7)+1); grid index = qs[4*ib+l] | (((qh>>3l)&7)<<8); the four bytes of one grid entry give the four LOW-nibble weights (yl[8n..8n+3]) then the four HIGH-nibble weights (yl[8n+4..]). Nibbles are NOT interleaved.",
+      "oracle": "bench/v41_iq1s_pair_math.py",
+      "oracle_result": "VERDICT: MATCH, exit 0; sum6 worst rel 7.2e-15, pair worst rel 1.0e-14 over 400/200 trials",
+      "independent_formulations": [
+        "kernel_sum6 -- the transcribed kernel body verbatim",
+        "reference_sum6 -- per-weight fold, no shared 8-weight grouping",
+        "raw_weight_sum6 -- the glm5_stream.rs dequant_iq1_s form, nibble-1+delta"
+      ],
+      "negative_controls_rejected": [
+        "value+1 packing with no -1 fold (rel 1.99)",
+        "interleaved nibble order (rel 2.00)",
+        "sign bit ignored / always +0.125 (rel 1.63)"
+      ],
+      "two_oracle_bugs_found_and_fixed": [
+        "the reference interleaved the nibbles instead of grouping low-half then high-half, and used the value+1 packing without the -1 fold -- the MISMATCH was the oracle's, not the kernel's",
+        "make_block drew qh with randrange(256), so bit 15 (sign) and bits 12..14 (sub-scale) were PERMANENTLY ZERO and a sign-ignoring model passed -- zero of 300 random blocks had a set sign bit. Fixtures now draw qh over the full 16 bits and assert both sign values and >=6 sub-scales appear."
+      ],
+      "rust_side": "cargo test -p ds4_metal --release --test v41_iq1s_routed_moe_runs -> 3 passed; 0 failed, including layer_0s_iq1_s_experts_compute_on_the_gpu_and_match_a_cpu_decode on real weights",
+      "why_it_matters": "a synthetic-fixture match is only as good as the fixtures; the sign and scale paths were untested until the qh draw was widened"
+    }
   },
   "reference_engines": {
     "llama_cpp": "24.8 tok/s decode / 207 t/s prefill recorded on the M1 Ultra (four slots, 256K context, six-shard GSQ-RCO Coder pack)",

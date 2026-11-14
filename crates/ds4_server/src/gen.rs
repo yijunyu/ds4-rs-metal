@@ -895,11 +895,14 @@ where
         //
         // `tg/disp` is how much of the machine one dispatch asks for. It is a
         // real signal but NOT a price: this dump carries no per-kernel time,
-        // whereas `ds4-census` does (`attn_out_chain` 73.1 ms, `routed_moe`
-        // 66.6 ms). Round 58 ranked by `tg/disp` alone and named the rms_norm
-        // family first; round 59 measured that lever at ~7.9 ms of a 197.5 ms
-        // step, i.e. 5.27 tok/s best case against a 24.8 target. Price a
-        // candidate in ms before acting on this ranking.
+        // whereas `ds4-census` does. Round 66.8 read those prices off the
+        // served path: `attn_out_chain` 31.4 ms GPU, `routed_moe` 32.2 ms,
+        // `attn_project` 16.1 ms -- 94.8% of a flat 84.2 ms GPU busy. (The
+        // 73.1 / 66.6 ms figures quoted here earlier were test-path readings,
+        // ~2.2x the served cost.) Round 58 ranked by `tg/disp` alone and named
+        // the rms_norm family first; round 59 measured that lever at ~7.9 ms of
+        // a 197.5 ms step, i.e. 5.27 tok/s best case against a 24.8 target.
+        // Price a candidate in ms before acting on this ranking.
         if std::env::var("DS4_V41_KERNEL_GEOM").as_deref() == Ok("1") {
             let (geom, total, conflicts) = runner.bridge().kernel_geometry();
             eprintln!(
