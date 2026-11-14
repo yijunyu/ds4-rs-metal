@@ -895,11 +895,22 @@ where
         //
         // `tg/disp` is how much of the machine one dispatch asks for. It is a
         // real signal but NOT a price: this dump carries no per-kernel time,
-        // whereas `ds4-census` does. Round 66.8 read those prices off the
-        // served path: `attn_out_chain` 31.4 ms GPU, `routed_moe` 32.2 ms,
-        // `attn_project` 16.1 ms -- 94.8% of a flat 84.2 ms GPU busy. (The
-        // 73.1 / 66.6 ms figures quoted here earlier were test-path readings,
-        // ~2.2x the served cost.) Round 58 ranked by `tg/disp` alone and named
+        // whereas `ds4-census` does. Round 66.9 read those prices off the
+        // served path as a 385-row steady-state aggregate: `routed_moe` 31.7 ms
+        // GPU / 54.6 ms wall / 440 disp, `attn_out_chain` 29.2 ms GPU / 64.4 ms
+        // wall / 1156 disp, `attn_project` 16.9 ms GPU / 37.1 ms wall / 760 disp
+        // -- the top three are 77.8 ms, 93.8% of a flat 82.9 ms GPU busy. The
+        // dispatch counts are WORKLOAD, not cost: `attn_out_chain` issues 1156
+        // dispatches for 29.2 ms while `routed_moe` issues 440 for 31.7 ms, so
+        // ranking by dispatch count ranks the wrong family first. (The earlier
+        // 31.4 / 32.2 / 16.1 ms and 560 / 1399 / 761 disp figures came from a
+        // 9-row cold census; the 73.1 / 66.6 ms figures before those were
+        // test-path readings, ~2.2x the served cost. Both are superseded, not
+        // rewritten.) Note also that this dump's top-6-by-GPU cut cannot show a
+        // host site: a host charge has no GPU time by construction. Round 66.9
+        // fixed that in `census_summary`; the host sites turn out to be 4-8% of
+        // the step, so the step is dominated by GPU plus serialize cost, not by
+        // host memcpy. Round 58 ranked by `tg/disp` alone and named
         // the rms_norm family first; round 59 measured that lever at ~7.9 ms of
         // a 197.5 ms step, i.e. 5.27 tok/s best case against a 24.8 target.
         // Price a candidate in ms before acting on this ranking.

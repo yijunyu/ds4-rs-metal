@@ -873,6 +873,56 @@
       "supersedes": "coder_kpi.census_after_mirrors_served_2026_11_14 and coder_kpi.gpu_floor_served_2026_11_14, whose 73.1/66.6-family and 31.4/16.1 ms site figures came from cold contaminated census rows (step 277-4758 ms) and the test path. Those are retained but marked stale.",
       "what_it_does_not_change": "the conclusion. Top-3 still ~94% of a flat GPU step, so host elimination alone still caps at ~12 tok/s and 24.8 tok/s still requires cutting GPU kernel work, not host overhead.",
       "source": "/tmp/ds4-coder-round.log, 385 ds4-census rows across 3 x 128-token runs"
+    },
+    "budget_arithmetic_2026_11_14": {
+      "revision": "corrected 2026-11-14 after the census host-split fix (v41_bridge.rs census_summary) made the non-GPU time visible for the first time",
+      "why_it_exists": "an earlier note in this campaign said 24.8 tok/s needs '~3x less GPU kernel work'. That is wrong and it is wrong in the dangerous direction: it makes the target look further away than it is, which discourages the right arm.",
+      "why_that_was_wrong": "dividing the full host-inclusive step (192.05 ms) by the target budget (40.32 ms) gives 4.76x and explains nothing, because most of the step is not kernel work that a GPU-side cut can touch.",
+      "second_correction": {
+        "what_was_wrong": "the previous version of this key reported 'host_now_ms: 109.2' derived as step - GPU. That lumps four different things into one number and calls all of them host. The census host-split shows the non-GPU time is mostly NOT host work.",
+        "measured_split_ms_of_a_195.0_ms_step": {
+          "gpu_busy": 82.5,
+          "host_data_movement_moe_slab": 8.3,
+          "encode_build_command_buffers": 34.7,
+          "drain_submit_plus_completion_delivery": 61.0,
+          "note": "sums to 186.5 of 195.0 ms (96%); the residual is the head and close_cost attribution"
+        },
+        "why_encode_is_34_7_and_not_43_0": "encode_ns is measured open->wait_and_charge_gpu and therefore already CONTAINS every charge_host_site interval (open_host_ns is subtracted from by_site_ns at v41_bridge.rs:2107 and :1348, but never from encode_ns). Subtracting the ~8.3 ms of host charges once avoids double-counting them. Source: /tmp/ds4-host-census72.log, 129 warm census rows at DS4_V41_EXPERT_CACHE=72.",
+        "drain_is_not_host_compute": "drain_ns = blocked.saturating_sub(gpu) at v41_bridge.rs:2173, i.e. wait_until_completed() minus the GPU's own busy window. It is the host BLOCKED, which is submit latency plus completion delivery, not CPU work."
+      },
+      "the_thing_this_actually_identifies": {
+        "finding": "the step is SERIALIZED, not host-bound. Every command buffer is built, committed and then hard-waited (cb.wait_until_completed(), v41_bridge.rs:2149) before the next is opened. The GPU is therefore busy only 82.5/195.0 = 42% of the step.",
+        "counts": "151 command buffers and 2465 dispatches per token, while the GPU is idle 58% of the time",
+        "corollary_that_kills_a_favourite_arm": "removing GPU work does not remove encode or drain time, because those are per-command-buffer, not per-unit-of-GPU-work. A 2x kernel cut that leaves the buffer count unchanged buys much less than 2x.",
+        "two_ceilings": {
+          "if_kernels_became_free": "104.0 ms = 9.62 tok/s (encode + host + drain remain)",
+          "if_host_and_sync_became_free": "82.5 ms = 12.12 tok/s (GPU remains)",
+          "target": "40.32 ms = 24.8 tok/s, which is BELOW BOTH CEILINGS, so reaching it requires cutting GPU work and the per-buffer serialize cost together"
+        }
+      },
+      "correct_statement": {
+        "target_step_budget_ms": 40.32,
+        "step_now_ms": 195.0,
+        "gpu_now_ms": 82.5,
+        "gpu_cut_needed_to_hit_budget_if_everything_else_were_free": "2.05x (82.5 -> 40.3 ms)",
+        "the_real_requirement": "step <= 40.32 ms total. Neither a kernel cut alone (ceiling 12.12 tok/s) nor a serialize/host cut alone (ceiling 9.62 tok/s) can reach it. The two ceilings are each roughly half the target, which is the shape of the problem: this is a 2x-on-two-axes problem, not a 3x-on-one."
+      },
+      "evidence": "/tmp/ds4-host-census72.log (129 warm ds4-census rows, host-split lines present, slab on, expert cache 72); the frozen protocol reproduced at 192.90 ms / 5.184 tok/s and was correctly REJECTED by the ledger gate as not beating the stored 191.27 ms",
+      "status": "the 12.06 tok/s host-elimination ceiling stands; what changes is WHY. It is serialize latency (drain 61.0 ms + encode 34.7 ms), not host memcpy (8.3 ms)."
+    },
+    "no_wait_is_a_probe_not_a_lever_2026_11_14": {
+      "status": "DEAD END -- recorded so it is not re-proposed as a performance arm",
+      "what_was_tried": "DS4_V41_NO_WAIT=1 was run as an A/B arm to price the per-command-buffer serialize cost (encode 34.7 ms + drain 61.0 ms of a 195.0 ms step). The hypothesis was: if drain is the host blocked in wait_until_completed, deferring every wait should collapse drain and drop the step toward the 82.5 ms GPU-busy floor.",
+      "why_it_cannot_work": "v41_bridge.rs:2141-2143 defers the wait by pushing the command buffer into deferred_cbs and moving on, and close_cost drains them at the token boundary. But crates/ds4_metal/tests/v41_decode_step_runs.rs:152 documents that the logits guard is deliberately NOT bypassed for this flag: 'Bypassing it was the first thing I tried and it was backwards: this guard firing at position 0 is what makes that flag a READBACK DETECTOR rather than a broken arm.'",
+      "consequence": "DS4_V41_NO_WAIT=1 is an instrument for detecting readbacks, not a speed lever. A run that survives it proves nothing about serialize cost, and a run that trips it has not measured a faster step. DO NOT read its wall time as a ceiling.",
+      "observed": "UD-IQ1_S position 0 under the flag: 990 ms wall, 140 cbs + 98 host charges, GPU 0, encode 541, drain 0. GPU 0 is the tell -- the buffers were never waited on, so GPUStartTime/GPUEndTime were never read.",
+      "what_would_actually_price_serialization": "submit command buffers and drain them in BATCHES at a coarser boundary (e.g. per attention stage rather than per dispatch), with the pool cursors made safe for that. That is a real code change, not a flag, and it must keep the logits guard active."
+    },
+    "coder_model_has_no_iq1_s_tensors_2026_11_14": {
+      "status": "boundary condition -- affects which kernels matter to the served number",
+      "finding": "the served benchmark model /Volumes/Data/coder/IQ2_XXS contains no IQ1_S tensors. Its routed-expert kernels in a real decode census are ours:ds4_kernel_mul_mv_id_iq1_m_sum6_f32 (28 disp), ours:ds4_kernel_mul_mv_id_iq1_m_pair_swiglu_f32 (16), kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32_s600=2 (17), kernel_mul_mv_id_iq2_xxs_sum6_f32_s600=2 (8), ours:ds4_kernel_mul_mv_id_iq2_xs_pair_swiglu_f32 (7), ours:ds4_kernel_mul_mv_id_iq2_xs_sum6_f32 (4).",
+      "why_it_matters": "the hand-written IQ1_S pair_swiglu and sum6 kernels added this campaign (v41_ext.metal, committed ad59e61) are never dispatched by the served benchmark. They are correct and verified, and they unblock the prefill 500 on an IQ1_S export, but they cannot move the 5.228 tok/s number. Sizing any arm around them would be a mistake.",
+      "verified_by": "/tmp/ds4-host-census72.log dispatch tables and the v41_decode_step_runs census on the coder model; no iq1_s kernel appears in either."
     }
   },
   "reference_engines": {

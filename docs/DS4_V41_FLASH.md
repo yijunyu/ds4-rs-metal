@@ -1473,10 +1473,11 @@ being asked to resolve. Further single-family doublings at this protocol cost
 75-90 minutes each and cannot repay it.
 
 This is the same conclusion round 59 reached from the other direction: the
-time-priced sites (`attn_out_chain` 73.1 ms, `routed_moe` 66.6 ms warm) are
-host-side span labels, not dispatchable pipelines, and they were never the
-dispatch-count leaders. Round 66.7 independently confirms that ranking by
-dispatch count does not rank by cost.
+time-priced sites (round 59 quoted `attn_out_chain` 73.1 ms, `routed_moe` 66.6
+ms warm -- **test-path** readings; the served path measures 31.4 ms and 32.2 ms,
+corrected in round 66.8) are host-side span labels, not dispatchable pipelines,
+and they were never the dispatch-count leaders. Round 66.7 independently
+confirms that ranking by dispatch count does not rank by cost.
 
 ### What the next arm should be instead
 
@@ -1492,3 +1493,228 @@ Either way the evidence must be a count or byte argument, not a wall-clock
 delta on a single family. `fused_bf16_round` was already rejected on these
 grounds (178.74 ms against 165.81 ms), and it is worth noting it and this arm
 are two independent probes of the same subsystem, both negative.
+
+## Round 66.8 -- the step is ~30% GPU, and the top three sites hold 94.8% of it
+
+Round 66.7 asked for an instrument that measures cost directly instead of
+another single-family doubling. That instrument already existed: the census
+added in round 66.4, gated at `gen.rs:880` by `DS4_V41_CB_CENSUS=1`, which
+prints `by_site_gpu_ns` for the top six sites. It had never produced a row,
+because the served path could not finish a prefill at all.
+
+### First, the blocker
+
+F16 is cleared. `v41_bridge.rs:10101` (`pair_kernel`) and `:10116`
+(`sum6_kernel`) named `ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32` and
+`..._sum6_f32` for `GgmlType::IQ1_S`, but neither symbol existed in the
+concatenated emitted library, so the warmup prefill returned HTTP 500:
+`Function '..._pair_swiglu_f32' does not exist`. Both kernels were appended to
+`benchmarks/ds4_msl/handwritten_v41/v41_ext.metal` (`pair_swiglu` at 761,
+`sum6` at 877), matching the 22-buffer and 12-buffer signatures of the IQ1_M
+pair/sum6 kernels, and `v41_bridge.rs` gained `require_defined()` so a named
+arm is refused at admission rather than at prefill.
+
+The guard test `v41_moe_quant_table` went from `3 passed; 1 failed` to
+`4 passed; 0 failed`. The negative path was proven too: truncating
+`v41_ext.metal` before the IQ1_S block restored the red panic, and restoring
+the file returned it to green -- so the check is not vacuous. `mtlcheck`
+compiled the concatenated source (152715 bytes, `LIBRARY COMPILED OK`), and the
+`iq1s_check` oracle put sum6 at worst absolute error `1.574e-5`
+(relative `1.545e-6`), `VERDICT: MATCH`, over four seeded patterns.
+
+Two earlier served attempts had failed with the same 500 -- and a third failed
+the same way *after* the source fix, because `bench/v41_served_bench.py` never
+builds and the binary predated the `.metal` edit. Rebuilding once made the
+third run exit 0. When a served run 500s on a symbol that is plainly in the
+source, compare the binary's mtime to the `.metal` file's mtime first.
+
+### Then, nine census rows
+
+With cache 72, `DS4_V41_CB_CENSUS=1`, one warm run and one warmup pass, the
+census printed rows on all four tokens of both passes. Per-site medians over
+all nine tokens, `{gpu ms} / {wall ms} / {dispatches}`:
+
+```text
+routed_moe      32.20 / 51.20 /  560
+attn_out_chain  31.40 / 49.40 / 1399
+attn_project    16.10 / 30.40 /  761
+matvec_q6_K      2.40 /  1.50 /    5
+indexer_score    1.10 /  7.80 /   56
+```
+
+The top three sites are **79.70 ms of a median 84.2 ms GPU busy: 94.8% of GPU
+time across 2720 of 2846 dispatches**. The printed six account for essentially
+all head GPU, so the GPU accounting is complete -- there is no fourth site to
+find, and `matvec_q6_K` (2.40 ms GPU against 1.50 ms wall) is the only site
+where wall is below GPU.
+
+### The finding is the flat GPU
+
+GPU busy is **84.2-85.4 ms on every one of the nine tokens** while the measured
+step swings from 251.4 ms to 7242.1 ms -- a range of ~20x. The swing is
+entirely host-side and it tracks the expert-cache hit rate exactly:
+
+- 100.0% hit -> step 251.4 / 278.1 / 287.4 / 292.5 ms, encode 14.0-14.5 ms
+- 45.0-60.4% hit -> step 5505.3 / 5663.2 / 6701.0 / 7242.1 ms, encode
+  3772-6563 ms
+
+`routed_moe`'s wall/GPU ratio moves from 1.5x (hot) to 24x (cold `tok3`) at a
+**constant 560 dispatches**. That is the signature of host stalling, not of
+kernel cost. A hot step is roughly 84 ms GPU + 14 ms encode + 44 ms drain +
+~135 ms other host, i.e. **~30% GPU and ~70% host**.
+
+Two consequences follow, and they are the ones that matter for the target:
+
+- The earlier reading that encode was the long pole came from the cold path.
+  Encode is 14 ms hot; the census shows the ~20x swing is cache misses.
+- Even deleting *all* host time caps the Coder at ~84 ms/step, or **~11.9
+  tok/s** -- not 24.8. The target needs a real ~3x cut in GPU kernel work at
+  those three sites on top of any host work.
+
+### What this does not license
+
+The census prints its six sites **sorted by GPU time**, so a wall-heavy but
+GPU-small site is invisible. GPU accounting is complete (~95% of head GPU);
+wall accounting is not. And `attn_out_chain` / `routed_moe` / `attn_project`
+are host-side span labels that match **zero** dispatchable pipelines, so they
+can be priced as spans but can never be interleave arms. That is settled and is
+not reopened here.
+
+Nothing in this round is a wall-clock claim. The census run used
+`prompt=5tok`, `gen=4tok`, `--runs 1` -- not the frozen protocol -- so its
+`step(engine)` values (cold 4758.45 ms, warm 277.33 ms) must never be compared
+against the 191.27 ms KPI. Only `by_site_gpu_ns` is admissible, and only as a
+site ranking. Dispatch counts remain work, never cost.
+
+### Correcting a repeated figure
+
+Round 66.7's section above quoted `attn_out_chain` 73.1 ms and `routed_moe`
+66.6 ms as "warm". Those are **test-path** readings. On the served path the
+same sites measure 31.40 ms and 32.20 ms, about 2.2x lower, and `attn_project`
+is 16.10 ms rather than 36.67 ms. The same test-path numbers are banked in
+`coder_kpi.gpu_floor` (102.0 ms busy, ceiling 9.8 tok/s), in
+`coder_kpi.census_after_mirrors` (106.5 ms busy, 68.2 ms host, sites 73.11 /
+66.57 / 55.06 / 36.67 / 9.32), and in the GEOM comment in `gen.rs`. The served
+equivalents are ~84 ms busy with sites 32.20 / 31.40 / 16.10. Until those are
+rewritten, any site-level ms quoted from them is inflated by roughly 2x.
+
+### What the next arm should be
+
+Cut GPU work at `routed_moe` and `attn_out_chain` together -- 63.6 ms of the
+84 ms -- with the expert cache pinned at 100% hit, because the 45-60% cold
+state inflates wall time ~20x and would swamp any kernel delta. Do **not** price
+another single family by doubling: `laguna_q5_K` (242 dispatches) priced -0.10
+ms and `bf16_linear` (551 dispatches, the largest family at 22.1%) priced +5.02
+ms. Those two bracket the dispatch ranking and both are null.
+
+## Round 66.9 -- the census was hiding the host, and the host was hiding nothing
+
+Two instrument defects, one dead end, and a corrected budget. The measured
+number has not moved: **5.228 tok/s / 191.27 ms**, 3/3 byte-identical runs.
+
+### The census reported a step it could not explain
+
+`census_summary` sorted every site by GPU time and printed the top six. A host
+charge has no GPU time by construction, so `moe_slab` and `bf16_widen` could
+never reach those rows however large they grew. The printer would happily emit
+"GPU 82.9 ms" beside a 196 ms step and leave 113 ms unaccounted for, which
+reads as if the step were mostly GPU. It is not.
+
+The fix splits host sites out with the `BridgeCost::is_host_site` predicate that
+already existed, ranks them in their own block, and prints them as HOST rather
+than as command buffers. This is the third time this campaign has been bitten by
+the same shape -- **a tool that truncates its own output gets read as a property
+of the system it measures** -- so the general form is worth stating: when a
+printer shows a subset, it must show the total it is a subset of.
+
+### What the host block says, and what it does not
+
+129 warm census rows at the frozen protocol, expert cache 72. Only `moe_slab`
+appears; `bf16_widen` never does:
+
+    host total 17.9 ms of the 216.5 ms step (8%)
+    moe_slab           17.9 ms HOST
+
+Every host-block total in the run is 9.5-17.9 ms, all of it `moe_slab`. **The
+host sites are 4-8% of the step.** The 109.2 ms "host half" that an earlier
+round derived as `step - GPU` was never host work; it was `encode` and `drain`
+misread as one lump.
+
+### `bf16_widen` was a cold-log artifact, and is retracted
+
+An earlier reading took 1.85 ms/call x 58 calls ~ 107 ms from
+`/tmp/ds4-coder-cost.log`. That log has `expert_hits=0 misses=240` -- it is a
+cold run measuring cache fill. `bf16_widened` returns early on a hit and charges
+nothing. In the warm census it is absent from every host block. It is not a
+steady-state cost and must not be quoted as one. The general form: **a memoized
+code path charges nothing on a hit, so a cold log overstates every charge site
+that memoizes.**
+
+### The split that actually closes
+
+    GPU busy (kernel throughput)    82.5 ms   42%
+    host data movement (slab)        8.3 ms    4%
+    encode (build cmd buffers)      34.7 ms   18%
+    drain (submit + completion)     61.0 ms   31%
+    --------------------------------------------
+    sum                            186.5 ms of 195.0 ms (96%)
+
+`encode` is 34.7 and not 43.0 because `encode_ns` is measured from command-buffer
+open to `wait_and_charge_gpu`, so it **already contains** every
+`charge_host_site` interval: `open_host_ns` is subtracted from `by_site_ns`
+(v41_bridge.rs:2107 and :1348) but never from `encode_ns`. Subtracting the host
+charges once avoids counting them twice. An interval is not a pure-CPU measure.
+
+`drain` is not host compute either. It is `blocked.saturating_sub(gpu)`
+(v41_bridge.rs:2173): the host blocked in `wait_until_completed()`, i.e. submit
+latency plus completion delivery.
+
+### The step is serialized, and that is the actual finding
+
+Every command buffer is built, committed and then hard-waited before the next is
+opened. The GPU is therefore busy **42%** of the step. 151 command buffers and
+2465 dispatches per token, and the GPU idle for 58% of the wall time.
+
+Two ceilings follow, and they are the shape of the problem:
+
+- kernels free  -> 104.0 ms -> **9.62 tok/s**
+- host+sync free -> 82.5 ms -> **12.12 tok/s**
+- target         -> 40.32 ms -> **24.8 tok/s**
+
+The target is **below both ceilings**. A kernel cut alone cannot reach it and a
+serialization cut alone cannot reach it. This is a 2x-on-two-axes problem, not
+the 3x-on-one that an earlier note claimed -- and that note was wrong in the
+discouraging direction.
+
+### A dead end, recorded rather than deleted
+
+`DS4_V41_NO_WAIT=1` was run as an A/B arm to price the serialize cost, on the
+theory that deferring every wait should collapse `drain`. It is not a lever.
+`v41_decode_step_runs.rs:152` documents why: the logits guard is deliberately
+NOT bypassed for this flag, because a guard firing at position 0 is what makes
+it a READBACK DETECTOR rather than a broken arm. Deferring the wait is unsafe,
+and the arm exists to catch readbacks. Its wall time is not a ceiling. Pricing
+serialization needs a real change -- batching submits at a coarser boundary with
+the pool cursors made safe -- not a flag.
+
+### Encode tracks neither count
+
+Across the warm rows, `encode` runs 24.2-62.6 ms:
+
+    corr(encode, dispatches) =  0.047
+    corr(encode, cbs)        = -0.335
+    dispatches are near-constant: 2440-2498
+
+So `encode` is not per-command-buffer (negative correlation) and not
+per-dispatch (none). "285 us/cb" and "17.4 us/dispatch" are both misleading
+statistics. The remaining consistent explanation is host blocked on driver-side
+submission backpressure, which varies with queue depth rather than with command
+count -- the same serialization signature.
+
+### A boundary worth knowing
+
+The served model at `/Volumes/Data/coder/IQ2_XXS` contains **no IQ1_S tensors**.
+Its routed-expert kernels are IQ1_M / IQ2_XXS / IQ2_XS. The hand-written IQ1_S
+`pair_swiglu` and `sum6` kernels added this campaign are correct and verified and
+they unblock the prefill 500 on an IQ1_S export, but **the served benchmark never
+dispatches them**. No arm should be sized around them.

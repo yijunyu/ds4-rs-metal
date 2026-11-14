@@ -1040,7 +1040,25 @@ impl V41Bridge {
             .map(|(i, l)| (*l, c.by_site_ns[i], c.by_site_gpu_ns[i], c.by_site_dispatch[i]))
             .filter(|r| r.1 > 0 || r.3 > 0)
             .collect();
+        // Split host charges out BEFORE the top-6 cut. Sorting the whole set by
+        // GPU time and taking six is exactly the cut that hides a host site: a
+        // host charge has no GPU time by construction, so `moe_slab` and
+        // `bf16_widen` could never reach the printed rows no matter how large
+        // they grew. The census therefore reported "GPU 82.9 ms" beside a 196 ms
+        // step and left the other 113 ms unaccounted for, which read as if the
+        // step were mostly GPU. It is not: the slab memcpy is 41.5 MB a layer
+        // and it is charged as host time.
+        let mut host: Vec<(&'static str, u64, u64, u64)>;
+        rows.retain(|r| !BridgeCost::is_host_site(r.0));
+        host = BridgeCost::LABELS
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (*l, c.by_site_ns[i], c.by_site_gpu_ns[i], c.by_site_dispatch[i]))
+            .filter(|r| BridgeCost::is_host_site(r.0) && r.1 > 0)
+            .collect();
+        let host_ns: u64 = host.iter().map(|r| r.1).sum();
         rows.sort_by_key(|r| std::cmp::Reverse(r.2));
+        host.sort_by_key(|r| std::cmp::Reverse(r.1));
         let gpu: u64 = c.by_site_gpu_ns.iter().sum();
         let disp: u64 = c.by_site_dispatch.iter().sum();
         let mut s = format!(
@@ -1071,6 +1089,18 @@ impl V41Bridge {
                 *site_gpu as f64 / 1e6,
                 *wall as f64 / 1e6
             ));
+        }
+        // Host charges in their own block, ranked by host time. These submit no
+        // command buffer and have no GPU time, so they are not comparable to the
+        // rows above and are not printed as if they were.
+        s.push_str(&format!(
+            "\n  host total {:.1} ms of the {:.1} ms step ({:.0}%)",
+            host_ns as f64 / 1e6,
+            step_ms,
+            if step_ms > 0.0 { 100.0 * (host_ns as f64 / 1e6) / step_ms } else { 0.0 }
+        ));
+        for (l, wall, _site_gpu, _d) in host.iter().take(4) {
+            s.push_str(&format!("\n  {l:<18} {:6.1} ms HOST", *wall as f64 / 1e6));
         }
         s
     }
