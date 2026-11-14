@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "revision": "f95e4e0",
+  "goal": "Raise served warm decode of DeepSeek-V4.1-Flash on the six-shard GSQ-RCO Coder IQ2_XXS export to the recorded llama.cpp 24.8 tok/s, byte-identical, 256K context, four-slot concurrency measured alongside.",
+  "protocol": "bench/v41_coder_round.py: prompt 1019 tok, generate 128, ctx 262144, slots 4, 3 runs, median of step(engine); warm memcpy slab, expert cache 72",
+  "kpi": {
+    "name": "v4.1-coder-served-decode",
+    "covered": 5228,
+    "achievable": 24800,
+    "unit": "millitokens/s"
+  },
+  "rows": [
+    {
+      "key": "C: single-slot warm decode (frozen protocol)",
+      "covered": 5228,
+      "achievable": 24800,
+      "excluded": 0,
+      "open": 19572,
+      "controls": 0,
+      "reachable": true
+    },
+    {
+      "key": "C4 (control, not counted): four-slot aggregate incl. prefill = 6.946 tok/s",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 0,
+      "open": 0,
+      "controls": 1,
+      "reachable": false,
+      "note": "Cluster KPI, measured alongside C under the same protocol: per-slot median 7.45 tok/s, aggregate 7.295 tok/s, prefill included 6.946 tok/s. Companion measurement, never summed."
+    },
+    {
+      "key": "superseded baseline 0: 7.331 tok/s (2026-11-14)",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 7331,
+      "open": 0,
+      "controls": 1,
+      "reachable": false
+    },
+    {
+      "key": "closed mechanism: dispatch-count reduction",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 1,
+      "open": 0,
+      "controls": 1,
+      "reachable": false,
+      "note": "ef1da57: -242 dispatches, GPU unchanged at 77.6 ms"
+    },
+    {
+      "key": "closed mechanism: occupancy / threadgroup geometry axis",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 1,
+      "open": 0,
+      "controls": 1,
+      "reachable": false,
+      "note": "round 66.2: 38 families reconciled exactly, no unranked headroom"
+    },
+    {
+      "key": "closed mechanism: wait-free blending and items",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 1,
+      "open": 0,
+      "controls": 1,
+      "reachable": false,
+      "note": "rejected in rounds 60-63"
+    },
+    {
+      "key": "closed mechanism: expert cache policy (LFU / ClassLRU)",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 1,
+      "open": 0,
+      "controls": 1,
+      "reachable": false,
+      "note": "round 66.x: no wall gain over the 72-slot baseline"
+    },
+    {
+      "key": "closed mechanism: fused Q5_K/Q6_K matvec",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 1,
+      "open": 0,
+      "controls": 1,
+      "reachable": false,
+      "note": "grouped_q5_q6: fewer dispatches, no wall gain, reverted"
+    },
+    {
+      "key": "closed mechanism: expert prefetch",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 1,
+      "open": 0,
+      "controls": 1,
+      "reachable": false,
+      "note": "240.03 ms/step in one run, reverted"
+    },
+    {
+      "key": "closed mechanism: 96-slot expert cache",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 1,
+      "open": 0,
+      "controls": 1,
+      "reachable": false,
+      "note": "cache thrash: a 128-token run did not finish in 10 min"
+    },
+    {
+      "key": "closed mechanism: merged submit buffers (naive)",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 1,
+      "open": 0,
+      "controls": 1,
+      "reachable": false,
+      "note": "200 ms regression, reverted"
+    },
+    {
+      "key": "hardware: host drift 39% within one protocol run",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 1,
+      "open": 0,
+      "controls": 1,
+      "reachable": false,
+      "note": "Absolute wall-clock A/B is not admissible on this host. Counting-based evidence, and wall-clock only via an interleaved arm inside ONE process lifetime, are the admissible forms. The interleaved rig is committed at 51fff42 (DS4_V41_INTERLEAVE_AB)."
+    },
+    {
+      "key": "hardware: resident llama-server on :8017 (78.2 GiB wired)",
+      "covered": 0,
+      "achievable": 0,
+      "excluded": 1,
+      "open": 0,
+      "controls": 1,
+      "reachable": false,
+      "note": "keeps absolute rounds pinned in the 150-177 ms band; only >5% moves are verifiable while it runs"
+    }
+  ]
+}
