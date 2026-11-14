@@ -11,6 +11,7 @@ ratio is still a result.
   python3 bench/v41_block.py --json
 """
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,7 +21,17 @@ STATE = ROOT / "benchmarks/v41/state.json"
 CAMPAIGN = ROOT / "flashrsi" / "campaign.json"
 
 
-def feedback_open() -> int | None:
+def feedback_open() -> tuple[int, int] | None:
+    """(open, filed) from the feedback ledger, or None when it cannot be read.
+
+    The count is parsed from the tool's own trailer -- `N open of M filed` --
+    rather than by counting `open ` prefixes. The prefix count is right only
+    while the list is unfiltered; it silently becomes the number of SHOWN open
+    rows if the tool ever gains a filter, and it cannot report `filed`, which is
+    the denominator that says whether the queue is shrinking because reports are
+    being resolved or because nobody is filing. The trailer is the tool's
+    published contract, so it is what this reads.
+    """
     try:
         out = subprocess.run(
             ["tilecov", "feedback", "--list"], cwd=ROOT, capture_output=True, text=True
@@ -29,7 +40,10 @@ def feedback_open() -> int | None:
         return None
     if out.returncode != 0:
         return None
-    return sum(1 for line in out.stdout.splitlines() if line.startswith("open "))
+    m = re.search(r"(\d+) open of (\d+) filed", out.stdout)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    return sum(1 for line in out.stdout.splitlines() if line.startswith("open ")), 0
 
 
 def proto_line(state: dict) -> str:
@@ -133,7 +147,8 @@ def main() -> int:
         "four_slot": four_slot_line(c4),
         "open": len(mechanisms),
         "next": next_action,
-        "feedback_open": open_fb,
+        "feedback_open": open_fb[0] if open_fb else None,
+        "feedback_filed": open_fb[1] if open_fb else None,
     }
     if "--json" in sys.argv:
         print(json.dumps(block))
@@ -152,7 +167,7 @@ def main() -> int:
     print(f"four-slot {block['four_slot']}")
     print(f"open      {block['open']} mechanisms, next: {block['next']}")
     if open_fb is not None:
-        print(f"feedback  {open_fb} open instrument report(s)")
+        print(f"feedback  {open_fb[0]} open of {open_fb[1]} filed instrument report(s)")
     return 0
 
 

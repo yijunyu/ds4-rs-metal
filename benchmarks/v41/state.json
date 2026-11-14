@@ -312,7 +312,329 @@
       }
     ],
     "protocol_note": "Round 66.0 clean-host baseline, measured with the contending com.local.studio-coder service stopped and fast phase confirmed (prefill 165.8 s). Steps degrade monotonically WITHIN the run (149.28 -> 191.27 -> 207.55 ms) with prefill degrading in lockstep (163.2 -> 185.7 -> 213.2 s), a clock/thermal signature on an unchanged graph. The BEST run is 149.28 ms = 6.699 tok/s; the median is quoted as current because the protocol is a median of three. NO wall-clock A/B is admissible on this host without interleaving arms inside one process lifetime.",
-    "with_run_drift_pct": 39.0
+    "with_run_drift_pct": 39.0,
+    "kernel_name_map_2026_11_14": {
+      "what": "The complete dispatchable-pipeline name list for one served decode token, on the campaign protocol path (pinned prompt, DS4_V41_KERNEL_GEOM=1 DS4_V41_KERNEL_GEOM_N=999, one request on the real six-shard IQ2_XXS export). 38 families, 2498 dispatches, 0 conflicts, and the per-family dispatches sum EXACTLY to the header total, so this is the whole population with nothing truncated.",
+      "why_it_was_needed": "The interleave-AB selector (DS4_V41_INTERLEAVE_AB) matches a substring against the REGISTERED pipeline key, and no reader could say what that list contains: the served dump truncated at 24 rows and the decode-step test never printed this block at all (DS4_V41_KERNEL_GEOM is read only in crates/ds4_server/src/gen.rs:903, on the served path). Naming a treatment arm from the site-census labels was therefore a guess.",
+      "the_finding": "The census site labels are NOT dispatchable kernels. `attn_out_chain`, `routed_moe`, `moe_slab` and `attn_project` -- the four names in coder_kpi.census_after_mirrors.sites_ms and the four this campaign has been quoting 73.11/66.57/55.06/36.67 ms from -- match ZERO rows in the dispatchable population. They are host-side accounting labels for spans of the step, folded in by hand, not pipeline names. Only `indexer_score` appears as a kernel (kernel_glm_indexer_score_one_direct, 8 dispatches), and even that is one of many kernels such a span contains.",
+      "consequence_for_pricing": "DS4_V41_INTERLEAVE_AB=attn_out_chain would have matched no pipeline, left double_slot at usize::MAX, doubled nothing, and printed a paired delta of about 0.00 ms -- indistinguishable in the output from a real measurement showing the lever is worth nothing. The bind-check was the thing standing between this campaign and a fabricated negative result. Any treatment arm must now be named from THIS list, and the arm must be confirmed to have bound (nonzero doubled n / resolved slot) before its delta is read.",
+      "top_families_by_dispatches": [
+        {
+          "name": "kernel_dsv41_bf16_linear",
+          "dispatches": 551,
+          "pct": 22.1,
+          "tg_per_disp": 7.8,
+          "thr_per_tg": 256,
+          "threads": 1101568
+        },
+        {
+          "name": "ours:ds4_laguna_q5_K_matvec_fast_r_f32",
+          "dispatches": 242,
+          "pct": 9.7,
+          "tg_per_disp": 2359.0,
+          "thr_per_tg": 64,
+          "threads": 36536320
+        },
+        {
+          "name": "kernel_rms_norm_mul_f32_4",
+          "dispatches": 169,
+          "pct": 6.8,
+          "tg_per_disp": 1.0,
+          "thr_per_tg": 600,
+          "threads": 101504
+        },
+        {
+          "name": "kernel_mul_mv_f32_f32_4_nsg=8",
+          "dispatches": 143,
+          "pct": 5.7,
+          "tg_per_disp": 161.6,
+          "thr_per_tg": 256,
+          "threads": 5914624
+        },
+        {
+          "name": "kernel_dsv41_rope",
+          "dispatches": 136,
+          "pct": 5.4,
+          "tg_per_disp": 39.9,
+          "thr_per_tg": 32,
+          "threads": 173568
+        },
+        {
+          "name": "kernel_cpy_contig_f32_f16_4",
+          "dispatches": 118,
+          "pct": 4.7,
+          "tg_per_disp": 88.1,
+          "thr_per_tg": 304,
+          "threads": 3161600
+        },
+        {
+          "name": "kernel_dsv4_hc_weighted_sum",
+          "dispatches": 81,
+          "pct": 3.2,
+          "tg_per_disp": 20.0,
+          "thr_per_tg": 256,
+          "threads": 414720
+        },
+        {
+          "name": "kernel_dsv4_hc_expand4",
+          "dispatches": 80,
+          "pct": 3.2,
+          "tg_per_disp": 20.0,
+          "thr_per_tg": 256,
+          "threads": 409600
+        },
+        {
+          "name": "kernel_dsv4_hc_split_sinkhorn",
+          "dispatches": 80,
+          "pct": 3.2,
+          "tg_per_disp": 1.0,
+          "thr_per_tg": 1,
+          "threads": 80
+        },
+        {
+          "name": "kernel_mul_mv_q8_0_f32_nsg=4",
+          "dispatches": 80,
+          "pct": 3.2,
+          "tg_per_disp": 448.0,
+          "thr_per_tg": 128,
+          "threads": 4587520
+        },
+        {
+          "name": "kernel_rms_norm_f32_4",
+          "dispatches": 80,
+          "pct": 3.2,
+          "tg_per_disp": 1.0,
+          "thr_per_tg": 1024,
+          "threads": 81920
+        },
+        {
+          "name": "kernel_get_rows_f32",
+          "dispatches": 78,
+          "pct": 3.1,
+          "tg_per_disp": 501.0,
+          "thr_per_tg": 254,
+          "threads": 9943280
+        },
+        {
+          "name": "kernel_dsv41_quantize",
+          "dispatches": 56,
+          "pct": 2.2,
+          "tg_per_disp": 32.3,
+          "thr_per_tg": 32,
+          "threads": 57856
+        },
+        {
+          "name": "kernel_argsort_f32_i32_desc",
+          "dispatches": 48,
+          "pct": 1.9,
+          "tg_per_disp": 1.0,
+          "thr_per_tg": 352,
+          "threads": 16896
+        },
+        {
+          "name": "kernel_add2_f32",
+          "dispatches": 40,
+          "pct": 1.6,
+          "tg_per_disp": 20.0,
+          "thr_per_tg": 256,
+          "threads": 204800
+        },
+        {
+          "name": "kernel_bin_fuse_f32_f32_f32_s1300=0_s1301=1_b1302=0_b1303=0",
+          "dispatches": 40,
+          "pct": 1.6,
+          "tg_per_disp": 1.0,
+          "thr_per_tg": 128,
+          "threads": 5120
+        },
+        {
+          "name": "kernel_bin_fuse_f32_f32_f32_s1300=2_s1301=1_b1302=0_b1303=1",
+          "dispatches": 40,
+          "pct": 1.6,
+          "tg_per_disp": 1.0,
+          "thr_per_tg": 4,
+          "threads": 160
+        },
+        {
+          "name": "kernel_bin_fuse_f32_f32_f32_s1300=3_s1301=1_b1302=0_b1303=1",
+          "dispatches": 40,
+          "pct": 1.6,
+          "tg_per_disp": 1.0,
+          "thr_per_tg": 4,
+          "threads": 160
+        },
+        {
+          "name": "kernel_flash_attn_ext_vec_reduce_i500=512_i501=32",
+          "dispatches": 40,
+          "pct": 1.6,
+          "tg_per_disp": 64.0,
+          "thr_per_tg": 1024,
+          "threads": 2621440
+        },
+        {
+          "name": "kernel_sum_rows_f32_f32_s1400=10",
+          "dispatches": 40,
+          "pct": 1.6,
+          "tg_per_disp": 1.0,
+          "thr_per_tg": 6,
+          "threads": 240
+        },
+        {
+          "name": "kernel_swiglu_flat_f32",
+          "dispatches": 40,
+          "pct": 1.6,
+          "tg_per_disp": 9.0,
+          "thr_per_tg": 256,
+          "threads": 92160
+        },
+        {
+          "name": "kernel_unary_f32_f32_4_s1200=115_b1201=0",
+          "dispatches": 40,
+          "pct": 1.6,
+          "tg_per_disp": 1.0,
+          "thr_per_tg": 48,
+          "threads": 1920
+        },
+        {
+          "name": "kernel_unary_f32_f32_4_s1200=14_b1201=0",
+          "dispatches": 40,
+          "pct": 1.6,
+          "tg_per_disp": 1.0,
+          "thr_per_tg": 48,
+          "threads": 1920
+        },
+        {
+          "name": "kernel_unary_f32_f32_s1200=12_b1201=0",
+          "dispatches": 40,
+          "pct": 1.6,
+          "tg_per_disp": 1.0,
+          "thr_per_tg": 1,
+          "threads": 40
+        },
+        {
+          "name": "ours:ds4_kernel_mul_mv_id_iq1_m_sum6_f32",
+          "dispatches": 28,
+          "pct": 1.1,
+          "tg_per_disp": 640.0,
+          "thr_per_tg": 64,
+          "threads": 1146880
+        },
+        {
+          "name": "kernel_flash_attn_ext_vec_f16_dk512_dv512_b400=1_b401=1_b402=0_b403=0_b404=0_b405=0_i420=512_i421=512_i422=1_i423=32",
+          "dispatches": 22,
+          "pct": 0.9,
+          "tg_per_disp": 2048.0,
+          "thr_per_tg": 32,
+          "threads": 1441792
+        },
+        {
+          "name": "kernel_flash_attn_ext_pad_b100=1_i125=32",
+          "dispatches": 18,
+          "pct": 0.7,
+          "tg_per_disp": 32.0,
+          "thr_per_tg": 32,
+          "threads": 18432
+        },
+        {
+          "name": "kernel_flash_attn_ext_vec_f16_dk512_dv512_b400=1_b401=1_b402=0_b403=0_b404=1_b405=0_i420=512_i421=512_i422=1_i423=32",
+          "dispatches": 18,
+          "pct": 0.7,
+          "tg_per_disp": 2048.0,
+          "thr_per_tg": 32,
+          "threads": 1179648
+        },
+        {
+          "name": "kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32_s600=2",
+          "dispatches": 17,
+          "pct": 0.7,
+          "tg_per_disp": 1728.0,
+          "thr_per_tg": 64,
+          "threads": 1880064
+        },
+        {
+          "name": "ours:ds4_kernel_mul_mv_id_iq1_m_pair_swiglu_f32",
+          "dispatches": 16,
+          "pct": 0.6,
+          "tg_per_disp": 1728.0,
+          "thr_per_tg": 64,
+          "threads": 1769472
+        },
+        {
+          "name": "kernel_glm_indexer_score_one_direct",
+          "dispatches": 8,
+          "pct": 0.3,
+          "tg_per_disp": 828.8,
+          "thr_per_tg": 128,
+          "threads": 848640
+        },
+        {
+          "name": "kernel_mul_mv_id_iq2_xxs_sum6_f32_s600=2",
+          "dispatches": 8,
+          "pct": 0.3,
+          "tg_per_disp": 640.0,
+          "thr_per_tg": 64,
+          "threads": 327680
+        },
+        {
+          "name": "ours:ds4_kernel_mul_mv_id_iq2_xs_pair_swiglu_f32",
+          "dispatches": 7,
+          "pct": 0.3,
+          "tg_per_disp": 1728.0,
+          "thr_per_tg": 64,
+          "threads": 774144
+        },
+        {
+          "name": "kernel_mul_mv_f32_f32_4_nsg=4",
+          "dispatches": 4,
+          "pct": 0.2,
+          "tg_per_disp": 64.0,
+          "thr_per_tg": 128,
+          "threads": 32768
+        },
+        {
+          "name": "ours:ds4_kernel_mul_mv_id_iq2_xs_sum6_f32",
+          "dispatches": 4,
+          "pct": 0.2,
+          "tg_per_disp": 640.0,
+          "thr_per_tg": 64,
+          "threads": 163840
+        },
+        {
+          "name": "kernel_dsv41_pool2",
+          "dispatches": 3,
+          "pct": 0.1,
+          "tg_per_disp": 2.0,
+          "thr_per_tg": 256,
+          "threads": 1536
+        },
+        {
+          "name": "kernel_dsv41_engram_add",
+          "dispatches": 2,
+          "pct": 0.1,
+          "tg_per_disp": 4.0,
+          "thr_per_tg": 32,
+          "threads": 256
+        },
+        {
+          "name": "ours:ds4_laguna_q5_K_matvec_fast_f32",
+          "dispatches": 1,
+          "pct": 0.0,
+          "tg_per_disp": 32320.0,
+          "thr_per_tg": 64,
+          "threads": 2068480
+        }
+      ],
+      "not_a_price": "Dispatch counts are not time. `bf16_linear` is 22.1% of dispatches and the code comment at gen.rs:888 already records it as worth under 2 ms, while 40-dispatch families dominate the ms. This block ranks WORK, never COST; price in ms with the interleaved arm or not at all.",
+      "provenance": {
+        "env": "DS4_V41_KERNEL_GEOM=1 DS4_V41_KERNEL_GEOM_N=999",
+        "ctx": 262144,
+        "expert_cache": 72,
+        "port": 8806,
+        "wall_to_first_token_s": 193.4,
+        "log": "/tmp/ds4-v41-664name.log",
+        "raw_out": "/tmp/r664_name.out"
+      }
+    }
   },
   "reference_engines": {
     "llama_cpp": "24.8 tok/s decode / 207 t/s prefill recorded on the M1 Ultra (four slots, 256K context, six-shard GSQ-RCO Coder pack)",
