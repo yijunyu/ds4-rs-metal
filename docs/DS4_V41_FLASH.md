@@ -1419,3 +1419,76 @@ after it:
 
 Neither number is a cost. Dispatch count and thread count are **work**, not
 wall time, and the only admissible pricing remains the in-process paired delta.
+
+## Round 66.7 -- the largest named kernel prices null, and so did the one before it
+
+The pre-registered arm ran. `DS4_V41_INTERLEAVE_AB=kernel_dsv41_bf16_linear`,
+three runs, expert cache 72, unset afterwards. Exit 0, three generations all
+byte-identical, and the producer printed `NOT PROMOTED:` -- the treatment gate
+added in round 66.6 worked in production for the first time: it measured the
+arm and then refused to promote it, so the pricing evidence survived while
+`coder_kpi` stayed at 5.228.
+
+The eight `ds4-interleave` lines, verbatim:
+
+```text
+[kernel_dsv41_bf16_linear]: control n=0 median NaN ms | doubled n=1 median 214.00 ms | paired delta NaN ms
+[kernel_dsv41_bf16_linear]: ctrl min inf max -inf | treat min 214.00 max 214.00 (spread is the drift this cancels)
+[kernel_dsv41_bf16_linear]: control n=64 median 227.79 ms | doubled n=64 median 226.35 ms | paired delta -1.44 ms
+[kernel_dsv41_bf16_linear]: ctrl min 147.77 max 267.32 | treat min 148.84 max 278.85 (spread is the drift this cancels)
+[kernel_dsv41_bf16_linear]: control n=64 median 205.23 ms | doubled n=64 median 210.24 ms | paired delta +5.02 ms
+[kernel_dsv41_bf16_linear]: ctrl min 147.39 max 238.73 | treat min 153.14 max 242.11 (spread is the drift this cancels)
+[kernel_dsv41_bf16_linear]: control n=64 median 220.85 ms | doubled n=64 median 227.06 ms | paired delta +6.21 ms
+[kernel_dsv41_bf16_linear]: ctrl min 154.44 max 256.38 | treat min 154.13 max 261.69 (spread is the drift this cancels)
+```
+
+The warm-up line is `control n=0 -> doubled n=1`, which is the binding shape:
+the first step binds the arm, so only the odd tokens after it are doubled. All
+three real runs then report `control n=64 / doubled n=64`, so the arm bound and
+the deltas are real. Per-run deltas are **-1.44, +5.02, +6.21 ms**, median
+**+5.02 ms**, against a ~210 ms step. One run of three has the opposite sign,
+and the within-run spread is 120-130 ms -- 20x the effect being priced.
+
+So the pre-registered consequence 1 came back negative. The family with the
+most dispatches in the whole step, the one shaped most like launch overhead,
+did not price as launch overhead. The byte-identical gate held, which settles
+consequence 2 in the arm's favour: doubling `bf16_linear` is idempotent
+(`bf16(bf16(x)) == bf16(x)`), so the duplicate launch is a pure cost probe and
+changes no bits. That is why the run is a valid null rather than a broken one.
+
+### The finding is the instrument, not the kernel
+
+Round 66.5 doubled the largest matvec by thread count and got median -0.10 ms.
+Round 66.7 doubled the largest family by dispatch count and got median +5.02 ms.
+The two arms are opposite in shape -- 242 dispatches of ~151k threads versus 551
+dispatches of ~2k threads -- and both bound, and both came back null. If either
+family dominated a ~210 ms step, one of these doublings would have moved the
+median well past its own spread. Neither did.
+
+That does not prove no single family dominates. It shows that **doubling one
+named family cannot resolve a cost that is a few percent of a step**, because
+the host drifts ~40% within a single 3-run protocol while the effect being
+measured is ~2-3%. The instrument's noise floor is above the effect size it is
+being asked to resolve. Further single-family doublings at this protocol cost
+75-90 minutes each and cannot repay it.
+
+This is the same conclusion round 59 reached from the other direction: the
+time-priced sites (`attn_out_chain` 73.1 ms, `routed_moe` 66.6 ms warm) are
+host-side span labels, not dispatchable pipelines, and they were never the
+dispatch-count leaders. Round 66.7 independently confirms that ranking by
+dispatch count does not rank by cost.
+
+### What the next arm should be instead
+
+Not another single-family doubling. Either:
+
+- an instrument that measures cost directly -- the census's `by_site_gpu_ns`
+  gives GPU ms per site, which is a price ranking rather than a work ranking;
+  or
+- a lever that changes total work across many dispatches at once, so the effect
+  is large enough to clear the host's drift.
+
+Either way the evidence must be a count or byte argument, not a wall-clock
+delta on a single family. `fused_bf16_round` was already rejected on these
+grounds (178.74 ms against 165.81 ms), and it is worth noting it and this arm
+are two independent probes of the same subsystem, both negative.
