@@ -26,9 +26,40 @@ const UD_IQ1_S_LAYERS: &[(GgmlType, GgmlType)] = &[
 /// The 0731 / Q2-imatrix recipe, which must keep working unchanged.
 const Q2_IMATRIX: (GgmlType, GgmlType) = (GgmlType::IQ2_XXS, GgmlType::Q2_K);
 
+/// Every gate/up arm `pair_kernel` accepts, and every down arm `sum6_kernel`
+/// accepts, crossed.
+///
+/// This is deliberately *not* the set of combinations V4.1-1017-UD-IQ1_S
+/// actually ships. Covering only the shipped combinations is what let IQ1_S sit
+/// "named since the emitter arm landed, defined nowhere": the one combination
+/// that was broken was also the one combination nothing checked. Crossing the
+/// two arm lists means a newly named arm is exercised the moment it is added,
+/// before any checkpoint uses it.
+const PAIR_ARMS: &[GgmlType] = &[
+    GgmlType::IQ1_S,
+    GgmlType::IQ1_M,
+    GgmlType::IQ2_XS,
+    GgmlType::IQ2_XXS,
+];
+
+const SUM6_ARMS: &[GgmlType] = &[
+    GgmlType::IQ1_S,
+    GgmlType::IQ1_M,
+    GgmlType::IQ2_XS,
+    GgmlType::IQ2_XXS,
+    GgmlType::Q2_K,
+];
+
 fn combos() -> Vec<(GgmlType, GgmlType)> {
-    let mut v = UD_IQ1_S_LAYERS.to_vec();
-    v.push(Q2_IMATRIX);
+    let mut v: Vec<(GgmlType, GgmlType)> = PAIR_ARMS
+        .iter()
+        .flat_map(|g| SUM6_ARMS.iter().map(move |d| (*g, *d)))
+        .collect();
+    for extra in UD_IQ1_S_LAYERS.iter().chain(std::iter::once(&Q2_IMATRIX)) {
+        if !v.contains(extra) {
+            v.push(*extra);
+        }
+    }
     v
 }
 
