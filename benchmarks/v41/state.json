@@ -290,6 +290,32 @@
           -0.1,
           5.5
         ]
+      },
+      "interleave_bf16_linear": {
+        "arm": "kernel_dsv41_bf16_linear",
+        "dispatches": 551,
+        "disp_pct": 22.1,
+        "threads_per_dispatch": 1999,
+        "step_ms": [
+          215.11,
+          202.27,
+          210.44
+        ],
+        "tok_s": 4.752,
+        "paired_deltas_ms": [
+          -1.44,
+          5.02,
+          6.21
+        ],
+        "paired_median_ms": 5.02,
+        "bound": {
+          "warmup": "control n=0 -> doubled n=1",
+          "runs": "control n=64 / doubled n=64 all three"
+        },
+        "byte_identical": true,
+        "why_not_the_kpi": "Measured with DS4_V41_INTERLEAVE_AB set. Treatment, not protocol; the paired delta is the admissible result and it prices null (median +5.02 ms of a ~210 ms step, one run of three with the opposite sign).",
+        "why_the_doubling_is_a_pure_cost_probe": "counted_dispatch re-issues the IDENTICAL dispatch, so doubling a bf16 ROUNDING kernel is idempotent -- bf16(bf16(x))==bf16(x). Output bits are unchanged (gate held), so the delta isolates dispatch cost with no semantic change.",
+        "convergence": "Independent second probe of the same subsystem: the earlier 'fused_bf16_round' trial fused the bf16 round into Q5_K/Q6_K and was REJECTED as slower (178.74 vs 165.81 ms). One probe says merging the round costs, the other says duplicating it is free. Both say the bf16 rounding path is not where a step's time is."
       }
     },
     "ctx_tokens": 262144,
