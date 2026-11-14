@@ -634,7 +634,8 @@
         "log": "/tmp/ds4-v41-664name.log",
         "raw_out": "/tmp/r664_name.out"
       }
-    }
+    },
+    "measured_at_revision": "d21af30"
   },
   "reference_engines": {
     "llama_cpp": "24.8 tok/s decode / 207 t/s prefill recorded on the M1 Ultra (four slots, 256K context, six-shard GSQ-RCO Coder pack)",
@@ -671,5 +672,6 @@
     ],
     "protocol": "Concurrent streaming /v1/completions: --slots identical 1019-token prompts, greedy, 128 generated, ctx 262144, one warm-up discarded. Aggregate is decode-only: sum(generated-1)/sum(end - first chunk) over the slots, so it reaches 4x per-slot only when the requests actually decode in one step. Prefill is excluded; the serving number including queued prefill is stored beside it."
   },
-  "protocol_note_top": "THIS FILE CARRIES TWO DIFFERENTLY-MEASURED KPI BLOCKS, and only one is the campaign protocol. `kpi` = bench/v41_round.py: 5-token prompt, 16 generated, probe port 8805; it has `baseline` and takes no --accept in coder_round. `coder_kpi` = bench/v41_coder_round.py: the pinned 1019-prompt/128-generated at 256K, three runs, median; this is the campaign KPI (C) and the only block with an `--accept` flag. Round 66.0's 5.228 / 191.27 ms landing in `kpi` instead of `coder_kpi` is what made it look like a stale 7.331 for a day; read `coder_kpi` for any statement about the goal."
+  "protocol_note_top": "THIS FILE CARRIES TWO DIFFERENTLY-MEASURED KPI BLOCKS, and only one is the campaign protocol. `kpi` = bench/v41_round.py: 5-token prompt, 16 generated, probe port 8805; it has `baseline` and takes no --accept in coder_round. `coder_kpi` = bench/v41_coder_round.py: the pinned 1019-prompt/128-generated at 256K, three runs, median; this is the campaign KPI (C) and the only block with an `--accept` flag. Round 66.0's 5.228 / 191.27 ms landing in `kpi` instead of `coder_kpi` is what made it look like a stale 7.331 for a day; read `coder_kpi` for any statement about the goal.",
+  "revision_note": "This is the tree the coder_kpi numbers were measured on, NOT the current tree. Every commit since then changes HEAD without touching the stored number. The ledger stamps its own generation-time HEAD separately; do not read the two as the same fact."
 }

@@ -65,7 +65,22 @@ PROTOCOL = (
 
 
 def head() -> str:
-    """The tree revision the numbers were measured on."""
+    """The revision this LEDGER was generated at -- not the tree the numbers
+    were measured on.
+
+    These are easy to confuse and the difference matters for provenance: the
+    stored KPI was measured on some earlier tree, and every commit between that
+    measurement and this generation moves HEAD without touching the number.
+    Stamping `revision` with the generation-time HEAD therefore claims the
+    numbers were measured on a tree they may never have run on, and
+    v41_round_record.py folds this field into the baseline key
+    `achievable@revision`, so a wrong revision silently re-keys the baseline and
+    withholds deltas that are perfectly valid.
+
+    The revision the NUMBERS were measured at belongs in
+    benchmarks/v41/state.json -> coder_kpi.measured_at_revision. This function
+    reports only where the file was written.
+    """
     try:
         return subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
