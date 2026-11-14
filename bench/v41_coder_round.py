@@ -155,6 +155,24 @@ def main() -> int:
         )
         return 0
 
+    # A treatment arm in the environment means this run is NOT the campaign
+    # protocol. `DS4_V41_INTERLEAVE_AB` doubles one kernel on alternate decode
+    # steps, so the resulting median is neither a treatment-free measurement nor
+    # attributable to the arm (the arm's own paired delta is the only admissible
+    # read, and it is printed separately). Promoting it as the KPI would bank a
+    # treated number as progress and re-key the baseline onto contaminated
+    # provenance -- the round-66.1 withdrawal, arriving through a new door.
+    arm = os.environ.get("DS4_V41_INTERLEAVE_AB")
+    if arm and not args.dry_run:
+        print(
+            f"REFUSING to promote this run as the KPI: DS4_V41_INTERLEAVE_AB={arm} "
+            "is set, so a treatment was applied. The interleaved paired delta is "
+            "the admissible result; the run median is not comparable to the "
+            "stored treatment-free baseline. Unset it to measure progress.",
+            file=sys.stderr,
+        )
+        return 2
+
     median, steps, prompt_tokens, prefills = measure(args, {})
     tok = 1000.0 / median
     if not args.dry_run:

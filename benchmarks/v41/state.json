@@ -273,6 +273,23 @@
       "routed_nr0_8": {
         "tok_s": null,
         "decision": "rejected on correctness: ROUTED_NR0 4->8 (Q2_K/IQ1_S/IQ2_XXS pair and sum6 kernels) returned '-' for the one-token 'I' probe. Reverted without a timing run."
+      },
+      "interleave_laguna_q5_K": {
+        "tok_s": 5.928,
+        "step_ms_median": 168.68,
+        "step_ms": [
+          159.05,
+          168.68,
+          197.31
+        ],
+        "prefill_ms_median": 174120.9,
+        "arm": "laguna_q5_K_matvec_fast_r_f32",
+        "why_not_the_kpi": "Measured with DS4_V41_INTERLEAVE_AB set, i.e. the named kernel doubled on alternate decode steps. That is a treatment, not the campaign protocol, so this median is not comparable to the treatment-free baseline. The arm's admissible result is its paired delta (-0.81 / -0.10 / +5.50 ms), which prices null.",
+        "paired_deltas_ms": [
+          -0.81,
+          -0.1,
+          5.5
+        ]
       }
     },
     "ctx_tokens": 262144,
