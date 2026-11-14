@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-14T08:52:00Z",
+  "updated": "2026-11-14T10:10:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -1056,6 +1056,56 @@
         "untouched": "the separate kpi block (v4.1-served-decode) was not changed"
       },
       "standing_constraint": "NO wall-clock A/B on this host without interleaving arms inside one process lifetime (39% within-run drift)."
+    },
+    "round66_2_complete_census_closes_occupancy": {
+      "what_was_done": "Widened the DS4_V41_KERNEL_GEOM dump past .take(24) with a new env knob DS4_V41_KERNEL_GEOM_N (default 24, so existing behaviour unchanged) plus a suppressed-count line. Observability only: gen.rs, 19 insertions, no kernel and no arithmetic touched.",
+      "the_census": {
+        "kernel_families_total": 38,
+        "dispatches_total": 2498,
+        "conflicts": 0,
+        "reconciliation": "exact: sum of per-family counts == header total (2498 == 2498)",
+        "hidden_tail_families": 14,
+        "hidden_tail_dispatches": 156,
+        "hidden_tail_pct": 6.2,
+        "top24_dispatches": 2342
+      },
+      "the_moe_family_finally_visible": {
+        "members": {
+          "ours:ds4_kernel_mul_mv_id_iq1_m_sum6_f32": 28,
+          "kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32_s600=2": 17,
+          "ours:ds4_kernel_mul_mv_id_iq1_m_pair_swiglu_f32": 16,
+          "kernel_mul_mv_id_iq2_xxs_sum6_f32_s600=2": 8,
+          "ours:ds4_kernel_mul_mv_id_iq2_xs_pair_swiglu_f32": 7,
+          "ours:ds4_kernel_mul_mv_id_iq2_xs_sum6_f32": 4
+        },
+        "subtotal_dispatches": 80,
+        "per_layer": 2.0,
+        "layers": 40,
+        "consistent_with": "encode_routed_moe's two counted_dispatch sites, v41_bridge.rs:9658 and :9722"
+      },
+      "round65_9_open_question_answered_NEGATIVE": {
+        "question": "which kernel family carries the ~24-dispatch per-token alternation?",
+        "answer": "NOT a hidden family. The tail is fully enumerated at 156 dispatches / 14 families (counts 28/22/18/18/17/16/8/8/7/4/3/2/1); none sits near a +/-24 residual. The alternation must arise WITHIN the top-24 families, which a single token cannot test.",
+        "do_not": "re-assert the MoE-as-alternation hypothesis."
+      },
+      "why_occupancy_cannot_deliver_the_goal": {
+        "the_axis_was_already_priced": "round 59, title: 'Round-58 rms_norm fusion target retracted: fusions already shipped, and the lever is priced at 3.5%'",
+        "round_59_next_action": "stop treating occupancy ranks as targets. The only path to 24.8 is GPU kernel time (79.1 ms warm) down ~4.9x. Candidate sites are the TIME-PRICED census sites (attn_out_chain 73.1 ms, routed_moe 66.6 ms, attn_project 36.7 ms), not the dispatch-count leaders.",
+        "round_59_price": "rms_norm family named first from tg/disp alone, then MEASURED at ~7.9 ms of a 197.5 ms step = 5.27 tok/s best case against a 24.8 tok/s target",
+        "the_two_refutations_converge": "(1) dispatch-count leaders refuted (bf16_linear 22.1% of dispatches, priced under 2 ms by gen.rs:856-866; ef1da57 deleted 242 dispatches with GPU unchanged at 77.6 ms). (2) time-priced sites refuted (doubling routed_moe cost +1.46 ms against a 32.36 ms attribution, 22.2x overstatement, round 65.6). Neither the count leaders nor the time leaders are valid targets.",
+        "the_trap_named": "the 1.0 tg/disp group is 657 dispatches = 26.3% of DISPATCHES. 26.3% of dispatches is not 26.3% of TIME. gen.rs:856-866 warns of exactly this and rounds 58/59 walked into it once."
+      },
+      "measurement_validity": {
+        "basis": "count-based end to end; dispatch/threadgroup counts are machine-speed independent, so the 39% within-run drift (round 66.0) cannot affect it",
+        "timing_used_for_conclusions": false,
+        "prefill_observed_s": 1115.47,
+        "prefill_note": "recorded but NOT used; it is itself evidence of the restored reference server contending, as the owner accepted"
+      },
+      "honest_options": [
+        "(a) take the two named fusions (attn_out_chain, routed_moe) as pure round-trip command-buffer folding with NO claimed ms, on the strength of the 146-cb stable structure, requiring byte-identity plus an interleaved-arm measurement",
+        "(b) return to the owner with the fact that the 40.3 ms budget has no validated provenance and that 24.8 tok/s has not been shown reachable by any priced lever"
+      ],
+      "do_not": "open a new occupancy sweep on the strength of the widened census. The axis is priced and retracted."
     }
   }
 }

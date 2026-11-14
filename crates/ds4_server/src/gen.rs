@@ -881,7 +881,25 @@ where
                     "  <-- the ranking below is NOT usable"
                 }
             );
-            for (name, n, tg, th) in geom.iter().take(24) {
+            // The older `take(24)` hid the untruncated tail: round 65.9 found a
+            // ~24-dispatch per-token alternation that survives after removing
+            // the only printed varying kernel, and the MoE / `mul_mv_id` / `sum6`
+            // family is the leading candidate for it. `DS4_V41_KERNEL_GEOM_N`
+            // widens the dump so that tail is inspectable. It changes only how
+            // many rows are printed, never the ranking or the served output.
+            let take_n: usize = std::env::var("DS4_V41_KERNEL_GEOM_N")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(24);
+            let shown = geom.iter().take(take_n).count();
+            if geom.len() > shown {
+                eprintln!(
+                    "ds4-geom tok{}:   ... {} more kernel families not shown (set DS4_V41_KERNEL_GEOM_N to widen)",
+                    sink.completion_tokens,
+                    geom.len() - shown
+                );
+            }
+            for (name, n, tg, th) in geom.iter().take(take_n) {
                 eprintln!(
                     "ds4-geom tok{}:   {name:<46} {n:5} disp ({:4.1}%)  {:8.1} tg/disp  {:4} thr/tg  {:9} threads",
                     sink.completion_tokens,
