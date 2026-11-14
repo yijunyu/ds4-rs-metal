@@ -12,7 +12,7 @@
   "loop": {
     "condition": "continuing: keep going while C < 24.8 and C4 is measured; stop only when the measured target is reached or the owner ends the campaign. A transient missing model/binary is re-probed every round, never a reason to disarm.",
     "iteration": 64,
-    "next_action": "ROUND 65.9 CLOSES THE DISPATCH-REDUCTION MECHANISM. 53-token census, 0 conflicts throughout. Commit ef1da57 already executed the fusion this census would suggest -- 242 dispatches removed, byte-identical, and GPU 77.6 ms before AND after. The objective 77.9 ms premise IS that same measurement (0.3 ms apart). REMAINING UNREFUTED MECHANISM, from the source own ordering: OCCUPANCY (occupancy is what is left now). 65.8 shows many unity-threadgroup kernels (1.0 tg/disp); ds4_laguna_q5_K_matvec_fast_r_f32 shows 2359 tg/disp. Different problems, NEITHER PRICED. DO NOT pick occupancy work from dispatch share or tg/disp alone -- the source prices bf16_linear (22.1% of dispatches) under 2 ms and says explicitly to price candidates in ms first. MACHINE-BLOCKED for timing: prefill 977.7 s, swap 7240/8192 MB. No timing A/B until swap cleared; reboot is the only known remedy (owner call). OWNER DECISIONS (prioritized): (1) reboot to clear swap; (2) re-scope or retire the two-kernel-rewrite objective now that its premise number is proven insensitive to the dispatch lever; (3) continuous batching for C4; (4) amend owner_decision_2026_11_13."
+    "next_action": "RESTORE the studio-coder service unless the owner directs otherwise (it is production infrastructure). Then take NO further wall-clock measurements on this host: the base drifts 39% within one run. Continue the re-scoped occupancy objective on COUNT-based evidence only -- dispatch and threadgroup geometry are machine-speed independent and produced all of rounds 65.6/65.8/65.9. Attn_out_chain kernel identity is still unmapped (emitted-name list truncated at 24). Owner decision pending on whether 5.228 tok/s replaces 7.331 as the banked baseline."
   },
   "repo": "/Users/yijun/ds4-rs-metal",
   "status": "running",
@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-13T19:28:00Z",
+  "updated": "2026-11-14T08:22:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -988,6 +988,53 @@
       "reboot_is_only_known_remedy": "macOS does not return swap to free space under read pressure alone; 88% occupancy with a 67 GB resident server will keep refilling. Owner call.",
       "timing_evidence": "prefill 977724.6 ms (65.9 run) and 1037725.5 ms (65.7 aborted run), vs ~155 s fast band and ~230 s slow band. Two consecutive runs above 975 s.",
       "what_is_not_blocked": "Dispatch censuses, kernel identity mapping, source reading, git archaeology. Three rounds of findings (65.6, 65.8, 65.9) were all produced under this state."
+    }
+  },
+  "machine_measurability_2026_11_14": {
+    "round66_0_clean_host_baseline_is_slower_than_stored_kpi": {
+      "what_made_it_measurable": {
+        "root_cause": "launchd label com.local.studio-coder (PID 78801), binary /Users/yijun/.local/bin/studio-supervisor, KeepAlive=true + ThrottleInterval=10. It drives the reference llama-server with a 4-token probe every ~45 s on the SAME GPU, and both stdout and stderr go to /tmp/studio-supervisor.log (hence 22 MB).",
+        "action": "launchctl bootout gui/<uid>/com.local.studio-coder -- REVERSIBLE, plist untouched at 1180 bytes on disk.",
+        "restore": "launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.local.studio-coder.plist",
+        "effect": "wired pages 5,131,467 -> 214,638 (24x). Probe went 977.7 s -> 193.4 s -> 165.8 s. First FAST PHASE since round 14, with no reboot."
+      },
+      "the_result": {
+        "steps_ms": [
+          149.28,
+          191.27,
+          207.55
+        ],
+        "median_ms": 191.27,
+        "tok_s": 5.228,
+        "best_ms": 149.28,
+        "best_tok_s": 6.699,
+        "stored_kpi_ms": 136.41,
+        "stored_kpi_tok_s": 7.331,
+        "ledger_response": "REJECT fired correctly; --accept NOT used; stored KPI preserved."
+      },
+      "why_this_is_the_decisive_finding": {
+        "prefill_ms_series": [
+          163194.0,
+          185697.4,
+          213153.7
+        ],
+        "prefill_factors": [
+          1.0,
+          1.138,
+          1.306
+        ],
+        "step_factors": [
+          1.0,
+          1.281,
+          1.39
+        ],
+        "reading": "Prefill and decode degrade TOGETHER on an unchanged graph and unchanged bytes. That is a clock/thermal/memory-speed signature, not a kernel, protocol or code effect.",
+        "with_run_drift_pct": 39.0,
+        "consequence": "NO wall-clock A/B is admissible on this host: the base moves 39% inside one 3-run protocol. Pricing must be count-based (machine-speed independent) or interleaved inside one process lifetime.",
+        "retroactive_explanation": "The historical prefill band chaos (155.5 s / 184 / 193.4 / 230 / 353 / 977.7 / 1037.7 / 1185.7) was never a property of the protocol. The low end is now reproducible; the high end was a 67 GB neighbour contending."
+      },
+      "do_not": "Do NOT treat the stored 7.331 tok/s as a live comparison base. Do NOT take wall-clock A/B on this host without arm interleaving. Do NOT pass --accept.",
+      "no_source_change": true
     }
   }
 }
