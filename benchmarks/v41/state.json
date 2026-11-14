@@ -84,21 +84,21 @@
   },
   "coder_kpi": {
     "name": "v4.1-coder-served-decode",
-    "current": 7.331,
+    "current": 5.228,
     "target": 24.8,
     "prompt_tokens": 1019,
     "generated": 128,
     "runs": 3,
-    "step_ms_median": 136.41,
+    "step_ms_median": 191.27,
     "step_ms": [
-      145.96,
-      136.18,
-      136.41
+      149.28,
+      191.27,
+      207.55
     ],
-    "prefill_ms_median": 144564.2,
-    "wall_ms_median": 185560,
+    "prefill_ms_median": 185697.4,
+    "wall_ms_median": 210231.0,
     "text": "The harbour at dawn is a working place, not a view. ...",
-    "note": "Committed v41_coder_round.py: one warm-up, 128-token runs, warm memcpy slab.",
+    "note": "Committed v41_coder_round.py: one warm-up, 128-token runs, 1019-token prompt.",
     "cache_trials": {
       "72_slots_3run_median_ms": 183.93,
       "80_slots_one_run_ms": 178.46,
@@ -295,7 +295,24 @@
         "indexer_score": 9.32
       },
       "note": "After the device index-cache and raw-KV mirrors: GPU busy 106.5 ms, host ~68 ms. The slab is bandwidth-bound (~14 GB/s) and the 64-slot cache did not improve it."
-    }
+    },
+    "superseded_baselines": [
+      {
+        "current": 7.331,
+        "step_ms": [
+          145.96,
+          136.18,
+          136.41
+        ],
+        "step_ms_median": 136.41,
+        "prefill_ms_median": 144564.2,
+        "wall_ms_median": 185560,
+        "superseded_on": "2026-11-14",
+        "reason": "not reproducible: the host this was measured on no longer exists, and the current host drifts 39% within one 3-run protocol (round 66.0)"
+      }
+    ],
+    "protocol_note": "Round 66.0 clean-host baseline, measured with the contending com.local.studio-coder service stopped and fast phase confirmed (prefill 165.8 s). Steps degrade monotonically WITHIN the run (149.28 -> 191.27 -> 207.55 ms) with prefill degrading in lockstep (163.2 -> 185.7 -> 213.2 s), a clock/thermal signature on an unchanged graph. The BEST run is 149.28 ms = 6.699 tok/s; the median is quoted as current because the protocol is a median of three. NO wall-clock A/B is admissible on this host without interleaving arms inside one process lifetime.",
+    "with_run_drift_pct": 39.0
   },
   "reference_engines": {
     "llama_cpp": "24.8 tok/s decode / 207 t/s prefill recorded on the M1 Ultra (four slots, 256K context, six-shard GSQ-RCO Coder pack)",

@@ -28,7 +28,7 @@
       "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
     }
   ],
-  "updated": "2026-11-14T08:22:00Z",
+  "updated": "2026-11-14T08:52:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
@@ -1035,6 +1035,27 @@
       },
       "do_not": "Do NOT treat the stored 7.331 tok/s as a live comparison base. Do NOT take wall-clock A/B on this host without arm interleaving. Do NOT pass --accept.",
       "no_source_change": true
+    },
+    "round66_1_owner_decisions": {
+      "service_restored": {
+        "label": "com.local.studio-coder",
+        "pid": 15690,
+        "llama_server_pid": 15696,
+        "cmdline_matches_preserved": true,
+        "port_8017_listening": true,
+        "verified": "authenticated probe returned 503 Loading model while RSS climbed 38.3 GB -- normal load, not damage",
+        "reversibility_confirmed": "same plist (1180 B Nov 5), same cmdline, same port, same api-key file"
+      },
+      "baseline_rebased": {
+        "from_tok_s": 7.331,
+        "to_tok_s": 5.228,
+        "from_ms": 136.41,
+        "to_ms": 191.27,
+        "superseded_value_preserved": "coder_kpi.superseded_baselines[] -- the high-water mark is demoted, not erased",
+        "why_median_not_best": "the protocol is a median of three; quoting the 149.28 ms best run would repeat the selection effect that produced the unreproducible 136.41",
+        "untouched": "the separate kpi block (v4.1-served-decode) was not changed"
+      },
+      "standing_constraint": "NO wall-clock A/B on this host without interleaving arms inside one process lifetime (39% within-run drift)."
     }
   }
 }

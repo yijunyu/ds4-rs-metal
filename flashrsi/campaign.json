@@ -223,5 +223,14 @@
     ],
     "note": "The four-slot KPI (C4, target 17.5) is untouched by this decision and remains a separate goal."
   },
-  "measured_goal_superseded": "single_slot_tok_s = 24.8 on the pinned 1019+128 protocol, byte-identical, with >=2 identical repeats; the four-slot aggregate is measured and reported beside it on the same protocol"
+  "measured_goal_superseded": "single_slot_tok_s = 24.8 on the pinned 1019+128 protocol, byte-identical, with >=2 identical repeats; the four-slot aggregate is measured and reported beside it on the same protocol",
+  "owner_decision_2026_11_14": {
+    "asked": "Two questions after round 66.0 made the host measurable for the first time since round 14: restore the stopped production service, and which baseline the ledger should use.",
+    "decision_1_service": "RESTORE IT NOW. Executed and verified: com.local.studio-coder back up, PID 15690, llama-server PID 15696 on port 8017 with the byte-identical original cmdline. The unload/restore cycle altered no config byte.",
+    "decision_2_baseline": "REPLACE 7.331 WITH 5.228. The stored coder KPI was measured on a host state that no longer exists and drifts 39% within one 3-run protocol. coder_kpi.current is now 5.228 tok/s / 191.27 ms; the superseded value is preserved in coder_kpi.superseded_baselines rather than erased. The separate kpi block (v4.1-served-decode, 6.754) was not touched.",
+    "objective_re_scope": "Confirmed and carried forward from the 2026-11-13 decision: drop the refuted two-named-kernel framing, KEEP the 24.8 tok/s goal, and price OCCUPANCY candidates in ms before touching any kernel. Round 66.0 adds a hard constraint on HOW they may be priced -- see the constraint key below.",
+    "pricing_constraint_added_2026_11_14": "Occupancy candidates must be priced on COUNT-based evidence (dispatch and threadgroup geometry), not wall clock. The clean-host baseline degrades monotonically within a single run (step 149.28 -> 191.27 -> 207.55 ms with prefill 163.2 -> 185.7 -> 213.2 s in lockstep), a clock/thermal signature on an unchanged graph. NO wall-clock A/B is admissible on this host without interleaving arms inside one process lifetime. Counts are machine-speed independent and already produced rounds 65.6/65.8/65.9 when timing could not.",
+    "why_the_declared_goal_still_stands": "The declared goal asks for 24.8 tok/s from a measured baseline. The 2026-11-14 clean-host measurement changes the baseline (6.031 is also stale; the reproducible figure is now 5.228 median / 6.699 best) but not the target. The gap to 24.8 is therefore LARGER than the declared goal states, not smaller.",
+    "contradiction_preserved": "owner_decision_2026_11_13 is deliberately left in place, unmodified. It contains a contradiction I must not silently rewrite."
+  }
 }
