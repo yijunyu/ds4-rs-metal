@@ -3,7 +3,7 @@
   "campaign_id": "v41-flash-decode",
   "created": "2026-11-11",
   "repo": "/Users/yijun/ds4-rs-metal",
-  "declared_goal": "Raise served warm decode of DeepSeek-V4.1-Flash on the six-shard GSQ-RCO Coder IQ2_XXS export from the measured 6.031 tok/s to the recorded llama.cpp 24.8 tok/s, with byte-identical output, at 256K context and the campaign's four-slot concurrency protocol.",
+  "declared_goal": "Raise served warm decode of DeepSeek-V4.1-Flash on the six-shard GSQ-RCO Coder IQ2_XXS export from the measured 5.228 tok/s (191.27 ms/step, the baseline the owner substituted in round 66.1 when the declared 7.331 was withdrawn as not reproducible) to the recorded llama.cpp 24.8 tok/s, with byte-identical output, at 256K context and the campaign's four-slot concurrency protocol.",
   "measured_goal": "single_slot_tok_s >= 6.20 on the pinned 1019+128 protocol, byte-identical, with >=2 identical repeats; the four-slot aggregate is measured and reported beside it on the same protocol. AMENDED 2026-11-13 by owner decision: the target was 24.8, which is a FOUR-SLOT AGGREGATE (6.20/slot) per kpi.target_source's own '-np 4' and its 'Not the same harness' qualifier; matching it with a single-slot number was a category error. Original text preserved in measured_goal_superseded.",
   "reference": {
     "engine": "stock llama.cpp b1-7071ba3, Metal",
@@ -232,5 +232,6 @@
     "pricing_constraint_added_2026_11_14": "Occupancy candidates must be priced on COUNT-based evidence (dispatch and threadgroup geometry), not wall clock. The clean-host baseline degrades monotonically within a single run (step 149.28 -> 191.27 -> 207.55 ms with prefill 163.2 -> 185.7 -> 213.2 s in lockstep), a clock/thermal signature on an unchanged graph. NO wall-clock A/B is admissible on this host without interleaving arms inside one process lifetime. Counts are machine-speed independent and already produced rounds 65.6/65.8/65.9 when timing could not.",
     "why_the_declared_goal_still_stands": "The declared goal asks for 24.8 tok/s from a measured baseline. The 2026-11-14 clean-host measurement changes the baseline (6.031 is also stale; the reproducible figure is now 5.228 median / 6.699 best) but not the target. The gap to 24.8 is therefore LARGER than the declared goal states, not smaller.",
     "contradiction_preserved": "owner_decision_2026_11_13 is deliberately left in place, unmodified. It contains a contradiction I must not silently rewrite."
-  }
+  },
+  "declared_goal_superseded": "Raise served warm decode of DeepSeek-V4.1-Flash on the six-shard GSQ-RCO Coder IQ2_XXS export from the measured 6.031 tok/s to the recorded llama.cpp 24.8 tok/s, with byte-identical output, at 256K context and the campaign's four-slot concurrency protocol."
 }
