@@ -962,20 +962,39 @@ where
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
             v[v.len() / 2]
         };
+        // Did the arm actually bind? The selector is a substring match against
+        // REGISTERED pipeline keys, and a selector that matches nothing is a
+        // silent no-op: every step runs the control path, so the delta is ~0.00
+        // ms and looks exactly like a real null result. An unbound arm that
+        // reports "no effect" is the most expensive kind of wrong answer -- it
+        // retires a lever that was never tested. Say so before the number.
+        // `double_bound()` and not `double_pattern().is_some()`: the setter
+        // stores the pattern even when nothing matched.
+        let bound = runner.bridge().double_bound();
+        if !bound {
+            eprintln!(
+                "ds4-interleave [{pat}]: ARM DID NOT BIND -- no registered pipeline \
+                 key contains this substring, so every step ran the control path. \
+                 The delta below is meaningless and must NOT be recorded as a \
+                 null result. Check the name against the GEOM dump."
+            );
+        }
         let (cm, tm) = (median(&mut ctrl), median(&mut treat));
         eprintln!(
-            "ds4-interleave [{pat}]: control n={} median {cm:.2} ms | doubled n={} median {tm:.2} ms | paired delta {:+.2} ms",
+            "ds4-interleave [{pat}]: bound={bound} control n={} median {cm:.2} ms | doubled n={} median {tm:.2} ms | paired delta {:+.2} ms",
             ctrl.len(),
             treat.len(),
             tm - cm
         );
-        eprintln!(
-            "ds4-interleave [{pat}]: ctrl min {:.2} max {:.2} | treat min {:.2} max {:.2} (spread is the drift this cancels)",
-            ctrl.iter().cloned().fold(f64::INFINITY, f64::min),
-            ctrl.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
-            treat.iter().cloned().fold(f64::INFINITY, f64::min),
-            treat.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
-        );
+        if bound {
+            eprintln!(
+                "ds4-interleave [{pat}]: ctrl min {:.2} max {:.2} | treat min {:.2} max {:.2} (spread is the drift this cancels)",
+                ctrl.iter().cloned().fold(f64::INFINITY, f64::min),
+                ctrl.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+                treat.iter().cloned().fold(f64::INFINITY, f64::min),
+                treat.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+            );
+        }
     }
     sink.flush_tail()?;
     sink.resolve_tools()?;

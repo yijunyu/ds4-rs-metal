@@ -1189,6 +1189,20 @@ impl V41Bridge {
         self.double_pattern.lock().unwrap().clone()
     }
 
+    /// Did the arm resolve to a real kernel? This is the question the pricing
+    /// print must ask, and `double_pattern().is_some()` does NOT answer it:
+    /// `set_double_pattern` stores the requested pattern whether or not any
+    /// registered name contains it, so a typo'd or non-existent selector still
+    /// reads as `Some(..)` while `double_slot` sits at `usize::MAX` and every
+    /// step quietly runs the control path. An arm that never bound reports a
+    /// paired delta of ~0.00 ms, which is indistinguishable from a genuine null
+    /// result, so it would retire a lever that was never tested. Ask here
+    /// instead: `usize::MAX` means nothing matched.
+    pub fn double_bound(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.double_slot.load(Relaxed) != usize::MAX
+    }
+
     pub fn reset_cost(&self) {
         use std::sync::atomic::Ordering::Relaxed;
         // The token boundary: last token's outputs go back to the pool, and the

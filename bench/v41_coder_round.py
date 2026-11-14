@@ -131,6 +131,20 @@ def main() -> int:
         if "=" not in args.ab:
             ap.error("--ab wants KEY=VALUE")
         key, value = args.ab.split("=", 1)
+        # This path runs base and override in TWO SEPARATE PROCESSES and therefore
+        # on two different drift trajectories. On this host a single 3-run
+        # protocol swings 39% run to run, so a difference computed here is mostly
+        # drift: it cannot distinguish a real effect from the machine moving. It
+        # is kept only for knobs that cannot be interleaved in one process, and
+        # it warns, because a number this expensive to obtain should not look
+        # like evidence.
+        print(
+            "WARNING: --ab compares two processes, not two arms in one process. "
+            "On this host a 3-run protocol drifts 39%, so a delta measured this "
+            "way is not evidence. Prefer DS4_V41_INTERLEAVE_AB, which alternates "
+            "the arms per decode step inside one process.",
+            file=sys.stderr,
+        )
         base, _, _, _ = measure(args, {})
         override, _, _, _ = measure(args, {key: value})
         delta = (override - base) / base * 100.0
