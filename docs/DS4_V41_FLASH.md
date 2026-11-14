@@ -1324,3 +1324,58 @@ kernel UNWIRED -- it is correct, it is priced at not-faster, and the honest
 conclusion is that a straight port of the reference's own arithmetic does not
 beat it. Any gain has to come from changing the arithmetic or the tiling, which
 is the actual research.
+
+## Round 66.5 -- the largest named matvec prices as null
+
+First legitimate interleaved arm. The round-66.4 census named
+`laguna_q5_K_matvec_fast_r_f32` as the largest dispatchable matvec in the served
+V4.1 path (242 dispatches, 9.7% of all dispatches, 2359 tg/disp, 64 thr/tg), so
+it was the obvious first lever to price.
+
+**Binding was proven by registered-key name, not inferred from a nonzero count.**
+The GEOM dump prints the key the arm must match:
+
+```text
+ours:ds4_laguna_q5_K_matvec_fast_r_f32    242 disp ( 9.7%)   2359.0 tg/disp   64 thr/tg
+```
+
+`DS4_V41_INTERLEAVE_AB` matches against exactly that string, and the run shows
+what success looks like: the warm-up profiles as `control n=0 median NaN` (an arm
+that has not yet dispatched), then all three measurement runs alternate
+`n=64 control / n=64 doubled`. An unbound arm can never produce n=64 control,
+because it takes the control path on every step.
+
+**Result -- null.** Paired deltas within the single process lifetime:
+
+```text
+run 1: control n=64 median 156.17 ms | doubled n=64 median 155.36 ms | -0.81 ms
+run 2: control n=64 median 157.20 ms | doubled n=64 median 157.10 ms | -0.10 ms
+run 3: control n=64 median 194.96 ms | doubled n=64 median 200.46 ms | +5.50 ms
+median -0.10 ms   mean +1.53 ms   signs disagree   every effect < 3.6% of a 156 ms step
+```
+
+The per-step spread (control 123-235 ms) dwarfs every delta, which is why the
+paired in-process design is the only admissible read here and why no wall-clock
+number appears above. Conclusion: doubling this kernel moves nothing measurable.
+The lever is retired **on evidence**, not on a phantom zero -- worth stating
+plainly, because an unbound arm also reports ~0.00 ms and the two are otherwise
+indistinguishable.
+
+## Two instrumentation defects found by this round
+
+1. **A treated run was promoted as the KPI.** The run above measured 5.928 tok/s
+   against the stored 5.228 and the producer banked it. It should not have: with
+   `DS4_V41_INTERLEAVE_AB` set, half the decode steps carried a doubled kernel,
+   so the median is a treated number. The overwrite guard compares only speed
+   (`median > stored`) and therefore *cannot* catch this -- no speed comparison
+   distinguishes "the machine was quick" from "we changed the computation". The
+   producer now refuses to promote any run with the arm set (exit 2) before
+   spending ~25 minutes on it, and `coder_kpi` was restored to the treatment-free
+   5.228 / 191.27 with the treated run parked under
+   `coder_kpi.trials.interleave_laguna_q5_K`.
+
+2. **`DS4_V41_LOG` was silently ignored.** `v41_coder_round.py` hardcoded its log
+   path and overwrote the caller's export, so the documented knob did nothing and
+   the promised log file was never created. This is how the round first appeared
+   to produce no interleave output at all -- the data was in
+   `/tmp/ds4-coder-round.log` the whole time. It now honours the environment.

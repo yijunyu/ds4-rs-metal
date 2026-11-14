@@ -33,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "crates/ds4_metal/tests/v41_ref/real_prose_400.txt"
 STATE = ROOT / "benchmarks/v41/state.json"
-LOG = Path("/tmp/ds4-coder-round.log")
+LOG = Path(os.environ.get("DS4_V41_LOG", "/tmp/ds4-coder-round.log"))
 MODEL = Path(os.environ.get("DS4_V41_MODEL", "/Volumes/Data/coder/IQ2_XXS"))
 
 
