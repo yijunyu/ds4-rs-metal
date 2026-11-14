@@ -90,6 +90,23 @@ def head() -> str:
         return "unknown"
 
 
+def measured_revision() -> str | None:
+    """The tree the stored coder_kpi numbers were measured on, or None.
+
+    Read from state.json rather than from git, because git can only say where
+    HEAD is now. Returns None when the measurement predates the field, so the
+    caller can fall back explicitly instead of inventing provenance.
+    """
+    if not STATE.exists():
+        return None
+    try:
+        ck = json.loads(STATE.read_text()).get("coder_kpi") or {}
+    except (ValueError, OSError):
+        return None
+    rev = ck.get("measured_at_revision")
+    return rev if isinstance(rev, str) and rev else None
+
+
 def load_coder_kpi() -> dict:
     if not STATE.exists():
         sys.exit(f"no state file: {STATE}")
@@ -234,7 +251,13 @@ def build() -> dict:
 
     return {
         "schema": 1,
-        "revision": head(),
+        # The revision the NUMBERS were measured on, not the one this file was
+        # generated at. The producer must not stamp its own HEAD here: the round
+        # writer folds this field into the baseline key `achievable@revision`, so
+        # a generation-time HEAD re-keys the baseline on every commit and
+        # withholds valid deltas. Fall back to HEAD only when the measurement
+        # revision was never recorded.
+        "revision": measured_revision() or head(),
         "goal": (
             "Raise served warm decode of DeepSeek-V4.1-Flash on the six-shard "
             "GSQ-RCO Coder IQ2_XXS export to the recorded llama.cpp 24.8 tok/s, "

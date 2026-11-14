@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": "f95e4e0",
+  "revision": "d21af30",
   "goal": "Raise served warm decode of DeepSeek-V4.1-Flash on the six-shard GSQ-RCO Coder IQ2_XXS export to the recorded llama.cpp 24.8 tok/s, byte-identical, 256K context, four-slot concurrency measured alongside.",
   "protocol": "bench/v41_coder_round.py: prompt 1019 tok, generate 128, ctx 262144, slots 4, 3 runs, median of step(engine); warm memcpy slab, expert cache 72",
   "kpi": {
