@@ -122,15 +122,32 @@ def main() -> int:
     # from a round fourteen iterations old as though it were the last one. Name
     # the round the delta came from, and when the last round has no numeric
     # progress say so instead of printing an ancient number as if it were fresh.
+    # A numeric delta is only meaningful between two rounds measured on the SAME
+    # baseline.  Round 66.1 rebaselined the campaign (the stored 7.331 tok/s was
+    # withdrawn as not reproducible; 5.228 replaced it), which moved the ratio
+    # from 0.34 to 0.2108 without a single token of progress being lost.  Naively
+    # differencing the last two numerics would report that as -0.129 -- a 38%
+    # "regression" that never happened.  So a round may declare the baseline it
+    # was measured on, and a delta is only computed within one baseline.
     numbered = [
-        (h.get("iteration"), h["progress"])
+        (h.get("iteration"), h["progress"], h.get("baseline"))
         for h in history
         if isinstance(h.get("progress"), (int, float))
     ]
     delta = delta_from = None
+    delta_withheld = None
     if len(numbered) >= 2:
-        delta = numbered[-1][1] - numbered[-2][1]
-        delta_from = numbered[-1][0]
+        cur, prev = numbered[-1], numbered[-2]
+        # Legacy entries predate the `baseline` field entirely.  Treat an
+        # undeclared baseline as its own distinct baseline rather than as
+        # "compatible", so a numeric round on the CURRENT baseline is never
+        # differenced against the withdrawn 7.331 series -- which is exactly the
+        # -0.129 phantom regression this guard exists to suppress.
+        if cur[2] != prev[2]:
+            delta_withheld = (prev[2] or "undeclared baseline", cur[2] or "undeclared baseline")
+        else:
+            delta = cur[1] - prev[1]
+            delta_from = cur[0]
     last_iter = history[-1].get("iteration") if history else None
     delta_stale = delta is not None and last_iter is not None and delta_from != last_iter
 
@@ -141,6 +158,7 @@ def main() -> int:
         "delta": None if delta is None else round(delta, 4),
         "delta_from_iteration": delta_from,
         "delta_is_stale": delta_stale,
+        "delta_withheld_baselines": delta_withheld,
         "protocol_kpi": proto_line(state),
         "step_ms": state.get("coder_kpi", {}).get("step_ms_median"),
         "gate": gate,
@@ -155,7 +173,11 @@ def main() -> int:
         return 0
     print(f"goal      {block['goal']}")
     print(f"KPI       {block['kpi']}  ({block['step_ms']} ms/step)")
-    if block["delta_is_stale"]:
+    if block.get("delta_withheld_baselines"):
+        a, b = block["delta_withheld_baselines"]
+        d = (f"  [no delta: rebaselined {a} -> {b}; "
+             f"the ratio moved without progress changing]")
+    elif block["delta_is_stale"]:
         d = f"  [last numeric delta is from round {block['delta_from_iteration']}; later rounds recorded progress as prose]"
     elif block["delta"] is None:
         d = ""

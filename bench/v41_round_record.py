@@ -98,8 +98,21 @@ def main() -> int:
     nxt = round(prev + 0.1, 1)
 
     prog = ledger_progress()
+    # The baseline this round was measured against.  The ratio is only comparable
+    # to another round on the SAME baseline: round 66.1 rebaselined the campaign
+    # (7.331 tok/s withdrawn as not reproducible, 5.228 in its place), which
+    # moved the ratio 0.34 -> 0.2108 with no progress lost.  Without this field a
+    # reader sees a 38% regression that never happened.
+    led = json.loads(LEDGER.read_text())
+    kpi_block = led.get("kpi") or {}
+    # A STABLE KEY, not a description.  An earlier version wrote prose here
+    # ("24.8 tok/s @ current 5.228-tok/s baseline") and it changed wording between
+    # rounds while naming the same baseline, so the comparison in the block saw
+    # two different strings and withheld a delta that was perfectly valid.  The
+    # key is the denominator plus the revision the measurement tree was at.
     entry = {
         "iteration": f"{nxt:.1f}",
+        "baseline": f"{kpi_block.get('achievable')}@{led.get('revision')}",
         "ts": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "type": args.type,
         "title": args.title,
