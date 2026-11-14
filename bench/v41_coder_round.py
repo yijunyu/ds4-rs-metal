@@ -162,19 +162,24 @@ def main() -> int:
     # read, and it is printed separately). Promoting it as the KPI would bank a
     # treated number as progress and re-key the baseline onto contaminated
     # provenance -- the round-66.1 withdrawal, arriving through a new door.
+    # The run still happens -- the paired delta is the whole point of an arm, so
+    # refusing to measure would throw away the evidence. What is refused is the
+    # PROMOTION: the treated median must not become the campaign KPI.
     arm = os.environ.get("DS4_V41_INTERLEAVE_AB")
-    if arm and not args.dry_run:
-        print(
-            f"REFUSING to promote this run as the KPI: DS4_V41_INTERLEAVE_AB={arm} "
-            "is set, so a treatment was applied. The interleaved paired delta is "
-            "the admissible result; the run median is not comparable to the "
-            "stored treatment-free baseline. Unset it to measure progress.",
-            file=sys.stderr,
-        )
-        return 2
+    treated = bool(arm and not args.dry_run)
 
     median, steps, prompt_tokens, prefills = measure(args, {})
     tok = 1000.0 / median
+    if treated:
+        print(
+            f"NOT PROMOTED: DS4_V41_INTERLEAVE_AB={arm} is set, so a treatment was "
+            f"applied. This run measured {tok:.3f} tok/s ({median:.2f} ms/step), "
+            "which is not comparable to the stored treatment-free baseline. Read "
+            "the interleaved paired delta above -- that is the admissible result. "
+            "coder_kpi is untouched; unset the arm to measure progress.",
+            file=sys.stderr,
+        )
+        return 0
     if not args.dry_run:
         state = json.loads(STATE.read_text())
         # The campaign README promises this and the reader did not enforce it:

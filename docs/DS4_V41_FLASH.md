@@ -1379,3 +1379,43 @@ indistinguishable.
    the promised log file was never created. This is how the round first appeared
    to produce no interleave output at all -- the data was in
    `/tmp/ds4-coder-round.log` the whole time. It now honours the environment.
+
+### Sizing the next arm, and a misparse worth recording
+
+Correcting an arithmetic slip made while choosing the next arm, because the
+corrected numbers change the bet. The GEOM columns are `disp`, `tg/disp`,
+`thr/tg`, and a **total** thread count -- not a per-dispatch one:
+
+```text
+kernel_dsv41_bf16_linear   551 disp (22.1%)    7.8 tg/disp   256 thr/tg    1101568 threads
+kernel_dsv41_quantize       56 disp ( 2.2%)   32.3 tg/disp    32 thr/tg      57856 threads
+ours:ds4_laguna_q5_K_matvec_fast_r_f32  242 disp (9.7%)  2359.0 tg/disp  64 thr/tg  36536320 threads
+```
+
+Read the total as per-dispatch and the two kernels invert. Correctly:
+
+| kernel | dispatches | threads per dispatch | total threads |
+|---|---|---|---|
+| `kernel_dsv41_bf16_linear` | 551 | **1,999** (7.8 tg x 256) | 1.1M |
+| `laguna_q5_K_matvec_fast_r_f32` | 242 | **150,976** (2359 tg x 64) | 36.5M |
+
+So `bf16_linear` has 2.3x the *dispatches* but only 1.3% of the *threads per
+dispatch*: it is hundreds of very small dispatches (7.8 threadgroups each), which
+is a latency/launch shape rather than a throughput one. Laguna was the opposite
+-- fewer, far fatter dispatches -- and laguna priced **null**.
+
+Two consequences for the next arm, stated before the measurement rather than
+after it:
+
+1. `kernel_dsv41_bf16_linear` is 551 dispatches of ~2,000 threads. If a step's
+   cost were dominated by per-dispatch overhead rather than thread work, this is
+   exactly where it would hide, and doubling it should show up clearly. That
+   makes it a *good* test of the overhead hypothesis and a poor test of the
+   throughput hypothesis.
+2. Its own source comment calls it "the ceiling arm. Wrong bits by construction."
+   Doubling a wrong-bits rounding kernel can change the output bits, so the
+   byte-identical gate must be checked on this arm specifically -- a delta here
+   is only readable if the gate still holds.
+
+Neither number is a cost. Dispatch count and thread count are **work**, not
+wall time, and the only admissible pricing remains the in-process paired delta.
