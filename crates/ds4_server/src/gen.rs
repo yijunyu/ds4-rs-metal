@@ -821,6 +821,12 @@ where
         stop: &req.stop,
         emit,
     };
+    // `DS4_V41_INTERLEAVE_AB` -- see the block inside the loop. Declared here
+    // so the summary can print after the turn ends.
+    let interleave_ab: Option<String> = std::env::var("DS4_V41_INTERLEAVE_AB")
+        .ok()
+        .filter(|v| !v.is_empty() && v != "0");
+    let mut interleave_steps: Vec<(bool, f64)> = Vec::new();
     while sink.completion_tokens < max_tokens {
         if let Some(why) = logits_fault(session.logits()) {
             return (sink.emit)(GenEvent::Error(format!(
@@ -846,6 +852,31 @@ where
         }
         let step_us = ts.elapsed().as_micros();
         t_step += step_us;
+        // `DS4_V41_INTERLEAVE_AB=<substring>` prices ONE kernel on the served
+        // path by alternating arms per decode step inside a single process.
+        //
+        // Rounds 65.6 and 65.7 priced `routed_moe` and then tried to price
+        // `attn_out_chain` with separate arm processes. Only the first gave a
+        // number (+1.46 ms) and it could not be reproduced; round 66.0 showed
+        // why -- the host's within-run step time moves by up to 39%, so arms
+        // minutes apart measure the machine, not the kernel. Alternating arms
+        // every step puts both treatments under the SAME drift trajectory, so
+        // the paired difference cancels it.
+        //
+        // Even-indexed tokens run the control arm, odd-indexed the treated arm.
+        // The pattern is applied for the FOLLOWING step, and every step is
+        // tagged with the arm that produced it. Prints per-arm medians and the
+        // paired difference at the end of the turn.
+        if interleave_ab.is_some() {
+            let doubled = sink.completion_tokens % 2 == 1;
+            let want = if doubled {
+                interleave_ab.clone()
+            } else {
+                None
+            };
+            runner.bridge().set_double_pattern(want);
+            interleave_steps.push((doubled, step_us as f64 / 1e3));
+        }
         if std::env::var("DS4_V41_CB_CENSUS").as_deref() == Ok("1") {
             eprintln!(
                 "{}",
@@ -910,6 +941,41 @@ where
                 );
             }
         }
+    }
+    if let Some(pat) = interleave_ab {
+        // Paired at the token level: the odd/even split is exact by
+        // construction because the arm is chosen from the token index, so the
+        // two arms see the same number of steps to within one.
+        let mut ctrl: Vec<f64> = Vec::new();
+        let mut treat: Vec<f64> = Vec::new();
+        for (doubled, ms) in &interleave_steps {
+            if *doubled {
+                treat.push(*ms);
+            } else {
+                ctrl.push(*ms);
+            }
+        }
+        let median = |v: &mut Vec<f64>| -> f64 {
+            if v.is_empty() {
+                return f64::NAN;
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        };
+        let (cm, tm) = (median(&mut ctrl), median(&mut treat));
+        eprintln!(
+            "ds4-interleave [{pat}]: control n={} median {cm:.2} ms | doubled n={} median {tm:.2} ms | paired delta {:+.2} ms",
+            ctrl.len(),
+            treat.len(),
+            tm - cm
+        );
+        eprintln!(
+            "ds4-interleave [{pat}]: ctrl min {:.2} max {:.2} | treat min {:.2} max {:.2} (spread is the drift this cancels)",
+            ctrl.iter().cloned().fold(f64::INFINITY, f64::min),
+            ctrl.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+            treat.iter().cloned().fold(f64::INFINITY, f64::min),
+            treat.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+        );
     }
     sink.flush_tail()?;
     sink.resolve_tools()?;

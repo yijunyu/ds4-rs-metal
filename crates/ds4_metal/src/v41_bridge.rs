@@ -1146,6 +1146,49 @@ impl V41Bridge {
     }
 
     /// Start counting again.
+    /// Set (or clear) the `DOUBLE_KERNEL` pattern at RUNTIME.
+    ///
+    /// `reset_cost` reads the pattern from the environment, which means the
+    /// served path can only choose an arm at server startup. Rounds 65.6 and
+    /// 65.7 tried to price `routed_moe` and then `attn_out_chain` that way and
+    /// were defeated by drift: the treated and control arms ran minutes apart
+    /// on a host whose within-run step time moved by up to 39% (round 66.0),
+    /// so a sub-2 ms effect was buried in the machine's own variation.
+    ///
+    /// This exists so the two arms can be INTERLEAVED inside one process. The
+    /// pattern is re-resolved against the already-registered slot names on
+    /// every call, exactly as `reset_cost` does, and it carries the same two
+    /// constraints that comment records: a slot is only matched when a
+    /// pipeline name is FIRST looked up, and the resolved slot must be cleared
+    /// when the pattern is cleared or a "control" arm would keep doubling
+    /// whatever the previous arm resolved.
+    pub fn set_double_pattern(&self, pattern: Option<String>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        *self.double_pattern.lock().unwrap() = pattern;
+        if self.double_pattern.lock().unwrap().is_none() {
+            self.double_slot.store(usize::MAX, Relaxed);
+        } else {
+            // Re-resolve against the names already registered, since a slot is
+            // only matched when a pipeline's name is FIRST looked up and every
+            // name is already known by the second token.
+            let want = self.double_pattern.lock().unwrap().clone().unwrap();
+            let slot = self
+                .kernel_slots
+                .lock()
+                .unwrap()
+                .iter()
+                .position(|n| n.contains(&want));
+            self.double_slot.store(slot.unwrap_or(usize::MAX), Relaxed);
+        }
+    }
+
+    /// The pattern currently resolving to a live slot, or `None` if the arm is
+    /// off or the name has not been seen. Read-only, for asserting in tests
+    /// that a toggle actually took effect.
+    pub fn double_pattern(&self) -> Option<String> {
+        self.double_pattern.lock().unwrap().clone()
+    }
+
     pub fn reset_cost(&self) {
         use std::sync::atomic::Ordering::Relaxed;
         // The token boundary: last token's outputs go back to the pool, and the
@@ -1184,28 +1227,11 @@ impl V41Bridge {
         // `kernel_bin_fuse_f32_f32_f32_s1300=0_...` -- so a control arm would
         // have silently doubled three kernels and the measured delta would
         // have been the DIFFERENCE of two treatments.
-        *self.double_pattern.lock().unwrap() = std::env::var("DS4_V41_DOUBLE_KERNEL")
-            .ok()
-            .filter(|v| !v.is_empty() && v != "0");
-        // And the resolved slot must follow the pattern, or an arm that turns
-        // the flag off keeps doubling whatever the previous arm resolved. This
-        // is the output-pool carry bug in the other direction: there the carry
-        // had to survive the flag going off, here it must not.
-        if self.double_pattern.lock().unwrap().is_none() {
-            self.double_slot.store(usize::MAX, Relaxed);
-        } else {
-            // Re-resolve against the names already registered, since a slot is
-            // only matched when a pipeline's name is FIRST looked up and every
-            // name is already known by the second token.
-            let want = self.double_pattern.lock().unwrap().clone().unwrap();
-            let slot = self
-                .kernel_slots
-                .lock()
-                .unwrap()
-                .iter()
-                .position(|n| n.contains(&want));
-            self.double_slot.store(slot.unwrap_or(usize::MAX), Relaxed);
-        }
+        self.set_double_pattern(
+            std::env::var("DS4_V41_DOUBLE_KERNEL")
+                .ok()
+                .filter(|v| !v.is_empty() && v != "0"),
+        );
         *self.out_poison_site.lock().unwrap() =
             std::env::var("DS4_V41_OUT_POOL_POISON_SITE").ok();
         // UNCONDITIONALLY, whatever the flag now says. `out_live` holds the

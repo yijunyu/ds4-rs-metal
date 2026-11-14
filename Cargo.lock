@@ -64,6 +64,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ds4_cuda"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ds4_engine",
+]
+
+[[package]]
 name = "ds4_engine"
 version = "0.1.0"
 dependencies = [
@@ -83,6 +91,8 @@ dependencies = [
  "libc",
  "metal",
  "objc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -90,8 +100,11 @@ name = "ds4_server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cc",
+ "ds4_cuda",
  "ds4_engine",
  "ds4_metal",
+ "libc",
  "serde",
  "serde_json",
 ]

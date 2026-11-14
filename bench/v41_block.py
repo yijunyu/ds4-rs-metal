@@ -32,6 +32,27 @@ def feedback_open() -> int | None:
     return sum(1 for line in out.stdout.splitlines() if line.startswith("open "))
 
 
+def proto_line(state: dict) -> str:
+    """Name the SECOND, differently-measured KPI block in the same ledger.
+
+    `benchmarks/v41/state.json` carries two KPI blocks that are easy to
+    conflate and are NOT interchangeable: `kpi` is written by
+    `bench/v41_round.py` (5-token prompt, 16 generated, probe port 8805) and
+    `coder_kpi` by `bench/v41_coder_round.py` (the campaign's pinned 1019+128 at
+    256K). Only `coder_kpi` carries an `--accept` flag, so a reader who does not
+    know which block a decision belongs to cannot tell a protocol break from a
+    regression. Print both, labelled.
+    """
+    k = state.get("kpi") or {}
+    if not k:
+        return "UNMEASURED (bench/v41_round.py)"
+    cur, base = k.get("current"), k.get("baseline")
+    return (
+        f"{k.get('name')} {cur}/{k.get('target')} {k.get('unit')} "
+        f"(5-token prompt / 16 generated, probe 8805; baseline {base})"
+    )
+
+
 def four_slot_line(c4: dict) -> str:
     if not c4:
         return "UNMEASURED (bench/v41_slots.py)"
@@ -82,14 +103,31 @@ def main() -> int:
         ]
     except (OSError, json.JSONDecodeError):
         pass
-    deltas = [h.get("progress") for h in history if isinstance(h.get("progress"), (int, float))]
-    delta = (deltas[-1] - deltas[-2]) if len(deltas) >= 2 else None
+    # `progress` in a history row is PROSE in most rounds -- only 63.0-63.5 carry
+    # a number -- so filtering for numerics walks backwards and reports the delta
+    # from a round fourteen iterations old as though it were the last one. Name
+    # the round the delta came from, and when the last round has no numeric
+    # progress say so instead of printing an ancient number as if it were fresh.
+    numbered = [
+        (h.get("iteration"), h["progress"])
+        for h in history
+        if isinstance(h.get("progress"), (int, float))
+    ]
+    delta = delta_from = None
+    if len(numbered) >= 2:
+        delta = numbered[-1][1] - numbered[-2][1]
+        delta_from = numbered[-1][0]
+    last_iter = history[-1].get("iteration") if history else None
+    delta_stale = delta is not None and last_iter is not None and delta_from != last_iter
 
     block = {
         "goal": campaign["declared_goal"],
         "kpi": f"single-slot warm decode  {current:.3f}/{target:.3f} tok/s",
         "progress": round(progress, 4),
         "delta": None if delta is None else round(delta, 4),
+        "delta_from_iteration": delta_from,
+        "delta_is_stale": delta_stale,
+        "protocol_kpi": proto_line(state),
         "step_ms": state.get("coder_kpi", {}).get("step_ms_median"),
         "gate": gate,
         "four_slot": four_slot_line(c4),
@@ -102,8 +140,14 @@ def main() -> int:
         return 0
     print(f"goal      {block['goal']}")
     print(f"KPI       {block['kpi']}  ({block['step_ms']} ms/step)")
-    d = "" if block["delta"] is None else f"  [{block['delta']:+.3f} vs previous iteration]"
+    if block["delta_is_stale"]:
+        d = f"  [last numeric delta is from round {block['delta_from_iteration']}; later rounds recorded progress as prose]"
+    elif block["delta"] is None:
+        d = ""
+    else:
+        d = f"  [{block['delta']:+.3f} vs round {block['delta_from_iteration']}]"
     print(f"progress  {block['progress']:.3f}{d}")
+    print(f"protocol  {block['protocol_kpi']}")
     print(f"gate      {block['gate']}")
     print(f"four-slot {block['four_slot']}")
     print(f"open      {block['open']} mechanisms, next: {block['next']}")
