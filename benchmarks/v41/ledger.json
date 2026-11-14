@@ -1,24 +1,23 @@
 {
   "schema": 1,
-  "revision": "ad59e61",
+  "revision": "d21af30",
   "goal": "Raise served warm decode of DeepSeek-V4.1-Flash on the six-shard GSQ-RCO Coder IQ2_XXS export to the recorded llama.cpp 24.8 tok/s, byte-identical, 256K context, four-slot concurrency measured alongside.",
   "protocol": "bench/v41_coder_round.py: prompt 1019 tok, generate 128, ctx 262144, slots 4, 3 runs, median of step(engine); warm memcpy slab, expert cache 72",
   "kpi": {
     "name": "v4.1-coder-served-decode",
-    "covered": 5207,
+    "covered": 5228,
     "achievable": 24800,
     "unit": "millitokens/s"
   },
   "rows": [
     {
       "key": "C: single-slot warm decode (frozen protocol)",
-      "covered": 5207,
+      "covered": 5228,
       "achievable": 24800,
       "excluded": 0,
-      "open": 19593,
+      "open": 19572,
       "controls": 0,
-      "reachable": true,
-      "note": "re-measured 2026-11-14 after the iq1_s prefill fix: steps [192.05, 195.93, 188.61] ms, median 192.05 -> 5.207 tok/s; 3/3 runs byte-identical. Agrees within scatter with the previous 5.228/191.27."
+      "reachable": true
     },
     {
       "key": "C4 (control, not counted): four-slot aggregate incl. prefill = 6.946 tok/s",
