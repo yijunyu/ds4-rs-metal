@@ -1106,6 +1106,15 @@
         "(b) return to the owner with the fact that the 40.3 ms budget has no validated provenance and that 24.8 tok/s has not been shown reachable by any priced lever"
       ],
       "do_not": "open a new occupancy sweep on the strength of the widened census. The axis is priced and retracted."
+    },
+    "round66_3_geom_is_per_request": {
+      "mechanism": "gen.rs:871 GEOM gate sits AFTER the decode loop and prints sink.completion_tokens as tok{N}. One HTTP request => exactly one census block.",
+      "consequence": "DS4_V41_MAX_TOKENS=6 does NOT yield tok1..tok6. The run produced 39 ds4-geom lines, all tok1.",
+      "multi_token_path": "repeated requests via --runs >= 2 (bench/v41_coder_round.py:52 maps DS4_V41_RUNS; :111 sets \"0\" for --probe).",
+      "decision": "stopped the run during prefill rather than spend ~40 min of contended GPU to label a 33-dispatch wobble.",
+      "alternation_status": "still open; classified as a DIAGNOSTIC, not a lever. Even fully explained it cannot move a 40.3 ms budget, because dispatch count is decoupled from GPU time (ef1da57: -242 dispatches, GPU unchanged at 77.6 ms).",
+      "run_outcome": "killed during prefill; produced no step measurement",
+      "timing_used_for_conclusions": false
     }
   }
 }
