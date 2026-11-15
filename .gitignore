@@ -5,3 +5,10 @@
 *.swp
 dist/
 .claude/
+
+# compiled python caches for the bench scripts
+__pycache__/
+*.pyc
+
+# CUDA backend tree, present but not a workspace member on this macOS host
+crates/ds4_cuda/
