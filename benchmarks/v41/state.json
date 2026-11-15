@@ -1329,6 +1329,30 @@
       "what_this_means_for_the_target": "We do NOT need a 3.6x faster step. Our fast single-slot step is 146.1 ms = 6.845 tok/s, which already exceeds the per-slot share of the 4-slot target (24.8/4 = 6.20). We need the four slots to overlap so the aggregate approaches 4x per-slot. Closing 1 -> 4 slots at our current per-slot rate would land near 6.8 * 4 = 27 tok/s, i.e. above 24.8, WITHOUT any kernel change.",
       "next_direction": "Attack the readback round trips that force serialisation (fuse the host round trip out, or batch several slots' work into one command buffer so a device-side dependency replaces the host wait). Do NOT defer waits; that is refuted. Batched/enqueued work is only sound if nothing reads back mid-batch.",
       "still_open": "Whether one device queue can overlap 4 slots at all on this Metal backend, or whether it needs MTLSharedEvent ordering."
+    },
+    "four_slot_serialisation_is_the_single_gpu_worker_2026_11_15": {
+      "status": "ROOT CAUSE, read from source with count-based confirmation. Supersedes the vaguer 'slots do not overlap' phrasing.",
+      "claim": "Our four 'concurrent' slots are not concurrently decoding. They are four queued requests served one at a time by a single serial worker thread.",
+      "evidence_source": {
+        "file": "crates/ds4_server/src/lib.rs",
+        "acceptor": "line ~433: listener.accept() spawns a per-connection parser thread (parse_conn) that forwards inference jobs over an mpsc channel `tx`.",
+        "worker": "one worker thread owns ONE runner and loops on rx.recv_timeout, calling serve_inference(&mut job.stream, &job.req, &runner, ...) SERIALLY. The in-tree comment says: 'Worker loop: process inference serially on this (Metal) thread.'",
+        "explicit_busy_path": "busy_body() returns HTTP 429 with the message 'the local model is serving another request (one GPU, one request at a time); retry in {secs}s'.",
+        "header_comment": "crates/ds4_server/src/http.rs:3 \u2014 'Single connection at a time (the GPU session is single-threaded).'"
+      },
+      "count_based_confirmation": {
+        "cluster_kpi": {
+          "per_slot_tok_s_median": 7.45,
+          "aggregate_tok_s_median": 7.295
+        },
+        "reading": "aggregate ~= per_slot, NOT 4x. If four slots truly decoded together the aggregate would approach 4 * 7.45 = 29.8. It is 7.295, i.e. 0.98x per-slot: the textbook signature of a serial queue.",
+        "stored_protocol_note_agrees": "cluster_kpi.protocol says the aggregate 'reaches 4x per-slot only when the requests actually decode in one step' \u2014 with a serial worker they never do."
+      },
+      "why_llama_cpp_is_3x_faster_here": "llama.cpp runs -ub 512 and packs several slots' tokens into ONE ubatch, so a single forward pass advances all four slots. We run one request's tokens per forward pass. Measured live this session: llama.cpp 1 slot 10.646 tok/s -> 4 slots 33.375 tok/s aggregate (3.13x), all four finishing within 0.2 s of each other.",
+      "why_this_is_not_a_kernel_problem": "No kernel change can fix a serial queue. This is a scheduling/architecture gap in ds4-server: one runner, one worker, one request at a time. Confirmed independently by the 429 message and the http.rs header comment, both of which predate this investigation.",
+      "the_fix_shape": "Either (a) batch multiple slots' decode steps into one command-buffer/forward pass the way -ub 512 does (continuous batching), letting one GPU submission advance several slots, or (b) allow several slots' in-flight work to overlap on the device. (a) is the direct analogue of what llama.cpp does and does not require deferring waits; (b) runs into the readback-per-wait constraint (38/38).",
+      "kpi_impact": "None claimed. This is a diagnosis; no measurement was credited and the gate/baseline are untouched (coder_kpi.current = 5.228, step_ms_median = 191.27).",
+      "contention_reprobe": "llama-server PID 15696 still resident, 18h39m uptime, 72.7 GB RSS, system memory 33% free. External and transient; recorded, not treated as blocking."
     }
   },
   "reference_engines": {
