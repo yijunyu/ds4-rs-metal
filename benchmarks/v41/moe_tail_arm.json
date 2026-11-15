@@ -1,0 +1,61 @@
+{
+  "arm": "moe_tail",
+  "question": "Does fusing the shared expert, the residual add and the round+expand into the routed MoE's own command buffer pay?",
+  "built_on": "50e3ea4",
+  "env": {
+    "DS4_V41_PHASE_MOE_TAIL": "1 enables; default off"
+  },
+
+  "why_it_is_a_different_arm_from_the_chain": [
+    "The chain composed eight layers' work into shared buffers and lost 2.53x: a lower count of larger submissions, with the per-submission work changed underneath the metric.",
+    "The tail composes work that already shared an input. `ds41_moe` runs the shared expert and the routed experts off the SAME `ffn_norm`, and neither reads the other's output, so one submission is the honest shape and no host round trip is removed that anything depended on.",
+    "This is the distinction the chain arm established: a count is evidence only when the per-submission work is held fixed. Here it is held fixed -- the tail adds the shared expert's three matvecs to a buffer that was already being submitted, and retires two submissions."
+  ],
+
+  "correctness": {
+    "finding": "The tail was disabled by a bare `let chained = false;` whose comment claimed its `after_attn` and `ffn_split` inputs `are never ready when it is encoded`.",
+    "why_that_was_wrong": "True only of the chained attention arm, where those outputs live in a buffer the attention has not committed. In the default arm the attention commits and waits, the `attn_after` read fills all five vectors, and the tail's host slices are real.",
+    "the_real_precondition": "The tail needs the attention to have SETTLED on the host; it does not need to share a submission with the attention. Sharing is impossible anyway -- the routed MoE's encode needs the selected ids on the host, and a selection written by a not-yet-complete buffer is not readable.",
+    "guard": "tail_ok = attn_after.is_none() && !after_attn.is_empty() && !ffn_split.is_empty()",
+    "note": "The empty-slice test is what the old failure `moe tail: 0 residual floats for 4 x 5120` was actually detecting."
+  },
+
+  "counted": {
+    "instrument": "DS4_V41_COST=1, 16-token path, DS4_V41_EXPERT_CACHE=72",
+    "tail_off_cbs_per_token": 386,
+    "tail_on_cbs_per_token": 306,
+    "delta_cbs": -80,
+    "attribution": "the two per-layer sites the tail absorbs: `shexp` (40 submissions) and `moe_tail` (40 submissions)",
+    "verdict": "the reduction is real and it is the kind that should pay -- 80 submissions of overhead retired without composing unrelated work"
+  },
+
+  "timed": {
+    "protocol": "128 tokens, prompt 1019, 3 runs, DS4_V41_EXPERT_CACHE=72, chain phases all default off",
+    "tail_off_steps_ms": [237.29, 240.17, 231.75],
+    "tail_off_median_ms": 237.29,
+    "tail_off_tok_s": 4.214,
+    "tail_on_steps_ms": [211.12, 308.52, 213.98],
+    "tail_on_median_ms": 213.98,
+    "tail_on_tok_s": 4.673,
+    "delta": "-9.8% median step time",
+    "caveat": "The tail-on spread [211.12, 308.52, 213.98] is 46%, wider than the 39% host drift this protocol already carries (round 66.0). The 308 ms run is an outlier against its own two siblings, which agree at 211 and 214. The count is the load-bearing evidence; the median is consistent with it and with two of three runs.",
+    "why_the_count_is_the_load_bearing_evidence": "It is deterministic. It cannot be produced by a quiet machine, and it moves in the same direction as the timing rather than against it -- which is exactly how the chain arm was caught."
+  },
+
+  "gate": {
+    "byte_exact_runs": "3/3 HTTP 200 on the 128-token protocol, no `deepseek-v4.1 prefill:` errors",
+    "comparison": "three tail-off runs and three tail-on runs in the same build, text captured from the runner's own stdout and hashed",
+    "sha256_prefix": "0cd5cea34854a2d3",
+    "lengths": "596 characters, every run",
+    "result": "ALL SIX RUNS IDENTICAL -- byte-for-byte across both arms and all repeats",
+    "extraction_note": "The generated text is NOT in DS4_V41_LOG; it is printed by the runner to stdout. Hash it there. Nothing can be extracted from the log file, and an earlier regex-based extraction that looked for it there found nothing and nearly made a passing gate look like a missing one."
+  },
+
+  "decision": "Keep the arm, opt-in behind DS4_V41_PHASE_MOE_TAIL until a fresh timing protocol confirms it. It is correct, it is counted, and both instruments point the same way -- which is the bar the chain arm failed.",
+
+  "not_claimed": [
+    "No progress toward 24.8 tok/s is claimed. 4.673 tok/s is 17% of the target, and the target needs 40.3 ms/step against 213.98 measured.",
+    "The stored 191.27 ms ledger baseline is still faster than either arm, and is still not a valid reference: it came from a build whose chained path silently dropped its own command buffer and therefore skipped the work.",
+    "The tail removes 80 of 386 submissions. Submissions are not the whole gap: `routed_moe` alone is 20 ms of host time per layer at 2 dispatches per layer, so most of its cost is encode, not submission overhead."
+  ]
+}
