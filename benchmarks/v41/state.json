@@ -985,7 +985,16 @@
         },
         "what_this_is_not": "it assumes encode (34.7 ms) and GPU (82.5 ms) are untouched, and that a microbenchmark's ratio transfers to a real kernel mix. Neither is tested. Treat as the ceiling of this arm, not a forecast."
       },
-      "why_this_matters_to_the_goal": "even the OPTIMISTIC end (6.91 tok/s) is 28% of the 24.8 target. Batching is necessary progress, not a solution. It is consistent with, and further supports, the dual-ceiling finding: GPU 82.5 ms and encode 34.7 ms must also fall."
+      "why_this_matters_to_the_goal": "even the OPTIMISTIC end (6.91 tok/s) is 28% of the 24.8 target. Batching is necessary progress, not a solution. It is consistent with, and further supports, the dual-ceiling finding: GPU 82.5 ms and encode 34.7 ms must also fall.",
+      "reproduced_2026_11_15": {
+        "note": "the corrected probe (stale tail constants replaced) was re-run in a FRESH process and reproduces the direction of every finding",
+        "batched_in_cmdbuf_256_ops_per_s": 278060.0,
+        "commit_no_wait_until_last_256_ops_per_s": 29673.2,
+        "gap": "9.4x -- the recorded run had 5.7x; same direction, same conclusion, magnitude varies run to run",
+        "batched_in_cmdbuf_64_ops_per_s": 121783.8,
+        "reading": "the rejection of the drop-the-wait pattern is robust across process lifetimes, which is the property that matters given this host's drift"
+      },
+      "stale_constants_corrected_2026_11_15": "submit_overhead.rs previously printed 'DS4 today: ~347 submits per generated token' and 'Antirez observed 26.35 tok/s = ~9145 ops/s effective', plus framed commit_no_wait_until_last as the 'cheap alternative if waits dominate'. All three were wrong: the bridge opens 151 command buffers (not 347), and the no-wait pattern is the LOSSER, not the cheap option. Left uncorrected, the printed 'Ceiling tok/s = ops_per_s(per_op_submit_wait) / 347' divided by the wrong denominator."
     },
     "submit_batching_is_blocked_by_pool_reuse_2026_11_14": {
       "status": "the arm is real, its projection is bounded, and it CANNOT be done by dropping waits -- traced to source",

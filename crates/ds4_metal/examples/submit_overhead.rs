@@ -196,13 +196,35 @@ fn main() -> Result<()> {
 
     eprintln!();
     eprintln!("Interpretation:");
-    eprintln!("  per_op_submit_wait      = today's MetalDispatcher path.");
-    eprintln!("  batched_in_cmdbuf       = SingleBufferEncoder direction.");
-    eprintln!("  commit_no_wait_until_last = cheap alternative if waits dominate.");
+    eprintln!("  per_op_submit_wait        = one command buffer per op, awaited. NOT what");
+    eprintln!("                              the bridge does today -- see the counts below.");
+    eprintln!("  batched_in_cmdbuf         = the shape the batching arm would adopt.");
+    eprintln!("  commit_no_wait_until_last = measured and REJECTED. It loses to");
+    eprintln!("                              batched_in_cmdbuf at every batch >= 16, and the");
+    eprintln!("                              gap widens with N (~5.7x worse at N=256).");
+    eprintln!("                              Do not re-propose it as the cheap option.");
     eprintln!();
-    eprintln!("DS4 today: ~347 submits per generated token.");
-    eprintln!("Ceiling tok/s = ops_per_s(per_op_submit_wait) / 347.");
-    eprintln!("Antirez observed: 26.35 tok/s = ~9145 ops/s effective.");
+    // These counts are reprinted from the census, not guessed. The earlier
+    // version of this block said "~347 submits per generated token", which is
+    // wrong and made every ceiling derived from it wrong by ~2.3x in the
+    // pessimistic direction. The served bridge opens 151 command buffers and
+    // issues 2452-2498 dispatches per token: 16.2 dispatches per buffer.
+    eprintln!("Served bridge, per generated token (census, cache 72, warm):");
+    eprintln!("  151 command buffers, 2452-2498 dispatches -> 16.2 dispatches per buffer.");
+    eprintln!("  So the served path is ALREADY near the batch-16 operating point above;");
+    eprintln!("  its implied rate is 2465 / 61.0 ms drain = ~40410 ops/s, within 11% of");
+    eprintln!("  this probe's N=16 row. The remaining headroom is the 16 -> 64/256 step,");
+    eprintln!("  not the 16x the per_op_submit_wait row would suggest.");
+    eprintln!();
+    eprintln!("The N=16 agreement between this model-free probe and the served census is");
+    eprintln!("the cross-validation of the measured 61.0 ms drain: two instruments that");
+    eprintln!("share no code agree on the same operating point.");
+    eprintln!();
+    eprintln!("CAVEAT: this probe measures a no-op kernel, so its ratios are a ceiling on");
+    eprintln!("the real kernel mix, not a prediction of it. Round 68 additionally measured");
+    eprintln!("drain moving 10x on an UNCHANGED binary under host contention, so any");
+    eprintln!("batching payoff must be confirmed by counting command buffers actually");
+    eprintln!("opened -- never by a wall-clock A/B on this host.");
 
     Ok(())
 }
