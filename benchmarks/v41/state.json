@@ -1579,6 +1579,56 @@
     "The tail removes 80 of 386 submissions. `routed_moe` costs ~20 ms of host time per LAYER at 2 dispatches per layer, so most of that site is encode, not submission overhead.",
     "The stored 191.27 ms baseline is still faster than either arm and is still not a valid reference: it came from a build whose chained path silently dropped its own command buffer."
    ]
+  },
+  "independent_slot_overlap_control_2026_11_15": {
+   "purpose": "The campaign's decisive claim is that 24.8 is reachable only by overlapping slots, and that llama.cpp does overlap while we do not. That claim was re-measured here against a live reference server rather than taken from notes.",
+   "control": {
+    "server": "llama-server already running on port 8017",
+    "build": "b1-7071ba3 (own system_fingerprint in every streamed chunk)",
+    "flags": "-ngl 99 --lazy-mode on -ub 512 -np 4 -kvu -c 262144",
+    "model": "the same six-shard IQ2_XXS export as the target_source",
+    "api_reported_total_slots": 4,
+    "method": "four concurrent non-streaming /v1/completions, 200 tokens, temperature 0, ignore_eos, released from a threading.Barrier so all four are in flight together",
+    "measured": {
+     "one_slot": {
+      "aggregate_tok_s": 8.03,
+      "wall_s": 24.8
+     },
+     "four_slots": {
+      "per_slot_tok_s": [
+       6.03,
+       6.03,
+       6.06,
+       6.03
+      ],
+      "decode_window_aggregate_tok_s": 6.01,
+      "wall_s": 33.2,
+      "tokens_total": 800
+     }
+    }
+   },
+   "what_the_wall_clock_shows_and_the_aggregate_hides": {
+    "four_slots_did": "4x the tokens in 33.2/24.8 = 1.34x the wall of a single slot",
+    "true_throughput": "800 tokens / 33.2 s = 24.1 tok/s of real work, against 8.06 tok/s for one slot",
+    "why_the_printed_aggregate_reads_only_6.01": "The reader aggregates sum(tokens-1)/sum(slot_windows). Batched slots OVERLAP, so each slot's window is ~33 s and their SUM is ~132 s while the real elapsed time was 33 s. Serialised slots have DISJOINT windows, so their sum equals the true wall. The same formula therefore divides by ~1x wall for a serial engine and ~4x wall for a batching one, and the two figures are NOT comparable. The recorded llama_cpp_slot_scaling_measured_2026_11_15 entry (10.65 -> 33.375) is in this same family and should be read with the same caution.",
+    "the_comparable_number_is_true_throughput": "24.1 vs 8.06 tok/s -- a 3.0x gain from slots 1 to 4, close to the 3.13x previously recorded."
+   },
+   "contrast_with_ours": {
+    "source": "cluster_kpi, same reader, 4 slots x 128 tokens",
+    "per_slot_tok_s_median": 7.45,
+    "aggregate_tok_s_median": 7.295,
+    "reading": "aggregate ~= per-slot means our four windows are DISJOINT -- the four requests are served one after another, not in one step."
+   },
+   "conclusion": "Confirmed on a live control: llama.cpp turns 4 concurrent slots into ~3x the work per unit wall, and we do not. This is a CONCURRENCY gap, not a per-step speed gap. Our per-slot rate (7.45) is already above llama.cpp's four-slot per-slot rate (6.03) and above the 6.20 per-slot share of 24.8.",
+   "not_claimed": [
+    "No engine change was made. This entry is measurement and re-derivation only.",
+    "The median-of-three protocol is not applied to the llama control; it is a single concurrent batch, so it establishes the overlap direction, not a precise rate.",
+    "A streaming variant intended to show per-slot window start/end directly did not complete within its timeout and produced no data; it is not relied on, and its absence does not weaken the wall-clock evidence above."
+   ],
+   "artifact_scripts": [
+    "/tmp/llama_scale.py",
+    "/tmp/slotwin.py"
+   ]
   }
  },
  "reference_engines": {
