@@ -1385,12 +1385,17 @@
     "wait_sites_recounted_and_state_independence_verified_2026_11_15": {
       "status": "CORRECTION + feasibility verification, both from source. No measurement claimed.",
       "corrected_count": {
-        "previous_claim": "earlier rounds recorded '38/38 waiting functions read back'.",
-        "actual": "32 call sites of wait_and_charge_gpu in v41_bridge.rs (the 33rd grep hit at L2173 is the fn definition). ALL 32 have a readback within 25 lines: 0 exceptions.",
-        "method": "enumerated every 'wait_and_charge_gpu(&' occurrence, dropped the definition, then tested each site's following 25 lines for read_back / .clone() / to_vec / as_slice / contents().",
-        "why_it_matters": "the direction is unchanged and the soundness constraint stands, but the number was wrong; a stale approximate count must not be quoted as if derived."
+        "previous_claims": [
+          "earlier rounds: '38/38 waiting functions read back'",
+          "round 4 of this session: 'actually 32, the 38 was wrong'"
+        ],
+        "final_derived_answer": "38 commits : 38 waits, a strict 1:1 pairing with zero exceptions.",
+        "why_round_4_was_wrong": "The round-4 grep searched only for the 'wait_and_charge_gpu(&' ampersand form, which finds 32 sites. Six further sites call wait_and_charge_gpu(cb) with a bare variable, giving 38 total. The original 38 was right; the 'correction' introduced the error.",
+        "method_that_worked": "enumerate every '.commit()' and every 'wait_and_charge_gpu(' (both forms, excluding the fn definition), then require a wait within 3 lines of each commit -- the only commit not matched that way (L2386) has a comment line between commit and wait and is a false negative.",
+        "corroboration": "v41_bridge.rs:2387 carries the in-tree comment 'Never return while command buffers are in flight: a Metal process cut off mid-buffer has left this GPU degraded until reboot.' The codebase states the invariant, not just exhibits it.",
+        "lesson": "A grep for one syntactic form of a call is not a census of the call. Both forms must be enumerated before a count is asserted -- and a 'correction' needs the same scrutiny as the claim it corrects."
       },
-      "the_rule_holds": "Every wait is immediately followed by a host read of GPU-produced data. Therefore the wait cannot be deferred or removed while the read remains -- deferred waits were exactly the removed DS4_V41_CB_BATCH failure (objc 'unknown class', use-after-free during prefill). Overlap ENCODING, never WAITING.",
+      "the_rule_holds": "Every commit is paired 1:1 with a wait, and every wait is followed by a host read of GPU-produced data (or the L2386 norm case, which copies out.contents() immediately after). The wait therefore cannot be removed or deferred while the read remains -- deferred waits were exactly the removed DS4_V41_CB_BATCH failure (objc 'unknown class', use-after-free during prefill). Overlap ENCODING, never WAITING.",
       "state_independence_VERIFIED": {
         "finding": "V41State (crates/ds4_metal/src/v41_step.rs:339) is fully per-session. Every field is an owned Vec: window (per-layer KV ring), compressed, index_cache, prev_kv, prev_score, selected_comp. No field is a handle or index into bridge-owned device memory.",
         "consequence": "N sessions can coexist and decode_step(&bridge, &src, &shape, &mut state_i, pos_i, token_i, ...) is callable per session against the SHARED &V41Bridge with no aliasing. The batching data model is sound as-is.",
