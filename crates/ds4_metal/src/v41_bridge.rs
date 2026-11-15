@@ -2170,7 +2170,7 @@ impl V41Bridge {
     /// the same timebase as each other; a buffer that reports either as zero
     /// (nothing was encoded, or the driver declined to time it) contributes
     /// nothing rather than a bogus epoch-sized interval.
-    fn wait_and_charge_gpu(&self, cb: &metal::CommandBufferRef) {
+    pub fn wait_and_charge_gpu(&self, cb: &metal::CommandBufferRef) {
         // Entering here, the buffer has been encoded and committed, so the gap
         // since it was opened is the encode.
         let entered = std::time::Instant::now();
@@ -5722,6 +5722,7 @@ impl V41Bridge {
         head_dim: u32,
         n_head: u32,
         pos: u32,
+        il: u32,
         compressed: bool,
         low: AttnOutLow<'_>,
         b_weight: &[u8],
@@ -5754,7 +5755,22 @@ impl V41Bridge {
         // The project's uncommitted command buffer, when the caller chained the
         // two stages. This function commits and waits it.
         cb_in: Option<metal::CommandBuffer>,
-    ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Option<RouterSelection>)> {
+    ) -> Result<(
+        Vec<f32>,
+        Vec<f32>,
+        Vec<f32>,
+        Vec<f32>,
+        Vec<f32>,
+        Option<RouterSelectionHandle>,
+        // The chained caller's read-back handle. `None` when this call read the five
+        // vectors itself; `Some` when it handed the buffer over unsubmitted, in which
+        // case the caller waits on that buffer and then calls `read_after_attn` on this.
+        Option<AttnAfterBuffers>,
+        // The caller's command buffer, handed back when it is still OPEN. `cb_in` is
+        // owned, so dropping it here would discard an uncommitted buffer silently; the
+        // caller is the only one who can commit it after it has read the selection.
+        Option<metal::CommandBuffer>,
+    )> {
         // Unfused, and the only path when the mix weight is not F32, matching
         // `expand_then_mix_norm`'s own fallback condition.
         if !phase_on(PHASE_ATTN_OUT)
@@ -5791,7 +5807,7 @@ impl V41Bridge {
                 true,
                 true,
             )?;
-            return Ok((lo, block, after, sp, nm, None));
+            return Ok((lo, block, after, sp, nm, None, None, cb_in));
         }
 
         let hc_values = (n_hc * n_embd) as usize;
@@ -5822,10 +5838,22 @@ impl V41Bridge {
         };
         let expanded = self.out_buffer((hc_values * 4) as u64, shared);
 
-        let cb: &metal::CommandBufferRef = match cb_in {
-            Some(ref c) => &**c,
-            None => self.command_buffer_at("attn_out_chain"),
-        };
+        // The buffer the whole chain is encoded into. When the caller hands one in it is
+        // used as-is; otherwise one is opened here. Either way the function OWNS it and
+        // must hand it back on the chained path -- an `Option` that is `None` for the
+        // internally-opened case is what let the chain be encoded into a buffer nobody
+        // ever committed, so the router read back uninitialised memory (`1048575999`,
+        // the signature `RouterBuffers::read_back` warns about) while a layer that
+        // settled on the host was correct.
+        let owned_cb: Option<metal::CommandBuffer> = Some(match cb_in {
+            Some(c) => c,
+            // `to_owned` retains the same underlying buffer the borrow points at, so
+            // `cb` below and the value handed back are one object, not two.
+            None => self.command_buffer_at("attn_out_chain").to_owned(),
+        });
+        let cb: &metal::CommandBufferRef = owned_cb
+            .as_ref()
+            .expect("the chain always has an owned command buffer");
         // Stage ZERO, when the caller chained it: the attention itself, writing the
         // head rows into a buffer stage one reads on the device. This is the whole
         // saving -- one submission where there were two -- and it is why
@@ -5897,7 +5925,7 @@ impl V41Bridge {
         // Stage four, when the caller chained it: the router, whose logits matvec is
         // the only consumer of the `ffn_norm` the mix+norm just wrote. `obuf` goes
         // over as `x_dev`, so nothing crosses the host.
-        let router_bufs = match router_after {
+        let mut router_bufs = match router_after {
             None => None,
             Some(r) => Some(self.encode_router_select(
                 cb,
@@ -5915,36 +5943,99 @@ impl V41Bridge {
                 }),
             )?),
         };
-        cb.commit();
-        self.wait_and_charge_gpu(&cb);
-        if cb.status() == metal::MTLCommandBufferStatus::Error {
-            bail!("the attention-output + after-attention command buffer failed");
+        let want_host_on_attn = crate::v41_step::host_settle_on_attention(il, pos);
+        let want_host = router_bufs.is_none() || want_host_on_attn;
+        // When the caller chained the router in, the selection is its whole product and
+        // the five f32 vectors below have no consumer: the caller takes them for
+        // `tap.see` and drops them in the same breath. Read back only when nothing
+        // chained, so the host still holds the rows the served path needs.
+        //
+        // This is an interlock, not a speed-up. `host_settle_on_attention` rejects the
+        // chained router, so `router_after` and that flag are never both set; asserting
+        // it here makes the day someone changes that a loud failure instead of a
+        // silently wrong token.
+        debug_assert!(
+            !(router_bufs.is_some() && want_host_on_attn),
+            "the chained router and the host settle are mutually exclusive: the settle \
+             needs the whole command buffer submitted and the chain has not committed yet"
+        );
+        if want_host {
+            cb.commit();
+            self.wait_and_charge_gpu(&cb);
+            if cb.status() == metal::MTLCommandBufferStatus::Error {
+                bail!("the attention-output + after-attention command buffer failed");
+            }
+            let mut lo = vec![0.0f32; low_len];
+            let mut block = vec![0.0f32; b_out as usize];
+            let mut after = vec![0.0f32; hc_values];
+            let mut sp = vec![0.0f32; mix_hc];
+            let mut nm = vec![0.0f32; n_embd as usize];
+            unsafe {
+                std::ptr::copy_nonoverlapping(lbuf.contents() as *const f32, lo.as_mut_ptr(), low_len);
+                std::ptr::copy_nonoverlapping(
+                    bbuf.contents() as *const f32,
+                    block.as_mut_ptr(),
+                    block.len(),
+                );
+                std::ptr::copy_nonoverlapping(
+                    expanded.contents() as *const f32,
+                    after.as_mut_ptr(),
+                    after.len(),
+                );
+                std::ptr::copy_nonoverlapping(
+                    splitbuf.contents() as *const f32,
+                    sp.as_mut_ptr(),
+                    sp.len(),
+                );
+                std::ptr::copy_nonoverlapping(obuf.contents() as *const f32, nm.as_mut_ptr(), nm.len());
+            }
+            Ok((
+                lo,
+                block,
+                after,
+                sp,
+                nm,
+                router_bufs.map(|b| RouterSelectionHandle::Ready(b.read_back())),
+                None,
+                None,
+            ))
+        } else {
+            // Nothing on the host reads these five, so return them empty and hand the
+            // UNSUBMITTED buffer to the caller. It chains the MoE behind it, and the
+            // layer pays one submission where it paid two. The buffers stay alive
+            // through `router_bufs` and the caller's own handles.
+            //
+            // The selection is the one thing the caller cannot do without, so the
+            // router's read-back rides the caller's first wait rather than one of ours.
+            let sel = router_bufs.take().map(|b| b.take_selection());
+            Ok((
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                sel,
+                Some(AttnAfterBuffers {
+                    low_len,
+                    low: lbuf,
+                    block_len: b_out as usize,
+                    block: bbuf,
+                    after_len: hc_values,
+                    after: expanded,
+                    split_len: mix_hc,
+                    split: splitbuf,
+                    norm_len: n_embd as usize,
+                    norm: obuf,
+                }),
+                // Still unsubmitted: the router and the whole after-attention chain are
+                // encoded into it. Returning it is not a convenience -- `cb_in` is owned,
+                // so a `None` here drops an open command buffer, and Metal neither
+                // commits nor reports it. That is how a selection read back as zeros on
+                // one layer and garbage on the next, while the layer beside it, which
+                // settled on the host, was right.
+                owned_cb,
+            ))
         }
-        let mut lo = vec![0.0f32; low_len];
-        let mut block = vec![0.0f32; b_out as usize];
-        let mut after = vec![0.0f32; hc_values];
-        let mut sp = vec![0.0f32; mix_hc];
-        let mut nm = vec![0.0f32; n_embd as usize];
-        unsafe {
-            std::ptr::copy_nonoverlapping(lbuf.contents() as *const f32, lo.as_mut_ptr(), low_len);
-            std::ptr::copy_nonoverlapping(
-                bbuf.contents() as *const f32,
-                block.as_mut_ptr(),
-                block.len(),
-            );
-            std::ptr::copy_nonoverlapping(
-                expanded.contents() as *const f32,
-                after.as_mut_ptr(),
-                after.len(),
-            );
-            std::ptr::copy_nonoverlapping(
-                splitbuf.contents() as *const f32,
-                sp.as_mut_ptr(),
-                sp.len(),
-            );
-            std::ptr::copy_nonoverlapping(obuf.contents() as *const f32, nm.as_mut_ptr(), nm.len());
-        }
-        Ok((lo, block, after, sp, nm, router_bufs.as_ref().map(|b| b.read_back())))
     }
 
     /// Encode the inverse rope, the low-rank projection and `attn_output_b`
@@ -6734,6 +6825,46 @@ impl RouterBuffers {
             v
         });
         RouterSelection { probs, selected, weights, logits }
+    }
+
+    /// Read the selection back on the DEVICE's timeline, handing the caller the buffers
+    /// instead of the rows.
+    ///
+    /// For the chained caller: its command buffer is still unsubmitted when this returns,
+    /// so a `read_back` here would copy a buffer the GPU has not written yet -- and the
+    /// zeros it copied would look like a legitimate selection of expert 0 with weight 0.
+    /// The buffers are MOVED to the caller instead, which reads them through `read_back`
+    /// after its own wait. They stay alive because the caller now owns them.
+    pub fn take_selection(self) -> RouterSelectionHandle {
+        RouterSelectionHandle::Deferred(self)
+    }
+}
+
+/// The router's selection, either already on the host or still on the device behind a
+/// command buffer the caller owns.
+///
+/// The chained path cannot copy the buffers when it produces them -- the GPU has not
+/// written them yet, and a premature copy returns zeros that look exactly like a
+/// legitimate selection of expert 0 with weight 0. So it hands the buffers over and the
+/// caller resolves them with `resolve` after its own wait.
+pub enum RouterSelectionHandle {
+    /// Already copied; the committing path produced this.
+    Ready(RouterSelection),
+    /// Still on the device. `resolve` may only be called once the command buffer that
+    /// `take_selection`'s owner was encoding into has completed.
+    Deferred(RouterBuffers),
+}
+
+impl RouterSelectionHandle {
+    /// Copy the selection out if it is still on the device.
+    ///
+    /// Only valid after the owning command buffer completed. A `Ready` handle returns its
+    /// rows unchanged, so a caller can call this unconditionally.
+    pub fn resolve(self) -> RouterSelection {
+        match self {
+            RouterSelectionHandle::Ready(s) => s,
+            RouterSelectionHandle::Deferred(b) => b.read_back(),
+        }
     }
 }
 
@@ -8614,6 +8745,49 @@ pub struct RoutedMoe {
 /// The shapes are not stored for convenience: `read_back` cannot recover `act_len`
 /// or `out_dim` from a Metal buffer, whose length is the allocation and not the
 /// meaningful extent.
+/// The five f32 vectors `attention_output_then_after_attention` produces, kept as DEVICE
+/// buffers so a caller that chained more work behind them can read them after ITS OWN
+/// submission instead of forcing a submission here.
+///
+/// The vectors are `(low, block, after_attn, ffn_split, ffn_norm)` and they are exactly
+/// what the committing path copies into `Vec`s. This exists only so the copy can be
+/// deferred past the caller's commit; the bytes read are the same bytes.
+pub struct AttnAfterBuffers {
+    low: metal::Buffer,
+    low_len: usize,
+    block: metal::Buffer,
+    block_len: usize,
+    after: metal::Buffer,
+    after_len: usize,
+    split: metal::Buffer,
+    split_len: usize,
+    norm: metal::Buffer,
+    norm_len: usize,
+}
+
+impl AttnAfterBuffers {
+    /// Copy the five device buffers into host vectors.
+    ///
+    /// Only valid once the command buffer that wrote them has completed. The caller owns
+    /// that buffer -- this handle does not carry it -- so the caller owns the wait.
+    pub fn read(&self) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+        let read = |b: &metal::Buffer, n: usize| {
+            let mut v = vec![0.0f32; n];
+            unsafe {
+                std::ptr::copy_nonoverlapping(b.contents() as *const f32, v.as_mut_ptr(), n);
+            }
+            v
+        };
+        (
+            read(&self.low, self.low_len),
+            read(&self.block, self.block_len),
+            read(&self.after, self.after_len),
+            read(&self.split, self.split_len),
+            read(&self.norm, self.norm_len),
+        )
+    }
+}
+
 pub struct RoutedMoeBuffers {
     gate: metal::Buffer,
     up: metal::Buffer,
@@ -8650,6 +8824,37 @@ impl RoutedMoeBuffers {
                 .map(|(b, r, n, _)| (read(b, self.out_dim as usize), read(r, *n))),
             shared: self.tail.as_ref().map(|(_, _, _, sh)| read(sh, self.out_dim as usize)),
         }
+    }
+
+    /// The chained tail's two vectors and the shared expert's, for a caller that has
+    /// already waited on the buffer that produced them.
+    ///
+    /// `(moe_block, next_residual, shared_expert)`. The whole point of a chained tail is
+    /// that the shared expert is added on the device, so `shared_expert` is returned only
+    /// because the layer reports it through `tap.see`; nothing computes with it.
+    ///
+    /// # Panics
+    ///
+    /// If no tail was chained. That is a caller bug -- it asked for the vectors of a tail
+    /// it did not ask the bridge to run -- and the alternative is returning an empty
+    /// vector that the walk would happily feed into the next layer.
+    pub fn read_tail(&self) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let read = |b: &metal::Buffer, n: usize| {
+            let mut v = vec![0.0f32; n];
+            unsafe {
+                std::ptr::copy_nonoverlapping(b.contents() as *const f32, v.as_mut_ptr(), n);
+            }
+            v
+        };
+        let (b, r, n, sh) = self
+            .tail
+            .as_ref()
+            .expect("read_tail: no tail was chained into this command buffer");
+        (
+            read(b, self.out_dim as usize),
+            read(r, *n),
+            read(sh, self.out_dim as usize),
+        )
     }
 }
 
@@ -9210,6 +9415,50 @@ impl V41Bridge {
             bail!("the resident routed MoE command buffer failed");
         }
         Ok(b.read_back())
+    }
+
+    /// The same stage, encoded into a command buffer the CALLER owns and will submit.
+    ///
+    /// The command buffer is the caller's only because the caller is the one that knows
+    /// whether anything follows. Nothing is committed or waited here, so the host reads
+    /// `routed_moe_ids` performs are NOT performed; the caller does them once its own
+    /// submission completes. Returns the buffer handles, which is the same thing
+    /// `RoutedMoeBuffers` already is -- this exists so that path is reachable without
+    /// duplicating the 400 lines of slab, pool and kernel setup above it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn routed_moe_ids_into(
+        &self,
+        cb: &metal::CommandBufferRef,
+        quant: MoeExpertQuant,
+        gate: ExpertSpan<'_>,
+        up: ExpertSpan<'_>,
+        down: ExpertSpan<'_>,
+        selected: &[i32],
+        layer: u32,
+        x: &[f32],
+        route_weights: &[f32],
+        mid_dim: u32,
+        out_dim: u32,
+        n_total_expert: u32,
+        clamp: f32,
+        tail: Option<MoeTail<'_>>,
+    ) -> Result<RoutedMoeBuffers> {
+        self.encode_routed_moe(
+            cb,
+            quant,
+            gate,
+            up,
+            down,
+            selected,
+            layer,
+            x,
+            route_weights,
+            mid_dim,
+            out_dim,
+            n_total_expert,
+            clamp,
+            tail,
+        )
     }
 
     /// Encode the routed MoE into a command buffer the CALLER owns, and hand back the

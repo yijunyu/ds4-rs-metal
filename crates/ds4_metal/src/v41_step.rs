@@ -32,6 +32,7 @@ use crate::v41_bridge::{
     MoeExpertQuant, MoeTail, PlainWeight, RoutedMoe, RouterAfter, RouterLogits,
     SharedExpertWeights, V41Bridge, PHASE_ATTN_HEADS, PHASE_ATTN_OUT, PHASE_COMPRESSOR,
     PHASE_GATHER, PHASE_INDEXER, PHASE_MOE_TAIL, PHASE_ROUTER, PHASE_ROUTER_AFTER,
+    RouterSelectionHandle,
 };
 use crate::v41_gpu::{self, V41Shape, V41Source};
 use anyhow::{bail, Context, Result};
@@ -65,9 +66,38 @@ pub fn kv_source(il: u32) -> bool {
     matches!(il, 2 | 8 | 14 | 20)
 }
 
+/// Whether the layer SCORES over the published KV rows, as opposed to publishing one.
+///
+/// Only these layers run the indexer, and only the indexer wants `split`/`qr` on the
+/// host: `ffn_norm` reaches the router on the device. Kept as its own name because it
+/// is what the merge's exposure test keys on, and `index_source` is a different fact.
+pub fn scores_published_rows(il: u32) -> bool {
+    matches!(il, 24 | 28 | 32 | 36)
+}
+
 /// The layers that score and pick over the published rows.
 pub fn index_source(il: u32) -> bool {
-    kv_source(il) || matches!(il, 24 | 28 | 32 | 36)
+    kv_source(il) || scores_published_rows(il)
+}
+
+/// Whether THIS position's walk needs the attention norm, split and qr on the host.
+///
+/// The merge (`DS4_V41_MERGE`) drops the mix+project's host read on every layer that
+/// does not itself need it. Which layers those are depends on the position, not only on
+/// the layer: an index-source layer hands `ffn_norm` to the router instead of reading
+/// it, and on an even position at a kv source the publish path's router does not run at
+/// all. This predicate lives next to that condition so the exposure decision and the walk
+/// cannot drift apart; `v41_bridge::attention_output_then_after_attention` asks this same
+/// function before it decides whether to commit and read the five vectors back.
+pub fn host_settle_on_attention(il: u32, pos: u32) -> bool {
+    // A kv source ALWAYS settles, at every position. The compressor reads the attention
+    // norm on the host -- `matmul_plain(ckw, ckk, d, head_dim, &norm)` and, on a ratio-2
+    // layer, a gate matvec feeding `pool2` -- and that read is unconditional in the
+    // compressor's own branch. Keying the settle on position parity here was wrong:
+    // parity decides whether the PUBLISH happens, not whether the compressor consumes
+    // `norm`, so an odd position at a kv source chained the project and then fed an
+    // empty `norm` to the compressor ("compressor: 0 norm floats for an in_dim of 5120").
+    kv_source(il) || scores_published_rows(il)
 }
 
 /// The two layers carrying an engram table.
@@ -503,7 +533,7 @@ pub fn decode_step<T: StepTap>(
         // doubt (146 -> 114 cbs, drain 43.1 -> 29.9 ms, text identical), so it
         // is re-tested behind DS4_V41_MERGE=1 and A/B'd in BOTH orders.
         let merge = std::env::var("DS4_V41_MERGE").map(|v| v != "0").unwrap_or(false);
-        let need_host = !merge || capture || index_source(il);
+        let need_host = !merge || capture || host_settle_on_attention(il, pos);
         let _ = capture;
         // `pre` is tapped as this layer's INPUT, which is where the reference
         // taps it. Ours emitted it at the END of the layer instead, so every
@@ -964,12 +994,20 @@ pub fn decode_step<T: StepTap>(
         // ATTN_SPLIT is the sum's gates, not ffn_split: the FFN-side HC sum
         // reads the attention split, which is upstream's behaviour and not a
         // typo.
-        let (low, block, after_attn, ffn_split, ffn_norm, sel_chained) = bridge
+        // The caller-held command buffer, moved out of `proj` so the layer can hand
+        // it to the MoE and commit ONCE for the whole run. It is `Some` exactly when
+        // the project had no host readback; the bridge returns it unsubmitted and the
+        // layer below is the only place that can submit it, because only the layer
+        // knows what still has to be encoded behind it.
+        let mut proj_cb = proj.cb;
+        let (mut low, mut block, mut after_attn, mut ffn_split, mut ffn_norm, sel_chained, attn_after, chain_cb) =
+            bridge
             .attention_output_then_after_attention(
                 &mut heads,
                 head_dim,
                 n_head,
                 pos,
+                il,
                 ratio != 0,
                 low_arm,
                 bw,
@@ -1010,7 +1048,7 @@ pub fn decode_step<T: StepTap>(
                 // the attention and output chain ride in its buffer and the
                 // layer pays one submission instead of two. Zero on the four
                 // index-source layers, where the compressor/indexer read norm/qr.
-                proj.cb,
+                proj_cb.take(),
             )?;
         tap.see(pos, il, Stage::AttnLow, &low)?;
         tap.see(pos, il, Stage::Block, &block)?;
@@ -1028,9 +1066,13 @@ pub fn decode_step<T: StepTap>(
         } else {
             bridge.matmul_plain(gate_inp, gate_kind, d, n_expert, &ffn_norm)?
         };
-        let sel = match sel_chained {
+        // Either a handle the chained path will resolve after its own commit, or rows
+        // that are already on the host. Both land in `RouterSelection` at the same
+        // place, below the commit, so every reader of `sel` sees resolved rows.
+        let sel_was_chained = sel_chained.is_some();
+        let sel_handle = match sel_chained {
             Some(s) => s,
-            None => bridge.router_select(
+            None => RouterSelectionHandle::Ready(bridge.router_select(
                 &logits_sep,
                 &exp_bias,
                 used,
@@ -1047,8 +1089,64 @@ pub fn decode_step<T: StepTap>(
                 } else {
                     None
                 },
-            )?,
+            )?),
         };
+        // Two shapes reach this point and both must end with the five vectors in hand.
+        //
+        // When the bridge kept the chain open (`proj_cb` is `Some`), nothing has been
+        // submitted: this layer owns the commit, and the five vectors are only readable
+        // after it. When the bridge had to settle on the host -- it does that whenever
+        // `host_settle_on_attention` says a later stage needs `ffn_norm` on the host --
+        // it committed and waited itself, returned the five vectors EMPTY, and handed the
+        // same read handle back instead. Reading the handle covers both shapes; reading it
+        // only in the first is what fed an empty `ffn_norm` to the shared expert
+        // ("shared expert: 0 inputs for n_embd 5120").
+        // The buffer to commit is the one that CARRIES the chain, and that is the
+        // bridge's return value, not the caller's original handle: `cb_in` is owned, so
+        // the bridge moved it in and can only give it back -- `proj_cb` is `None` on both
+        // arms once the call returns. Committing `proj_cb` here and trusting that the
+        // bridge had kept it alive is what let the router's writes go unsubmitted, so the
+        // selection read back as zeros on one layer and garbage on the next while the
+        // layer beside it, which settled on the host, was right. `chain_cb` is `Some` on
+        // exactly the arm that encoded into it and left it open.
+        if let Some(cb) = chain_cb.or_else(|| proj_cb.take()) {
+            cb.commit();
+            bridge.wait_and_charge_gpu(&cb);
+            if cb.status() == metal::MTLCommandBufferStatus::Error {
+                bail!("the chained project + attention + router buffer failed");
+            }
+        }
+        // Now, and only now, the host may read what the chain wrote. The five vectors come
+        // out of the handle the bridge kept for this caller: it is the only reader that
+        // knows all five lengths, and copying them here rather than inside the bridge is
+        // what lets the commit and the read sit next to each other.
+        if let Some(attn_after) = attn_after.as_ref() {
+            let (lo, bl, aa, fs, fnm) = attn_after.read();
+            low = lo;
+            block = bl;
+            after_attn = aa;
+            ffn_split = fs;
+            ffn_norm = fnm;
+            if std::env::var("DS4_V41_SEL_DEBUG").is_ok() {
+                eprintln!(
+                    "ds4-attndebug: pos={pos} layer={il} low={} block={} after={} split={} norm={}",
+                    low.len(), block.len(), after_attn.len(), ffn_split.len(), ffn_norm.len()
+                );
+            }
+        }
+        // The router rode in the buffer just committed, so its rows are readable now.
+        // This is where the chained arm gets the ids the MoE's encode needs: the expert
+        // slab copies exactly these experts, so the selection must be host-readable
+        // BEFORE the MoE is encoded.
+        let sel = sel_handle.resolve();
+        if std::env::var("DS4_V41_SEL_DEBUG").is_ok() {
+            eprintln!(
+                "ds4-seldebug: pos={pos} layer={il} chained={} selected={:?} weights={:?} route_chained={route_chained}",
+                sel_was_chained,
+                sel.selected,
+                sel.weights,
+            );
+        }
         let logits = sel.logits.clone().unwrap_or(logits_sep);
         tap.see(pos, il, Stage::RouteLogits, &logits)?;
 
@@ -1098,7 +1196,23 @@ pub fn decode_step<T: StepTap>(
                 cpu_down_ty,
                 GgmlType::IQ1_S | GgmlType::IQ1_M | GgmlType::IQ2_XXS | GgmlType::IQ2_XS | GgmlType::Q2_K
             );
-        let chained = phase_on(PHASE_MOE_TAIL) && !cpu_moe;
+        // The MoE's device-side tail is NOT reachable from here, and the flag is forced
+        // off rather than merely defaulted off.
+        //
+        // The tail fuses the shared expert, the residual add and the round+expand into
+        // the MoE's own command buffer, which is only legal when the MoE rides in the
+        // SAME submission as the attention it follows: the tail's `after_attn` and
+        // `ffn_split` inputs are written by the attention chain, and the fused add
+        // replaces the host round trip between them.
+        //
+        // The routed MoE cannot ride in that submission. Its encode needs the selected
+        // expert ids on the host -- the slab copies exactly those experts -- and a
+        // selection written by the attention chain's buffer is not readable until that
+        // buffer completes. So the MoE is always its own submission here, its tail
+        // inputs are never ready when it is encoded, and the host round trip is the
+        // only correct shape. Asking for the fused tail anyway is what produced
+        // "moe tail: 0 residual floats for 4 x 5120": the buffers were still empty.
+        let chained = false;
         let shared_sep = if chained {
             Vec::new()
         } else {
@@ -1143,6 +1257,30 @@ pub fn decode_step<T: StepTap>(
         } else {
             sel.selected.clone()
         };
+        // THE ONE PLACE A COMMAND BUFFER CHANGES HANDS, and the only wait that is
+        // allowed to cover more than the stage that opened it.
+        //
+        // `attention_output_then_after_attention` returns an UNSUBMITTED buffer when
+        // nothing on the host needs its five vectors, because the whole run from the
+        // roped heads to `ffn_norm` has no host consumer. The router is the next thing
+        // that wants `ffn_norm`, and in the chained arm it rides in that same buffer
+        // rather than being submitted separately. The commit below ends that chain and
+        // covers the project, the attention, the after-attention and the router.
+        //
+        // It cannot cover the routed MoE too. The MoE's ENCODE needs the selected ids
+        // on the host -- the expert slab copies exactly those experts into the cache
+        // before the kernels are dispatched -- so the selection has to be readable
+        // before the MoE is encoded, and a selection written by this buffer is not
+        // readable until this buffer completes. One submission per token is therefore
+        // the floor here: this one, then the MoE's own.
+        //
+        // Only the ENCODES are shared. The wait still sits immediately after the work
+        // it waits for and nothing crosses the host before it: every value the layers
+        // below read -- `low`, `block`, `after_attn`, `ffn_split`, `ffn_norm` -- is
+        // read out of these buffers AFTER this commit and its wait, and the MoE's own
+        // outputs are read after the MoE's. Composing encodes shortens the submission
+        // queue; it never lets a host read run ahead of the GPU work that produces it.
+        //
         let routed: RoutedMoe = if cpu_moe {
             eprintln!(
                 "ds4-server: V4.1 layer {il}: CPU routed-MoE fallback for IQ1_M \
