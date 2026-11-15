@@ -1642,6 +1642,125 @@
     "/tmp/llama_scale.py",
     "/tmp/slotwin.py"
    ]
+  },
+  "steady_state_cost_census_2026_11_15": {
+   "why": "The ledger and my own notes carried 'routed_moe 823 ms/token' as if it were a per-token cost. Re-running the count instrument on the current default build shows that figure is the COLD first token, where the expert pool and the Metal pipelines are still cold. Every later token is several times cheaper. The steady-state census is recorded here so the next candidate is priced against the real budget.",
+   "instrument": "DS4_V41_COST=1, 16-token run, DS4_V41_EXPERT_CACHE=72, DS4_V41_SLAB_PREAD=0, current default build (MoE device tail ON)",
+   "artifact": "/tmp/cnt_r7.log",
+   "reproduced": {
+    "cbs_per_token": 306,
+    "host_charges_per_token": 40,
+    "note": "306 reproduces the tail-fusion count exactly on a fresh run, and the tail was reached with no environment variable set."
+   },
+   "cold_vs_steady": {
+    "routed_moe_first_token_ms": 838.59,
+    "routed_moe_steady_ms_per_token": 62.0,
+    "expert_hits_first": 0,
+    "expert_hits_steady": 240,
+    "moe_slab_first_ms": 143.28,
+    "moe_slab_steady_ms_per_token": 1.1,
+    "reading": "First token is dominated by pool misses (240) and pipeline warm-up; steady state has the pool warm at 240 hits and slab time all but vanishes."
+   },
+   "steady_state_per_token_ms": {
+    "step_engine": 258,
+    "gpu_ms_total": 88,
+    "sum_of_sites": 251,
+    "host_side_residual": 170,
+    "host_side_residual_note": "step minus GPU, i.e. encoding and submission across 306 command buffers, about 0.55 ms per commit."
+   },
+   "sites_ms_per_token": [
+    {
+     "site": "routed_moe",
+     "ms": 62.0,
+     "gpu_ms": 34.9,
+     "disp": 440
+    },
+    {
+     "site": "attn_project",
+     "ms": 38.2,
+     "gpu_ms": 17.2,
+     "disp": 760
+    },
+    {
+     "site": "attention",
+     "ms": 32.5,
+     "gpu_ms": 10.3,
+     "disp": 272
+    },
+    {
+     "site": "attn_out_chain",
+     "ms": 26.6,
+     "gpu_ms": 10.0,
+     "disp": 120
+    },
+    {
+     "site": "hc_mix_norm",
+     "ms": 22.5,
+     "gpu_ms": 4.9,
+     "disp": 360
+    },
+    {
+     "site": "matvec_f32",
+     "ms": 21.7,
+     "gpu_ms": 0.9,
+     "disp": 40
+    },
+    {
+     "site": "router",
+     "ms": 19.1,
+     "gpu_ms": 4.2,
+     "disp": 360
+    },
+    {
+     "site": "indexer_score",
+     "ms": 15.3,
+     "gpu_ms": 1.3,
+     "disp": 56
+    },
+    {
+     "site": "compressor",
+     "ms": 5.9,
+     "gpu_ms": 0.4,
+     "disp": 34
+    },
+    {
+     "site": "indexer_topk",
+     "ms": 3.3,
+     "gpu_ms": 0.2,
+     "disp": 8
+    },
+    {
+     "site": "matvec_q5_K",
+     "ms": 1.6,
+     "gpu_ms": 2.2,
+     "disp": 3
+    },
+    {
+     "site": "moe_slab",
+     "ms": 1.1,
+     "gpu_ms": 0.0,
+     "disp": 0
+    },
+    {
+     "site": "engram_pool",
+     "ms": 1.1,
+     "gpu_ms": 0.4,
+     "disp": 2
+    },
+    {
+     "site": "hc_sum_norm",
+     "ms": 0.4,
+     "gpu_ms": 0.0,
+     "disp": 4
+    }
+   ],
+   "dispatches_per_token_approx": 2577,
+   "what_it_implies": "GPU work is 88 of 258 ms, so about two thirds of a token is host-side. That is consistent with the earlier finding that the wall is dominated by 306 submissions rather than by kernel time, and it is why the goal's gap is a concurrency gap and not a per-kernel one. No site is individually large enough that optimizing it alone could close a 3.6x gap; the largest, routed_moe, is 62 ms of 258.",
+   "not_claimed": [
+    "This is the 16-token counting protocol, not the pinned 1019+128 byte-identical protocol, so it produces no tok/s figure and none is stated.",
+    "Timings here are same-process site attributions from the engine's own census, used for relative structure; per the standing constraint no wall-clock A/B is claimed from them.",
+    "Nothing was optimized. This entry corrects a previously mislabeled number and prices the remaining budget."
+   ]
   }
  },
  "reference_engines": {
