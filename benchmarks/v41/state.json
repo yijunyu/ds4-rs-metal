@@ -1238,6 +1238,97 @@
       "example": "attention_project_chain: cb.commit(); wait_and_charge_gpu(&cb); then copy_nonoverlapping(qrbuf.contents(), ...) for q, qr and kv.",
       "why_the_batch_arm_crashed": "Deferring the wait feeds a real readback a buffer whose contents are not final, and recycled memory can be freed underneath it. Observed as a hard abort during prefill: 'objc[6712]: Attempt to use unknown class 0x1016a48e0.' v41_bridge.rs:206 already documented this: 'DS4_V41_NO_WAIT=1 DEFERS EVERY WAIT, AND THAT CANNOT RUN ... It is a READBACK DETECTOR, not a ceiling arm.'",
       "consequence": "The analytic overlap budget is the ~19 ms of encode that measurably runs with the GPU idle (quoted at v41_bridge.rs:217-218); you cannot hide more than that by deferring waits. Going further requires removing readbacks (fusing the host round trip away) or making the GPU produce the next stage's input directly -- not hiding the wait that implements them."
+    },
+    "four_slot_is_serialised_not_concurrent_2026_11_15": {
+      "status": "PROVEN from the two stored bank measurements. Contention-independent (both banks share the same unknown contention, and the comparison is internal to them).",
+      "quotas": {
+        "one_slot": {
+          "per_slot_tok_s_median": 6.492,
+          "aggregate_tok_s_median": 6.432
+        },
+        "four_slots": {
+          "per_slot_tok_s_median": 4.551,
+          "aggregate_tok_s_median": 4.521
+        }
+      },
+      "finding": "Aggregate throughput is FLAT going 1 slot -> 4 (6.43 -> 4.52) and per-slot throughput falls (6.49 -> 4.55). Four slots do not run concurrently; they serialise. The single GPU worker plus the per-command-buffer host readback (see every_wait_is_a_readback_2026_11_15) means no slot progresses while another sits between commit and readback.",
+      "why_this_matters_for_the_target": "The 24.8 tok/s target was measured by stock llama.cpp launched with -np 4, so it IS a four-slot aggregate. Per slot that is only 24.8/4 = 6.20 tok/s = 161.3 ms per step. Our FAST single-slot regime is 146.1 ms = 6.845 tok/s, which already exceeds the per-slot requirement, and also exceeds the 6.20 per-slot reading the goal names. The remaining gap is not per-step kernel speed; it is that our four slots do not overlap.",
+      "the_ledger_rows_are_bimodal": {
+        "sorted_step_ms": [
+          144.76,
+          145.55,
+          146.1,
+          146.7,
+          149.4,
+          175.21,
+          185.0,
+          188.6
+        ],
+        "fast_regime": {
+          "n": 5,
+          "median_ms": 146.1,
+          "tok_s": 6.845
+        },
+        "slow_regime": {
+          "n": 3,
+          "median_ms": 185.0,
+          "tok_s": 5.405
+        },
+        "interpretation": "Two populations with a gap and nothing between. This is the llama-server contention signature stored in the ledger; the stored median 6.754 blends a contended and an uncontended regime."
+      },
+      "correction_to_the_goal_narrative": "The goal frames the task as raising 5.228 -> 24.8 tok/s on one protocol. But 24.8 is a 4-slot aggregate and our four-slot aggregate is 4.521, while our ONE-slot number already beats the per-slot share of the target. The honest statement: we need concurrency (4 slots overlapping), not a 3.6x faster step."
+    },
+    "llama_cpp_slot_scaling_measured_2026_11_15": {
+      "status": "MEASURED live against the running target binary. This is the reference implementation's actual slot behaviour on this host.",
+      "how": "POST /v1/completions to the running llama-server (build b1-7071ba3, total_slots=4, n_ctx=262144, same six-shard IQ2_XXS export) with a 200-token non-stopping workload, ignore_eos=true, temperature=0, launched as 1 concurrent request and then 4 concurrent requests.",
+      "results": {
+        "one_slot": {
+          "per_slot_tok_s": 10.646,
+          "aggregate_tok_s": 10.646,
+          "wall_s": 18.79
+        },
+        "four_slots": {
+          "per_slot_tok_s": [
+            8.344,
+            8.422,
+            8.423,
+            8.344
+          ],
+          "aggregate_tok_s": 33.375,
+          "wall_s": 23.97
+        }
+      },
+      "finding": "Per-slot throughput falls 22% going 1 -> 4 slots (10.65 -> 8.34, same direction as ours) but AGGREGATE RISES 3.13x (10.65 -> 33.38), and all four slots finish evenly within 0.2 s of each other. llama.cpp overlaps slots almost perfectly.",
+      "contrast_with_ours": "Our banks: 1 slot = 6.432 aggregate, 4 slots = 4.521 aggregate. Ours FALLS when slots are added; llama.cpp's rises 3.13x. That single difference is the whole gap to 24.8. Our per-slot rate is competitive (6.49 vs 10.65 one slot); our slot CONCURRENCY is absent.",
+      "confirms": "24.8 tok/s is a four-slot aggregate, as its target_source states (-np 4). It is not a single-stream number.",
+      "reproduce": "python3 /tmp/slot_probe2.py 1   and   python3 /tmp/slot_probe2.py 4"
+    },
+    "the_gap_is_slot_concurrency_not_step_speed_2026_11_15": {
+      "status": "CONCLUSION for the round. Two independent measurements, plus a code read, agree.",
+      "the_measurement": {
+        "llama_cpp_same_model_same_host": {
+          "1_slot_aggregate_tok_s": 10.646,
+          "4_slot_aggregate_tok_s": 33.375,
+          "scaling": "3.13x",
+          "per_slot_4slot": [
+            8.344,
+            8.422,
+            8.423,
+            8.344
+          ]
+        },
+        "ours": {
+          "1_slot_aggregate_tok_s": 6.432,
+          "4_slot_aggregate_tok_s": 4.521,
+          "scaling": "0.70x (NEGATIVE)",
+          "per_slot_4slot_median": 4.551
+        }
+      },
+      "driver_verified_not_an_artifact": "bench/v41_slots.py line 189 constructs threading.Barrier(args.slots) and starts every thread before any is released, so the four clients are genuinely simultaneous. 4.521 is a real concurrency result, not a sequential-request artifact.",
+      "why_ours_cannot_overlap": "Every hot bridge call does encode -> commit -> wait_and_charge_gpu -> copy GPU results to the host, and 38/38 waiting functions read back (see every_wait_is_a_readback_2026_11_15). A slot between commit and readback holds the host thread, and all four slots contend for one device queue whose wait is implemented by that same host round trip. So adding slots multiplies the serialised work instead of filling the device. llama.cpp instead builds one graph per ubatch (-ub 512) and lets the backend schedule it, so 4 slots become extra work inside a shared GPU timeline.",
+      "what_this_means_for_the_target": "We do NOT need a 3.6x faster step. Our fast single-slot step is 146.1 ms = 6.845 tok/s, which already exceeds the per-slot share of the 4-slot target (24.8/4 = 6.20). We need the four slots to overlap so the aggregate approaches 4x per-slot. Closing 1 -> 4 slots at our current per-slot rate would land near 6.8 * 4 = 27 tok/s, i.e. above 24.8, WITHOUT any kernel change.",
+      "next_direction": "Attack the readback round trips that force serialisation (fuse the host round trip out, or batch several slots' work into one command buffer so a device-side dependency replaces the host wait). Do NOT defer waits; that is refuted. Batched/enqueued work is only sound if nothing reads back mid-batch.",
+      "still_open": "Whether one device queue can overlap 4 slots at all on this Metal backend, or whether it needs MTLSharedEvent ordering."
     }
   },
   "reference_engines": {
