@@ -1353,6 +1353,27 @@
       "the_fix_shape": "Either (a) batch multiple slots' decode steps into one command-buffer/forward pass the way -ub 512 does (continuous batching), letting one GPU submission advance several slots, or (b) allow several slots' in-flight work to overlap on the device. (a) is the direct analogue of what llama.cpp does and does not require deferring waits; (b) runs into the readback-per-wait constraint (38/38).",
       "kpi_impact": "None claimed. This is a diagnosis; no measurement was credited and the gate/baseline are untouched (coder_kpi.current = 5.228, step_ms_median = 191.27).",
       "contention_reprobe": "llama-server PID 15696 still resident, 18h39m uptime, 72.7 GB RSS, system memory 33% free. External and transient; recorded, not treated as blocking."
+    },
+    "continuous_batching_target_and_why_it_is_reachable_2026_11_15": {
+      "status": "SCOPING for the next implementation round. Read from source; no measurement claimed.",
+      "the_gap_in_one_line": "step() advances ONE session's ONE token per forward pass, and the worker loop serves ONE request at a time, so four slots take turns.",
+      "what_already_exists_and_helps": {
+        "per_session_state": "crates/ds4_metal/src/v41_runner.rs \u2014 V41State is a standalone, clonable per-conversation object; V41Session { state: V41State } and Snapshot already clone/restore it for prefix caching. Per-slot state separation is DONE.",
+        "shared_device": "decode_step(&self.runner.bridge, &src, &shape, &mut self.state, self.pos, token, ...) takes the bridge by shared reference, so one GPU submission can in principle serve several states.",
+        "prior_scaffolding": "a batch_depth/batch_open (AtomicUsize) + batch_encode_ns (Mutex<u64>) skeleton existed in v41_bridge.rs under DS4_V41_CB_BATCH and was removed in 6128d72 because that arm was unsound (objc 'unknown class', use-after-free during prefill). Re-add ONLY under the readback-safe design."
+      },
+      "what_is_missing": {
+        "step_api": "pub fn step(&mut self, token: i32) is singular in both session and token; needs a multi-session, multi-token form (N states, N tokens, N positions) that submits once.",
+        "worker_loop": "crates/ds4_server/src/lib.rs funnels all jobs to one worker that calls serve_inference serially; needs a scheduler that gathers the active slots' next tokens each iteration and advances them in one forward pass.",
+        "sampling_split": "each slot needs its own logits row and its own sampling/stop logic; the current path returns one &[f32]."
+      },
+      "important_scoping_correction": {
+        "prefill_is_a_separate_worry": "crates/ds4_server/src/gen.rs:652 states there is no batched prefill and calls it the model's shape: V4.1's compressed-KV and indexer caches are built by the same per-position path a decode step takes, so a prompt costs a prompt's worth of steps.",
+        "why_that_does_not_block_us": "The 24.8 target is a DECODE number (128 generated, median step). Batched decode across slots needs one token per slot per step, which is the llama.cpp -ub pattern; it does NOT require batched prefill. Do not let the prefill note discourage the decode-side work."
+      },
+      "soundness_constraint_restated": "The batched step must not defer any wait, because 38/38 waiting functions read back and deferred reads were the exact failure of the removed CB_BATCH arm. Batching is sound when one submission produces a device-side ordering that all N slots' kernels respect, with the reads still happening after their own work completes.",
+      "validation_plan": "Judge the batched step on COUNT-based evidence: number of command buffers opened and dispatches issued per N tokens decoded, plus the census. On the frozen protocol, four slots should cost far fewer submissions per token than 4x. Re-run the gate afterwards; a slower or unequal result is a REJECT, not an accepted regression.",
+      "contention_reprobe": "llama-server PID 15696 resident (18h39m, 72.7 GB, 33% free). Still external and transient."
     }
   },
   "reference_engines": {
