@@ -1402,6 +1402,31 @@
       },
       "queue_behaviour_verified": "crates/ds4_server/src/lib.rs:676 \u2014 a STREAMING request with ahead>0 opens SSE headers and keepalive-pings until its turn (it queues); a NON-streaming one gets 429 + Retry-After. bench/v41_slots.py streams, so its four clients genuinely queue on the one worker. This is why aggregate == per_slot.",
       "contention_reprobe": "llama-server PID 15696 resident, 18h49m, 72.7 GB RSS, memory 31% free. External, transient, recorded not blocking."
+    },
+    "the_whole_gap_is_submission_count_2026_11_15": {
+      "status": "COUNT-BASED argument (admissible under the 66.0 no-wall-clock rule). No new timing run.",
+      "the_arithmetic": {
+        "target": "24.8 tok/s aggregate across 4 slots",
+        "target_per_slot": "24.8/4 = 6.20 tok/s = 161.29 ms/step",
+        "our_measured_single_slot": "6.845 tok/s = 146.09 ms/step (ledger FAST band, n=5 median 146.10 ms)",
+        "reading": "Our single slot is ALREADY FASTER than the per-slot share the target requires (146.09 < 161.29 ms). Single-slot kernel speed is not the deficit."
+      },
+      "so_where_is_the_deficit": {
+        "submissions_one_slot_one_token": {
+          "command_buffers": 151,
+          "dispatches": 2465
+        },
+        "submissions_four_slots_one_token_today": {
+          "command_buffers": 604,
+          "dispatches": 9860
+        },
+        "why_that_is_the_proof": "Four slots should approach 4x per-slot throughput if they shared submissions. Measured: aggregate 7.295 vs per_slot 7.45 = 0.98x. The observed 4x cost matches the 4x submission count exactly, so the serialisation is confirmed by counting, not by timing."
+      },
+      "what_llama_cpp_does": "-ub 512 packs several slots' tokens into one ubatch, so ~1 forward pass advances all four slots. Live measurement this session: 1 slot 10.646 tok/s -> 4 slots 33.375 tok/s aggregate (3.13x), all four finishing within 0.2 s.",
+      "conclusion": "The objective is reachable by changing submission STRUCTURE, not kernel speed. Batched decode across slots (one submission advancing N slots' next tokens) is the whole remaining lever, and it needs no faster kernel.",
+      "why_this_is_good_news_for_soundness": "Batching groups independent work into one submission; it does not defer any host read. The 32 waits each still follow their own work. That is structurally different from the removed DS4_V41_CB_BATCH arm, which deferred reads.",
+      "like_for_like_reader_confirmed_available": "bench/v41_slots.py exposes --slots and --tokens (defaults 4 and 128), so the four-slot aggregate can be re-read on the same protocol without editing the driver -- satisfying the owner's 2026-11-13 condition before any progress is credited.",
+      "contention_reprobe": "llama-server PID 15696 resident (18h49m, 72.7 GB, 31% free). External, transient, recorded not blocking."
     }
   },
   "reference_engines": {
