@@ -1862,6 +1862,58 @@
     "The three-token spread in this log (219.2 / 267.0 / 356.4 ms) is drift and is not a trend.",
     "Whether drain can be reduced is open: deferring waits is not available (DS4_V41_NO_WAIT cannot run, v41_bridge.rs:206-218) and the bound that comment gives is for encode, not drain."
    ]
+  },
+  "drain_split_prices_the_commit_lever_2026_11_15": {
+   "why": "Drain is the largest term in the served step (median 118.4 ms against 88.9 ms GPU busy). DS4_V41_DRAIN_SPLIT=1 divides it into the two halves the source says imply opposite fixes, and the split is stable across 14 consecutive steady-state tokens -- so for the first time the commit-count lever has a per-commit price read off a counter rather than inferred from wall clock.",
+   "instrument": {
+    "flag": "DS4_V41_DRAIN_SPLIT=1 together with DS4_V41_CB_CENSUS=1",
+    "mechanism": "bridge.rs:224-227 charges drain_ns into drain_pre_ns (commit -> GPU start) and drain_post_ns (GPU end -> host wake); the two mach clock reads are off by default because they cost per command buffer",
+    "artifact": "/tmp/ds4-v41-bench.log (this run)",
+    "script": "/tmp/r8_split.sh",
+    "validation": "the two halves sum to drain exactly in 13 of 14 rows (one row off by 0.1 ms), which is the mach-bracket agreement the doc at bridge.rs:1094-1097 asks for"
+   },
+   "measured": {
+    "hot_tokens": 14,
+    "all_100pct_expert_cache_hit": true,
+    "commits_per_token": 306,
+    "pre_submit_queue_ms": {
+     "min": 50.8,
+     "median": 63.4,
+     "max": 69.5
+    },
+    "post_delivery_ms": {
+     "min": 50.2,
+     "median": 55.1,
+     "max": 56.2
+    },
+    "drain_total_ms": {
+     "min": 101.0,
+     "median": 118.4,
+     "max": 125.6
+    },
+    "post_share_pct": {
+     "min": 45,
+     "median": 46,
+     "max": 50
+    },
+    "per_commit_us": {
+     "pre": 207,
+     "post": 180,
+     "drain": 387
+    }
+   },
+   "what_it_shows": [
+    "The split is near even (46% post) and stable to about +/-10% across 14 tokens, so it is a property of the path, not of one reading.",
+    "pre is a serial submission cost of ~207 us per commit. If it is per-commit and not per-byte, a fusion that removes 80 commits -- the size of the accepted moe_tail win, 386 -> 306 -- is worth about 16.6 ms of pre on this arithmetic.",
+    "post is ~180 us per commit of completion delivery, which is not addressed by removing commits; it would need fewer or larger waits.",
+    "Because both halves are large, no single fix takes drain: the campaign has been treating 'drain' as one bucket and it is two."
+   ],
+   "what_it_does_not_say": [
+    "It does not prove pre is linear in commit count. 306 commits is one operating point; the ~207 us/commit figure is an average, and a 16.6 ms projection from it is arithmetic, not a measurement. Only an arm that actually changes the commit count can price it.",
+    "It does not re-open DS4_V41_NO_WAIT: deferring waits still cannot run (bridge.rs:206-218), so the lever is fewer commits, not fewer waits.",
+    "Wall-clock fields here are from a host that drifts 39-46% over a 3-run protocol. The 14 hot tokens are consecutive within one process, so the RATIO pre:post is far more trustworthy than the absolute ms."
+   ],
+   "measured_or_credited": "measured: 14 steady-state tokens, split sums exactly, no code changed and no tok/s claim"
   }
  },
  "reference_engines": {
