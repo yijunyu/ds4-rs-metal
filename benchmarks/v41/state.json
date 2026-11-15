@@ -1381,6 +1381,27 @@
       "kpi": "name v4.1-served-decode, baseline 5.146, current 6.754. Measured by bench/v41_round.py: a 5-token prompt, 16 generated, probe port 8805. DIFFERENT protocol; not the campaign number.",
       "correction": "An earlier round in this campaign quoted 6.754 as 'the live KPI'. That was this alternate block, not the campaign KPI. Any statement about progress toward 24.8 must read coder_kpi. state.json's own protocol_note_top already warns about exactly this mix-up ('what made it look like a stale 7.331 for a day').",
       "four_slot_reading_the_goal_names": "cluster_kpi (name v4.1-coder-four-slot-aggregate): per_slot_tok_s_median 7.45, aggregate_tok_s_median 7.295, serving_tok_s 6.946 (that 6.946 is the goal's '6.946'), decode_windows_s ~17.1-18.2 (the goal's '17.5'), 4 slots, 128 tokens/slot, ctx 262144, prefix_cache true, byte_identical true."
+    },
+    "wait_sites_recounted_and_state_independence_verified_2026_11_15": {
+      "status": "CORRECTION + feasibility verification, both from source. No measurement claimed.",
+      "corrected_count": {
+        "previous_claim": "earlier rounds recorded '38/38 waiting functions read back'.",
+        "actual": "32 call sites of wait_and_charge_gpu in v41_bridge.rs (the 33rd grep hit at L2173 is the fn definition). ALL 32 have a readback within 25 lines: 0 exceptions.",
+        "method": "enumerated every 'wait_and_charge_gpu(&' occurrence, dropped the definition, then tested each site's following 25 lines for read_back / .clone() / to_vec / as_slice / contents().",
+        "why_it_matters": "the direction is unchanged and the soundness constraint stands, but the number was wrong; a stale approximate count must not be quoted as if derived."
+      },
+      "the_rule_holds": "Every wait is immediately followed by a host read of GPU-produced data. Therefore the wait cannot be deferred or removed while the read remains -- deferred waits were exactly the removed DS4_V41_CB_BATCH failure (objc 'unknown class', use-after-free during prefill). Overlap ENCODING, never WAITING.",
+      "state_independence_VERIFIED": {
+        "finding": "V41State (crates/ds4_metal/src/v41_step.rs:339) is fully per-session. Every field is an owned Vec: window (per-layer KV ring), compressed, index_cache, prev_kv, prev_score, selected_comp. No field is a handle or index into bridge-owned device memory.",
+        "consequence": "N sessions can coexist and decode_step(&bridge, &src, &shape, &mut state_i, pos_i, token_i, ...) is callable per session against the SHARED &V41Bridge with no aliasing. The batching data model is sound as-is.",
+        "clone_support": "V41Session/Snapshot already clone and restore V41State for prefix caching, so multi-session bookkeeping is a known pattern in this codebase, not new machinery."
+      },
+      "honest_negative_findings": {
+        "capture_flag_is_vestigial": "decode_step's `capture: bool` parameter is accepted and then explicitly discarded (v41_step.rs:507 `let _ = capture;`). It is NOT a latent batching seam; do not build on it.",
+        "no_cross_request_batching_today": "v41_runner.rs:284 step(&mut self, token: i32) is singular in session and token. There is no multi-session or multi-token path to extend."
+      },
+      "queue_behaviour_verified": "crates/ds4_server/src/lib.rs:676 \u2014 a STREAMING request with ahead>0 opens SSE headers and keepalive-pings until its turn (it queues); a NON-streaming one gets 429 + Retry-After. bench/v41_slots.py streams, so its four clients genuinely queue on the one worker. This is why aggregate == per_slot.",
+      "contention_reprobe": "llama-server PID 15696 resident, 18h49m, 72.7 GB RSS, memory 31% free. External, transient, recorded not blocking."
     }
   },
   "reference_engines": {
