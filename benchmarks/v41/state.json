@@ -1501,6 +1501,21 @@
         "why_the_round_still_produced_a_result": "The admissible half of this round does not need the run. The submission saving is a COUNT, and it was derived from source and cross-checked against the code's own recorded measurement: index_source() covers 8 of 40 layers, so 32 layers chain, saving one submission each -- 146 -> 114 cbs, exactly the figure v41_step.rs:502 records. See predicted_reduction_from_source.",
         "next": "Re-probe llama-server each round and retry the interleaved A/B when the host is quiet enough for a warmup to return inside 1200 s. The count-based verdict (cbs and dispatches from the census) is what will be credited; the interleaved wall clock is corroboration only."
       }
+    },
+    "continuous_batching_engram_contract_2026_11_15": {
+      "status": "DESIGN CONSTRAINT -- established from source; no code written",
+      "question": "Can a multi-slot decode step call the engram supplier once per slot per position without breaking the row contract?",
+      "source": "crates/ds4_engine/src/engram.rs, trait EngramRows",
+      "contract_verbatim": "Called exactly once per position, in order. The history advances inside this call, so calling it twice for one token consumes a position and skipping a call shifts every row after it. ... a shift of one is precisely the defect that made our pre tap read a layer's output as the next layer's input, and it was invisible in the values because every value was individually correct.",
+      "reader_mechanism": "EngramReader owns EngramHistory (rolling token history) plus a reusable rows buffer. rows_for(&mut self, token) advances history and writes rows in place. The returned slice borrows the reader, so the row data is per-call and not retained across calls.",
+      "consequence_for_batching": "A batched step must call rows_for once per slot per position, in a defined slot order, and must consume or copy the returned rows before the next call. Because the reader returns a borrow into its own reused buffer, N slots cannot each hold a live borrow; the batched step must copy each slot's rows into per-slot storage immediately, or use N independent readers.",
+      "options": [
+        "N independent EngramReader instances (one per slot), each with its own history: satisfies the contract trivially, costs N x history memory and N x row buffers.",
+        "One reader with per-slot histories: requires a new API; the current trait has no slot parameter and its history is single-valued.",
+        "Copy-per-call into per-slot buffers from one reader: only valid if histories are kept per slot elsewhere; the reader's single history would interleave slots and corrupt rows."
+      ],
+      "measured_or_credited": "none -- this is a design constraint, not a measurement",
+      "next": "confirm which option the served path can use by reading how V41DecodeSession owns its engram box (v41_runner.rs) and whether the server creates one session per slot"
     }
   },
   "reference_engines": {
