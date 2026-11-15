@@ -1,0 +1,67 @@
+{
+  "arm": "DS4_V41_MERGE",
+  "question": "Does the fused merge arm (default OFF) remove command buffers, and how many?",
+  "verdict": "priced by count, not by clock",
+  "why_not_clock": {
+    "rule": "Loop 66.0: no wall-clock A/B on this host without interleaving both arms inside one process lifetime. The host drifts 39% across a 3-run protocol, which is wider than any arm this campaign ships.",
+    "interleaved_protocol": "bench/v41_merge_ab.py --runs 1, order on,off,off,on -- the print of both arms is the run's only output, so a reading exists only if both arm lines appear",
+    "attempts": 9,
+    "attempts_failed": 9,
+    "failure_signature": "the FIRST arm's warm-up POST times out at 1200 s inside bench/v41_served_bench.py:109 -> :68 conn.getresponse() -> socket read, before a single run line or census line is written",
+    "timeouts_not_relaxable": "300 s bind, 1200 s HTTP, 15 s shutdown. A prefill past 20 minutes is a stalled GPU, not a slow one.",
+    "conclusion": "the device path cannot produce a merge verdict on this host; the verdict below is derived statically from the source and its counts are exact, not estimates",
+    "last_failure_artifact": "/tmp/merge_ab_onoff.run9.log (43 lines, two stacked tracebacks, zero arm lines, zero census lines)"
+  },
+  "mechanism": {
+    "knob": "DS4_V41_MERGE, read once per step; any value except \"0\" turns it on; ABSENT means OFF",
+    "install_site": "crates/ds4_metal/src/v41_step.rs:505",
+    "guard": "crates/ds4_metal/src/v41_step.rs:506 -- let need_host = !merge || capture || index_source(il);",
+    "consumer_1": "crates/ds4_metal/src/v41_step.rs:578 -- the last positional argument of bridge.hc_mix_norm_then_project(...)",
+    "consumer_2": "crates/ds4_metal/src/v41_step.rs:583 -- if need_host { ... } guarding the host read of that stage",
+    "bridge_parameter_name": "capture: bool",
+    "bridge_signature": "crates/ds4_metal/src/v41_bridge.rs:3197-3208 (capture at :3207)",
+    "bridge_body": "crates/ds4_metal/src/v41_bridge.rs:3178-3345",
+    "bridge_branch": {
+      "capture_false": "returns HcProject { cb: Some(cb) } WITHOUT commit(), without wait_and_charge_gpu(), and without the three host copies (split, norm, qr). The caller chains that command buffer into its own, so the submission disappears and is not replaced.",
+      "capture_true": "cb.commit(); self.wait_and_charge_gpu(&cb); status Error check; then three read() copies; returns cb: None"
+    },
+    "fused_idiom_is_shipped": "the not-committed-and-handed-back form already exists elsewhere in the same file: v41_bridge.rs:3312 (this function), v41_bridge.rs:5955 (encode_attention_output), macos.rs:10237"
+  },
+  "count_derivation": {
+    "layers": 40,
+    "index_source": "crates/ds4_metal/src/v41_step.rs:69 -- pub fn index_source(il: u32) -> bool { kv_source(il) || matches!(il, 24 | 28 | 32 | 36) }",
+    "kv_source": "matches!(il, 2 | 8 | 14 | 20)",
+    "host_read_layers": [2, 8, 14, 20, 24, 28, 32, 36],
+    "host_read_layer_count": 8,
+    "merged_layer_count": 32,
+    "predicted_cbs_merged": "146 - 32 = 114",
+    "predicted_cbs_unmerged": 146,
+    "per_token_wait_count_unchanged": 38,
+    "evidence_for_146": "the merge arm's own note in commit ffc4cce: '146 -> 114 cbs, drain 43.1 -> 29.9 ms, text identical'",
+    "what_is_not_bought": "the expert slab. Its charge_host_site(\"moe_slab\") entries are host charges, not command buffers; the slab is a host copy of six experts' bytes and costs the same whichever buffer it lands in (stated at v41_bridge.rs:9221-9224). Merging buys the submission, not the slab."
+  },
+  "enumeration_correction": {
+    "layer": 40,
+    "comment_at_v41_step.rs:1012": "says 'zero on the four index-source layers'",
+    "truth": "there are EIGHT index-source layers: four KV-sourced {2,8,14,20} plus four indexer-sourced {24,28,32,36}",
+    "corroborated_by": "crates/ds4_metal/src/v41_gpu.rs:264 ('across all eight index source layers (four KV ...)') and crates/ds4_metal/src/v41_gpu.rs:43 (is_index_source)",
+    "consequence": "the 32-of-40 split matches the measured 146 -> 114 exactly; had the comment been right the arm would have removed 36",
+    "action": "the comment is a documentation defect. Do NOT edit the classification to match it."
+  },
+  "expert_count_and_slot_headroom": {
+    "n_expert_used": 6,
+    "n_expert": 192,
+    "n_expert_source": "read from the export's own GGUF header (shard 00001 of 00006), key deepseek41.expert_count; EXPECTED in crates/ds4_metal/src/v41_gpu.rs hard-codes 384 (full, unpruned MoE) and is not the served value",
+    "derived": "the served cache slot count must satisfy slots >= n_expert_used; with n_expert_used = 6, every pool of 6..72 slots allocates gates for 6 loaded experts and leaves the rest as cold ids (the per-expert copy happens on an id transition, v41_bridge.rs:9462 area)",
+    "not_measured": "whether that hurts end to end was never measured. It may not -- it can only slow the id-transition copies, never correctness. It belongs to the four-slot bus, which will need per-LAYER pools under host synchronisation.",
+    "retracted_claim": "an earlier reading of this file treated slots=16 as INVALID. That was wrong: 16 >= 6 passes the guard. The real headroom on this export is 6, not 20."
+  },
+  "budget_implication": {
+    "measured": "96 slots/layer = 0.69 GiB a layer, 27.69 GiB over 40 layers (the server's own line at startup)",
+    "linearity": "the line is linear in the slot count for a fixed export",
+    "if_slots_is_16": "40 * 0.69 * (16/96) = 4.6 GiB, i.e. 23.1 GiB returned to the machine",
+    "at_6_slots": "40 * 0.69 * (6/96) = 1.7 GiB",
+    "why_it_matters": "four concurrent sessions on this export need per-layer pools the moment the four decodes are host-synchronised, so the resident expert budget is a four-slot design constraint, not a tuning detail"
+  },
+  "status": "count-verified against the source at HEAD bf4ba00; a wt-clock confirmation remains impossible on this host until a run completes its first warm-up"
+}
