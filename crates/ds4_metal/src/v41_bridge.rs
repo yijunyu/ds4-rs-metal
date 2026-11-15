@@ -8918,7 +8918,7 @@ pub fn phase_on(flag: &str) -> bool {
     );
     let default_off = matches!(
         flag,
-        PHASE_ATTN_OUT | PHASE_ATTN_HEADS | PHASE_ROUTER | PHASE_ROUTER_AFTER
+        PHASE_ATTN_OUT | PHASE_ATTN_HEADS | PHASE_ROUTER | PHASE_ROUTER_AFTER | PHASE_MOE_TAIL
     );
     match std::env::var(flag).as_deref() {
         Ok("0") => false,

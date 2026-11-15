@@ -1196,23 +1196,31 @@ pub fn decode_step<T: StepTap>(
                 cpu_down_ty,
                 GgmlType::IQ1_S | GgmlType::IQ1_M | GgmlType::IQ2_XXS | GgmlType::IQ2_XS | GgmlType::Q2_K
             );
-        // The MoE's device-side tail is NOT reachable from here, and the flag is forced
-        // off rather than merely defaulted off.
+        // The MoE's device-side tail: the shared expert, the residual add and the
+        // round+expand, all encoded into the MoE's own command buffer.
         //
-        // The tail fuses the shared expert, the residual add and the round+expand into
-        // the MoE's own command buffer, which is only legal when the MoE rides in the
-        // SAME submission as the attention it follows: the tail's `after_attn` and
-        // `ffn_split` inputs are written by the attention chain, and the fused add
-        // replaces the host round trip between them.
+        // The tail is legal exactly when `after_attn` and `ffn_split` are readable
+        // on the host at the moment the MoE is encoded, because the tail consumes
+        // them as host slices. That is a property of how the ATTENTION published
+        // its outputs, and it is independent of whether the routed MoE shares a
+        // submission with the attention -- which it never can, since its encode
+        // needs the selected ids on the host and a selection written by a
+        // not-yet-complete buffer is not readable.
         //
-        // The routed MoE cannot ride in that submission. Its encode needs the selected
-        // expert ids on the host -- the slab copies exactly those experts -- and a
-        // selection written by the attention chain's buffer is not readable until that
-        // buffer completes. So the MoE is always its own submission here, its tail
-        // inputs are never ready when it is encoded, and the host round trip is the
-        // only correct shape. Asking for the fused tail anyway is what produced
-        // "moe tail: 0 residual floats for 4 x 5120": the buffers were still empty.
-        let chained = false;
+        // This comment used to claim the tail inputs "are never ready when it is
+        // encoded". That is true only of the chained arm, where the attention's
+        // outputs live in a buffer the attention has not committed. In the
+        // non-chained arm the attention commits and waits, the read at `attn_after`
+        // fills all five vectors, and the tail's inputs are ordinary host slices.
+        // The two were conflated here, which forced the tail off even on the arm
+        // where it is correct.
+        //
+        // So the tail is gated on `tail_ok`: the attention settled on the host, so
+        // its outputs are real. It is left opt-in until it is priced, because it
+        // changes what the MoE's buffer does and the chain arm taught us that a
+        // lower submission count is not by itself a win.
+        let tail_ok = attn_after.is_none() && !after_attn.is_empty() && !ffn_split.is_empty();
+        let chained = tail_ok && phase_on(PHASE_MOE_TAIL);
         let shared_sep = if chained {
             Vec::new()
         } else {
