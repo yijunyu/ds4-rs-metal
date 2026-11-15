@@ -1474,10 +1474,18 @@ being asked to resolve. Further single-family doublings at this protocol cost
 
 This is the same conclusion round 59 reached from the other direction: the
 time-priced sites (round 59 quoted `attn_out_chain` 73.1 ms, `routed_moe` 66.6
-ms warm -- **test-path** readings; the served path measures 31.4 ms and 32.2 ms,
-corrected in round 66.8) are host-side span labels, not dispatchable pipelines,
-and they were never the dispatch-count leaders. Round 66.7 independently
-confirms that ranking by dispatch count does not rank by cost.
+ms warm -- **test-path** readings, roughly 2.2x the served cost) are host-side
+span labels, not dispatchable pipelines, and they were never the dispatch-count
+leaders. Round 66.7 independently confirms that ranking by dispatch count does
+not rank by cost.
+
+The served figures quoted in this paragraph were themselves superseded. It said
+31.4 ms and 32.2 ms; round 66.9 re-read them off the served path as a 385-row
+steady-state aggregate and measured **`routed_moe` 31.7 / `attn_out_chain` 29.2 /
+`attn_project` 16.9 ms** (440 / 1156 / 760 dispatches). The 16.1 ms quoted here
+earlier is superseded by the same reading. Neither pair was rewritten in place,
+because the disagreement between a hand-picked window and a full aggregate is
+itself the evidence that the aggregate is the one to quote -- see round 66.9.
 
 ### What the next arm should be instead
 
@@ -1718,3 +1726,99 @@ Its routed-expert kernels are IQ1_M / IQ2_XXS / IQ2_XS. The hand-written IQ1_S
 `pair_swiglu` and `sum6` kernels added this campaign are correct and verified and
 they unblock the prefill 500 on an IQ1_S export, but **the served benchmark never
 dispatches them**. No arm should be sized around them.
+
+## Round 68 -- batching is the lever, the served path already batch-16, and drain is the axis the host owns
+
+Round 67 ended with one arm left standing: open fewer command buffers, at a
+coarser boundary. This round measured that idea model-free before touching the
+bridge, and the answer came back with a shape nobody had priced.
+
+### The probe, interleaved in one process
+
+`crates/ds4_metal/examples/submit_overhead.rs` encodes a no-op kernel over
+`set_buffer`/`set_bytes`/`dispatch_threads` in three patterns, and the harness
+runs all three inside **one process lifetime** -- which is the only reason the
+comparison is admissible under the round-66 drift constraint. Three repetitions:
+
+| pattern | ops/s |
+|---|---|
+| `per_op_submit_wait` (today's shape) | 3906.8 / 4588.9 / 4010.5 |
+| `batched_in_cmdbuf`, N=16 | 45379.1 / 51645.3 / 48405.1 |
+| `batched_in_cmdbuf`, N=64 | 112574.7 / 156193.0 / 119997.0 |
+| `batched_in_cmdbuf`, N=256 | 214738.8 / 277285.1 / 217853.0 |
+| `commit_no_wait_until_last` | 3884.2 / 16996.4 / 34453.0 / 37912.0 |
+
+Two findings, and the second one is the useful one.
+
+**The win is batching, not waiting.** `commit_no_wait_until_last` -- one command
+buffer per op, every one committed, only the last awaited -- is the *weaker*
+pattern at every batch size at or above 16, and the gap **widens** with N: at
+N=256 it manages 37912 ops/s against the batched form's 214738, a factor of 5.7.
+So the cheap substitute ("just stop waiting") is dead by measurement, arriving
+independently at the conclusion round 67 reached by reading the source. The
+mechanism is amortization of per-command-buffer processing, not the removal of
+CPU submit latency.
+
+**The served path is already at batch 16.** The bridge opens 151 command buffers
+per token and issues 2465 dispatches -- 16.2 per buffer. Its implied throughput,
+`2465 / 61.0 ms = 40410 ops/s`, lands within 11% of the probe's N=16 point. That
+agreement is worth more than either number alone: a served-mode census and a
+model-free microbenchmark, measuring different things, converge on the same
+operating point -- which is what makes the measured 61.0 ms drain believable.
+
+It also bounds the payoff. The remaining step is 16 -> 64/256, not 16x. The
+upper-bound projection is **6.17-6.91 tok/s**, +18% to +32%: at best 28% of the
+24.8 target. Batching is necessary progress and is not a solution, exactly as the
+two-ceiling finding predicted.
+
+### Why the arm cannot simply drop the wait
+
+The wait is not incidental serialization. In `v41_bridge.rs:2155-2158`, inside
+`wait_and_charge_gpu`:
+
+```rust
+// Every input buffer this command buffer read is now free, so the
+// pool's cursors go back to zero. This is the whole safety argument for
+// reusing them, and it lives next to the wait that makes it true.
+self.upload_cursor.lock().unwrap().clear();
+```
+
+The cursor is consumed at 1735, where it hands out `entry[idx]` and increments.
+It is reset at exactly three sites -- 1325, 1342, 2158 -- and every one sits
+adjacent to a wait. The output pool is on by default (1249-1250). So there is no
+path that returns the cursor to zero except a completed fence, and deferring the
+fence means handing the GPU a buffer it may still be reading: silent corruption,
+not a slowdown. The arm requires re-keying the pool on a token/epoch and keeping
+**one** fence per coarser boundary. That is the real work, and it is why this
+round did not attempt it.
+
+### The regression that turned out to be a calibration
+
+The served re-run came back at 631.76 ms -- 3.3x the stored baseline. The gate
+rejected it ("slower than the stored 191.27 ms; ledger not overwritten"), which
+is correct. Decomposed against the round-67 warm log, though, the shape is
+informative rather than alarming:
+
+| axis | warm (67) | now (68) | ratio |
+|---|---|---|---|
+| command buffers | 151 | 151 | 1.00x |
+| dispatches | 2465 | 2465 | 1.00x |
+| GPU busy | 82.5 ms | 80.0 ms | 0.97x |
+| encode | 43.0 ms | 37.0 ms | 0.86x |
+| **drain** | **61.0 ms** | **615.1 ms** | **10.08x** |
+| step | 195.0 ms | 747.1 ms | 3.83x |
+
+Identical work. The device is not slower -- GPU busy *fell*. The host is not
+slower at building command buffers -- encode also fell. The entire regression
+sits in drain, which is submit latency plus completion delivery. The only code
+change between the two runs was a documentation comment.
+
+So drain is the axis this host owns, and it moved 10x underneath an unchanged
+binary. Two consequences. First, it retroactively justifies round 67's refusal
+to price anything on wall-clock A/B: an arm measured in this window would have
+appeared 3.8x worse without a single change to its own cost. Second, and more
+sharply, the batching arm's payoff **is** a drain reduction, so it cannot be
+confirmed by any wall-clock reading taken in a window like this one. It must be
+confirmed by counting command buffers actually opened. No cause is claimed here
+for the 10x -- no thermal warning was recorded and load was comparable to the
+baseline window -- and the entry deliberately does not invent one.

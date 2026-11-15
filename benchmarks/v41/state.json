@@ -406,9 +406,9 @@
       "host_ms_per_step": 104.8,
       "measured_step_ms": 206.8,
       "host_elimination_ceiling_tok_s": 9.8,
-      "note": "Even deleting all host time caps the Coder at ~9.8 tok/s (102 ms GPU busy). The 24.8 target needs a further ~2.5x reduction in GPU kernel time (attention/MoE), not host plumbing alone.",
+      "note": "Even deleting all host time caps the Coder at ~9.8 tok/s (102 ms GPU busy). WARNING: the '~2.5x' figure in this note is SUPERSEDED and was wrong. Round 66.9 measured the served split directly (GPU 82.5 / host slab 8.3 / encode 34.7 / drain 61.0 = 186.5 of 195.0 ms) and the correct GPU cut needed to reach the 40.32 ms budget is 2.05x -- and that is only if everything else were free, which it is not. See budget_arithmetic_2026_11_14 and submit_batching_probe_2026_11_14.",
       "stale_test_path": true,
-      "superseded_by": "gpu_floor_served_2026_11_14"
+      "superseded_by": "budget_arithmetic_2026_11_14 + submit_batching_probe_2026_11_14 (served, cache 72, 129-row warm census)"
     },
     "census_after_mirrors": {
       "gpu_busy_ms": 106.5,
@@ -423,7 +423,7 @@
       },
       "note": "After the device index-cache and raw-KV mirrors: GPU busy 106.5 ms, host ~68 ms. The slab is bandwidth-bound (~14 GB/s) and the 64-slot cache did not improve it.",
       "stale_test_path": true,
-      "superseded_by": "census_after_mirrors_served_2026_11_14"
+      "superseded_by": "census_after_mirrors_served_2026_11_14; the served 385-row aggregate is routed_moe 31.7 / attn_out_chain 29.2 / attn_project 16.9 ms"
     },
     "superseded_baselines": [
       {
@@ -923,6 +923,132 @@
       "finding": "the served benchmark model /Volumes/Data/coder/IQ2_XXS contains no IQ1_S tensors. Its routed-expert kernels in a real decode census are ours:ds4_kernel_mul_mv_id_iq1_m_sum6_f32 (28 disp), ours:ds4_kernel_mul_mv_id_iq1_m_pair_swiglu_f32 (16), kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32_s600=2 (17), kernel_mul_mv_id_iq2_xxs_sum6_f32_s600=2 (8), ours:ds4_kernel_mul_mv_id_iq2_xs_pair_swiglu_f32 (7), ours:ds4_kernel_mul_mv_id_iq2_xs_sum6_f32 (4).",
       "why_it_matters": "the hand-written IQ1_S pair_swiglu and sum6 kernels added this campaign (v41_ext.metal, committed ad59e61) are never dispatched by the served benchmark. They are correct and verified, and they unblock the prefill 500 on an IQ1_S export, but they cannot move the 5.228 tok/s number. Sizing any arm around them would be a mistake.",
       "verified_by": "/tmp/ds4-host-census72.log dispatch tables and the v41_decode_step_runs census on the coder model; no iq1_s kernel appears in either."
+    },
+    "submit_batching_probe_2026_11_14": {
+      "status": "measured, count-based, reproducible 3/3; projection is an UPPER bound, not a result",
+      "instrument": "crates/ds4_metal/examples/submit_overhead.rs -- pre-existing, no model required. All three patterns run INTERLEAVED inside one process lifetime in a single loop, which is what makes it admissible under the round-66.0 host-drift constraint.",
+      "patterns": {
+        "per_op_submit_wait": "one dispatch per command buffer, commit+wait each -- the naive path",
+        "batched_in_cmdbuf": "N dispatches inside ONE command buffer, one commit+wait per batch",
+        "commit_no_wait_until_last": "N separate command buffers, wait only on the last -- the 'just drop the waits' idea"
+      },
+      "raw_ops_per_s_3_runs": {
+        "per_op_submit_wait": [
+          3906.8,
+          4588.9,
+          4010.5
+        ],
+        "batched_in_cmdbuf_4": [
+          12798.2,
+          13003.7
+        ],
+        "batched_in_cmdbuf_16": [
+          45379.1,
+          51645.3,
+          48405.1
+        ],
+        "batched_in_cmdbuf_64": [
+          112574.7,
+          156193.0,
+          119997.0
+        ],
+        "batched_in_cmdbuf_256": [
+          214738.8,
+          277285.1,
+          217853.0
+        ]
+      },
+      "KEY_FINDING_1_the_win_is_not_removing_waits": {
+        "measured": "batched_in_cmdbuf beats commit_no_wait_until_last at every batch size >= 16, and the gap WIDENS with batch (batch 256: 214738 vs 37912 ops/s = 5.7x).",
+        "why": "the win comes from amortizing GPU-side command-buffer processing, not from removing CPU submit latency. Dropping waits alone -- the DS4_V41_NO_WAIT idea -- buys only ~4x and only at small batch.",
+        "consequence": "this independently confirms round 67.0's conclusion that no_wait is the wrong lever, from a completely different direction (a model-free microbenchmark rather than source reading)."
+      },
+      "KEY_FINDING_2_the_served_path_is_ALREADY_at_batch_16": {
+        "served_counts": "151 command buffers and 2465 dispatches per token = 16.3 dispatches per command buffer.",
+        "served_implied_throughput": "2465 dispatches / 61.0 ms drain = 40410 ops/s.",
+        "probe_at_batch_16": "45379-51645 ops/s.",
+        "reading": "the served path's implied throughput matches the probe's batch-16 point to within 11%. This is an INDEPENDENT CROSS-CHECK that the measured 61.0 ms drain is real: a model-free microbenchmark and the served census agree on the same operating point.",
+        "consequence": "the remaining headroom is not 16x, it is the 16 -> 64/256 step. The 3.3x-87x headline number is measured against per_op_submit_wait, which the served path is NOT doing."
+      },
+      "projection_UPPER_BOUND": {
+        "batch_64": {
+          "probe_ratio_vs_16": "2.18-3.02x",
+          "drain_ms": "61.0 -> 28.0 (cons) / 20.2 (opt)",
+          "step_ms": "162.0 / 154.2",
+          "tok_s": "6.17 / 6.49"
+        },
+        "batch_256": {
+          "probe_ratio_vs_16": "4.16-5.68x",
+          "drain_ms": "61.0 -> 14.7 (cons) / 10.7 (opt)",
+          "step_ms": "148.7 / 144.7",
+          "tok_s": "6.73 / 6.91"
+        },
+        "what_this_is_not": "it assumes encode (34.7 ms) and GPU (82.5 ms) are untouched, and that a microbenchmark's ratio transfers to a real kernel mix. Neither is tested. Treat as the ceiling of this arm, not a forecast."
+      },
+      "why_this_matters_to_the_goal": "even the OPTIMISTIC end (6.91 tok/s) is 28% of the 24.8 target. Batching is necessary progress, not a solution. It is consistent with, and further supports, the dual-ceiling finding: GPU 82.5 ms and encode 34.7 ms must also fall."
+    },
+    "submit_batching_is_blocked_by_pool_reuse_2026_11_14": {
+      "status": "the arm is real, its projection is bounded, and it CANNOT be done by dropping waits -- traced to source",
+      "the_projection_from_the_probe": {
+        "batch_64": "drain 61.0 -> 28.0/20.2 ms, step 162.0/154.2 ms = 6.17/6.49 tok/s (+18%/+24%)",
+        "batch_256": "drain 61.0 -> 14.7/10.7 ms, step 148.7/144.7 ms = 6.73/6.91 tok/s (+29%/+32%)",
+        "caveat": "UPPER bound. Assumes encode (34.7 ms) and GPU (82.5 ms) untouched and that a microbenchmark ratio transfers to a real kernel mix. Neither is tested."
+      },
+      "why_waiting_cannot_simply_be_removed": {
+        "the_code": "v41_bridge.rs:2155-2158, inside wait_and_charge_gpu: `// Every input buffer this command buffer read is now free, so the pool's cursors go back to zero. This is the whole safety argument for reusing them, and it lives next to the wait that makes it true.` followed by `self.upload_cursor.lock().unwrap().clear();`",
+        "the_consumer": "v41_bridge.rs:1735-1745 -- the cursor monotonically hands out `entry[idx]` and increments; it is reset ONLY by the wait path. Nothing else returns it to zero within a token.",
+        "the_hazard": "defer the wait and slot idx is handed to a second dispatch while the GPU may still be reading it. That is silent buffer corruption, not a slowdown.",
+        "it_is_ON_by_default": "v41_bridge.rs:1249-1250 `self.out_pool_on.store(ds4_engine::env_flags::flag_enabled(\"DS4_V41_OUT_POOL\", true), ...)` -- so this is not a dormant path that can be ignored."
+      },
+      "this_confirms_the_two_things_the_probe_said": {
+        "no_wait_is_not_the_lever": "the probe measures commit_no_wait_until_last as the WEAKER pattern (batch 256: 37912 vs 214738 ops/s = 5.7x worse). Round 67.0 reached the same conclusion from source; a model-free microbenchmark now reaches it independently.",
+        "batching_is_the_lever": "the win is amortizing command-buffer processing, so the change must open FEWER command buffers, which means the pool lifetime must span a coarser boundary -- exactly the 'per attention stage, not per dispatch' framing. The safety argument has to be rebuilt at that new boundary, not deleted."
+      },
+      "what_the_real_change_requires": {
+        "step_1": "make the pool key on a token/epoch rather than a cursor reset, so a buffer handed out in epoch N cannot be reused until epoch N is known complete",
+        "step_2": "keep ONE wait per coarser boundary (per attention stage), so the epoch-complete fact is still established by a real fence",
+        "step_3": "keep the logits guard ACTIVE throughout (v41_decode_step_runs.rs:152) -- it is what turns a missed readback into a test failure rather than a wrong number",
+        "step_4": "verify with the byte-identity gate at 1/1, then and only then read the KPI"
+      },
+      "independent_cross_check_that_the_61ms_drain_is_real": {
+        "served": "2465 dispatches / 61.0 ms drain = 40410 ops/s implied throughput",
+        "probe_at_batch_16": "45379-51645 ops/s",
+        "reading": "agreement within 11% between a served-mode census and a model-free microbenchmark, on the same operating point (151 cbs / 2465 disp = 16.2 dispatches per command buffer). Two independent instruments, one number."
+      },
+      "doc_defect_found_while_tracing_this": {
+        "where": "v41_bridge.rs:1128-1129 (the evict_out_pool doc comment)",
+        "says": "DS4_V41_OUT_POOL_IDLE (default 8 tokens) and DS4_V41_OUT_POOL_CAP_MIB (default 512)",
+        "code_says": "v41_bridge.rs:1147 `env_u64(\"DS4_V41_OUT_POOL_IDLE\", 128)` and :1151 `env_u64(\"DS4_V41_OUT_POOL_CAP_MIB\", 1536) * 1024 * 1024`",
+        "action": "doc comment corrected to 128 / 1536 this round"
+      }
+    },
+    "host_contention_isolated_to_drain_2026_11_15": {
+      "status": "measured; the run was correctly REJECTED by the gate and the ledger was NOT overwritten. Recorded as a calibration of WHICH axis is host-sensitive, not as progress.",
+      "what_was_run": "bench/v41_coder_round.py --runs 1, DS4_V41_EXPERT_CACHE=72, DS4_V41_CB_CENSUS=1 -> /tmp/ds4-round68.log (129 census lines, same shape as the round-67 warm log)",
+      "result": "steps [631.76] median 631.76 ms = 1.583 tok/s. Gate: 'REJECT: 631.76 ms is slower than the stored 191.27 ms; ledger not overwritten'. Correct behaviour.",
+      "the_only_code_change_between_the_two_runs": "a DOC COMMENT in v41_bridge.rs:1128 (evict_out_pool defaults 8/512 -> 128/1536). It cannot affect timing.",
+      "the_decomposition": {
+        "cbs": "151 -> 151 (1.00x)",
+        "dispatches": "2465 -> 2465 (1.00x)",
+        "gpu_busy_ms": "82.5 -> 80.0 (0.97x) -- the DEVICE IS NOT SLOWER",
+        "encode_ms": "43.0 -> 37.0 (0.86x) -- the host BUILD path is NOT slower",
+        "drain_ms": "61.0 -> 615.1 (10.08x) -- the entire regression is here",
+        "step_ms": "195.0 -> 747.1 (3.83x)",
+        "warm_reconstruction": "195.0 = 82.5 gpu + 43.0 encode + 61.0 drain + 8.5 resid",
+        "now_reconstruction": "747.1 = 80.0 gpu + 37.0 encode + 615.1 drain + 15.0 resid",
+        "drain_share_of_step": "31% -> 82%"
+      },
+      "why_this_is_a_calibration_and_not_a_regression": {
+        "identical_work": "151 command buffers and 2465 dispatches in both runs, byte-identical generation protocol",
+        "device_not_saturated": "GPU busy actually FELL. A saturated device would raise GPU time, not leave it flat while drain explodes.",
+        "nothing_slowed_but_submission": "encode fell. So the host was not slower at BUILDING command buffers; it was slower at SUBMITTING them and/or receiving completion.",
+        "environment": "no thermal warning recorded (pmset -g therm); load average 4.11/6.53/7.23 vs 4.32/4.73/4.42 at round 67 -- comparable, not obviously contended. So the cause is not yet identified, and this entry does NOT claim one."
+      },
+      "what_it_does_establish": {
+        "1": "drain is the single host-sensitive axis. gpu and encode measured STABLE across a 3.8x swing in step time.",
+        "2": "this retroactively justifies round 67's refusal to price anything on wall-clock A/B: an arm 'measured' in this window would have appeared ~3.8x worse with no change to its own cost.",
+        "3": "it sets a NOISE FLOOR on the batching projection: the projected drain 61.0 -> 20-28 ms (6.17-6.91 tok/s) is a change in the SAME axis that moved 10x here. That projection therefore CANNOT be confirmed by any wall-clock reading taken in a window like this one; it must be confirmed by counting command buffers actually opened, which is the count-based evidence the goal permits."
+      }
     }
   },
   "reference_engines": {

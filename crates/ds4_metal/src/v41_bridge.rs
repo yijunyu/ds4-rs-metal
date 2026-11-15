@@ -1125,8 +1125,8 @@ impl V41Bridge {
     /// Bound the free lists: drop what has gone unused, then drop the least
     /// recently used until the retained bytes are under the cap.
     ///
-    /// `DS4_V41_OUT_POOL_IDLE` (default 8 tokens) and
-    /// `DS4_V41_OUT_POOL_CAP_MIB` (default 512) are both env-readable so the
+    /// `DS4_V41_OUT_POOL_IDLE` (default 128 tokens) and
+    /// `DS4_V41_OUT_POOL_CAP_MIB` (default 1536) are both env-readable so the
     /// bound can be measured rather than argued; 0 for either disables that
     /// half, which is how the unbounded behaviour stays reproducible.
     ///
