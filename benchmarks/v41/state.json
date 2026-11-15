@@ -1761,6 +1761,28 @@
     "Timings here are same-process site attributions from the engine's own census, used for relative structure; per the standing constraint no wall-clock A/B is claimed from them.",
     "Nothing was optimized. This entry corrects a previously mislabeled number and prices the remaining budget."
    ]
+  },
+  "router_moe_serialisation_mechanism_2026_11_15": {
+   "why": "The ledger records that the router and the routed MoE cannot share a submission, citing v41_bridge.rs:9909 and the line 'let ids_for_kernel: &[i32] = if slab { &slab_ids } else { selected };'. That line has MOVED: the file grew and it is now at v41_bridge.rs:9952. More importantly the ledger records the conclusion without the mechanism, and the mechanism is what decides whether the serialisation is avoidable.",
+   "correction": {
+    "stale_reference": "v41_bridge.rs:9909",
+    "current_location": "v41_bridge.rs:9952",
+    "note": "Line 9909 is now the `use_pread` binding inside the slab copy closure. The ids_for_kernel binding itself is unchanged in form."
+   },
+   "mechanism_read_from_source": [
+    "v41_bridge.rs:9952 -- `let ids_for_kernel: &[i32] = if slab { &slab_ids } else { selected };` then `.as_ptr()` is handed to set_buffer, so the ids must be HOST-resident and final before encoding.",
+    "v41_bridge.rs:9494-9514 -- `fn encode_routed_moe(..., selected: &[i32], ...)`: `selected` is a host slice parameter, not a device buffer.",
+    "v41_bridge.rs:6799-6827 -- `RouterBuffers::read_back()` does a host memcpy (`self.selected.contents() as *const i32` into a `Vec<i32>`) and returns `RouterSelection { probs, selected, weights, logits }`.",
+    "v41_bridge.rs:6977-6940 -- `router_select` returns `Ok(b.read_back())`, i.e. the router's ids reach the host.",
+    "v41_bridge.rs:9775-9780 -- the slab path iterates the host `selected` to call `pool.slot_for(e)` and push `slab_ids`.",
+    "v41_bridge.rs:9789-9800 -- and then issues HOST-pointer memcpys for each miss, addressed by that same host-side iteration."
+   ],
+   "the_real_reason": "The router's ids must come back to the host because the expert slab is addressed by them: pool slot assignment (slot_for) and the copy units are both host work driven by the router's own output. So the serialisation is not an artifact of how the submission is written; it is a genuine host round-trip in the middle of every layer. That is also why routed_moe carries 62 ms of site time against only 34.9 ms of GPU time: the remainder is the host work that must happen after the read-back and before the MoE can be encoded.",
+   "what_this_changes": "It closes the question of whether the ids could simply stay resident on the device to let router and MoE share one submission: not without moving pool slot assignment and the slab addressing onto the GPU as well. It does NOT close the possibility of overlapping the host round-trip of one layer with GPU work of another, which is the same shape as the slot-concurrency question and is left open.",
+   "not_claimed": [
+    "No benchmark, no code change, no tok/s. Source reading only.",
+    "The line-number correction is against the working tree at commit 841ba7f; earlier commits had the older numbering, so the ledger entry was accurate when written."
+   ]
   }
  },
  "reference_engines": {
