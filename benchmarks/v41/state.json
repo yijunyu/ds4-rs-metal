@@ -1159,6 +1159,85 @@
       "what_this_does_NOT_say": "it does not price batching. 25.3 ms of pre in the healthy regime is submit+queue+residency, and the submit-probe projection (drain 61.0 -> 20-28 ms at batch 64/256) was measured through the same axis but on noop kernels. The arm still has to be run interleaved and counted, per the standing rule -- this run's wall clock is not usable and the gate said so.",
       "artifact": "/tmp/ds4-split2.log (129 census lines, 129 split lines); binary verified current by `strings target/release/ds4-server | grep DS4_V41_DRAIN_SPLIT`",
       "cbs": "146 at tok1 rising to 151 -- consistent with the recorded 151/cb-16-dispatch working point"
+    },
+    "batching_seam_identified_2026_11_15": {
+      "status": "REFUTED by implementation. Kept because the refutation is the useful part.",
+      "the_correction": "grep shows 39 call sites of command_buffer_at, not 6. The '6' was the count of SITES that survive into the top-6 GPU ranking, not the count of open points.",
+      "why_151_cbs_over_39_sites": "most sites open 1 cb per token, but a few open one per layer. v41_step.rs:493 is `for il in 0..N_LAYER` and the body calls hc_mix_norm_then_project, rope_pair_then_quantize, routed_moe_ids, hc_sum_then_norm and more, each opening its own cb and hard-waiting before the next. 40 layers x a few cbs each is the 151.",
+      "the_real_seam": "the per-layer iteration. Inside one layer there are several sequential cbs, each independently committed and waited, so `pre` (submit latency + queue wait + residency) is paid ~151 times per token instead of ~1-2. This is the coarsest boundary that does not cross a layer's data dependency.",
+      "top6_concentration": {
+        "routed_moe": 48.5,
+        "attn_out_chain": 53.0,
+        "attn_project": 29.3,
+        "indexer_score": 7.8,
+        "indexer_topk": 2.6,
+        "matvec_q5_K": 1.4,
+        "sum_ms": 142.6,
+        "of_step_ms": 174.9,
+        "share": "82%"
+      },
+      "safety_requirement_restated_from_source": "wait_and_charge_gpu calls self.upload_cursor.lock().unwrap().clear() immediately after each wait, and its comment states 'Every input buffer this command buffer read is now free ... This is the whole safety argument for reusing them'. So deferring N waits REQUIRES deferring the cursor clear to the Nth: a deferred cb's inputs are still in flight. The batch must carry the cursor reset on its FINAL wait, not on each.",
+      "design": {
+        "step_1": "add a batch-depth atomic (DS4_V41_CB_BATCH=N, default 1 = today's behaviour, byte-for-byte)",
+        "step_2": "in wait_and_charge_gpu, when depth>1: commit and push to deferred_cbs; run the wait+cursor-clear only when the batch fills or at a forced flush point",
+        "step_3": "charge GPU time per deferred cb from its own GPUStartTime/GPUEndTime after the flush wait, so gpu_ns stays per-cb accurate",
+        "step_4": "keep the degenerate-logits guard ON; open a fresh batch at the token boundary via reset_cost/flush_live",
+        "step_5": "verify with CB COUNT + dispatch count + 1/1 byte identity -- never wall clock"
+      },
+      "verification_rule": "the standing rule holds: this host drifted 13x inside this very run. The arm is proven only by (a) cbs actually opened dropping, (b) byte-identical output 1/1, (c) dispatch count unchanged. Wall-clock A/B is not admissible.",
+      "expected_ceiling_from_the_probe": "submit_overhead mode B: batch 64 -> drain 61.0 to 28.0/20.2 ms; batch 256 -> 14.7/10.7 ms; step 162.0/154.2 -> 148.7/144.7 ms = 6.17/6.49 -> 6.73/6.91 tok/s. Necessary progress, not the 24.8 target.",
+      "artifact": "/tmp/ds4-split2.log",
+      "what_was_tried": "Added DS4_V41_CB_BATCH=N to wait_and_charge_gpu: hold up to N commits in flight, wait once per batch, carry encode time forward to the flush, and keep the upload_cursor clear on the batch's last wait. Built clean; server linked; gate string present.",
+      "what_happened": "Crash during PREFILL, before any guard fired: 'objc[6712]: Attempt to use unknown class 0x1016a48e0.' Not a slowdown, not a wrong number -- a hard abort on the first batched token.",
+      "why_it_was_always_going_to_fail": "v41_bridge.rs:206 already documents it verbatim: 'DS4_V41_NO_WAIT=1 DEFERS EVERY WAIT, AND THAT CANNOT RUN -- which is the point of keeping it. It is a READBACK DETECTOR, not a ceiling arm: the host's own control flow depends on GPU results.' The host reads GPU results mid-token (expert ids, logits, routing). Deferring a wait does not merely risk buffer reuse; it feeds a real readback a buffer whose contents are not final, and the recycled memory can be freed underneath it. The crash is that failure mode.",
+      "the_trap_this_avoids": "The same comment pre-empts the obvious misreading: with garbage expert ids the slab would copy one expert eight times and the arm would look FAST for a reason unrelated to overlap. So even a surviving run would not have been evidence.",
+      "conclusion": "'Amortise pre by batching waits' is NOT a valid performance branch. It is a correctness violation of the mid-token readback invariant. Any future overlap work must preserve every host readback -- i.e. it must overlap ENCODE, not the WAIT, because the wait is what makes the readback's input valid.",
+      "corrected_next_direction": "The 19 ms of encode that measurably runs with the GPU idle is the only analytically safe overlap budget (quoted bound at v41_bridge.rs:217-218): you cannot hide more than that by deferring waits. Attacking `pre` further requires removing readbacks (fusing the host round-trip away), not hiding the wait that implements them.",
+      "reverted": true,
+      "superseded_by": "gpu_contention_identified_2026_11_15: the pre-side blowup is contention, so amortising pre by batching was attacking a symptom."
+    },
+    "gpu_contention_identified_2026_11_15": {
+      "status": "ROOT CAUSE of the drain stalls, identified by direct process inspection. Not a property of our code.",
+      "evidence_pid": "pid 15696: /Users/yijun/llama-cpp-mac/build-metal/bin/llama-server -m /Volumes/Data/coder/IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00001-of-00006.gguf -ngl 99 --lazy-mode",
+      "evidence_detail": "72.4 GB RSS, uptime 18h15m at 2026-11-15T03:01Z (started ~2026-11-14T08:46Z), and ACTIVE: CPU time advanced 49:21.81 -> 49:21.98 over a 6 s sample. It is a competing Metal client on the same GPU.",
+      "why_this_explains_every_anomaly": [
+        "drain swings 44 -> 853 ms (19.4x) while upload bytes are flat (corr(drain,up) = -0.106).",
+        "post (GPU-end -> host-wake) is flat to 7.7 ms across all 129 tokens; only pre (commit -> GPU-start) explodes 33x. Our buffers are not slow to COMPLETE, they are slow to START, because another client holds the device queue.",
+        "GPU busy per token stays normal (74-97 ms) and encode stays normal (27-51 ms) even on the worst tokens: once scheduled, our kernels run at full speed.",
+        "The 39% within-protocol drift and the 10x drain drift noted in the standing constraint are the contention level moving, not the code changing."
+      ],
+      "correlations_from_the_2026_11_15_baseline_run": {
+        "corr_drain_vs_upload_GiB": -0.106,
+        "corr_drain_vs_gpu_busy_ms": 0.654,
+        "corr_drain_vs_encode_ms": 0.39,
+        "gpu_busy_range_ms": [
+          74.2,
+          96.7
+        ],
+        "encode_range_ms": [
+          27.0,
+          51.3
+        ],
+        "drain_range_ms": [
+          44.0,
+          853.5
+        ],
+        "upload_range_GiB": [
+          11.7,
+          15.8
+        ]
+      },
+      "consequence_for_the_goal": "No KPI may be recorded from a contended host, and no wall-clock A/B is admissible while this process runs -- which is exactly the standing constraint. Every stored KPI was measured under an unknown and varying level of this contention.",
+      "not_a_blocker": "This is a temporary, external interruption. Per the permanent clause the goal stays active; re-probe each round rather than concluding anything.",
+      "check_next_round": "ps -o pid,etime,rss -p $(pgrep -f llama-server) -- if present and active, the host is contended."
+    },
+    "every_wait_is_a_readback_2026_11_15": {
+      "status": "PROVEN by enumeration. Contention-independent; this is a fact about the design, not a measurement.",
+      "method": "Parsed every fn in v41_bridge.rs. 38 functions call wait_and_charge_gpu. Of those, 36 contain an inline .contents() copy and the remaining 2 (router_select, routed_moe_ids) return a value produced by a read_back() helper that itself does three .contents() copies. So 38/38 waiting functions hand GPU results to the host.",
+      "conclusion": "The per-command-buffer wait is not incidental serialisation. It is the IMPLEMENTATION of a host<->GPU round trip. Each hot site does encode -> commit -> wait -> copy GPU results to CPU -> use those results to build the next command buffer. The GPU idles ~58% because the host is waiting on a dependency chain, not because it is slow to submit.",
+      "example": "attention_project_chain: cb.commit(); wait_and_charge_gpu(&cb); then copy_nonoverlapping(qrbuf.contents(), ...) for q, qr and kv.",
+      "why_the_batch_arm_crashed": "Deferring the wait feeds a real readback a buffer whose contents are not final, and recycled memory can be freed underneath it. Observed as a hard abort during prefill: 'objc[6712]: Attempt to use unknown class 0x1016a48e0.' v41_bridge.rs:206 already documented this: 'DS4_V41_NO_WAIT=1 DEFERS EVERY WAIT, AND THAT CANNOT RUN ... It is a READBACK DETECTOR, not a ceiling arm.'",
+      "consequence": "The analytic overlap budget is the ~19 ms of encode that measurably runs with the GPU idle (quoted at v41_bridge.rs:217-218); you cannot hide more than that by deferring waits. Going further requires removing readbacks (fusing the host round trip away) or making the GPU produce the next stage's input directly -- not hiding the wait that implements them."
     }
   },
   "reference_engines": {
