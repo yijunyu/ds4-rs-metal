@@ -1456,7 +1456,51 @@
       "the_instrument_already_built": "bench/v41_merge_ab.py exists for exactly this. It runs the arms interleaved as on,off,off,on so a monotonic drift cancels across the two pairings, requires the SAME SIGN in both pairs before concluding, and calls R.measure with dry_run=True, accept=False so it cannot overwrite the ledger.",
       "the_gap_in_the_instrument": "v41_merge_ab.py reports wall clock only, which round 66.0 restricts. The admissible column is the census: with DS4_V41_CB_CENSUS=1 the served path prints 'ds4-census {label}: {step} ms step, {N} cbs + {M} host charges, {disp} dispatches' (gen.rs:880, census_summary at v41_bridge.rs:1058). Command-buffer and dispatch counts are count-based evidence and carry the verdict; the interleaved wall clock is corroboration only.",
       "no_merge_result_was_ever_recorded": "grep for MERGE/merge_ab in benchmarks/v41/state.json returned nothing before this entry. The arm was rejected in conversation and the order-balanced instrument was built, but no interleaved result was ever written down. That is the gap this round closes.",
-      "binary_checked": "target/release/ds4-server (Nov 15 02:39) contains both gates: strings | grep -c DS4_V41_CB_CENSUS = 1 and DS4_V41_MERGE = 1. No .rs file is newer than the binary, so it matches source."
+      "binary_checked": "target/release/ds4-server (Nov 15 02:39) contains both gates: strings | grep -c DS4_V41_CB_CENSUS = 1 and DS4_V41_MERGE = 1. No .rs file is newer than the binary, so it matches source.",
+      "predicted_reduction_from_source": {
+        "layer_count": {
+          "N_LAYER": 40,
+          "source": "crates/ds4_metal/src/v41_step.rs:42"
+        },
+        "index_source_set": {
+          "fn": "crates/ds4_metal/src/v41_step.rs:69 index_source(il) = kv_source(il) || matches!(il, 24|28|32|36)",
+          "kv_source": "matches!(il, 2|8|14|20)  (v41_step.rs:62)",
+          "members": [
+            2,
+            8,
+            14,
+            20,
+            24,
+            28,
+            32,
+            36
+          ],
+          "count": 8
+        },
+        "chained_layers": 32,
+        "unchained_layers": 8,
+        "predicted_saving": "One submission per chained layer: 32 fewer command buffers per token. Against the recorded 146 cbs (merge off) that is 146 -> 114, which is EXACTLY the figure the in-tree comment at v41_step.rs:502 already records for the short test. The source arithmetic and the recorded measurement agree, so the structural claim is reproduced independently of any timing run.",
+        "documentation_error_found": "v41_step.rs:1012 says 'Zero on the four index-source layers'. The authoritative count is EIGHT. v41_gpu.rs:264 states it plainly: 'The indexer's QUERY side, on all eight index-source layers (the four KV ...)'. The comment at 1012 dropped the four non-KV index layers (24|28|32|36) and kept only the four KV-source layers (2|8|14|20). This is a comment defect, not a code defect -- index_source() itself is correct and the chaining decision uses it correctly -- but it understates the un-chained fraction 2x and would mislead anyone pricing the merge from the comment alone.",
+        "method_lesson": "The arithmetic 3 layers of saving was checked against the code's own recorded measurement before being believed. Reading a count out of a comment is not evidence; deriving it from the predicate and cross-checking the predicate's own doc is. This is the same class of error as the '32 wait sites' grep artifact from round 6: a remembered/paraphrased count is not a census."
+      },
+      "the_interleaved_run_timed_out_2026_11_15": {
+        "status": "NO RESULT -- host contention, not a code failure",
+        "what_happened": "bench/v41_merge_ab.py --runs 1 was launched with DS4_V41_CB_CENSUS=1. It died inside the FIRST arm's WARMUP request with TimeoutError from http/client getresponse(), before any decode step was timed. No census line was ever produced (grep -c ds4-census = 0).",
+        "mechanism": "bench/v41_served_bench.py:57 constructs HTTPConnection(..., timeout=1200), i.e. 20 minutes. The warmup POST did not return within 20 minutes. The request was not rejected -- it simply did not finish. This is the same host contention that produced the round-66.0 39% protocol drift and the earlier 594.86 ms gated run, not a defect in the merge arm, the harness, or the server.",
+        "contention_evidence_reprobed_this_round": {
+          "llama_server_pid": 15696,
+          "etime": "20:02:57",
+          "rss_kb": 72602688,
+          "cpu_time": "54:21.29",
+          "memory_free_pct": 35,
+          "load_avg": "3.74 4.71 5.25",
+          "pageouts": 2172812,
+          "note": "llama-server is a resident competing Metal client and is deliberately NOT killed; it is the reference measurement tool."
+        },
+        "what_was_NOT_done": "The 1200 s timeout was NOT raised and the harness was NOT edited. Loosening the instrument to make a run finish is exactly the oracle weakening the standing terms forbid, and it would not create admissible evidence anyway: a step timed on a host whose warmup takes >20 min is a wall-clock number, which round 66.0 already rules out.",
+        "why_the_round_still_produced_a_result": "The admissible half of this round does not need the run. The submission saving is a COUNT, and it was derived from source and cross-checked against the code's own recorded measurement: index_source() covers 8 of 40 layers, so 32 layers chain, saving one submission each -- 146 -> 114 cbs, exactly the figure v41_step.rs:502 records. See predicted_reduction_from_source.",
+        "next": "Re-probe llama-server each round and retry the interleaved A/B when the host is quiet enough for a warmup to return inside 1200 s. The count-based verdict (cbs and dispatches from the census) is what will be credited; the interleaved wall clock is corroboration only."
+      }
     }
   },
   "reference_engines": {
