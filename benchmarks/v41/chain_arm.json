@@ -1,0 +1,24 @@
+{
+  "arm": "phase_attn_out chain (DS4_V41_PHASE_ATTN_OUT/ATTN_HEADS/ROUTER/ROUTER_AFTER)",
+  "status": "priced, REJECTED",
+  "measured_on": "2026-11-15",
+  "protocol": "bench/v41_coder_round.py, prompt 1019, 128 generated, 3 runs, EXPERT_CACHE=72, CTX=262144",
+  "byte_exact_gate": "1/1 -- all runs on both arms produced identical text",
+  "wall_clock": {
+    "chain_on_ms": [550.75, 597.66, 676.40],
+    "chain_on_median_ms": 597.66,
+    "chain_off_ms": [236.33, 248.88, 234.71],
+    "chain_off_median_ms": 236.33,
+    "verdict": "the chain is 2.53x SLOWER than not chaining it"
+  },
+  "count": {
+    "chain_on_cbs_per_token": 226,
+    "chain_off_cbs_per_token": 386,
+    "chain_on_plus_merge_cbs_per_token": 194,
+    "verdict": "the chain DOES cut submissions 386 -> 226 (-41%), and merge cuts further to 194"
+  },
+  "conclusion": "Submission COUNT and submission COST move in opposite directions here. The chain composes eight layers' worth of work into buffers that were previously eight separate submissions, so the count falls while each submission's encode and GPU span grows. The wall clock is the authority on which effect wins, and it says the composed buffers lose by 2.5x. This is the concrete counterexample to pricing an arm by count alone: a count is only admissible when the work per submission is held fixed, which composing encodes does not do.",
+  "why_the_ledger_baseline_is_not_a_defence": "The stored 191.27 ms was measured on a build where the chained path silently dropped its own command buffer (fixed in 5939ce6), so it never actually ran the chain it was configured for. That number is not a valid reference for either arm. On the corrected build the chain-off configuration is 236.33 ms, and the chain-on configuration is 597.66 ms.",
+  "decision": "Default the chain OFF. It is correct now -- the buffer is committed -- but it is a net loss on this host, and leaving a 2.5x regression on by default is not defensible. The phases stay available for anyone who wants to price them again.",
+  "not_claimed": "No throughput progress toward 24.8 tok/s is claimed from this round. The 236.33 ms chain-off figure is a corrected baseline, not an improvement: it is 1.24x SLOWER than the stored 191.27 ms, and the difference is that the stored number came from a build that skipped work."
+}

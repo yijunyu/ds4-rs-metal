@@ -8900,12 +8900,31 @@ pub const PHASE_FLAGS: [&str; 10] = [
 ];
 
 /// Is this stage-boundary chain on? `=0` is the only thing that turns one off.
+///
+/// The attention-output chain (`PHASE_ATTN_OUT` and the three stages that ride on
+/// it) is the exception: it defaults OFF, and `=1` is what turns it on. It is
+/// correct now -- `5939ce6` fixed the dropped command buffer that made the chained
+/// path read uninitialised memory -- but it is a net loss on this host. Composing
+/// eight layers' work into one submission cuts the count from 386 to 226 command
+/// buffers per token while making each submission do eight times the work, and the
+/// wall clock says the composition loses by 2.53x (236.33 -> 597.66 ms/step, same
+/// text). See `benchmarks/v41/chain_arm.json`. Leaving a 2.5x regression on by
+/// default is not defensible, so the chain is opt-in until someone prices a version
+/// of it that pays.
 pub fn phase_on(flag: &str) -> bool {
     debug_assert!(
         PHASE_FLAGS.contains(&flag),
         "{flag} is not in PHASE_FLAGS, so the gate will never switch it"
     );
-    std::env::var(flag).as_deref() != Ok("0")
+    let default_off = matches!(
+        flag,
+        PHASE_ATTN_OUT | PHASE_ATTN_HEADS | PHASE_ROUTER | PHASE_ROUTER_AFTER
+    );
+    match std::env::var(flag).as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => !default_off,
+    }
 }
 
 /// The decode attention, to encode into the attention-output chain's own command
