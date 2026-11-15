@@ -1058,6 +1058,32 @@
         "2": "this retroactively justifies round 67's refusal to price anything on wall-clock A/B: an arm 'measured' in this window would have appeared ~3.8x worse with no change to its own cost.",
         "3": "it sets a NOISE FLOOR on the batching projection: the projected drain 61.0 -> 20-28 ms (6.17-6.91 tok/s) is a change in the SAME axis that moved 10x here. That projection therefore CANNOT be confirmed by any wall-clock reading taken in a window like this one; it must be confirmed by counting command buffers actually opened, which is the count-based evidence the goal permits."
       }
+    },
+    "the_drain_split_instrument_already_exists_2026_11_15": {
+      "status": "found by reading, not measured. This is the check that should precede building the batching arm.",
+      "the_open_question_it_answers": "drain = blocked - gpu = submit latency + queue wait + completion delivery, all lumped. The batching arm assumes the reducible part is SUBMIT. If drain is instead dominated by COMPLETION DELIVERY, batching the dispatches does not attack it and a shared-event design would -- the opposite refactor.",
+      "the_decomposition_already_written_down": "crates/ds4_metal/src/macos.rs:5078-5085, verbatim reasoning from an earlier round:",
+      "quote": [
+        "pre  = commit -> GPUStartTime  : queue/scheduling/residency before the GPU runs",
+        "post = GPUEndTime -> host wake : completion delivery back to the CPU",
+        "... If POST dominates -> an MTLSharedEvent signalled at the select point is the fix.",
+        "If PRE dominates -> it is scheduling/residency and no wait-side trick helps.",
+        "Do not port either until this says which."
+      ],
+      "the_helpers_already_exist": "crates/ds4_metal/src/single_buffer_encoder.rs:803-818 -- mach_now_secs() (OnceLock timebase, libc::mach_absolute_time) and cb_gpu_start_end_secs(cb), sharing GPUStartTime's timebase exactly as required.",
+      "why_the_served_path_still_cannot_see_it": "commit_wait_traced (macos.rs:5072) is a method on the older MetalDispatcher; all ~10 call sites are its own *_impl methods. The V4.1 served path runs through v41_bridge.rs::wait_and_charge_gpu, which has its own accounting and never calls it. So the split is implemented one module away from the path that needs it.",
+      "the_fix": "wire pre/post into wait_and_charge_gpu behind a gate, reusing mach_now_secs/cb_gpu_start_end_secs. Additive, no behaviour change when off.",
+      "why_this_precedes_the_arm": "the arm is a pool-lifetime re-architecture (see submit_batching_is_blocked_by_pool_reuse_2026_11_14). Before paying that cost, confirm the 61.0 ms is the kind of latency batching can actually remove."
+    },
+    "drain_split_instrumented_2026_11_15": {
+      "status": "instrumented and the timebase assumption VERIFIED; awaiting a served-path run to produce the split itself",
+      "the_change": "v41_bridge.rs: BridgeCost gains drain_pre_ns/drain_post_ns; wait_and_charge_gpu brackets the wait with mach_now_secs() and charges pre = GPUStartTime - pre_bracket, post = post_bracket - GPUEndTime. Gated by DS4_V41_DRAIN_SPLIT=1, off by default, zero cost when off. census_summary prints the split only when nonzero.",
+      "the_assumption_this_rests_on": "mach_now_secs() and MTLCommandBuffer.GPUStartTime share a timebase. If they did not, pre/post would be an epoch-sized constant that still sums to the right total -- silently wrong.",
+      "how_the_assumption_was_tested": "crates/ds4_metal/examples/timebase_check.rs -- commit/wait a real kernel, read both clocks, require the GPU window to fall inside [pre_bracket, post_bracket]",
+      "result": "inside 25/25 samples; pre +0.00008..+0.00179 s, post +0.00008..+0.00024 s. EXIT=0.",
+      "why_that_is_conclusive": "a mismatched timebase yields ~1e9-second offsets; no sample could land inside the bracket by accident",
+      "guard_added": "pre/post are charged only when gpu > 0, i.e. only where the same guard accepted the GPU window. Otherwise a buffer reporting GPUStartTime 0.0 would charge the whole mach epoch to pre.",
+      "what_it_decides": "If post dominates, batching (which attacks pre) is the wrong refactor and the shared-event design at macos.rs:5084 is the right one. If pre dominates, batching attacks the right axis. This is a prerequisite for the pool-lifetime arm, not a parallel task."
     }
   },
   "reference_engines": {

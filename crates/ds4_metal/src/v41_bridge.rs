@@ -221,6 +221,10 @@ pub struct V41Bridge {
     /// boundary and the process never exits with buffers outstanding.
     deferred_cbs: Mutex<Vec<metal::CommandBuffer>>,
     no_wait: std::sync::atomic::AtomicBool,
+    /// `DS4_V41_DRAIN_SPLIT=1`: also charge `drain_ns` into `drain_pre_ns`
+    /// (commit -> GPU start) and `drain_post_ns` (GPU end -> host wake). Off
+    /// by default; costs two mach clock reads per command buffer when on.
+    drain_split: std::sync::atomic::AtomicBool,
     /// MEASUREMENT ONLY (`DS4_V41_BF16_SKIP=1`): make `encode_bf16` a no-op.
     ///
     /// It changes the bits, so it is not a shippable configuration and never
@@ -643,6 +647,18 @@ pub struct BridgeCost {
     /// it. This is the per-command-buffer round-trip price, and it is exactly
     /// what chaining removes.
     pub drain_ns: u64,
+    /// Split of `drain_ns` into its two homes, which imply OPPOSITE fixes.
+    /// `pre` = commit -> GPUStartTime: submit latency, queue wait and residency
+    /// before the GPU runs. `post` = GPUEndTime -> host wake: completion
+    /// delivery back to the CPU. Both share `GPUStartTime`'s mach timebase via
+    /// `mach_now_secs`, so bracketing the wait splits `drain` exactly.
+    ///
+    /// Only populated when `DS4_V41_DRAIN_SPLIT=1`; otherwise both stay 0 and
+    /// `drain_ns` is unaffected. See `macos.rs:5078` for why this must be
+    /// measured before choosing between batching (attacks `pre`) and a shared
+    /// event (attacks `post`).
+    pub drain_pre_ns: u64,
+    pub drain_post_ns: u64,
 }
 
 impl BridgeCost {
@@ -774,6 +790,8 @@ impl Default for BridgeCost {
             gpu_ns: 0,
             encode_ns: 0,
             drain_ns: 0,
+            drain_pre_ns: 0,
+            drain_post_ns: 0,
             upload_ns: 0,
             uploads: 0,
             out_alloc_ns: 0,
@@ -897,6 +915,7 @@ impl V41Bridge {
             live_dispatch: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             deferred_cbs: Mutex::new(Vec::new()),
             no_wait: std::sync::atomic::AtomicBool::new(false),
+            drain_split: std::sync::atomic::AtomicBool::new(false),
             bf16_skip: std::sync::atomic::AtomicBool::new(false),
             live_expert: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             live_kernel: std::sync::atomic::AtomicUsize::new(usize::MAX),
@@ -1072,6 +1091,26 @@ impl V41Bridge {
             c.upload_ns as f64 / 1e6,
             c.bytes_up as f64 / (1u64 << 30) as f64,
         );
+        // Gated, so an unrelated census run keeps its exact old line. The two
+        // halves must sum to `drain` up to clock skew; a large residual means
+        // the mach bracket disagrees with the Instant bracket and the split
+        // should not be trusted.
+        if c.drain_pre_ns > 0 || c.drain_post_ns > 0 {
+            let total = c.drain_pre_ns + c.drain_post_ns;
+            s.push_str(&format!(
+                "\n  drain split: pre {:.1} ms (submit/queue) + post {:.1} ms (delivery) \
+                 = {:.1} ms of the {:.1} ms drain; post is {:.0}%",
+                c.drain_pre_ns as f64 / 1e6,
+                c.drain_post_ns as f64 / 1e6,
+                total as f64 / 1e6,
+                c.drain_ns as f64 / 1e6,
+                if total > 0 {
+                    100.0 * c.drain_post_ns as f64 / total as f64
+                } else {
+                    0.0
+                },
+            ));
+        }
         s.push_str(&format!(
             "\n  experts: {} hits / {} misses ({:.1}% hit), slab {:.3} GiB",
             c.expert_hits,
@@ -1256,6 +1295,10 @@ impl V41Bridge {
         );
         self.no_wait.store(
             std::env::var("DS4_V41_NO_WAIT").as_deref() == Ok("1"),
+            Relaxed,
+        );
+        self.drain_split.store(
+            std::env::var("DS4_V41_DRAIN_SPLIT").as_deref() == Ok("1"),
             Relaxed,
         );
         self.bf16_skip.store(
@@ -2131,6 +2174,15 @@ impl V41Bridge {
         // Entering here, the buffer has been encoded and committed, so the gap
         // since it was opened is the encode.
         let entered = std::time::Instant::now();
+        // Bracket the wait in the GPU's own timebase. Only when the split is
+        // gated on, because the reading is two syscalls and this is the hot
+        // path; `pre`/`post` are the whole point of the gate anyway.
+        let split_on = self.drain_split.load(std::sync::atomic::Ordering::Relaxed);
+        let host_pre_commit = if split_on {
+            crate::single_buffer_encoder::mach_now_secs()
+        } else {
+            0.0
+        };
         let encode = self
             .cb_opened
             .lock()
@@ -2145,6 +2197,11 @@ impl V41Bridge {
             cb.wait_until_completed();
         }
         let blocked = entered.elapsed().as_nanos() as u64;
+        let host_post_wait = if split_on {
+            crate::single_buffer_encoder::mach_now_secs()
+        } else {
+            0.0
+        };
         let (s, e) = unsafe {
             use objc::{msg_send, sel, sel_impl};
             let p: *mut objc::runtime::Object = std::mem::transmute(cb);
@@ -2171,6 +2228,15 @@ impl V41Bridge {
         // two clocks are different sources and a tiny negative is possible on a
         // buffer that reports almost no work.
         c.drain_ns += blocked.saturating_sub(gpu);
+        // Only meaningful where the GPU actually reported a timed window
+        // (`gpu > 0`), matching the guard that produced it. Without that, a
+        // buffer with `s == 0.0` would charge the whole mach epoch to `pre`.
+        if split_on && gpu > 0 {
+            let pre = ((s - host_pre_commit) * 1.0e9).max(0.0) as u64;
+            let post = ((host_post_wait - e) * 1.0e9).max(0.0) as u64;
+            c.drain_pre_ns += pre;
+            c.drain_post_ns += post;
+        }
     }
 
     /// (kernels taken from ours, kernels taken from his) since `open`.
