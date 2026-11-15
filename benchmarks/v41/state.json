@@ -1783,6 +1783,85 @@
     "No benchmark, no code change, no tok/s. Source reading only.",
     "The line-number correction is against the working tree at commit 841ba7f; earlier commits had the older numbering, so the ledger entry was accurate when written."
    ]
+  },
+  "served_drain_dominates_2026_11_15": {
+   "why": "The campaign's model of its own step cost has been 'GPU plus serialize, host sites are 4-8%'. The served-path census now prints the split, and drain is the single largest term -- larger than GPU busy. This also explains the long-standing ~170 ms host-side residual as cold slab plus drain rather than a stable host memcpy cost.",
+   "instrument": {
+    "flag": "DS4_V41_CB_CENSUS=1",
+    "call_site": "crates/ds4_server/src/gen.rs:880-887",
+    "artifact": "/tmp/ds4-v41-bench.log (this run)",
+    "script": "/tmp/r8_census.sh",
+    "note": "DS4_V41_CB_CENSUS, not DS4_V41_COST -- different emitter, prints the encode/drain/up split and a host site section."
+   },
+   "measured": {
+    "hot_token": {
+     "step_ms": 267.0,
+     "cbs": 306,
+     "host_charges": 40,
+     "dispatches": 2480,
+     "gpu_ms": 88.9,
+     "encode_ms": 45.1,
+     "drain_ms": 120.9,
+     "upload_ms": 24.0,
+     "host_total_ms": 0.1,
+     "host_total_pct": 0,
+     "experts": "240 hits / 0 misses",
+     "top_sites": {
+      "routed_moe": [
+       35.4,
+       63.9,
+       440
+      ],
+      "attn_project": [
+       17.5,
+       40.1,
+       760
+      ],
+      "attention": [
+       10.9,
+       33.7,
+       276
+      ],
+      "attn_out_chain": [
+       10.3,
+       27.9,
+       120
+      ],
+      "hc_mix_norm": [
+       4.9,
+       23.1,
+       360
+      ],
+      "router": [
+       4.3,
+       19.6,
+       360
+      ]
+     }
+    },
+    "cold_token": {
+     "step_ms": 219.2,
+     "gpu_ms": 54.9,
+     "encode_ms": 71.6,
+     "drain_ms": 86.3,
+     "host_total_ms": 51.5,
+     "host_total_pct": 24,
+     "moe_slab_host_ms": 51.5,
+     "experts": "137 hits / 103 misses"
+    }
+   },
+   "what_it_shows": [
+    "drain (120.9 ms) exceeds GPU busy (88.9 ms) on the hot token; the host blocks at every one of 306 commits and Metal's queue is serial, so this cannot overlap.",
+    "host total collapses from 51.5 ms cold to 0.1 ms hot: the entire apparent host cost was moe_slab, which is zero once the expert cache is warm. This retires the ~170 ms host-residual reading.",
+    "encode is 45.1 ms and upload 24.0 ms hot -- an order of magnitude below drain, so the source's analytic 'you cannot hide more than the ~19 ms of encode' bound prices the WRONG bucket for this step.",
+    "routed_moe carries 63.9 ms wall over 35.4 ms GPU: consistent with the read-back mechanism, since the host must wait for the router's ids before it can address the slab."
+   ],
+   "correction_to_prior_record": "The census_summary doc comment at v41_bridge.rs:1062-1070 and the gen.rs:909-915 comment both warn that a host site cannot appear in a top-6-by-GPU cut, and gen.rs:911-912 concludes 'the host sites turn out to be 4-8% of the step, so the step is dominated by GPU plus serialize cost, not by host memcpy'. That conclusion is confirmed for host memcpy and extended here: the dominant term is drain (host blocked on the device), not GPU busy and not host memcpy.",
+   "not_claimed": [
+    "No code changed and no tok/s claim. The step here (267.0 ms hot) is a single-token cold-process reading in a 39-46% drifting host window; only the COUNTED fields (306 cbs, 40 host charges, 2480 dispatches, 306 commits) are drift-immune.",
+    "The three-token spread in this log (219.2 / 267.0 / 356.4 ms) is drift and is not a trend.",
+    "Whether drain can be reduced is open: deferring waits is not available (DS4_V41_NO_WAIT cannot run, v41_bridge.rs:206-218) and the bound that comment gives is for encode, not drain."
+   ]
   }
  },
  "reference_engines": {
