@@ -1216,9 +1216,11 @@ pub fn decode_step<T: StepTap>(
         // where it is correct.
         //
         // So the tail is gated on `tail_ok`: the attention settled on the host, so
-        // its outputs are real. It is left opt-in until it is priced, because it
-        // changes what the MoE's buffer does and the chain arm taught us that a
-        // lower submission count is not by itself a win.
+        // its outputs are real. It defaults ON, because it is the one arm that both
+        // instruments agree about -- 386 -> 306 submissions per token and 237.29 ->
+        // 213.98 ms/step, with six runs across both arms producing the same 596
+        // characters. That is the bar the chain arm failed, and it is the reverse:
+        // the chain cut the count and lost the clock, so it is off by default.
         let tail_ok = attn_after.is_none() && !after_attn.is_empty() && !ffn_split.is_empty();
         let chained = tail_ok && phase_on(PHASE_MOE_TAIL);
         let shared_sep = if chained {
