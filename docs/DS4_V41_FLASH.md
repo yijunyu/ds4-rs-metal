@@ -1727,6 +1727,96 @@ Its routed-expert kernels are IQ1_M / IQ2_XXS / IQ2_XS. The hand-written IQ1_S
 they unblock the prefill 500 on an IQ1_S export, but **the served benchmark never
 dispatches them**. No arm should be sized around them.
 
+## Round 69 -- the drain split, and the half that does not move
+
+`drain = blocked - gpu` lumped two quantities whose fixes point in opposite
+directions, and the reasoning was already written down one module away
+(`macos.rs:5078`): `pre` = commit -> `GPUStartTime` is submit latency, queue wait
+and residency, while `post` = `GPUEndTime` -> host wake is completion delivery.
+Batching attacks `pre`; a shared event attacks `post`. Round 66-68 could not tell
+which one the 61 ms was, so the arm was being designed on an assumption.
+
+The served path could never see the split: `commit_wait_traced` is a
+`MetalDispatcher` method and every call site is one of its own `*_impl`
+methods. So the split is now wired into `v41_bridge::wait_and_charge_gpu` behind
+`DS4_V41_DRAIN_SPLIT=1` (off by default, no cost when off), reusing the existing
+`mach_now_secs` / `cb_gpu_start_end_secs` helpers, and printed from
+`census_summary` only when nonzero.
+
+The split is only meaningful if `mach_now_secs()` shares `GPUStartTime`'s
+timebase. If it did not, `pre` and `post` would be an epoch-sized constant that
+still summed to the right total -- wrong while looking right. `timebase_check.rs`
+settles it directly: 25/25 samples put the GPU window inside the bracket, with
+`pre` +0.08..+1.79 ms and `post` +0.08..+0.24 ms. A wrong timebase gives ~1e9 s
+offsets and cannot pass by accident.
+
+### The instrument reconciles
+
+129 tokens, cache 72, one run:
+
+```
+drain split: pre 57.5 ms (submit/queue) + post 22.9 ms (delivery) = 79.6 ms of the 79.6 ms drain; post is 28.8%
+```
+
+`pre + post = drain` to within **0.100 ms on every one of 129 tokens**, and to
+0.05 ms on 123/129. Two independent clock sources -- an `Instant` bracket and the
+GPU's own mach timestamps -- agreeing that tightly is the evidence that the split
+is real rather than an artifact of when the brackets were sampled.
+
+### Pre dominates, and the control shows why that matters
+
+**`pre` is 72.2% of drain; `post` is 28.8%.** `pre > post` in 128/129 tokens, so
+the aggregate is not carried by a tail.
+
+The run happened to span a healthy period and a 13x degradation, which turns it
+into a controlled comparison rather than one average:
+
+| segment | step | GPU | encode | drain | pre | post | pre % of drain |
+|---|---|---|---|---|---|---|---|
+| first third | 168.1 | 78.4 | 35.8 | 47.5 | 25.3 | 22.3 | 53.2% |
+| middle third | 730.6 | 85.0 | 34.9 | 605.7 | 582.7 | 23.8 | 96.1% |
+| last third | 175.0 | 78.7 | 35.6 | 48.5 | 25.7 | 22.7 | 53.1% |
+
+`post` is 22.3 / 23.8 / 22.7 ms -- a 1.5 ms spread while `pre` swings **23x**.
+GPU (78.4 / 85.0 / 78.7) and encode (35.8 / 34.9 / 35.6) are flat too. So the
+completion-delivery path is insensitive to the contention that has cost this
+campaign two rounds, and the entire stall lives in submit/queue wait.
+
+This is the decision the instrument existed to make. The dichotomy at
+`macos.rs:5078` was framed as "one or the other"; on the served path it is
+overwhelmingly `pre`. A `MTLSharedEvent` would optimise the half that does not
+move. **The batching arm attacks the axis that actually moves.**
+
+What this does *not* do is price batching. The healthy-regime `pre` is 25.3 ms of
+submit + queue + residency, and the submit-overhead projection was measured
+through this axis but on noop kernels. The arm still has to be run interleaved
+and counted, per the standing rule. This run's wall clock is unusable, and the
+gate said so: 452.59 ms against the stored 191.27 ms, ledger not overwritten.
+
+### Two defects found by reading, one of them real
+
+- **A stale binary almost read as a broken instrument.** The first attempt
+  printed no split line. `target/release/ds4-server` predated the change --
+  building `-p ds4_metal` refreshes the rlib but never relinks the executable the
+  round actually runs. Caught by comparing mtimes and confirmed by
+  `strings target/release/ds4-server | grep DS4_V41_DRAIN_SPLIT`. Rule: a missing
+  census line is evidence about the binary first and the code second.
+- **`bench/v41_coder_round.py` pins `DS4_V41_SLAB_PREAD=0`** unconditionally at
+  `:53` and `:112`, inside a literal `env.update({...})`, so it overrides the
+  caller. The bridge's semantics are `!= "0"`, i.e. pread is **on** by default,
+  and the decode-step test path inherits that. So the served KPI has always
+  measured the `copy_nonoverlapping` slab path while the test census measured the
+  `pread_span` path. `moe_slab` is 14.1-17.9 ms HOST per token, among the largest
+  host costs, so this is not cosmetic. It is **not** patched: every stored KPI was
+  taken with pread off, and flipping it would silently restate the baseline. It
+  needs an interleaved A/B, and `pread_stats()` already reports `PREAD_TAKEN` /
+  `PREAD_DECLINED` so the arm can be shown to have taken effect without wall
+  clock.
+- A third suspected defect was **not** one: `out_pool_footprint()` never used
+  8/512. There is exactly one default pair in the file (128/1536 at `:1186`/`:1190`)
+  and the doc comment already agreed. Acting on the stale note would have
+  introduced the inconsistency it claimed to fix.
+
 ## Round 68 -- batching is the lever, the served path already batch-16, and drain is the axis the host owns
 
 Round 67 ended with one arm left standing: open fewer command buffers, at a

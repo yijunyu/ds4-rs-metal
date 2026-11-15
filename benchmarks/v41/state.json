@@ -1084,6 +1084,81 @@
       "why_that_is_conclusive": "a mismatched timebase yields ~1e9-second offsets; no sample could land inside the bracket by accident",
       "guard_added": "pre/post are charged only when gpu > 0, i.e. only where the same guard accepted the GPU window. Otherwise a buffer reporting GPUStartTime 0.0 would charge the whole mach epoch to pre.",
       "what_it_decides": "If post dominates, batching (which attacks pre) is the wrong refactor and the shared-event design at macos.rs:5084 is the right one. If pre dominates, batching attacks the right axis. This is a prerequisite for the pool-lifetime arm, not a parallel task."
+    },
+    "out_pool_defaults_correction_2026_11_15": {
+      "status": "a correction to an earlier note in this campaign, which was itself the error",
+      "what_was_claimed": "that out_pool_footprint() still used 8/512 while evict_out_pool used 128/1536, and that this was 'the one remaining real 8/512 outlier'",
+      "what_is_actually_true": "out_pool_footprint() (v41_bridge.rs:1153-1162) is a pure reporter: it walks the pool and returns (keys, buffers, bytes). It reads no defaults at all. There is exactly ONE code default pair in the file -- env_u64(DS4_V41_OUT_POOL_IDLE, 128) at :1186 and env_u64(DS4_V41_OUT_POOL_CAP_MIB, 1536) at :1190 -- and the doc comment at :1167-1168 already agrees with them.",
+      "resolution": "no defect. Nothing to fix. The 'outlier' existed only in an earlier note.",
+      "why_recorded": "acting on the stale note would have INTRODUCED an inconsistency into a file that was already correct -- the failure mode this campaign keeps meeting, so it is worth a row that says the check was run and came back negative.",
+      "method": "grep -n OUT_POOL_IDLE|OUT_POOL_CAP_MIB over the whole file: 4 hits, all at 1167/1168/1186/1190, i.e. one doc pair and one code pair, agreeing."
+    },
+    "served_round_pins_slab_pread_off_2026_11_15": {
+      "status": "found by reading; a real configuration mismatch between the served KPI path and the test path. Not yet changed -- changing it would move the frozen protocol.",
+      "the_semantics": "v41_bridge.rs:9534 and :9639 both read use_pread = env(DS4_V41_SLAB_PREAD) != \"0\", so pread is ON by default and only the literal \"0\" turns it off.",
+      "the_mismatch": "bench/v41_coder_round.py sets \"DS4_V41_SLAB_PREAD\": \"0\" unconditionally inside env.update({...}) at :53 AND :112 -- a literal dict, so it overrides whatever the caller exported. The decode-step test path (v41_decode_step_runs.rs:333) inherits the bridge default, i.e. pread ON. So the served KPI and the test census have been measuring DIFFERENT slab-copy implementations.",
+      "why_it_matters": "moe_slab is not a minor site: 129 warm samples of /tmp/ds4-host-census72.log show 14.1-17.9 ms HOST per token, among the largest host costs in the step. The choice between pread_span and std::ptr::copy_nonoverlapping applies to that whole cost.",
+      "why_not_changed_yet": "every stored served KPI (current 5.228, and the frozen baseline) was measured with pread off. Flipping it changes the protocol and would silently restate the baseline, which the standing rules forbid. It needs an interleaved same-process A/B (DS4_V41_INTERLEAVE_AB), not an env edit.",
+      "the_cheap_thing_that_is_legitimate": "nothing here is a free win; recording it as a discrepancy is the deliverable. The A/B is a separate, countable experiment (pread_stats() at v41_bridge.rs:1538 already reports PREAD_TAKEN / PREAD_DECLINED, so the arm is instrumented and does not need wall-clock to show it took effect)."
+    },
+    "stale_server_binary_near_miss_2026_11_15": {
+      "status": "process failure caught before it was misdiagnosed as a code failure",
+      "what_happened": "built with `cargo build --release -p ds4_metal`, re-ran the served path with DS4_V41_DRAIN_SPLIT=1, and the census printed NO drain-split line. The obvious reading -- 'the instrumentation is broken' -- was wrong. target/release/ds4-server was from Nov 14 23:14, older than the change; ds4_metal is linked into ds4-server statically, so building -p ds4_metal refreshed the rlib but never relinked the executable the round actually runs.",
+      "how_it_was_caught": "compared the binary mtime against the commit, then confirmed by string search rather than by inference",
+      "the_check_that_settles_it": "strings target/release/ds4-server | grep -c DS4_V41_DRAIN_SPLIT -- must be >= 1 before any run that depends on a new gate. Both the literal gate name and the 'drain split' banner are now present.",
+      "rule_this_adds": "building -p ds4_metal does NOT make a served run see ds4_metal changes. Build -p ds4_server (or the workspace) before any served measurement, and verify the gate string is in the binary. A missing census line is evidence about the BINARY first and the code second.",
+      "cost": "one wasted ~12-minute run. The stale run did produce usable evidence of its own: 146 cbs / 2498 dispatches / GPU 78.9 ms, consistent with the warm profile.",
+      "note": "the binary was 8626704 bytes both before and after a correct rebuild -- size is not a signal here, and cargo did not need to relink on the first attempt because the rlib was already current."
+    },
+    "drain_split_measured_2026_11_15": {
+      "status": "MEASURED on the served path, 129/129 tokens, 1 run, cache 72, DS4_V41_DRAIN_SPLIT=1. Run correctly gated REJECT (452.59 ms vs stored 191.27) because the host was degraded; ledger untouched.",
+      "the_instrument_reconciles": "pre+post = drain to within 0.100 ms on every one of 129 tokens, and to 0.05 ms on 123/129. Two independent clock sources -- an Instant bracket and the GPU's own mach timestamps -- agreeing that tightly is the strongest available evidence that the split is real and not an artifact.",
+      "the_answer_the_instrument_existed_to_produce": "PRE dominates: commit->GPUStartTime (submit latency, queue wait, residency) is 72.2% of drain over the run, POST (GPUEndTime->host wake, completion delivery) is 28.8%. Batching attacks pre; MTLSharedEvent attacks post. The reasoning at macos.rs:5078 treated these as opposite fixes, and the data says the pre side is where the mass is.",
+      "the_controlled_part_that_makes_it_conclusive": {
+        "why": "the run spans a healthy period and a 13x degradation, so the two halves can be read against a changing host rather than one average",
+        "first_third": {
+          "step": 168.1,
+          "gpu": 78.4,
+          "enc": 35.8,
+          "drain": 47.5,
+          "pre": 25.3,
+          "post": 22.3,
+          "pre_pct_of_drain": 53.2
+        },
+        "middle_third": {
+          "step": 730.6,
+          "gpu": 85.0,
+          "enc": 34.9,
+          "drain": 605.7,
+          "pre": 582.7,
+          "post": 23.8,
+          "pre_pct_of_drain": 96.1
+        },
+        "last_third": {
+          "step": 175.0,
+          "gpu": 78.7,
+          "enc": 35.6,
+          "drain": 48.5,
+          "pre": 25.7,
+          "post": 22.7,
+          "pre_pct_of_drain": 53.1
+        },
+        "reading": "post is 22.3 / 23.8 / 22.7 ms -- a 1.5 ms spread while pre swings 23x (25.3 -> 582.7). GPU 78.4/85.0/78.7 and encode 35.8/34.9/35.6 are likewise flat. So completion delivery is INSENSITIVE to the contention and submit/queue wait is the whole of it.",
+        "consequence": "a shared-event fix addresses the half that does not move. Batching addresses the half that moves 23x."
+      },
+      "pre_dominates_in_128_of_129_tokens": "99% -- the aggregate is not carried by an outlier tail",
+      "healthy_profile_this_run": {
+        "step": 168.1,
+        "gpu": 78.4,
+        "enc": 35.8,
+        "drain": 47.5,
+        "pre": 25.3,
+        "post": 22.3,
+        "note": "close to the recorded warm profile (step 195.0 / gpu 82.5 / enc 43.0 / drain 61.0); the first and last thirds are the comparable regime"
+      },
+      "what_this_does_NOT_say": "it does not price batching. 25.3 ms of pre in the healthy regime is submit+queue+residency, and the submit-probe projection (drain 61.0 -> 20-28 ms at batch 64/256) was measured through the same axis but on noop kernels. The arm still has to be run interleaved and counted, per the standing rule -- this run's wall clock is not usable and the gate said so.",
+      "artifact": "/tmp/ds4-split2.log (129 census lines, 129 split lines); binary verified current by `strings target/release/ds4-server | grep DS4_V41_DRAIN_SPLIT`",
+      "cbs": "146 at tok1 rising to 151 -- consistent with the recorded 151/cb-16-dispatch working point"
     }
   },
   "reference_engines": {
