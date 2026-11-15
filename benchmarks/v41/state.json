@@ -1432,6 +1432,31 @@
       "why_this_is_good_news_for_soundness": "Batching groups independent work into one submission; it does not defer any host read. The 32 waits each still follow their own work. That is structurally different from the removed DS4_V41_CB_BATCH arm, which deferred reads.",
       "like_for_like_reader_confirmed_available": "bench/v41_slots.py exposes --slots and --tokens (defaults 4 and 128), so the four-slot aggregate can be re-read on the same protocol without editing the driver -- satisfying the owner's 2026-11-13 condition before any progress is credited.",
       "contention_reprobe": "llama-server PID 15696 resident (18h49m, 72.7 GB, 31% free). External, transient, recorded not blocking."
+    },
+    "the_chaining_seam_already_exists_2026_11_15": {
+      "status": "SCOPING",
+      "finding": "The codebase already contains the submission-reducing primitive this goal needs: a bridge function that encodes into a command buffer and returns it UNCOMMITTED so the caller can chain further work into the same submission. This is not a proposal -- it is shipped, gated code.",
+      "the_two_seams": [
+        {
+          "site": "crates/ds4_metal/src/v41_bridge.rs:3311",
+          "fn": "hc_mix_norm_then_project",
+          "in_tree_comment": "// NOT committed: the caller chains the attention and output chain into this buffer and commits once.",
+          "mechanism": "when its capture flag is false it returns HcProject { cb: Some(cb.to_owned()) } with split/norm/qr empty, instead of committing and doing three host readbacks (L3324-3335).",
+          "consumer": "crates/ds4_metal/src/v41_step.rs:1013 passes proj.cb onward; the in-tree comment there says 'the attention and output chain ride in its buffer and the layer pays one submission instead of two. Zero on the four index-source layers, where the compressor/indexer read norm/qr.'"
+        },
+        {
+          "site": "crates/ds4_metal/src/v41_bridge.rs:5955",
+          "fn": "encode_attention_output",
+          "in_tree_comment": "Extracted so a caller can keep going in the same command buffer.",
+          "consumer": "attention_output_then_after_attention chains the HC expand and mix behind it."
+        }
+      ],
+      "why_this_matters_for_the_24_8_target": "Round 4 established by arithmetic that the whole gap is submission count (151 cb/token x 4 slots = 604 against one -ub 512 pass). This finding shows the reduction does not require inventing an uncommitted-cb API -- two such call shapes already exist and are already exercised on the serving path. The work ahead is to extend chaining across slots, not to build the mechanism.",
+      "the_recorded_effect": "v41_step.rs:499-504 records the structural half as NOT in doubt: 146 -> 114 command buffers and drain 43.1 -> 29.9 ms, with text identical. It was rejected only on wall clock (182.16 vs 138.45), and the comment itself states the flaw -- 'the merge-on arm ran FIRST in that A/B, so arm order is confounded with the wall clock, and the phase swings 10-25% on the minute scale' -- and prescribes the fix: re-test behind DS4_V41_MERGE=1 and A/B in BOTH orders.",
+      "the_instrument_already_built": "bench/v41_merge_ab.py exists for exactly this. It runs the arms interleaved as on,off,off,on so a monotonic drift cancels across the two pairings, requires the SAME SIGN in both pairs before concluding, and calls R.measure with dry_run=True, accept=False so it cannot overwrite the ledger.",
+      "the_gap_in_the_instrument": "v41_merge_ab.py reports wall clock only, which round 66.0 restricts. The admissible column is the census: with DS4_V41_CB_CENSUS=1 the served path prints 'ds4-census {label}: {step} ms step, {N} cbs + {M} host charges, {disp} dispatches' (gen.rs:880, census_summary at v41_bridge.rs:1058). Command-buffer and dispatch counts are count-based evidence and carry the verdict; the interleaved wall clock is corroboration only.",
+      "no_merge_result_was_ever_recorded": "grep for MERGE/merge_ab in benchmarks/v41/state.json returned nothing before this entry. The arm was rejected in conversation and the order-balanced instrument was built, but no interleaved result was ever written down. That is the gap this round closes.",
+      "binary_checked": "target/release/ds4-server (Nov 15 02:39) contains both gates: strings | grep -c DS4_V41_CB_CENSUS = 1 and DS4_V41_MERGE = 1. No .rs file is newer than the binary, so it matches source."
     }
   },
   "reference_engines": {
