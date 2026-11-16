@@ -154,7 +154,17 @@ fn the_widened_served_moe_honours_a_per_token_selection() {
     };
     let (gs, us, ds) = (span("ffn_gate_exps"), span("ffn_up_exps"), span("ffn_down_exps"));
 
-    let max_tokens = 4usize;
+    // How wide to drive the token axis. 4 is the served batch the goal's
+    // four-slot aggregate implies; 8 is the next power of two worth checking
+    // because the token axis is a grid axis here, not an accumulator-tiling
+    // axis, so the base path's K-batch precision ceiling does not apply by
+    // construction -- but that is an argument, not a measurement, and the
+    // measured range has to grow before the argument can be leaned on.
+    let max_tokens = std::env::var("DS4_BENCH_TOKENS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4usize);
+    assert!(max_tokens >= 1, "DS4_BENCH_TOKENS must be >= 1");
     let sets = selections(max_tokens, used as usize, n_expert as usize);
     let mut xs_flat: Vec<f32> = Vec::with_capacity(d as usize * max_tokens);
     let mut ws_flat: Vec<f32> = Vec::with_capacity(used as usize * max_tokens);
