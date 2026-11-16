@@ -14,6 +14,14 @@
 //! experts come from host-side pointer bindings, and it gives every token the
 //! SAME selection -- so it cannot see a per-token selection even in principle.
 //!
+//! It does exercise the token AXIS, and since 2026-11-16 it does so exactly:
+//! each token there gets its own activations and its own route weights, and the
+//! per-token slices of `out` and `mid` are now required to match their
+//! single-token counterparts BIT-FOR-BIT (it was a `u64` hash equality at 3
+//! tokens before, and the default is still 3; DS4_BENCH_TOKENS sweeps it, and 8
+//! passes). So the token axis is proven exact on both guarded kernel pairs. What
+//! neither test covers is a per-token SELECTION, which is this file's job.
+//!
 //! WHAT THIS DOES. Drives the production entry point `routed_moe_ids_batch` at
 //! n_tokens = 2 and 4 with a DIFFERENT top-k expert set per token, and compares
 //! each token's slice of the widened result against a separate single-token
