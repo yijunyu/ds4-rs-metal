@@ -1,12 +1,13 @@
 //! Does the batched walk actually cost less per position than four serial ones?
 //!
-//! **It does not. Measured: 1.27x the wall time of four serial steps.** The
-//! extra cost is two command buffers per layer that the serial walk spends once
-//! for four slots and the batched walk spends four times -- `shexp` and
-//! `moe_tail`, 160 each against 0 each. Everything else is flat or better: GPU
-//! busy is 0.99x (the batched pass really does share the device work), dispatches
-//! 0.98x, encode 1.05x. The loss is entirely in drain (1.50x) because those 320
-//! extra submissions are 320 extra commits and waits per position.
+//! **It does not. Measured: 1.27-1.29x the wall time of four serial steps, five
+//! runs.** The extra cost is two command buffers per layer that the serial walk
+//! spends zero times at this configuration and the batched walk spends once per
+//! slot -- `shexp` and `moe_tail`, 160 each against 0 each (= 4 slots x 40
+//! layers). Everything else is flat or better: GPU busy 0.95-0.99x (the batched
+//! pass really does share the device work), dispatches 0.98x, encode 1.03-1.08x.
+//! The loss is entirely in drain (~1.50x) because those 320 extra submissions are
+//! 320 extra commits and waits per position.
 //!
 //! That is a fixable defect in this batched body, not a property of batching: the
 //! per-slot MoE tail is applied on the host per slot (the bridge's fused tail
@@ -14,18 +15,25 @@
 //! long comment in `v41_step::decode_step_batch`'s phase B for why, and
 //! `docs/V41_NTOKEN_SCOPE.md` for the widening that would remove it.
 //!
+//! **Caveat on the point estimate: this host has an ORDER effect.** Whichever arm
+//! runs SECOND in a round is consistently slower, so a per-round paired
+//! difference is biased by half that gap. Balancing the order (which this test
+//! does) makes the ARM-LEVEL medians sound but does not make the per-round delta
+//! sound; both are printed, and the strata are printed separately so the gap is
+//! visible rather than averaged into a number. Measured strata across the five
+//! clean runs: 632-684 ms when serial went first, 303-328 ms when batched did.
+//! The arm-level ratio is the estimator to quote.
+//!
 //! Ledger row 114 established that the four served slots are disjoint today.
 //! Commit `51006b0` priced the fan-out in COUNTS and found 1.26x command buffers,
 //! 0.98x dispatches. This measures the components the counts do not rank, in the
-//! form the campaign's drift constraint permits, and agrees with both:
+//! form the campaign's drift constraint permits, and agrees with both.
 //!
 //! **The arms are interleaved inside ONE process.** This host's step time moves
 //! by up to 39% within a single 3-run protocol, so an A-then-B wall comparison
 //! measures the machine and is not admissible. Alternating the arms on every
 //! round, in one process lifetime, makes host drift common-mode: both arms see
-//! the same phase of it, and the paired per-round difference is the readable
-//! quantity. The medians of the two arms are reported as context, never as the
-//! claim.
+//! the same phase of it.
 //!
 //! What this test asserts is only what it has a right to: that both arms ran,
 //! that the counters were read, and that the two arms agreed bit-for-bit on the
@@ -34,6 +42,13 @@
 //! direction -- the previous round's count pricing is exactly the lesson that an
 //! assumed direction is not a result, and this test's first name asserted the
 //! reduction as a requirement and would have had to be renamed when it failed.
+//!
+//! **The bit-identity check in here earns its place.** With the default flags it
+//! holds. Run it with `DS4_V41_MERGE=1 DS4_V41_PHASE_ATTN_OUT=1` and it fails at
+//! N=4 (129279 of 129280 logits differ at slot 0, position 1) while passing at
+//! N=1 -- which is how the merge's cross-slot carrier defect was found. The
+//! committed merge gate compares merge-off-batch against merge-on-batch, so it
+//! cannot see a defect that moves the batched path as a whole.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -286,15 +301,36 @@ fn the_batched_walk_is_priced_against_four_serial_steps() {
     let s_dsp = median(&mut vals(|x| x.disp, &serial_samples));
     let b_dsp = median(&mut vals(|x| x.disp, &batched_samples));
 
-    // The paired per-round wall difference, which is the admissible form: each
-    // pair was taken seconds apart inside one process, so the host's phase is
-    // shared and cancels in the difference.
+    // The paired per-round wall difference. **This is NOT as clean as it
+    // claims to be, and the strata below are what shows it.** Alternating the
+    // arms does not make order cancel in a per-round difference; it only makes
+    // order BALANCED. The two strata are reported separately because they are
+    // not the same number: whichever arm runs SECOND is consistently slower, so
+    // the per-round delta is smaller in the rounds where the batched arm went
+    // first. With 6 rounds that is 3 vs 3, and the strata can differ by 2x (they
+    // did: 328 vs 657 ms on one run).
+    //
+    // The admissible estimator on this host is therefore the ARM-LEVEL one --
+    // median of each arm over all rounds, with order balanced -- not the median
+    // of the per-round differences. `ratio` above is that estimator. The
+    // per-round median is printed because it is what a reader reaches for, and
+    // it must carry the caveat with it.
     let mut paired: Vec<f64> = serial_samples
         .iter()
         .zip(batched_samples.iter())
         .map(|(s, b)| b.wall_ms - s.wall_ms)
         .collect();
     let paired_med = median(&mut paired);
+    let mut serial_first: Vec<f64> = (0..r)
+        .filter(|k| k % 2 == 0)
+        .map(|k| batched_samples[k].wall_ms - serial_samples[k].wall_ms)
+        .collect();
+    let mut batched_first: Vec<f64> = (0..r)
+        .filter(|k| k % 2 == 1)
+        .map(|k| batched_samples[k].wall_ms - serial_samples[k].wall_ms)
+        .collect();
+    let sf = median(&mut serial_first);
+    let bf = median(&mut batched_first);
 
     eprintln!(
         "interleaved cost, {r} rounds, {n} slots, one process, arms alternated:\n  \
@@ -302,7 +338,12 @@ fn the_batched_walk_is_priced_against_four_serial_steps() {
          {:<10} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>8.1} {:>8.0}\n  \
          {:<10} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>8.1} {:>8.0}\n  \
          {:<10} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>8.2} {:>8.2}\n  \
-         paired wall difference (batched - serial), median: {paired_med:+.2} ms per position",
+         paired wall difference (batched - serial), median: {paired_med:+.2} ms per position\n  \
+         ...but by ORDER, and these are the strata that matter:\n  \
+         serial ran first  (median of the deltas): {sf:+.1} ms\n  \
+         batched ran first (median of the deltas): {bf:+.1} ms\n  \
+         A gap between those two is order cost, not batching cost. Read the arm-level\n  \
+         medians above, which balance order; the per-round delta does not.",
         "arm", "wall", "gpu", "encode", "drain", "cbs", "disp",
         "serial", s_wall, s_gpu, s_enc, s_drn, s_cbs, s_dsp,
         "batched", b_wall, b_gpu, b_enc, b_drn, b_cbs, b_dsp,
