@@ -216,7 +216,7 @@ fn run_single(label: &str, path: &std::path::Path, tokens: &[i32]) -> Option<Run
         bridge.reset_cost();
         let started = std::time::Instant::now();
         let (out, report) = v41_step::decode_step(
-            &bridge, &source, &shape, &mut state, pos, tokens[pos as usize],
+            &bridge, &source, &shape, &mut state, 0, pos, tokens[pos as usize],
             &mut engram, &mut pre, &mut (), true,
         )
         .unwrap_or_else(|e| panic!("{label} position {pos}: {e}"));
@@ -555,7 +555,7 @@ fn run_sharded(label: &str, dir: &std::path::Path, tokens: &[i32]) -> Option<Run
         bridge.reset_cost();
         let started = std::time::Instant::now();
         let (out, report) = v41_step::decode_step(
-            &bridge, &source, &shape, &mut state, pos, seq[pos as usize],
+            &bridge, &source, &shape, &mut state, 0, pos, seq[pos as usize],
             engram.as_mut(), &mut pre, &mut (), true,
         )
         .unwrap_or_else(|e| panic!("{label} position {pos}: {e}"));

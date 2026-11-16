@@ -25,9 +25,13 @@ fn a_window_snapshot_restores_the_rings_it_captured() {
     let a: Vec<f32> = (0..cap).map(|i| i as f32).collect();
     let b: Vec<f32> = (0..cap).map(|i| -(i as f32) - 1.0).collect();
 
-    bridge.ensure_window(3, &a, hd).expect("layer 3 window");
-    bridge.ensure_window(7, &b, hd).expect("layer 7 window");
-    let snap = bridge.window_snapshot();
+    // Slot 0 throughout: this test is about the snapshot/restore round-trip
+    // for ONE session's rings. `42adf2b` keyed the device mirrors by
+    // (slot, layer), so the round-trip is now per-slot and slot 0 is the
+    // single-session case the assertions below were written against.
+    bridge.ensure_window(0, 3, &a, hd).expect("layer 3 window");
+    bridge.ensure_window(0, 7, &b, hd).expect("layer 7 window");
+    let snap = bridge.window_snapshot(0);
     assert_eq!(snap[3].as_ref().expect("layer 3")[5], 5.0);
     assert_eq!(snap[7].as_ref().expect("layer 7")[5], -6.0);
 
@@ -35,13 +39,13 @@ fn a_window_snapshot_restores_the_rings_it_captured() {
     let mut clobbered = snap.clone();
     clobbered[3] = Some(b.clone());
     clobbered[7] = Some(a.clone());
-    bridge.window_restore(&clobbered).expect("clobber");
-    let mid = bridge.window_snapshot();
+    bridge.window_restore(0, &clobbered).expect("clobber");
+    let mid = bridge.window_snapshot(0);
     assert_eq!(mid[3].as_ref().unwrap()[5], -6.0, "clobber did not land");
 
     // Restoring the snapshot must bring the captured rings back exactly.
-    bridge.window_restore(&snap).expect("restore");
-    let back = bridge.window_snapshot();
+    bridge.window_restore(0, &snap).expect("restore");
+    let back = bridge.window_snapshot(0);
     for layer in [3usize, 7] {
         let want = snap[layer].as_ref().expect("captured layer");
         let got = back[layer].as_ref().expect("restored layer");

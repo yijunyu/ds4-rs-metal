@@ -225,6 +225,7 @@ fn two_positions_reproduce_his_logits_through_all_forty_layers() {
             &source,
             &shape,
             &mut state,
+            0,
             pos,
             tokens[pos as usize],
             &mut engram,
