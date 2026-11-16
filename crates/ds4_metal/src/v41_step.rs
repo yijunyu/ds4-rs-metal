@@ -1409,19 +1409,40 @@ pub fn decode_step<T: StepTap>(
 
 /// Decode one token per slot, all at the SAME position.
 ///
-/// The minimal increment: this is the widened entry point's final signature, but
-/// for now it only accepts `n_tokens == 1` and delegates to [`decode_step`]. That
-/// keeps the N==1 equivalence trivially true -- there is exactly one code path --
-/// while the N-wide body is built out underneath the same signature. Callers can
-/// be written against this signature now and keep working when N > 1 lands.
+/// One layer loop walks all `n_tokens` slots, and the per-slot arguments are
+/// slices indexed by slot: `states[i]`, `slot_of[i]`, `tokens[i]`, `engrams[i]`
+/// and `pres[i]` all belong to slot `i`. `pos` is shared: every token in the call
+/// is decoded as if it sat at the same position, which is the premise that lets
+/// the per-layer control flow be shared. The device rings are per slot and each
+/// token writes row `pos % 128` of its OWN mirror, so same-position tokens do not
+/// collide in the KV ring. Slots must be DISTINCT: `reset_session_mirrors` is
+/// not a cold start -- the next `ensure_window` re-uploads the host ring as a
+/// first-use template that is never rewound -- so two tokens sharing a slot
+/// would silently share a KV history.
 ///
-/// The per-slot arguments are threaded as slices so that a widened body needs no
-/// signature change: `states[i]`, `slot_of[i]`, `tokens[i]`, `engrams[i]` and
-/// `pres[i]` all belong to slot `i`. `pos` is shared: every token in the call is
-/// decoded as if it sat at the same position, which is the premise that lets the
-/// per-layer control flow be shared. The device rings are per slot and each token
-/// writes row `pos % 128` of its OWN mirror, so same-position tokens do not
-/// collide in the KV ring.
+/// What is shared and what is not: everything the single-token walk derives from
+/// `pos` and `il` alone (`need_host`, `compress_ratio`, whether a phase is
+/// chained, the quant arm `low_arm` is folded into) is decided ONCE per layer
+/// and used by every slot, because all slots are at the same position and read
+/// the same tensors. Everything derived from a token's own activations
+/// (`tail_ok`, whether a selection was chained, the shared-expert input) is
+/// computed per slot; when two slots DISAGREE about a flag that changes what is
+/// computed, this bails rather than silently letting one token's shape decide
+/// another's arithmetic.
+///
+/// The command buffers are the point of the entry point. The project chain, the
+/// attention, the output chain and the router still open one buffer per slot --
+/// that is where the encodings differ -- so this is N submissions per layer, not
+/// one. The savings is the OTHER half: the per-slot work that used to be a
+/// separate submission by construction now rides in the buffers the loop already
+/// opens, and the tail (`hc_expand_split` + the residual fold) is applied per
+/// slot with that slot's own `after_attn`/`ffn_split` because the bridge's fused
+/// tail kernel has no token axis.
+///
+/// Returns one logits vector and one [`StepReport`] per token, in slot order.
+/// `StepReport::engram_ns` is that slot's own engram read, since `rows_for`
+/// advances rolling history and must be called exactly once per position per
+/// slot -- the reads happen before the layer loop, in slot order, not inside it.
 ///
 /// Refuses rather than truncating when the slices disagree in length: silently
 /// decoding the first token of a longer list would leave the other slots'
@@ -1453,25 +1474,790 @@ pub fn decode_step_batch<T: StepTap>(
             pres.len()
         );
     }
-    if n_tokens != 1 {
-        bail!(
-            "decode_step_batch: only n_tokens == 1 is implemented so far (got {}); the widened body is not in place yet",
-            n_tokens
-        );
+    for i in 0..n_tokens {
+        for j in (i + 1)..n_tokens {
+            if slot_of[i] == slot_of[j] {
+                bail!(
+                    "decode_step_batch: slots {i} and {j} are both slot {}; each token needs \
+                     its own device mirror, because a shared slot shares the KV ring",
+                    slot_of[i]
+                );
+            }
+        }
     }
-    let slot = slot_of[0];
-    let (logits, report) = decode_step(
-        bridge,
-        src,
-        shape,
-        states[0],
-        slot,
-        pos,
-        tokens[0],
-        engrams[0],
-        pres[0],
-        tap,
-        capture,
-    )?;
-    Ok((vec![logits], vec![report]))
+
+    let w = Weights { src };
+    let eps = v41_gpu::EXPECTED.rms_eps;
+    let (d, hc, ff) = (shape.d_embd, shape.n_hc, shape.n_ff_exp);
+    let (n_head, head_dim) = (shape.n_head, shape.head_dim);
+    let (n_expert, used) = (shape.n_expert, shape.n_expert_used);
+    let (idx_heads, idx_dim) = (shape.n_indexer_head, shape.n_indexer_head_dim);
+
+    // The engram rows for all N slots, read up front and in slot order, because
+    // `rows_for` advances that slot's rolling history and must be called exactly
+    // once per position. Calling it inside the layer loop would consume two
+    // positions on the engram layers, and the single-token walk reads it once
+    // per STEP, before any layer -- so this is the same order, N times.
+    let mut reports: Vec<StepReport> = Vec::with_capacity(n_tokens);
+    let mut engram_rows_per_slot: Vec<&[Vec<f32>]> = Vec::with_capacity(n_tokens);
+    // `split_first_mut` hands out one disjoint `&mut dyn EngramRows` at a time,
+    // so the borrow each `rows_for` returns does not conflict with the next
+    // slot's call.
+    let mut rest: &mut [&mut dyn EngramRows] = engrams;
+    for i in 0..n_tokens {
+        let (head, tail) = rest.split_first_mut().expect("engram slots are disjoint");
+        rest = tail;
+        let t0 = std::time::Instant::now();
+        let rows = head.rows_for(tokens[i])?;
+        reports.push(StepReport {
+            engram_ns: t0.elapsed().as_nanos() as u64,
+            ..Default::default()
+        });
+        engram_rows_per_slot.push(rows);
+    }
+
+    // Per-slot `residual`, the host vector the layer loop carries. `pre` lives in
+    // `pres[i]` so the caller keeps it, exactly as the single-token walk does.
+    let mut residuals: Vec<Vec<f32>> = Vec::with_capacity(n_tokens);
+    for i in 0..n_tokens {
+        let residual = v41_gpu::embed_token_hc_from(src, tokens[i] as u32, shape)?;
+        tap.see(pos, 0, Stage::Embed, &residual)?;
+        residuals.push(residual);
+        // `ds41_graph_step` reseeds `pre` with {1, 0, 0, 0} before layer 0 of
+        // EVERY position: it is not carried from the previous token's last
+        // ffn_split.
+        let pre = &mut *pres[i];
+        pre.clear();
+        pre.resize(hc as usize, 0.0);
+        pre[0] = 1.0;
+    }
+
+    for il in 0..N_LAYER {
+        // Everything below that depends only on `il` and `pos` is decided once
+        // for the layer: all N slots sit at the same position and read the same
+        // weights, so they take the same branch in every layer. `merge` and
+        // `capture` are step-level too.
+        let merge = std::env::var("DS4_V41_MERGE").map(|v| v != "0").unwrap_or(false);
+        let need_host = !merge || capture || host_settle_on_attention(il, pos);
+        let b = |n: &str| format!("blk.{il}.{n}");
+        let ratio = compress_ratio(il);
+        let n_comp = if ratio != 0 { (pos + 1) / ratio } else { 0 };
+        let own = v41_gpu::cache_owner(il as usize);
+        let window_slot = (pos % 128) as usize;
+        let (hcw, hck) = w.plain(&b("hc_attn_fn.weight"))?;
+        let (qaw, qak) = w.plain(&b("attn_q_a.weight"))?;
+        let (qbw, qbk) = w.plain(&b("attn_q_b.weight"))?;
+        let (kvw, kvk) = w.plain(&b("attn_kv.weight"))?;
+        let hc_attn_scale = w.f32v(&b("hc_attn_scale.weight"))?;
+        let hc_attn_base = w.f32v(&b("hc_attn_base.weight"))?;
+        let attn_norm_w = w.f32v(&b("attn_norm.weight"))?;
+        let attn_q_a_norm_w = w.f32v(&b("attn_q_a_norm.weight"))?;
+        let attn_kv_a_norm_w = w.f32v(&b("attn_kv_a_norm.weight"))?;
+        let (fw, fk) = w.plain(&b("hc_ffn_fn.weight"))?;
+        // The mix weight's type decides whether the output chain fuses at all,
+        // and the attention can only ride in that chain's buffer when it does.
+        // Both are functions of `il`, not of a token.
+        let out_fused = phase_on(PHASE_ATTN_OUT) && fk == PlainWeight::F32;
+        let attn_chained = phase_on(PHASE_ATTN_HEADS) && out_fused;
+        let oa = b("attn_output_a.weight");
+        let ob = b("attn_output_b.weight");
+        let ty = w.ttype(&oa)?;
+        let groups = shape.n_out_group as usize;
+        let rank = shape.n_lora_o as usize;
+        let heads_len = (n_head * head_dim) as usize;
+        // `low_arm` is a function of the weight TYPE and the shape, not of a
+        // token, so one value serves all N slots. It borrows the weight bytes
+        // immutably (`AttnOutLow` is `Copy`); the per-slot loop only reads them.
+        let low_arm = if ty == GgmlType::Q8_0 {
+            AttnOutLow::FusedQ8 {
+                weight: w.typed(&oa, GgmlType::Q8_0)?,
+                group_dim: 4096,
+                rank: shape.n_lora_o,
+                n_groups: shape.n_out_group,
+            }
+        } else {
+            // His fused kernel is a BLOCK-DIAGONAL projection, not a dense one.
+            // It takes `group_dim = 4096`, `rank = n_lora_o`, `n_groups =
+            // n_out_group` and asserts `heads.len() == n_groups * group_dim` --
+            // 8 x 4096 = 32768 head floats, each group mapping its OWN
+            // 4096-slice to 1024 outputs. A dense 4096 -> 8192 matvec is a
+            // different linear map and would also have been handed 32768 inputs
+            // for an in_dim of 4096, so the first version of this fallback
+            // failed loudly rather than quietly. It is eight matvecs over a
+            // group-major weight.
+            let (aw, _) = w.plain(&oa)?;
+            if heads_len % groups != 0 {
+                bail!("{heads_len} head floats do not split into {groups} groups");
+            }
+            let group_dim = heads_len / groups;
+            let bs = ty.block_size();
+            if bs == 0 || group_dim % bs != 0 {
+                bail!("a group of {group_dim} weights is not whole {ty:?} blocks of {bs}");
+            }
+            let row_bytes = group_dim / bs * ty.type_size();
+            let stride = rank * row_bytes;
+            if aw.len() < groups * stride {
+                bail!(
+                    "attn_output_a is {} B, and {groups} groups x {rank} rows x {row_bytes} B \
+                     needs {}",
+                    aw.len(),
+                    groups * stride
+                );
+            }
+            AttnOutLow::Grouped {
+                weight: aw,
+                ty,
+                groups: groups as u32,
+                group_dim: group_dim as u32,
+                rank: rank as u32,
+            }
+        };
+        // `fused_attn_output` is the same for every slot -- it is decided by
+        // `ty`, which is a property of the layer -- so it is recorded once and
+        // copied into each report below.
+        let fused_attn_output = ty == GgmlType::Q8_0;
+        let (bw, bk) = w.plain(&ob)?;
+        let (gate_inp, gate_kind) = w.plain(&b("ffn_gate_inp.weight"))?;
+        let exp_bias = w.f32v(&b("exp_probs_b.bias"))?;
+        let hc_ffn_scale = w.f32v(&b("hc_ffn_scale.weight"))?;
+        let hc_ffn_base = w.f32v(&b("hc_ffn_base.weight"))?;
+        let ffn_norm_w = w.f32v(&b("ffn_norm.weight"))?;
+        let route_chained = phase_on(PHASE_ROUTER);
+        let router_after_chained = phase_on(PHASE_ROUTER_AFTER) && route_chained && out_fused;
+        let (gw, gk) = w.plain(&b("ffn_gate_shexp.weight"))?;
+        let (uw, uk) = w.plain(&b("ffn_up_shexp.weight"))?;
+        let (dw, dk) = w.plain(&b("ffn_down_shexp.weight"))?;
+        let (cpu_gate_ty, _, cpu_down_ty) = src.expert_types(il as usize)?;
+        let cpu_moe = !matches!(
+            cpu_gate_ty,
+            GgmlType::IQ1_S | GgmlType::IQ1_M | GgmlType::IQ2_XXS | GgmlType::IQ2_XS
+        ) || !matches!(
+            cpu_down_ty,
+            GgmlType::IQ1_S | GgmlType::IQ1_M | GgmlType::IQ2_XXS | GgmlType::IQ2_XS | GgmlType::Q2_K
+        );
+        let (gate_ty, up_ty, down_ty) = src.expert_types(il as usize)?;
+        if gate_ty != up_ty {
+            bail!("layer {il}: gate is {gate_ty:?} but up is {up_ty:?}; no paired arm takes that");
+        }
+        let quant = MoeExpertQuant {
+            gate_up: gate_ty,
+            down: down_ty,
+        };
+        let span_gate = ExpertSpan {
+            bytes: src.span(&b("ffn_gate_exps.weight"))?.bytes,
+            offset: 0,
+        };
+        let span_up = ExpertSpan {
+            bytes: src.span(&b("ffn_up_exps.weight"))?.bytes,
+            offset: 0,
+        };
+        let span_down = ExpertSpan {
+            bytes: src.span(&b("ffn_down_exps.weight"))?.bytes,
+            offset: 0,
+        };
+
+        // The compressor cluster, at the four kv sources. `publishing` and the
+        // gate case are encoded from `pos`, so every slot uses the same shape.
+        let compressor = if kv_source(il) {
+            let (ckw, ckk) = w.plain(&b("attn_compressor_kv.weight"))?;
+            let publishing = (pos + 1) % ratio == 0;
+            let cgw = if ratio == 2 {
+                Some(w.plain(&b("attn_compressor_gate.weight"))?)
+            } else {
+                None
+            };
+            let (cnw, ikp, knw) = if publishing {
+                (
+                    Some(w.f32v(&b("attn_compressor_norm.weight"))?),
+                    Some(w.plain(&b("indexer.attn_k.weight"))?),
+                    Some(w.f32v(&b("indexer.k_norm.weight"))?),
+                )
+            } else {
+                (None, None, None)
+            };
+            Some((ckw, ckk, publishing, cgw, cnw, ikp, knw))
+        } else {
+            None
+        };
+
+        // The indexer's weights, when this layer has one and there is something
+        // to select from. `idx_chained` decides whether the score buffer is the
+        // one the projection chain left open, which is an `il`/`pos` question.
+        let indexer = if n_comp != 0 && index_source(il) {
+            let (iqw, iqk) = w.plain(&b("indexer.attn_q_b.weight"))?;
+            let (ipw, ipk) = w.plain(&b("indexer.proj.weight"))?;
+            Some((iqw, iqk, ipw, ipk, phase_on(PHASE_INDEXER)))
+        } else {
+            None
+        };
+        let gather_chained = phase_on(PHASE_GATHER);
+        let sinks = w.f32v(&b("attn_sinks.weight"))?;
+
+        // The per-slot pass. Each slot opens its own project chain -- the
+        // encodings differ by slot (different `residual`/`pre` uploads, a
+        // different window mirror) -- then its own attention and output chain,
+        // and the router rides in whichever buffer the output chain left open.
+        for i in 0..n_tokens {
+            let slot = slot_of[i];
+            let state = &mut *states[i];
+            let mut residual = residuals[i].clone();
+            let engram_rows = engram_rows_per_slot[i];
+            let pre_i: &mut Vec<f32> = pres[i];
+            let mut report = reports[i];
+
+            // ds41_graph_before_attention: the engram, then the HC mix.
+            if engram_layer(il) {
+                let ei = if il == 1 { 0 } else { 1 };
+                let rows = engram_rows
+                    .get(ei)
+                    .with_context(|| format!("no engram rows for layer {il} (index {ei})"))?;
+                let (wb, kind) = w.plain(&b("engram_kv.weight"))?;
+                let kv = bridge.matmul_plain_round(wb, kind, rows.len() as u32, 5 * d, rows)?;
+                let (q_norm, k_norm) = w.engram_norms(il)?;
+                residual = bridge.engram_add(&residual, &kv, &q_norm, &k_norm, d, eps)?;
+                tap.see(pos, il, Stage::EngramResidual, &residual)?;
+            }
+
+            let window_dev =
+                bridge.ensure_window(slot, il as usize, &state.window[il as usize], head_dim)?;
+            let proj = bridge.hc_mix_norm_then_project(
+                &residual,
+                hcw,
+                hck,
+                &hc_attn_scale,
+                &hc_attn_base,
+                pre_i,
+                &attn_norm_w,
+                hc,
+                SINKHORN_ITERS,
+                HC_EPS,
+                qaw,
+                qak,
+                &attn_q_a_norm_w,
+                qbw,
+                qbk,
+                kvw,
+                kvk,
+                &attn_kv_a_norm_w,
+                d,
+                shape.n_lora_q,
+                n_head,
+                head_dim,
+                pos,
+                ratio != 0,
+                eps,
+                1,
+                Some((&window_dev, window_slot)),
+                need_host,
+            )?;
+            let attn_split = proj.split;
+            let norm = proj.norm;
+            let qr = proj.qr;
+            if need_host {
+                tap.see(pos, il, Stage::AttnNorm, &norm)?;
+                tap.see(pos, il, Stage::AttnSplit, &attn_split)?;
+                tap.see(pos, il, Stage::AttnQr, &qr)?;
+            }
+
+            // ds41_attention_publish, at the four kv sources.
+            if let Some((ckw, ckk, publishing, cgw, cnw, ikp, knw)) = compressor.as_ref() {
+                // `PlainWeight` is `Copy`, and the cluster is shared by every
+                // slot, so the reference is copied out rather than re-derived.
+                let (ckw, ckk, publishing) = (*ckw, *ckk, *publishing);
+                let cgw = cgw.as_ref().map(|(a, k)| (*a, *k));
+                let cnw = cnw.as_ref();
+                let ikp = ikp.as_ref().map(|(a, k)| (*a, *k));
+                let knw = knw.as_ref();
+                if phase_on(PHASE_COMPRESSOR) {
+                    let out = bridge.compressor_publish(
+                        ckw,
+                        ckk,
+                        // Ratio 1 rounds, ratio 2 does not -- his behaviour,
+                        // not a choice here.
+                        ratio == 1,
+                        cgw,
+                        &norm,
+                        d,
+                        head_dim,
+                        &state.prev_kv[own],
+                        &state.prev_score[own],
+                        pos,
+                        match (cnw, ikp, knw) {
+                            (Some(nw), Some((ikw, ikk)), Some(kn)) => Some(CompressorPublish {
+                                norm_weight: nw,
+                                ik_weight: &ikw,
+                                ik_kind: ikk,
+                                ik_norm_weight: kn,
+                                idx_dim,
+                                rope_pos: pos + 1 - ratio,
+                                compressed: ratio != 0,
+                                eps,
+                            }),
+                            _ => None,
+                        },
+                    )?;
+                    // His `last_even = (start + rows - 1) & ~1` with rows = 1
+                    // is `pos & ~1`, so the pair half is copied only on EVEN
+                    // positions.
+                    if ratio == 2 && pos % 2 == 0 {
+                        state.prev_kv[own] = out.pool_kv.clone();
+                        state.prev_score[own] = out
+                            .score
+                            .clone()
+                            .context("the gate matvec was asked for but no score came back")?;
+                    }
+                    if let Some((ik, latent)) = out.published {
+                        state.index_cache[own].extend_from_slice(&ik);
+                        state.compressed[own].extend_from_slice(&latent);
+                    }
+                } else {
+                    // Ratio 1 rounds, ratio 2 does not -- his behaviour, not a
+                    // choice here -- so the fused call is used only where the
+                    // round happens.
+                    let pool_kv = if ratio == 1 {
+                        bridge.matmul_plain_round(ckw, ckk, d, head_dim, &norm)?
+                    } else {
+                        bridge.matmul_plain(ckw, ckk, d, head_dim, &norm)?
+                    };
+                    let mut latent = pool_kv.clone();
+                    if ratio == 2 {
+                        let (cgw, cgk) = w.plain(&b("attn_compressor_gate.weight"))?;
+                        let score = bridge.matmul_plain(cgw, cgk, d, head_dim, &norm)?;
+                        if let Some(pooled) = bridge.pool2(
+                            &pool_kv,
+                            &score,
+                            &state.prev_kv[own],
+                            &state.prev_score[own],
+                            head_dim,
+                            pos,
+                        )? {
+                            latent = pooled;
+                        }
+                        // His `last_even = (start + rows - 1) & ~1` with
+                        // rows = 1 is `pos & ~1`, and the copy happens only
+                        // when that is >= start, i.e. on EVEN positions.
+                        if pos % 2 == 0 {
+                            state.prev_kv[own] = pool_kv.clone();
+                            state.prev_score[own] = score.clone();
+                        }
+                    }
+                    if publishing {
+                        let rope_pos = pos + 1 - ratio;
+                        latent = bridge.rms_norm_weight_bf16(
+                            &latent,
+                            &w.f32v(&b("attn_compressor_norm.weight"))?,
+                            eps,
+                        )?;
+                        let (ikw, ikk) = w.plain(&b("indexer.attn_k.weight"))?;
+                        let mut ik = bridge.matmul_then_norm(
+                            ikw,
+                            ikk,
+                            head_dim,
+                            idx_dim,
+                            &latent,
+                            &w.f32v(&b("indexer.k_norm.weight"))?,
+                            eps,
+                        )?;
+                        bridge.rope_pair_then_quantize(
+                            &mut ik,
+                            idx_dim,
+                            1,
+                            Some(2),
+                            &mut latent,
+                            head_dim,
+                            1,
+                            Some(3),
+                            rope_pos,
+                            ratio != 0,
+                            false,
+                        )?;
+                        state.index_cache[own].extend_from_slice(&ik);
+                        state.compressed[own].extend_from_slice(&latent);
+                    }
+                }
+            }
+
+            // ds41_attention_select_published + pick.
+            if let Some((iqw, iqk, ipw, ipk, idx_chained)) = indexer.as_ref() {
+                let (iqw, iqk, ipw, ipk, idx_chained) = (*iqw, *iqk, *ipw, *ipk, *idx_chained);
+                // Empty in the chained arm, so nothing may be sized from them.
+                let (iq, iw) = if idx_chained {
+                    (Vec::new(), Vec::new())
+                } else {
+                    let mut iq = bridge.matmul_plain_round(
+                        iqw,
+                        iqk,
+                        shape.n_lora_q,
+                        idx_heads * idx_dim,
+                        &qr,
+                    )?;
+                    bridge.rope_then_quantize(
+                        &mut iq,
+                        idx_dim,
+                        idx_heads,
+                        pos,
+                        ratio != 0,
+                        false,
+                        2,
+                    )?;
+                    let iw = bridge.matmul_plain_round(ipw, ipk, d, idx_heads, &norm)?;
+                    (iq, iw)
+                };
+                let key_dev = bridge.sync_key_cache(slot, own, &state.index_cache[own], idx_dim)?;
+                let scores = bridge.indexer_score_one_dev(
+                    &iq,
+                    &iw,
+                    &state.index_cache[own],
+                    &key_dev,
+                    n_comp,
+                    idx_heads,
+                    idx_dim,
+                    1.0 / 64.0,
+                    if idx_chained {
+                        Some(IndexerChain {
+                            q_weight: &iqw,
+                            q_kind: iqk,
+                            qr: &qr,
+                            qr_dim: shape.n_lora_q,
+                            w_weight: &ipw,
+                            w_kind: ipk,
+                            norm: &norm,
+                            norm_dim: d,
+                            pos,
+                            compressed: ratio != 0,
+                            quant_format: 2,
+                        })
+                    } else {
+                        None
+                    },
+                )?;
+                tap.see(pos, il, Stage::IndexScores, &scores)?;
+                state.selected_comp = bridge.indexer_topk(&scores, n_comp.min(512))?;
+            }
+
+            let attended = n_comp.min(512);
+            let comp_kv = if n_comp != 0 && !gather_chained {
+                bridge.gather_kv(
+                    &state.compressed[own],
+                    &state.selected_comp[..attended as usize],
+                    n_comp,
+                )?
+            } else {
+                Vec::new()
+            };
+            let n_raw = (pos + 1).min(128);
+            let raw_start = (pos + 1 - n_raw) % 128;
+            let attn_decode = AttentionDecode {
+                q: &[],
+                q_dev: Some(&proj.q),
+                raw_kv: &[],
+                raw_kv_dev: Some(&window_dev),
+                n_raw,
+                raw_cap: 128,
+                raw_start,
+                comp_kv: &comp_kv,
+                sinks: &sinks,
+                n_head,
+                head_dim,
+                round: true,
+                gather: if n_comp != 0 && gather_chained {
+                    Some(GatherKv {
+                        source: &state.compressed[own],
+                        ids: &state.selected_comp[..attended as usize],
+                        source_rows: n_comp,
+                    })
+                } else {
+                    None
+                },
+            };
+            // In the chained arm the head rows never reach the host, so this is
+            // EMPTY and nothing below may size anything from it.
+            let mut heads = if attn_chained {
+                Vec::new()
+            } else {
+                bridge.attention_decode_heads_dev(
+                    attn_decode.q,
+                    attn_decode.q_dev,
+                    attn_decode.raw_kv,
+                    &window_dev,
+                    attn_decode.n_raw,
+                    attn_decode.raw_cap,
+                    attn_decode.raw_start,
+                    attn_decode.comp_kv,
+                    attn_decode.sinks,
+                    attn_decode.n_head,
+                    attn_decode.head_dim,
+                    attn_decode.round,
+                    attn_decode.gather,
+                )?
+            };
+            let _ = &mut heads;
+
+            // The caller-held command buffer, moved out of `proj` so the layer
+            // can hand it to the MoE. It is `Some` exactly when the project had
+            // no host readback.
+            let mut proj_cb = proj.cb;
+            let (mut low, block, mut after_attn, mut ffn_split, mut ffn_norm, sel_chained, attn_after, chain_cb) =
+                bridge.attention_output_then_after_attention(
+                    &mut heads,
+                    head_dim,
+                    n_head,
+                    pos,
+                    il,
+                    ratio != 0,
+                    low_arm,
+                    bw,
+                    bk,
+                    shape.n_out_group * shape.n_lora_o,
+                    d,
+                    &residual,
+                    &attn_split,
+                    fw,
+                    fk,
+                    &hc_ffn_scale,
+                    &hc_ffn_base,
+                    &ffn_norm_w,
+                    d,
+                    hc,
+                    SINKHORN_ITERS,
+                    HC_EPS,
+                    eps,
+                    if attn_chained {
+                        Some(attn_decode)
+                    } else {
+                        None
+                    },
+                    if router_after_chained {
+                        Some(RouterAfter {
+                            gate_inp,
+                            kind: gate_kind,
+                            n_expert,
+                            bias: &exp_bias,
+                            n_expert_used: used,
+                            expert_weight_scale: EXPERT_WEIGHT_SCALE,
+                        })
+                    } else {
+                        None
+                    },
+                    Some(&proj.split_dev),
+                    proj_cb.take(),
+                )?;
+            tap.see(pos, il, Stage::AttnLow, &low)?;
+            tap.see(pos, il, Stage::Block, &block)?;
+            tap.see(pos, il, Stage::AfterAttn, &after_attn)?;
+            tap.see(pos, il, Stage::FfnSplit, &ffn_split)?;
+            tap.see(pos, il, Stage::FfnNorm, &ffn_norm)?;
+
+            let logits_sep = if route_chained {
+                Vec::new()
+            } else {
+                bridge.matmul_plain(gate_inp, gate_kind, d, n_expert, &ffn_norm)?
+            };
+            let sel_was_chained = sel_chained.is_some();
+            let sel_handle = match sel_chained {
+                Some(s) => s,
+                None => RouterSelectionHandle::Ready(bridge.router_select(
+                    &logits_sep,
+                    &exp_bias,
+                    used,
+                    EXPERT_WEIGHT_SCALE,
+                    if route_chained {
+                        Some(RouterLogits {
+                            weight: gate_inp,
+                            kind: gate_kind,
+                            in_dim: d,
+                            n_expert,
+                            x: &ffn_norm,
+                            x_dev: None,
+                        })
+                    } else {
+                        None
+                    },
+                )?),
+            };
+            // The buffer to commit is the one that CARRIES the chain, and that
+            // is the bridge's return value, not the caller's original handle:
+            // `cb_in` is owned, so the bridge moved it in and can only give it
+            // back -- `proj_cb` is `None` on both arms once the call returns.
+            // Committing `proj_cb` here and trusting that the bridge had kept it
+            // alive is what let the router's writes go unsubmitted, so the
+            // selection read back as zeros on one layer and garbage on the next.
+            if let Some(cb) = chain_cb.or_else(|| proj_cb.take()) {
+                cb.commit();
+                bridge.wait_and_charge_gpu(&cb);
+                if cb.status() == metal::MTLCommandBufferStatus::Error {
+                    bail!(
+                        "the chained project + attention + router buffer failed \
+                         (slot {slot}, layer {il})"
+                    );
+                }
+            }
+            // Now, and only now, the host may read what the chain wrote. Reading
+            // the handle is required on BOTH arms: the settled arm returns the
+            // five vectors EMPTY and hands the handle back, so reading it only
+            // in the chained arm is what fed an empty `ffn_norm` to the shared
+            // expert ("shared expert: 0 inputs for n_embd 5120").
+            if let Some(attn_after) = attn_after.as_ref() {
+                let (lo, bl, aa, fs, fnm) = attn_after.read();
+                low = lo;
+                after_attn = aa;
+                ffn_split = fs;
+                ffn_norm = fnm;
+                let _ = bl;
+                if std::env::var("DS4_V41_SEL_DEBUG").is_ok() {
+                    eprintln!(
+                        "ds4-attndebug: pos={pos} layer={il} slot={slot} low={} block={} after={} split={} norm={}",
+                        low.len(), block.len(), after_attn.len(), ffn_split.len(), ffn_norm.len()
+                    );
+                }
+            }
+            // The router rode in the buffer just committed, so its rows are
+            // readable now. This is where the chained arm gets the ids the MoE's
+            // encode needs: the expert slab copies exactly these experts, so the
+            // selection must be host-readable BEFORE the MoE is encoded.
+            let sel = sel_handle.resolve();
+            if std::env::var("DS4_V41_SEL_DEBUG").is_ok() {
+                eprintln!(
+                    "ds4-seldebug: pos={pos} layer={il} slot={slot} chained={} selected={:?} weights={:?} route_chained={route_chained}",
+                    sel_was_chained,
+                    sel.selected,
+                    sel.weights,
+                );
+            }
+            let logits = sel.logits.clone().unwrap_or(logits_sep);
+            tap.see(pos, il, Stage::RouteLogits, &logits)?;
+
+            // Measurement-only: the ROUTED EXPERT IDS, which no `Stage` carries
+            // (`RouteLogits` is the matvec before selection, and `see` takes
+            // f32). Per slot now, with the slot in the row so two tokens at one
+            // position are still distinguishable.
+            if let Ok(path) = std::env::var("DS4_V41_DUMP_ROUTE") {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                {
+                    let ids: Vec<String> = sel.selected.iter().map(|e| e.to_string()).collect();
+                    let _ = writeln!(f, "{pos},{il},{slot},{}", ids.join(","));
+                }
+            }
+
+            // This body never hands the bridge a tail (see the `None` below);
+            // it applies the tail per slot on the host instead.
+            //
+            // Why not batch it: the bridge's fused tail entry point takes ONE
+            // token's `after_attn`/`ffn_split` as HOST slices, and the host-side
+            // helper that splits them (`hc_expand_split`) has no token axis. The
+            // Metal kernel underneath (`kernel_dsv4_hc_expand4`) IS token-aware
+            // -- it takes `n_tokens` and per-token strides -- but reaching it
+            // means widening the split helper, the residual/post/comb buffers
+            // and the `after_attn.len() == n_hc * out_dim` guard in
+            // `v41_bridge.rs` to N rows, and routing around
+            // `kernel_dsv4_shared_down_hc_expand4_q8_0`, which is hard-gated to
+            // `n_tokens == 1`. That is a separate, measurable increment; this
+            // one is verified bit-exact first.
+            //
+            // A consequence of passing no tail is that the bridge never computes
+            // the shared expert here, so this body must compute it itself and
+            // UNCONDITIONALLY. Gating it on a "chained" flag -- which is what
+            // the single-token walk does, because a passed tail supplies the
+            // shared expert for it -- left an empty shared vector and produced
+            // "moe tail: 0 block floats for n_embd 5120".
+            //
+            // `tail_ok` says whether the five attention vectors actually reached
+            // the host, which the per-slot fold below depends on. Every term of
+            // it follows from `need_host` and the phase gates, so it is a
+            // function of `il` and `pos` alone and cannot legitimately differ
+            // between slots at one position. If it ever does, the slots would
+            // take different fold shapes and silently picking one would corrupt
+            // the other, so refuse the layer loudly instead.
+            let tail_ok = attn_after.is_none() && !after_attn.is_empty() && !ffn_split.is_empty();
+            if !tail_ok && attn_after.is_some() {
+                bail!(
+                    "decode_step_batch: layer {il}, position {pos}: the attention did not \
+                     settle on the host (attn_after handle present, after_attn {} floats, \
+                     ffn_split {} floats) -- the batch body has no host vectors to fold, \
+                     so it cannot apply this layer's tail for any slot",
+                    after_attn.len(),
+                    ffn_split.len()
+                );
+            }
+            let shared_sep =
+                bridge.shared_expert(gw, gk, uw, uk, dw, dk, &ffn_norm, d, ff, SWIGLU_CLAMP_EXP)?;
+
+            let route: Vec<i32> = if std::env::var("DS4_V41_PIN_ROUTE").as_deref() == Ok("1") {
+                (0..sel.selected.len() as i32).collect()
+            } else {
+                sel.selected.clone()
+            };
+            let routed: RoutedMoe = if cpu_moe {
+                eprintln!(
+                    "ds4-server: V4.1 layer {il}: CPU routed-MoE fallback for IQ1_M \
+                     (slow correctness bridge, not a serving path)"
+                );
+                cpu_routed_moe(src, il, &route, &sel.weights, &ffn_norm, ff, d, SWIGLU_CLAMP_EXP)?
+            } else {
+                bridge.routed_moe_ids(
+                    quant,
+                    span_gate,
+                    span_up,
+                    span_down,
+                    &route,
+                    il,
+                    &ffn_norm,
+                    &sel.weights,
+                    ff,
+                    d,
+                    n_expert,
+                    SWIGLU_CLAMP_EXP,
+                    // The fused tail kernel takes the shared expert and the
+                    // residual fold as host slices with NO token axis, so a
+                    // batched call cannot carry N different `after_attn`/
+                    // `ffn_split` pairs. The tail is applied per slot below
+                    // instead, with that slot's own vectors -- not dropped.
+                    None,
+                )?
+            };
+            let shared = routed.shared.clone().unwrap_or(shared_sep);
+            tap.see(pos, il, Stage::MoeShared, &shared)?;
+            tap.see(pos, il, Stage::MoeRouted, &routed.out)?;
+            let (moe_block, next_residual) = match routed.tail.clone() {
+                Some(t) => t,
+                None => {
+                    let block: Vec<f32> =
+                        routed.out.iter().zip(&shared).map(|(a, b)| a + b).collect();
+                    bridge.round_then_expand(&block, &after_attn, &ffn_split, d, hc)?
+                }
+            };
+            tap.see(pos, il, Stage::MoeBlock, &moe_block)?;
+            residuals[i] = next_residual;
+            *pres[i] = ffn_split[..hc as usize].to_vec();
+            tap.see(pos, il, Stage::Residual, &residuals[i])?;
+            report.fused_attn_output = fused_attn_output;
+            reports[i] = report;
+        }
+    }
+
+    // ds41_graph_logits, once per slot.
+    let (hw, hk) = w.plain("output.weight")?;
+    let output_norm_w = w.f32v("output_norm.weight")?;
+    let mut outs: Vec<Vec<f32>> = Vec::with_capacity(n_tokens);
+    for i in 0..n_tokens {
+        let normed =
+            bridge.hc_sum_then_norm(&residuals[i], pres[i], &output_norm_w, d, hc, eps, false)?;
+        let (hwo, hko) = (hw, hk);
+        // `ds41_output_projection` passes round = false: no BF16 on the head.
+        let out = bridge.matmul_plain(hwo, hko, d, shape.n_vocab, &normed)?;
+        if out.len() as u32 != shape.n_vocab {
+            bail!(
+                "the head produced {} logits, not {}",
+                out.len(),
+                shape.n_vocab
+            );
+        }
+        tap.see(pos, N_LAYER, Stage::Logits, &out)?;
+        outs.push(out);
+    }
+    Ok((outs, reports))
 }

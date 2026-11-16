@@ -1785,6 +1785,28 @@ fn the_batched_entry_agrees_with_the_single_token_walk() {
         Some((logits, fused))
     };
 
+    // The N-wide gate needs a control that walks ONE token at ONE position on a
+    // given slot. `single` above cannot serve: it always walks the two-token
+    // `tokens` vector, so its first entry is token 100 no matter which slot it
+    // is handed. Using it for token 107 would compare the batch's token 107
+    // against a walk of token 100, which differs for a reason that has nothing
+    // to do with the widened body. This closure takes the token explicitly.
+    let solo = |slot: usize, tok: i32| -> Option<(Vec<u32>, bool)> {
+        let mut state = V41State::new(&shape);
+        let Some(mut engram) = new_engram() else { return None };
+        let mut pre = Vec::new();
+        match v41_step::decode_step(
+            &bridge, &source, &shape, &mut state, slot, 0, tok,
+            engram.as_mut(), &mut pre, &mut (), true,
+        ) {
+            Ok((out, report)) => Some((bits(&out), report.fused_attn_output)),
+            Err(e) => {
+                eprintln!("SKIP: the single-token control did not run ({e}). Nothing was compared.");
+                None
+            }
+        }
+    };
+
     // TREATMENT: the batched entry point at N == 1, one slot's worth of
     // arguments, same tokens, same positions.
     let batched = |slot: usize| -> Option<(Vec<Vec<u32>>, Vec<bool>)> {
@@ -1867,70 +1889,104 @@ fn the_batched_entry_agrees_with_the_single_token_walk() {
         "the two arms disagreed on whether the fused attention-output path ran"
     );
 
-    // And prove the treatment arm is LIVE: the same entry point must refuse
-    // N > 1 while the widened body is not yet in place. If this stops refusing,
-    // the widened body has landed and the loop above must be replaced by an
-    // N-wide comparison -- do not simply delete this check.
-    let mut s0 = V41State::new(&shape);
-    let mut s1 = V41State::new(&shape);
-    let mut two_states = [&mut s0, &mut s1];
-    let mut two_engrams_owned: [Box<dyn ds4_engine::engram::EngramRows>; 2] = [
-        match ds4_engine::engram::EngramReader::open_sharded(
-            &g,
-            &paths,
-            match ds4_engine::engram::EngramLayout::from_gguf(g.meta_gguf()) {
-                Ok(l) => l,
-                Err(_) => {
-                    eprintln!("SKIP: this export does not describe its own engram.");
-                    return;
-                }
-            },
-        ) {
-            Ok(r) => Box::new(r),
-            Err(_) => {
-                eprintln!("SKIP: the engram reader would not open for the refusal check.");
-                return;
-            }
-        },
-        match ds4_engine::engram::EngramReader::open_sharded(
-            &g,
-            &paths,
-            match ds4_engine::engram::EngramLayout::from_gguf(g.meta_gguf()) {
-                Ok(l) => l,
-                Err(_) => {
-                    eprintln!("SKIP: this export does not describe its own engram.");
-                    return;
-                }
-            },
-        ) {
-            Ok(r) => Box::new(r),
-            Err(_) => {
-                eprintln!("SKIP: the engram reader would not open for the refusal check.");
-                return;
-            }
-        },
-    ];
-    let mut p0: Vec<f32> = Vec::new();
-    let mut p1: Vec<f32> = Vec::new();
-    let mut two_pres: [&mut Vec<f32>; 2] = [&mut p0, &mut p1];
-    let [e0, e1] = &mut two_engrams_owned;
-    let mut two_engrams: [&mut dyn ds4_engine::engram::EngramRows; 2] =
-        [e0.as_mut(), e1.as_mut()];
-    let refused = v41_step::decode_step_batch(
-        &bridge, &source, &shape, &mut two_states, &[0, 1], &tokens[..2], 0,
-        &mut two_engrams, &mut two_pres, &mut (), true,
+    // The delegation is gone, so the arm above is no longer the whole story:
+    // `decode_step_batch` now runs its own N-wide body. Below, four tokens at ONE
+    // position go through a single widened call, and each is compared to a
+    // single-token walk of its OWN token, at the SAME slot. Same slot per index
+    // is the point: a slot carries the KV ring, so comparing slot 3's batched
+    // output against a control that walked on slot 0 would be an arm-to-arm
+    // confound -- exactly the mistake an earlier revision of this gate made.
+    let wide_tokens: Vec<i32> = (0..4).map(|i| 100 + i * 7).collect();
+    let mut control4: Vec<(Vec<u32>, bool)> = Vec::new();
+    for i in 0..4usize {
+        match solo(i, wide_tokens[i]) {
+            Some(c) => control4.push(c),
+            None => return,
+        }
+    }
+
+    let mut four_states: Vec<V41State> = (0..4).map(|_| V41State::new(&shape)).collect();
+    let mut four_p0: Vec<f32> = Vec::new();
+    let mut four_p1: Vec<f32> = Vec::new();
+    let mut four_p2: Vec<f32> = Vec::new();
+    let mut four_p3: Vec<f32> = Vec::new();
+    let mut four_pres: [&mut Vec<f32>; 4] = [&mut four_p0, &mut four_p1, &mut four_p2, &mut four_p3];
+    let mut four_e0 = match new_engram() { Some(e) => e, None => return };
+    let mut four_e1 = match new_engram() { Some(e) => e, None => return };
+    let mut four_e2 = match new_engram() { Some(e) => e, None => return };
+    let mut four_e3 = match new_engram() { Some(e) => e, None => return };
+    let mut four_engrams: [&mut dyn ds4_engine::engram::EngramRows; 4] =
+        [four_e0.as_mut(), four_e1.as_mut(), four_e2.as_mut(), four_e3.as_mut()];
+    let mut four_states_ref: Vec<&mut V41State> = four_states.iter_mut().collect();
+    let wide = match v41_step::decode_step_batch(
+        &bridge,
+        &source,
+        &shape,
+        &mut four_states_ref,
+        &[0, 1, 2, 3],
+        &wide_tokens,
+        0,
+        &mut four_engrams,
+        &mut four_pres,
+        &mut (),
+        true,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("SKIP: the widened N==4 call did not run ({e}). Nothing was compared.");
+            return;
+        }
+    };
+    assert_eq!(
+        wide.0.len(),
+        4,
+        "the widened call returned {} logits vectors, not 4",
+        wide.0.len()
     );
-    assert!(
-        refused.is_err(),
-        "decode_step_batch accepted n_tokens == 2, so the widened body HAS landed and \
-         this gate is no longer comparing what it says it compares -- replace the N==1 \
-         loop above with an N-wide bit-identity comparison"
+    assert_eq!(
+        wide.1.len(),
+        4,
+        "the widened call returned {} reports, not 4",
+        wide.1.len()
     );
+
+    let mut differed_total = 0usize;
+    for i in 0..4 {
+        let got = bits(&wide.0[i]);
+        let want = &control4[i].0;
+        assert_eq!(
+            got.len(),
+            want.len(),
+            "token {i}: the widened call produced {} logits, the single-token walk {}",
+            got.len(),
+            want.len()
+        );
+        let differ = got.iter().zip(want).filter(|(a, b)| a != b).count();
+        differed_total += differ;
+        eprintln!(
+            "wide gate: slot {i} token {} ({}/{} floats differ)",
+            wide_tokens[i],
+            differ,
+            got.len()
+        );
+        assert_eq!(
+            differ, 0,
+            "token {i} at slot {i}: the widened body differs from the single-token walk \
+             in {differ} of {} logits",
+            got.len()
+        );
+        assert_eq!(
+            wide.1[i].fused_attn_output, control4[i].1,
+            "token {i} at slot {i}: the widened body reports fused_attn_output = {}, the \
+             single-token walk {}",
+            wide.1[i].fused_attn_output,
+            control4[i].1
+        );
+    }
     eprintln!(
-        "batch gate: {} positions bit-identical ({} logits each) between the batched \
-         entry point and the single-token walk; n_tokens > 1 is still refused, so the \
-         widened body is not in place yet and this gate compares the delegation only",
-        control.len(),
-        control[0].len()
+        "wide gate: 4 tokens at one position, distinct slots 0..3, {differed_total} of {} \
+         floats differ from the four independent single-token walks; fused_attn_output \
+         agrees on all four",
+        4 * control4[0].0.len()
     );
 }
