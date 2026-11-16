@@ -1041,10 +1041,16 @@ fn the_chained_stage_boundaries_do_not_change_the_logits() {
     }
     let (a, c, b) = match (a, c, b) {
         (Some(a), Some(c), Some(b)) => (a, c, b),
-        _ => {
-            eprintln!("SKIP: the sharded walk did not run. Nothing was compared.");
-            return;
-        }
+        // The precondition above (`!dir.is_dir()`) is the ONLY legitimate skip:
+        // it is tested before any walk is invoked, so "absent model" and "walk
+        // failed" stay distinguishable. Here the walks WERE invoked and returned
+        // `None`, which means one of them errored. Reporting that as a skip
+        // prints the same thing as "the model is missing" while a failure goes
+        // unexamined -- the defect this gate exists to catch.
+        _ => panic!(
+            "the sharded walk did not run: one of the three arms returned None AFTER being \
+             asked to walk. A walk that was invoked and failed is a FAILURE, not a skip."
+        ),
     };
     let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
     assert_eq!(a.argmax, b.argmax, "the separate path's argmaxes are not reproducible");
@@ -1119,10 +1125,16 @@ fn doubling_a_writing_kernel_does_not_change_the_logits() {
     std::env::remove_var("DS4_V41_DOUBLE_KERNEL");
     let (a, c, b) = match (a, c, b) {
         (Some(a), Some(c), Some(b)) => (a, c, b),
-        _ => {
-            eprintln!("SKIP: the sharded walk did not run. Nothing was compared.");
-            return;
-        }
+        // The precondition above (`!dir.is_dir()`) is the ONLY legitimate skip:
+        // it is tested before any walk is invoked, so "absent model" and "walk
+        // failed" stay distinguishable. Here the walks WERE invoked and returned
+        // `None`, which means one of them errored. Reporting that as a skip
+        // prints the same thing as "the model is missing" while a failure goes
+        // unexamined -- the defect this gate exists to catch.
+        _ => panic!(
+            "the sharded walk did not run: one of the three arms returned None AFTER being \
+             asked to walk. A walk that was invoked and failed is a FAILURE, not a skip."
+        ),
     };
     let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
     let disp = |r: &Run| -> u64 { r.dispatches };
