@@ -955,6 +955,32 @@
       "what_this_does_not_say": "It does not say the target is met, and it does not say the body is faster. It says the widened entry point is CORRECT, which is the precondition for the submission reduction that is the actual speedup. It says nothing about wall-clock: this host drifts 39% within one 3-run protocol, so a 4.89 s test duration is not a timing result and is not offered as one. It also does not verify the per-slot tail widening -- the tail is still applied per slot in this revision.",
       "measured_by": "Ran `cargo test --release -p ds4_metal --test v41_decode_step_runs the_batched_entry_agrees_with_the_single_token_walk` against the six-shard Coder IQ2_XXS export (170.17 GiB, all six shards readable) on the working tree at commit `23522c4`.",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_hc_expand_stride_table_is_already_per_token_so_tail_widening_is_exactly_three_value_changes_plus_contiguous_post_comb_2026_11_16",
+      "finding": "Reading the ACTUAL `HcExpandArgs` construction at `crates/ds4_metal/src/v41_bridge.rs:3113-3138` settles the tail-widening question, and the answer is better than the derivation predicted. Every stride field in the constructed table is ALREADY an N-token row pitch: `nb_block1 = n_embd*4`, `nb_res2 = n_hc*n_embd*4`, `nb_post1 = mix_hc*4`, `nb_comb2 = mix_hc*4`, `nb2 = n_hc*n_embd*4`. The kernel reads per-token strides, so these values already describe a strided multi-token layout. Nothing in the stride table needs to change.",
+      "therefore_the_tail_widening_is_exactly_three_edits": {
+        "HcExpandArgs.n_tokens": "1 -> N (field set at `:3114`)",
+        "n_elem": "`n_embd as u64` -> `n_embd as u64 * N` (set at `:3133`, drives n_tg so the grid covers N rows)",
+        "trailing encode_bf16 length": "`(n_embd * n_hc) as u64` -> `(n_embd * n_hc * N) as u64` (at `:3167`)"
+      },
+      "and_exactly_two_length_guards_in_the_caller": {
+        "after_attn guard": "`t.after_attn.len() != hc_values` -> `hc_values * N` (at `:10390-10395`)",
+        "ffn_split guard": "`t.ffn_split.len() != mix_hc` -> `mix_hc * N` (at `:10390-10395`)"
+      },
+      "the_flagged_uncertainty_is_now_RESOLVED_not_open": "The claim I flagged as least certain -- that the FIXED `sbuf` byte offsets `n_hc*4` and `2*n_hc*4` at `:3149-3150` must change for N tokens -- is RESOLVED: THEY MUST NOT CHANGE. Buffer 3 and buffer 4 are the `post` and `comb` ROW-0 pointers; the per-token span is supplied by `nb_post1` and `nb_comb2`, which are already `mix_hc*4`. So the correct construction is to keep the fixed row-0 offsets and lay `post` and `comb` out CONTIGUOUSLY per token in `sbuf`, behind those offsets. My earlier caution was the right thing to check and the answer is that the existing offsets are already right.",
+      "what_still_must_be_true_for_this_to_work": "Three things the arithmetic does not establish and that the gate must: (1) `sbuf` must actually carry `post` and `comb` contiguously per token behind the fixed offsets -- the row-0 pointer plus a per-token stride only spans if rows 0..N are laid out end to end, so a call that packs post and comb in any other order produces plausible wrong numbers; (2) `rbuf` must carry N rows of `after_attn` and `spbuf` N rows of `ffn_split` (`mkf` uploads whatever slice it is given, so the sizes follow from the caller passing N rows); (3) `residbuf` must be `hc_values * N * 4` bytes, not `hc_values * 4` (`:10433`). None of these is checkable by a length assert alone in the sense that matters -- the kernel will run happily on a wrongly ordered buffer -- so the gate is model-output bit identity.",
+      "count_based_evidence": {
+        "stride_fields_in_HcExpandArgs": 16,
+        "stride_fields_needing_a_new_value": 0,
+        "scalar_fields_changing": 2,
+        "caller_guards_needing_a_factor_of_N": 2,
+        "trailing_encode_lengths_needing_a_factor_of_N": 1,
+        "buffer_size_expressions_needing_a_factor_of_N": 1
+      },
+      "what_this_does_not_say": "It does not say the tail widening is implemented, correct, or faster, and it does not say the two-submission-per-layer floor is reached. The MoE reads expert ids on the host, so the MoE pass cannot join submission #1 and the floor remains 2, not 1. It is an exact edit plan derived from the live arg construction, and it must be gated by comparing model output bit-for-bit against the single-token walk.",
+      "measured_by": "Direct reading of `encode_hc_expand` at `crates/ds4_metal/src/v41_bridge.rs:3099-3175` and of the MoE tail caller at `:10383-10453` at commit `7861088`.",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
