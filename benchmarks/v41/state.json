@@ -806,6 +806,27 @@
       "what_this_does_not_say": "It does NOT say the widened path is correct, or faster, or that any part of 24.8 has been reached. N==1 equality is true BY CONSTRUCTION: exactly one code path runs, so the gate's value is that it pins the signature, the per-slot argument threading and the return shape, and that it fails loudly once an N-wide body lands underneath the same signature (the test also asserts N==2 is still refused, so a silent fallback to the control cannot pass). The 2.26s wall time is NOT a speed measurement: with a shared-mapping pread bridge only the tensors two positions touch are faulted in, and host contention from three other servers on this box makes wall clock non-comparable anyway.",
       "measured_by": "`cargo build --release -p ds4_metal` => exit 0, 0 errors, 141 pre-existing warnings, no new warning from `decode_step_batch`; the gate command above ran twice with exit 0; an earlier run with the default shard path printed `SKIP: no shard set at /Users/yijun/models/DeepSeek-V4.1-Flash-1017-UD-IQ1_S. Nothing was compared.` and still reported `1 passed`, which is why a skip must never be read as a pass.",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_two_submission_points_are_now_fully_characterised_and_the_bridge_side_is_already_per_slot_2026_11_16",
+      "finding": "Both submission points in the layer body are now fully characterised from source, which closes the last open prerequisite for the N-wide body. (1) The first submission is `hc_mix_norm_then_project` (call site `v41_step.rs:589`, window argument `Some((&window_dev, window_slot))` at :611): its last parameter is named `capture` but at `v41_bridge.rs:3331` the branch is `if !capture`, i.e. the flag means 'encode into a command buffer I will commit myself'. `!capture` returns `cb: Some(cb)` UNCOMMITTED with `split`/`norm`/`qr` left EMPTY; the `capture` branch commits, waits, and returns host-readable `split`/`norm`/`qr` with `cb: None`. (2) The value actually threaded there is `need_host` (:617), and `need_host = !merge || capture || host_settle_on_attention(il, pos)` (:545) depends on `il` and `pos` only, plus the step-level `merge` switch. Therefore all four slots at the same `pos` take the SAME branch in every layer, which is precisely what makes the per-layer segment shareable across slots.",
+      "the_bridge_side_is_already_per_slot_so_the_widening_is_confined_to_v41_step": "`sync_key_cache` (`v41_bridge.rs:8529-8572`) is keyed `[dslot][owner]` and is incremental: it returns the existing buffer unchanged when the row count already matches, appends only the new rows when it grew, and allocates/copies otherwise. `ensure_window` (:8365-8389) is likewise per-`(slot, layer)` and lazily uploads on first use, then blits only the new row. `reset_session_mirrors(dslot)` (:8409) clears both `key_cache_dev[dslot]` and `window_dev[dslot]`. So every device mirror is already keyed by decode slot and the N-wide body needs NO bridge change: the widening is confined to `v41_step.rs`, and the per-slot argument that must vary is exactly the `slot` already threaded to `decode_step`.",
+      "count_based_evidence": {
+        "callers_of_hc_mix_norm_then_project": 1,
+        "branch_condition_in_hc_mix_norm_then_project": "if !capture (v41_bridge.rs:3331)",
+        "per_token_inputs_to_the_first_submission": 1,
+        "branch_deciders_for_need_host": [
+          "merge (step-level)",
+          "capture (step-level)",
+          "host_settle_on_attention(il,pos)"
+        ],
+        "slots_sharing_the_same_branch_at_one_pos": 4,
+        "device_mirror_keys": "(dslot, layer)",
+        "key_cache_dev_dimensions": "(MAX_DECODE_SLOTS, 4)"
+      },
+      "what_this_does_not_say": "It does not say the N-wide body is written or correct: it is not started. It also does not claim the branch-sharing is free of hazard -- the historical bugs at `v41_step.rs:1105-1122` (committing `proj_cb` instead of the buffer carrying the chain, which left the router's writes uncommitted and made the selection read back zero on one layer and garbage on the next) must be preserved by any widened form, which is why the widened first submission has to commit `chain_cb.or_else(|| proj_cb.take())` and not the per-slot project buffer.",
+      "measured_by": "Source inspection of `crates/ds4_metal/src/v41_bridge.rs` and `crates/ds4_metal/src/v41_step.rs` at commit `a12df31`; caller census via grep, which found exactly one call site.",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
