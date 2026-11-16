@@ -1089,9 +1089,19 @@ fn the_batched_routed_experts_agree_with_the_single_token_path() {
         })
         .collect();
 
-    // Three tokens, each a real row perturbed differently. Token 0 is the
-    // fixture input untouched, so the batch call also covers the pinned case.
-    let n_tokens = 3usize;
+    // Each token is a real row perturbed differently. Token 0 is the fixture
+    // input untouched, so the batch call also covers the pinned case.
+    //
+    // The default is 3. `DS4_BENCH_TOKENS` widens it, because the token axis on
+    // THIS entry point is a resident-binding (`slots6`) kernel pair, which is a
+    // different pair from the one `routed_moe_ids_batch` publishes, and a
+    // different pair has to earn its own width. 8 is the width the probe on the
+    // other entry reached; nothing here reuses that measurement.
+    let n_tokens = std::env::var("DS4_BENCH_TOKENS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3usize);
+    assert!(n_tokens >= 1, "DS4_BENCH_TOKENS must be >= 1");
     let mut x = vec![0.0f32; n_tokens * d as usize];
     for t in 0..n_tokens {
         for i in 0..d as usize {
@@ -1138,6 +1148,33 @@ fn the_batched_routed_experts_agree_with_the_single_token_path() {
              tgpig.y), so widening the wrong axis, or only one of them, leaves this token reading \
              token 0's slots."
         );
+        // Bit-equality, not hash-equality. On these kernels the token count
+        // changes the GRID, not an accumulator tiling, so a batch row has no
+        // licence to differ from its serial counterpart even in the last bit.
+        // The base path's K-batched kernels DO carry such a licence (~1e-3/row
+        // fp32 non-associativity, documented in batched_decode.rs) -- this pair
+        // is the one the served v41 path actually dispatches, and the served
+        // path's gate is the exact one.
+        {
+            let diffs = got
+                .iter()
+                .zip(one.out.iter())
+                .filter(|(a, b)| a.to_bits() != b.to_bits())
+                .count();
+            let worst = got
+                .iter()
+                .zip(one.out.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert_eq!(
+                diffs, 0,
+                "token {t}: {diffs} of {} out values differ in their bits from the single-token \
+                 call (worst |d| {worst:e}). The token axis is a separate grid axis, so bitwise \
+                 agreement is the property to hold; a nonzero count here means the widening \
+                 changed the accumulation, which the served 1/1 gate does not allow.",
+                got.len()
+            );
+        }
         // The mid buffer too, since a correct out can in principle be reached
         // from a mis-strided mid only if the errors cancel.
         let m0 = t * used as usize * ff as usize;
@@ -1148,6 +1185,19 @@ fn the_batched_routed_experts_agree_with_the_single_token_path() {
             "token {t}: mid agrees in out but not in the buffer, so the token stride into mid is \
              wrong"
         );
+        {
+            let diffs = batched.mid[m0..m1]
+                .iter()
+                .zip(one.mid.iter())
+                .filter(|(a, b)| a.to_bits() != b.to_bits())
+                .count();
+            assert_eq!(
+                diffs, 0,
+                "token {t}: {diffs} of {} mid values differ in their bits from the single-token \
+                 call, so the token stride into mid is merely close rather than exact",
+                m1 - m0
+            );
+        }
         outs.push(one.out.clone());
     }
 
@@ -1165,7 +1215,8 @@ fn the_batched_routed_experts_agree_with_the_single_token_path() {
     }
 
     eprintln!(
-        "routed MoE batch: {n_tokens} tokens agree with the single-token path (token 0 {:016x})",
+        "routed MoE batch (slots6, resident bindings): {n_tokens} tokens agree with the \
+         single-token path BIT-FOR-BIT (token 0 {:016x})",
         hash(&outs[0])
     );
 }
