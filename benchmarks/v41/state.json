@@ -473,6 +473,16 @@
       "what_this_does_not_say": "It does not say the widened path is faster. Nothing here is a timed A/B, and the 39% host drift rule forbids a wall-clock comparison outside one process lifetime. Any speed claim must still come from count-based or interleaved evidence.",
       "measured_by": "DS4_BENCH_SERVED_MOE=1 target/release/deps/v41_served_moe_batch_selection --nocapture; 1 passed, 0 failed",
       "commit": "c403ae5"
+    },
+    {
+      "id": "the_token_axis_was_unsafe_on_the_slab_and_the_pool_2026_11_16",
+      "commit": "c1dcbbe",
+      "what_was_broken": "Widening the served routed MoE to a token axis left two buffer sizings keyed to the PER-TOKEN expert count `used` while the fill loops walked `selected`, which is n_tokens*used.",
+      "slab_branch": "gate/up sized at used*gate_expert_bytes and down at used*down_expert_bytes, but the fill loop wrote one block per ENTRY of selected. At n_tokens>=2 the second token's first expert overwrote the first token's first expert; the kernel then indexed ids that pointed at weights it never copied. With DS4_V41_EXPERT_CACHE=0 the probe EXITS 139 (SIGSEGV) at the n_tokens=1 -> 2 transition -- not a wrong number, a crash past the end of the slab. Fixed by sizing AND striding off selected.len() (the returned src0_experts is that stride's bound).",
+      "pool_branch": "the cache filter accepted a slot count >= `used`, so DS4_V41_EXPERT_CACHE=6 passed on a four-token batch that selects up to 24 DISTINCT experts. slot_for would then evict an expert WITHIN one call and return the slot it had just overwritten. Fixed by filtering against the count of distinct ids in `selected`; an undersized cache is now declined outright and the slab path is taken instead -- measured, still bit-identical.",
+      "verification": "layer 10, gate_up=IQ2_XXS down=IQ2_XXS, four tokens with disjoint six-expert selections, on the pool path AND on the slab path with the cache off: all 10 token-slices (1+2+3+4) bit-identical to their own single-token routed_moe_ids call, worst |d| 0.000e0 on out 5120 and mid 13824.",
+      "why_it_matters_now": "No served token reaches this yet -- production still calls routed_moe_ids one token at a time -- so the measured KPI is untouched. It is exactly what has to be true before the batched entry point can be switched on, and the pre-fix failure mode is a segfault rather than a diff, which means a spot check on one token would never have found it.",
+      "measured_by": "DS4_BENCH_SERVED_MOE=1 DS4_V41_EXPERT_CACHE=0 target/release/deps/v41_served_moe_batch_selection --nocapture; 1 passed, 0 failed"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
