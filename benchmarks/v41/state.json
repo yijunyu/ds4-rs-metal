@@ -361,6 +361,21 @@
       "what_this_does_not_say": "It does not retract the 3-token byte-exactness result, which stands for the function it was run against. It does mean that result cannot be carried into the KPI by argument -- the served path has to be given a token axis of its own, most plausibly by giving encode_routed_moe a per-token selection (a slab_ids laid out per token, or a token-strided id buffer) rather than extending the list it already has. Until that exists, the batch work is a verified kernel-level capability with no consumer, and rows 30 and 31 should not be read as progress toward 24.8.",
       "measured_by": "source reading of v41_bridge.rs and v41_step.rs; no run",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_served_id_kernel_already_reads_a_per_token_id_list_2026_11_16",
+      "finding": "The served MoE kernel already indexes its id list per token, so giving the served path a token axis needs no kernel edit and no new emitter. The previous row's warning stands -- one flat selection list shared by the dispatch would give every token token 0's experts -- but the fix is a stride the kernel already applies rather than a redesign. kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32 reads `const int32_t i02 = ((device const int32_t *)(ids + iid1 * args.nbi1))[idx]` with iid1 = tgpig.z / args.nei0 (token) and idx = tgpig.z % args.nei0 (slot), and MulMvIdArgs::routed already sets nbi1 = selected_experts * 4 (v41_bridge.rs:8736). A token-major [token][used] id list is therefore exactly what the kernel addresses today; the served path simply only ever launches tgpig.z over `used`, so token 0 is the only token it can see.",
+      "count_based_evidence": {
+        "kernel_id_read": "moe.metal:3605 `const int32_t i02 = ((device const int32_t *)(ids + iid1 * args.nbi1))[idx];`",
+        "token_and_slot": "moe.metal:3601-3602 iid1 = tgpig.z / args.nei0, idx = tgpig.z % args.nei0",
+        "stride_already_correct": "v41_bridge.rs:8736 `nbi1: selected_experts as u64 * 4` -- set by MulMvIdArgs::routed, no change needed",
+        "upstream_agrees": "macos.rs:6142 and :6219 set nbi1 = 6 * size_of::<i32>() for six experts, the same stride for the same kernel family",
+        "served_launch_range": "v41_bridge.rs:10084 and :10094 pass literal 1 in n_tokens position; gate_groups/down_groups cover x only, so z spans used, not used*n_tokens",
+        "which_kernel_the_served_path_uses": "v41_bridge.rs:10609-10612 pair_kernel returns the _id_ name; :9311 the six-pointer slots6 name is what routed_moe_slots6 specializes -- they are different kernels"
+      },
+      "what_this_does_not_say": "It does not make the widening a small change. The slab and pool builders still derive their slots from ONE `selected` slice (v41_bridge.rs:9972, :9996) and ids_for_kernel is one flat list (:10064), so a per-token selection means the slabs must hold the union of the tokens' experts with per-token slot maps -- and the expert cache's owner/used_at bookkeeping is keyed by expert id, which stays correct, while slab_ids becomes per-token. It also does not say the sum6 side is free: its dst already strides by token*nb1 and its id read is the same nbi1 form, but that has to be confirmed against the same reasoning rather than assumed from this row.",
+      "measured_by": "source reading of moe.metal, v41_bridge.rs, macos.rs; no run",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
