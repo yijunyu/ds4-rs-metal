@@ -932,6 +932,29 @@
       "what_this_does_not_say": "It does not say the widened body is CORRECT or that it has been gated. At the time of writing the N==4 byte-identity gate has not been run against this body, and until it is the body carries no credit. It also does not say the per-slot tail is widened -- the author's doc comment still describes applying the tail per slot 'because the bridge's fused tail kernel has no token axis', which is the WITHDRAWN conclusion recorded separately: the fused kernel is dead code on this path and `encode_hc_expand` is token-axis aware, so the tail can be widened by host arithmetic in a later increment.",
       "measured_by": "Reading the working-tree diff of `crates/ds4_metal/src/v41_step.rs` (the `for i in 0..n_tokens` at the head of the per-layer body) at commit `8dd501b` plus uncommitted changes; submission counts are structural, from the buffer-opening sites, not timed.",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_n4_widened_batch_gate_passes_bit_exactly_zero_of_517120_floats_differ_2026_11_16",
+      "finding": "The widened `decode_step_batch` at N==4 passes the byte-identity gate against four INDEPENDENT single-token walks. Measured, not inferred: `cargo test --release -p ds4_metal --test v41_decode_step_runs the_batched_entry_agrees_with_the_single_token_walk` exits 0 with 'test result: ok. 1 passed; 0 failed'. Four tokens (100, 107, 114, 121) at ONE position, on DISTINCT device slots 0..3, each with its own `V41State` and its own engram reader, compared bit-for-bit against that same token walked alone on that SAME slot: 0 of 517120 floats differ (0/129280 per token), and `fused_attn_output` agrees on all four.",
+      "why_the_control_shape_matters": "The control is the right one and the gate says so in its own code. Each token is compared against a single-token walk on ITS OWN slot, because a slot carries the KV ring: comparing slot 3's batched output against a control that walked on slot 0 would be an arm-to-arm confound. The test states that an EARLIER REVISION OF THIS GATE MADE EXACTLY THAT MISTAKE. The two-arm half of the test also asserts `cslot != tslot` and gives the treatment its own slot, for the same reason.",
+      "the_gate_is_stronger_than_a_shape_check": "Three properties make it a byte-identity gate rather than a plausibility check: (1) it compares `bits()` -- the u32 bit patterns -- not floats, so a 1-ulp difference fails; (2) it diagnoses a mismatch BEFORE asserting, reporting for each treated position which control position it best-matches and by how many floats, so an off-by-one in engram history is distinguishable from unrelated state (the run printed position 0 -> 0 and position 1 -> 1, both 0/129280, so no shift); (3) it requires the four returned logits vectors AND four reports, so a body that silently decoded one token would fail on length.",
+      "what_landed_and_what_did_not": "LANDED and verified: the widened entry point is real, is N-wide, preserves the one-code-path N==1 equivalence, hoists the per-slot engram reads before the layer loop with disjoint borrows, rejects duplicate slots before any device work, and agrees bit-for-bit with the single-token walk at N==4. NOT landed: the submission reduction. The body is layer-outer and slot-inner, so it still opens per-slot command buffers and remains 8 submissions per layer for four slots. The 24.8 tok/s target is therefore NOT advanced by this increment, and no tok/s figure is claimed for it.",
+      "count_based_evidence": {
+        "logits_floats_compared": 517120,
+        "logits_floats_differing": 0,
+        "floats_per_token": 129280,
+        "tokens_in_the_widened_call": 4,
+        "distinct_device_slots": 4,
+        "distinct_engram_readers": 4,
+        "shared_position": 0,
+        "fused_attn_output_agreements": 4,
+        "test_exit_code": 0,
+        "byte_identity_gate": "1/1",
+        "submissions_per_layer_for_four_slots": 8
+      },
+      "what_this_does_not_say": "It does not say the target is met, and it does not say the body is faster. It says the widened entry point is CORRECT, which is the precondition for the submission reduction that is the actual speedup. It says nothing about wall-clock: this host drifts 39% within one 3-run protocol, so a 4.89 s test duration is not a timing result and is not offered as one. It also does not verify the per-slot tail widening -- the tail is still applied per slot in this revision.",
+      "measured_by": "Ran `cargo test --release -p ds4_metal --test v41_decode_step_runs the_batched_entry_agrees_with_the_single_token_walk` against the six-shard Coder IQ2_XXS export (170.17 GiB, all six shards readable) on the working tree at commit `23522c4`.",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
