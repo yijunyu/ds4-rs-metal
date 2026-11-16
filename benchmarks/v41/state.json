@@ -431,6 +431,33 @@
       "why_not_the_slots6_test_already_committed": "That one (v41_moe.rs:1111) runs kernel_mul_mv_slots6_* -- a different kernel from the served _id_ family, per row 35 -- and it gives all tokens the SAME selection, so it cannot detect the per-token case at all. It is sound for what it ran against and silent about what serves.",
       "measured_by": "source reading of v41_bridge.rs, v41_step.rs, moe.metal, v41_served_moe_kernel_timing.rs; no run",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_batch_widening_spec_and_the_probe_that_tests_it_on_the_served_kernel_2026_11_16",
+      "finding": "Widening the served routed MoE to several tokens is a change of host-side bookkeeping only, and the cheapest way to find out whether that is true is to drive the served _id_ kernel directly with n_tokens > 1 and per-token id rows before touching encode_routed_moe. The two served kernels already read their ids per token, so the widening is: bind a n_tokens*used id buffer, set MulMvIdArgs::routed position 8 to n_tokens, and launch the pair kernel over a z range of used*n_tokens and the sum6 kernel over a y range of n_tokens. Nothing in either kernel body needs to change. The committed 3-token proof does not cover this, because it ran on kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32 with all three tokens sharing one selection, and because it called the test-only routed_moe_slots6_batch rather than the production encode_routed_moe.",
+      "count_based_evidence": {
+        "pair_token_is_z": "moe.metal:3600 iid1 = tgpig.z / args.nei0",
+        "pair_slot_is_z": "moe.metal:3601 idx = tgpig.z % args.nei0",
+        "pair_id_read_steps_per_token": "moe.metal:3605 ids + iid1 * args.nbi1",
+        "pair_output_steps_per_token": "moe.metal:3688 dst_gate + i12 * args.ne0 * args.ne1",
+        "pair_token_is_i12": "moe.metal:3609 i12 = iid1",
+        "sum6_token_is_y": "moe.metal:5917 const uint token = tgpig.y",
+        "sum6_id_read_steps_per_token": "moe.metal:5918 ids + token * args.nbi1",
+        "sum6_output_steps_per_token": "moe.metal:5988 dst + token * args.nb1",
+        "served_pair_is_id_family": "v41_bridge.rs:10609-10612",
+        "served_sum6_is_id_family": "v41_bridge.rs:10623-10637",
+        "id_stride_already_selected_wide": "v41_bridge.rs:8736 nbi1 = selected_experts * 4",
+        "served_launch_passes_one_token": "v41_bridge.rs:10084 and :10094, literal 1 in the n_tokens position",
+        "existing_batch_proof_ran_slots6": "v41_moe.rs:1111 -> v41_bridge.rs:9311",
+        "existing_batch_proof_shares_one_selection": "v41_bridge.rs:9254 routed_moe_slots6_batch takes one selected and one route_weights",
+        "production_entry_is_a_different_function": "v41_bridge.rs:9606 encode_routed_moe",
+        "production_only_call_site": "v41_step.rs:1310"
+      },
+      "the_probe_to_build_first": "A sibling of v41_served_moe_kernel_timing.rs that binds n_tokens id rows with distinct per-token top-6 selections, launches the served pair and sum6 kernels over the widened ranges, and checks each token against the single-token reference for that token. It should report, per token, the same output hash the single-token path produces for that token, and it should report the dispatch count so the widening can be priced on counts rather than wall clock. It is gated behind DS4_BENCH_SERVED_MOE like its sibling and reads the real six-shard export.",
+      "why_the_committed_proof_is_not_enough": "It proved the slot axis could be widened with one selection, which is a different question from whether the token axis can carry a selection each. Slots6 cannot answer the second question at all, because its expert is chosen by the host-side binding and tgpig.z % nei0, so every token in a slots6 launch reads the same expert. Only the _id_ family resolves the expert from device memory, and only the _id_ family steps that read by token.",
+      "what_this_does_not_say": "It does not say the widening is fast, and it does not say the 604 command buffers and 9860 dispatches per four-slot step would fall. It says the widening is expressible on the kernel that production already uses, and that the remaining work is allocation, copying and id bookkeeping in one file. Any speed claim still has to come from a count-based measurement.",
+      "measured_by": "Reading moe.metal and v41_bridge.rs source; not run",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

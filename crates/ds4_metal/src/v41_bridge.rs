@@ -8851,6 +8851,10 @@ pub struct RoutedMoeBuffers {
     out: metal::Buffer,
     act_len: usize,
     out_dim: u32,
+    /// How many tokens this dispatch carried. `act_len` already includes it; the
+    /// projection output does not, so the read-back needs it to size `out`, and
+    /// the tail/shared reads need it for the same reason.
+    n_tokens: usize,
     /// `(moe_block, next_residual, residual_len, shared_expert)` when a tail was
     /// chained into the same buffer.
     tail: Option<(metal::Buffer, metal::Buffer, usize, metal::Buffer)>,
@@ -8873,12 +8877,15 @@ impl RoutedMoeBuffers {
             gate: read(&self.gate, self.act_len),
             up: read(&self.up, self.act_len),
             mid: read(&self.mid, self.act_len),
-            out: read(&self.out, self.out_dim as usize),
+            out: read(&self.out, self.out_dim as usize * self.n_tokens),
             tail: self
                 .tail
                 .as_ref()
-                .map(|(b, r, n, _)| (read(b, self.out_dim as usize), read(r, *n))),
-            shared: self.tail.as_ref().map(|(_, _, _, sh)| read(sh, self.out_dim as usize)),
+                .map(|(b, r, n, _)| (read(b, self.out_dim as usize * self.n_tokens), read(r, *n))),
+            shared: self
+                .tail
+                .as_ref()
+                .map(|(_, _, _, sh)| read(sh, self.out_dim as usize * self.n_tokens)),
         }
     }
 
@@ -9548,7 +9555,45 @@ impl V41Bridge {
         Ok(b.read_back())
     }
 
-    /// The same stage, encoded into a command buffer the CALLER owns and will submit.
+    /// The routed MoE for several tokens at once, each with its OWN experts.
+    ///
+    /// `selected` is `n_tokens * used` entries, token-major: token `t`'s experts
+    /// occupy `selected[t * used .. (t + 1) * used]`. `route_weights` is laid out
+    /// the same way. `x` is `n_tokens * in_dim`.
+    ///
+    /// This is the entry point the widened decode step will call, and it exists
+    /// separately from `routed_moe_ids` so the single-token path keeps exactly the
+    /// signature and behaviour production already depends on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn routed_moe_ids_batch(
+        &self,
+        quant: MoeExpertQuant,
+        gate: ExpertSpan<'_>,
+        up: ExpertSpan<'_>,
+        down: ExpertSpan<'_>,
+        selected: &[i32],
+        layer: u32,
+        x: &[f32],
+        route_weights: &[f32],
+        mid_dim: u32,
+        out_dim: u32,
+        n_total_expert: u32,
+        clamp: f32,
+        tail: Option<MoeTail<'_>>,
+        n_tokens: u32,
+    ) -> Result<RoutedMoe> {
+        let cb = self.command_buffer_at("routed_moe");
+        let b = self.encode_routed_moe_n(
+            cb, quant, gate, up, down, selected, layer, x, route_weights, mid_dim, out_dim,
+            n_total_expert, clamp, tail, n_tokens,
+        )?;
+        cb.commit();
+        self.wait_and_charge_gpu(cb);
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the resident routed MoE command buffer failed");
+        }
+        Ok(b.read_back())
+    }
     ///
     /// The command buffer is the caller's only because the caller is the one that knows
     /// whether anything follows. Nothing is committed or waited here, so the host reads
@@ -9623,11 +9668,74 @@ impl V41Bridge {
         clamp: f32,
         tail: Option<MoeTail<'_>>,
     ) -> Result<RoutedMoeBuffers> {
-        let used = selected.len();
-        if used == 0 || route_weights.len() != used {
-            bail!("routed ids: {used} experts and {} weights", route_weights.len());
+        // The single-token path is the widened path at n_tokens = 1. Keeping one
+        // implementation means the batch case cannot drift from production.
+        self.encode_routed_moe_n(
+            cb, quant, gate, up, down, selected, layer, x, route_weights, mid_dim, out_dim,
+            n_total_expert, clamp, tail, 1,
+        )
+    }
+
+    /// The routed MoE with an explicit token count.
+    ///
+    /// WHY THIS IS A SEPARATE LAYER AND NOT A NEW KERNEL. Both served kernels
+    /// already read their expert ids per token:
+    ///
+    ///   * pair (`moe.metal:3601-3605`): `iid1 = tgpig.z / args.nei0` is the
+    ///     token, `idx = tgpig.z % args.nei0` the slot, and the id is read from
+    ///     `ids + iid1 * args.nbi1`.
+    ///   * sum6 (`moe.metal:5917-5918`): `token = tgpig.y`, ids read from
+    ///     `ids + token * args.nbi1`.
+    ///
+    /// `MulMvIdArgs::routed` already sets `nbi1 = selected_experts * 4`, which is
+    /// exactly the stride a token-major `[token][used]` id list needs. So a token
+    /// axis is a layout and launch-geometry change -- `ids_for_kernel` gains
+    /// `n_tokens` rows, the pair grid's `z` spans `used * n_tokens`, the sum6
+    /// grid's `y` spans `n_tokens` -- and no kernel or emitter changes at all.
+    ///
+    /// `selected` is therefore `n_tokens * used` long and laid out token-major
+    /// when `n_tokens > 1`; at `n_tokens == 1` it is the flat list it has always
+    /// been, so production is unaffected.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_routed_moe_n(
+        &self,
+        cb: &metal::CommandBufferRef,
+        quant: MoeExpertQuant,
+        gate: ExpertSpan<'_>,
+        up: ExpertSpan<'_>,
+        down: ExpertSpan<'_>,
+        selected: &[i32],
+        layer: u32,
+        x: &[f32],
+        route_weights: &[f32],
+        mid_dim: u32,
+        out_dim: u32,
+        n_total_expert: u32,
+        clamp: f32,
+        tail: Option<MoeTail<'_>>,
+        n_tokens: u32,
+    ) -> Result<RoutedMoeBuffers> {
+        let n_tokens = n_tokens as usize;
+        if n_tokens == 0 {
+            bail!("routed MoE: zero tokens");
         }
-        let in_dim = x.len() as u32;
+        if selected.len() % n_tokens != 0 {
+            bail!(
+                "routed ids: {} experts is not a whole number of tokens at {n_tokens}",
+                selected.len()
+            );
+        }
+        let used = selected.len() / n_tokens;
+        if used == 0 || route_weights.len() != used * n_tokens {
+            bail!(
+                "routed ids: {n_tokens} tokens x {used} experts and {} weights",
+                route_weights.len()
+            );
+        }
+        if x.len() % n_tokens != 0 {
+            bail!("routed MoE: {} activations is not {n_tokens} whole tokens", x.len());
+        }
+        let in_dim = (x.len() / n_tokens) as u32;
         // Per-layer, from the loader's block layout. UD-IQ1_S mixes IQ1_S
         // gate/up with an IQ2_XXS down inside one model, so neither the stride
         // nor the kernel can be a model-wide constant.
@@ -10067,11 +10175,14 @@ impl V41Bridge {
             (ids_for_kernel.len() * 4) as u64,
             shared,
         );
-        let act_len = used * mid_dim as usize;
+        // `[token][expert][mid]` for gate/up/mid, `[token][out]` for the
+        // projection. The kernels stride all of these by the token axis
+        // themselves (`i12`/`token`), so only the ALLOCATION grows here.
+        let act_len = used * n_tokens * mid_dim as usize;
         let gout = self.out_buffer((act_len * 4) as u64, shared);
         let uout = self.out_buffer((act_len * 4) as u64, shared);
         let mout = self.out_buffer((act_len * 4) as u64, shared);
-        let obuf = self.out_buffer((out_dim as usize * 4) as u64, shared);
+        let obuf = self.out_buffer((out_dim as usize * n_tokens * 4) as u64, shared);
 
         let gate_args = MulMvIdArgs::routed(
             in_dim,
@@ -10081,7 +10192,7 @@ impl V41Bridge {
             gate_expert_bytes,
             1,
             used as u32,
-            1,
+            n_tokens as u32,
             ROUTED_NR0,
         );
         let down_args = MulMvIdArgs::routed(
@@ -10092,7 +10203,7 @@ impl V41Bridge {
             down_expert_bytes,
             used as u32,
             used as u32,
-            1,
+            n_tokens as u32,
             ROUTED_NR0,
         );
         let act = MoeSwigluWeightArgs {
@@ -10172,7 +10283,11 @@ impl V41Bridge {
                 }
             }
             self.counted_dispatch(enc, 
-                MTLSize::new(gate_groups, 1, used as u64),
+                // `z` spans the (token, slot) product: the kernel splits it as
+                // `iid1 = z / nei0` (token), `idx = z % nei0` (slot), and reads
+                // that token's id list at `ids + iid1 * nbi1`. At n_tokens = 1
+                // this is the `used` it has always been.
+                MTLSize::new(gate_groups, 1, (used * n_tokens) as u64),
                 MTLSize::new(32, ROUTED_NSG, 1),
             );
             enc.end_encoding();
@@ -10236,7 +10351,11 @@ impl V41Bridge {
                 enc.set_threadgroup_memory_length(0, ROUTED_GATE_SMEM);
             }
             self.counted_dispatch(enc, 
-                MTLSize::new(down_groups, 1, 1),
+                // Unlike the pair kernel, the down/sum6 kernel puts the token on
+                // `y` (`moe.metal:5917 const uint token = tgpig.y;`) and reads
+                // its ids directly as `token_ids[expert_slot]`. So this axis is
+                // the token itself, not a (token, slot) product.
+                MTLSize::new(down_groups, n_tokens as u64, 1),
                 MTLSize::new(32, ROUTED_NSG, 1),
             );
             enc.end_encoding();
@@ -10321,6 +10440,7 @@ impl V41Bridge {
             out: obuf,
             act_len,
             out_dim,
+            n_tokens,
             tail: tail_bufs,
         })
     }
