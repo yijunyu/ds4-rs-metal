@@ -827,6 +827,26 @@
       "what_this_does_not_say": "It does not say the N-wide body is written or correct: it is not started. It also does not claim the branch-sharing is free of hazard -- the historical bugs at `v41_step.rs:1105-1122` (committing `proj_cb` instead of the buffer carrying the chain, which left the router's writes uncommitted and made the selection read back zero on one layer and garbage on the next) must be preserved by any widened form, which is why the widened first submission has to commit `chain_cb.or_else(|| proj_cb.take())` and not the per-slot project buffer.",
       "measured_by": "Source inspection of `crates/ds4_metal/src/v41_bridge.rs` and `crates/ds4_metal/src/v41_step.rs` at commit `a12df31`; caller census via grep, which found exactly one call site.",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_moe_tail_expand_kernel_is_already_token_axis_aware_so_the_tail_widening_is_host_side_and_the_ceiling_is_2_submissions_a_layer_2026_11_16",
+      "finding": "`kernel_dsv4_hc_expand4` (`benchmarks/ds4_msl/upstream_v41/metal/dsv4_hc.metal:652`) is ALREADY token-axis aware, and the host was only ever feeding it one token. The kernel computes `n_elem = args.n_embd * args.n_tokens`, bounds-checks `gid >= n_elem`, derives `d = gid % n_embd` and `t = gid / n_embd`, and then indexes every one of its six inputs through explicit per-token strides: `nb_block1`, `nb_add1`, `nb_res2`, `nb_post1`, `nb_comb2`, `nb2` all multiply `t`. `HcExpandArgs` (`v41_bridge.rs:3113-3138`) correspondingly already carries an `n_tokens` field and the whole stride table, but `encode_hc_expand` hardcodes `n_tokens: 1` and launches `n_elem = n_embd` over `n_tg = ceil(n_embd/nth)` threadgroups.",
+      "why_this_matters": "This moves the achievable submission count per layer for a four-slot widening from 4 (per the previously recorded 'tail widening is kernel-side work') to 2, and it does so as HOST ARITHMETIC with no kernel edit: set `n_tokens = N`, set the per-token strides to the real row pitches, size the residual and post/comb buffers for N rows, and launch `n_embd * N` elements. The previous recorded conclusion that option (A) is kernel-side work is therefore WITHDRAWN for this kernel. It is the difference between a 4-submission ceiling and a 2-submission ceiling, i.e. between about half and all of the submission cost being removable.",
+      "the_one_genuinely_single_token_kernel_in_the_family": "`kernel_dsv4_shared_down_hc_expand4_q8_0` (`dsv4_hc.metal:718+`) is different and must not be assumed to widen: it opens with `if (hc.n_hc != 4 || hc.n_tokens != 1) { return; }` and its own comment states the specialization -- 'The only specialization is that DS4 decode has one token and HC=4, so the thread that finishes each shared-down output row can immediately expand it into the four HC streams.' That is a fused-reduction geometry, not a strided one, so a widened form must route around it rather than pass it n_tokens > 1.",
+      "also_found": "The tail length guard at `v41_bridge.rs:10390-10395` hard-checks `t.after_attn.len() == n_hc * out_dim` and `t.ffn_split.len() == mix_hc`, both single-row equalities, so a naive N-wide call bails loudly (which is the desired failure mode, not a silent one). The surrounding tail stages scale cleanly: `encode_add2` takes an arbitrary element count `n` launched one-thread-a-float with a round-up grid and an `i >= args.n` guard; `encode_bf16(cb, obuf, n_embd*n_hc)` scales to `n_embd*n_hc*N`; and buffers 3/4 bind `sbuf` at FIXED byte offsets `n_hc*4` and `2*n_hc*4`, which are the post/comb row-0 pointers whose per-token strides are what must become real pitches.",
+      "count_based_evidence": {
+        "hc_expand4_per_token_strides_in_kernel": 6,
+        "hc_expand4_n_tokens_field_present": true,
+        "hc_expand4_n_tokens_value_sent_by_host": 1,
+        "shared_down_hc_expand4_q8_0_accepts_n_tokens_gt_1": false,
+        "tail_stage_length_checks_that_are_single_row": 2,
+        "submissions_per_layer_4_slots_before": 8,
+        "submissions_per_layer_4_slots_first_widened_version": 4,
+        "submissions_per_layer_4_slots_with_tail_widened": 2
+      },
+      "what_this_does_not_say": "It does not say the widened tail is CORRECT or that it is done. The strides in `HcExpandArgs` currently describe a one-row layout, and setting them wrongly would produce plausible-looking wrong numbers, so the widened tail must be gated by model-output bit identity and not by any shape or length check -- exactly the lesson recorded at `v41_bridge.rs:10439-10443`, where passing `round: false` moved the argmaxes to [201, 15, 201, 134] from [305, 305, 16, 145] with every buffer the right size and the kernel running happily.",
+      "measured_by": "Source inspection of the emitted and upstream Metal kernels plus the host encoders at commit `e5e63da`; the `n_tokens != 1` guard read directly out of `dsv4_hc.metal:718`.",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
