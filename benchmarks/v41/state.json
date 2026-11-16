@@ -1965,6 +1965,50 @@
     "No tok/s claim: the step medians (213.8 / 229.7) are for a single token each in a cold process. Only the counts are drift-immune."
    ],
    "measured_or_credited": "measured: paired bit-identical arms, 80-commit difference, GPU busy flat and drain up; no code changed, no tok/s claim"
+  },
+  "commit_lever_is_bounded_2026_11_15": {
+   "why": "The drain-per-commit slope is now measured, so the commit-count lever that every fusion candidate draws on can be bounded before more rounds are spent on it. This closes the question of whether commit reduction can reach the target on its own.",
+   "instrument": {
+    "layer_count": "N_LAYER = 40 (crates/ds4_metal/src/v41_step.rs:43)",
+    "measured_slope": "224 us of drain per commit, from the moe_tail arm at 386 vs 306 cbs (80 commits, 17.9 ms drain)",
+    "source_counts": "ds4-census steady state, tailon arm (306 cbs, 40 host charges)",
+    "scripts": [
+     "/tmp/r8_arm.sh",
+     "/tmp/r8_split.sh"
+    ]
+   },
+   "measured": {
+    "commits_per_token": 306,
+    "commits_per_layer": 7.65,
+    "host_charges_per_layer": 1.0,
+    "drain_per_commit_us": {
+     "median_all": 313,
+     "pre": 156,
+     "post": 160,
+     "arm_slope": 224
+    },
+    "drain_per_layer_ms": 2.4,
+    "worth_of_one_commit_removed_per_layer": {
+     "commits": 40,
+     "ms": 8.9,
+     "pct_of_step": 4.2,
+     "from_tok_s": 4.68,
+     "to_tok_s": 4.88,
+     "step_ms": 213.8
+    }
+   },
+   "what_it_shows": [
+    "host charges divide exactly by the layer count: 40 charges / 40 layers = 1.00. The host round-trip is once per layer, which is the ordering law's shape restated as a count.",
+    "commits are 7.65 per layer, so the 27 distinct command_buffer_at names in source are called many times each; a source-site count is not a per-token frequency.",
+    "Removing one commit per layer -- 40 commits, a large structural win the size of half the accepted moe_tail fusion -- is worth about 8.9 ms of drain, 4.2% of the step. It moves 4.68 to 4.88 tok/s."
+   ],
+   "what_it_means_for_the_target": "The commit-count lever cannot reach 24.8 tok/s. Even a maximal fusion campaign that removed ALL 306 commits would recover at most the 95.8 ms of drain (and only the part that is truly per-commit rather than per-byte), leaving roughly 118 ms of GPU plus encode. Single-slot decode is therefore not the axis on which the target is reachable; the target is a four-slot aggregate and the gap is slot concurrency, which is the standing conclusion.",
+   "what_it_does_not_say": [
+    "It does not say fusion is worthless: 4.2% per commit-per-layer is real and compounds, and the same measurement makes each accepted fusion cheap to price.",
+    "It does not establish 224 us/commit as a constant. Two operating points (306/386) give a chord, not a curve; a third point would test linearity.",
+    "No tok/s claim is credited for any of this; the 4.88 figure is the same arithmetic applied to one median step, not a measurement."
+   ],
+   "measured_or_credited": "measured inputs (commit counts, 80-commit arm slope), arithmetic output clearly separated; no code changed"
   }
  },
  "reference_engines": {
