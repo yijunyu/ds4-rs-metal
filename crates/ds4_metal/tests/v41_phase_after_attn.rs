@@ -72,6 +72,9 @@ fn arms(n_embd: u32, n_hc: u32, round: bool) {
                 &block,
                 &residual,
                 &split_in,
+                // This gate drives BOTH arms from host slices, which is what makes
+                // it a comparison of the chaining and not of the gate source.
+                None,
                 &mix_bytes,
                 PlainWeight::F32,
                 &scale,

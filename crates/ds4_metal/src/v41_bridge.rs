@@ -848,6 +848,24 @@ pub fn kernel_source(host_name: &str) -> KernelSource {
         .unwrap_or(KernelSource::Antirez)
 }
 
+/// A command buffer that one call is handed and a LATER call is asked for.
+///
+/// The merge threads one submission through the N slots of a layer's phase A: the
+/// first thing that encodes opens it, everything after appends to it, and the layer
+/// commits it exactly once. `Buffers` is how a call says "encode into this one and
+/// give it back" without opening a second. `None` is the single-token walk and every
+/// arm that cannot deliver a buffer; `Opened` is the one flag that says someone has
+/// to commit what comes back, and it is the caller's job, never the callee's.
+pub mod carry {
+    /// What a caller offers a stage.
+    pub enum Buffers<'a> {
+        /// No buffer to offer. The stage opens its own, or settles, or encodes nothing.
+        None,
+        /// Encode into this one and hand it back UNCOMMITTED.
+        Passenger(&'a metal::CommandBuffer),
+    }
+}
+
 pub struct HcProject {
     pub split: Vec<f32>,
     pub norm: Vec<f32>,
@@ -865,6 +883,13 @@ pub struct HcProject {
     /// where there were two. `None` means the buffer was already committed and
     /// waited here, as the capture path does.
     pub cb: Option<metal::CommandBuffer>,
+    /// The caller's own buffer, still OPEN, on the one arm that has no buffer of
+    /// its own to return: an unchained project (`PHASE_PROJECT` off, or a mix
+    /// weight that is not F32) with no host readback. That arm encodes nothing, so
+    /// it leaves the carrier untouched and hands it straight back -- `cb` is `None`
+    /// there, and a caller that held a carrier and saw `cb: None` would otherwise
+    /// have no way to tell "encoded into yours" from "never used it".
+    pub cb_open: Option<metal::CommandBuffer>,
 }
 
 impl V41Bridge {
@@ -3225,10 +3250,33 @@ impl V41Bridge {
         kv_format: u32,
         window: Option<(&metal::Buffer, usize)>,
         capture: bool,
+        // A command buffer the caller already has open, to encode the mix, the
+        // projection and the window blit into instead of opening one here.
+        // `Buffers::Passenger` costs no open; `Buffers::None` opens
+        // `"attn_project"` as before. The buffer is NOT committed either way --
+        // the caller chains the attention and the output behind it.
+        cb_in: carry::Buffers<'_>,
     ) -> Result<HcProject> {
-        if !phase_on(PHASE_PROJECT)
-            || mix_kind != PlainWeight::F32
-        {
+        if !phase_on(PHASE_PROJECT) || mix_kind != PlainWeight::F32 {
+            // LOUD rather than silent. This arm produces no buffer for the
+            // caller's chain, so the `window` copy a caller asked for is one it
+            // never makes, and the batched entry does not ask for one unless this
+            // arm provably cannot be taken. A carrier is different: this arm
+            // encodes NOTHING, so the carrier is not touched, and handing it back
+            // open is what lets the layer keep one submission for the stages that
+            // do encode. Dropping it here would leak it, and committing it here
+            // would commit a buffer this arm never wrote.
+            if window.is_some() {
+                bail!(
+                    "mix+project: a kv window was handed in, but the project is \
+                     unchained (PHASE_PROJECT off, or a {mix_kind:?} mix weight), and \
+                     that arm encodes no window"
+                );
+            }
+            let hand_back = match cb_in {
+                carry::Buffers::Passenger(c) => Some(c.to_owned()),
+                carry::Buffers::None => None,
+            };
             let (split, norm) = self.hc_mix_then_norm(
                 residual_hc,
                 mix_weight,
@@ -3260,7 +3308,16 @@ impl V41Bridge {
                 (split.len() * 4) as u64,
                 MTLResourceOptions::StorageModeShared,
             );
-            return Ok(HcProject { split, norm, qr, q: qbuf, kv: kvbuf, split_dev, cb: None });
+            return Ok(HcProject {
+                split,
+                norm,
+                qr,
+                q: qbuf,
+                kv: kvbuf,
+                split_dev,
+                cb: None,
+                cb_open: hand_back,
+            });
         }
 
         let hc_values = (n_hc * n_embd) as usize;
@@ -3277,7 +3334,14 @@ impl V41Bridge {
             shared,
         );
 
-        let cb = self.command_buffer_at("attn_project");
+        // The caller's buffer when it has one open, so the whole layer rides one
+        // submission; `to_owned` retains the same underlying buffer the borrow
+        // points at, so the copy handed back below is one object with it.
+        let owned_cb = match cb_in {
+            carry::Buffers::Passenger(c) => c.to_owned(),
+            carry::Buffers::None => self.command_buffer_at("attn_project").to_owned(),
+        };
+        let cb: &metal::CommandBufferRef = &owned_cb;
         // `obuf` is the attention norm, and the projection reads it in place.
         let (splitbuf, obuf) = self.encode_hc_mix_norm(
             cb,
@@ -3338,11 +3402,12 @@ impl V41Bridge {
                 q: qbuf,
                 kv: kvbuf,
                 split_dev: splitbuf.clone(),
-                cb: Some(cb.to_owned()),
+                cb: Some(owned_cb),
+                cb_open: None,
             });
         }
         cb.commit();
-        self.wait_and_charge_gpu(&cb);
+        self.wait_and_charge_gpu(cb);
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the HC mix + attention-project command buffer failed");
         }
@@ -3361,6 +3426,7 @@ impl V41Bridge {
             kv: kvbuf,
             split_dev: splitbuf.clone(),
             cb: None,
+            cb_open: None,
         })
     }
 
@@ -3977,6 +4043,11 @@ impl V41Bridge {
         block: &[f32],
         residual_hc: &[f32],
         split: &[f32],
+        // The same row as `split`, when the caller has it on the device already.
+        // A chained caller (`need_host == false`) leaves `split` EMPTY on purpose,
+        // so reading it there would size the gates from nothing; the device buffer
+        // is read instead and the host slice is not validated.
+        split_dev: Option<&metal::Buffer>,
         mix_weight: &[u8],
         mix_kind: PlainWeight,
         scale: &[f32],
@@ -3997,6 +4068,75 @@ impl V41Bridge {
         if !phase_on(PHASE_AFTER_ATTN)
             || mix_kind != PlainWeight::F32
         {
+            // With the gates on the device this cannot use the host `hc_expand_split`
+            // / `hc_mix_then_norm` pair: both read `split`/`gates` on the HOST, and a
+            // chained caller leaves that slice empty. The device-drop-in siblings are
+            // `encode_hc_expand` and `encode_hc_mix_norm(gates_dev)`, which is what
+            // the fused arm above already does for exactly this reason. The block is
+            // uploaded once (in the unfused arm it is a host Vec from
+            // `attention_output_chain`); the split does NOT cross the host, which is
+            // the whole point of taking a device buffer.
+            if let Some(sd) = split_dev {
+                if n_hc != 4 {
+                    bail!("expand+mix: only the n_hc == 4 expand kernel is ported, not {n_hc}");
+                }
+                let hc_values = (n_hc * n_embd) as usize;
+                let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
+                if block.len() != n_embd as usize {
+                    bail!("expand+mix: {} block floats for n_embd {n_embd}", block.len());
+                }
+                if residual_hc.len() != hc_values {
+                    bail!("expand+mix: {} residual floats for {n_hc} x {n_embd}", residual_hc.len());
+                }
+                let shared = MTLResourceOptions::StorageModeShared;
+                let mk = |v: &[f32]| {
+                    self.counted_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
+                };
+                let bbuf = mk(block);
+                let rbuf = mk(residual_hc);
+                let expanded_buf = self.out_buffer((hc_values * 4) as u64, shared);
+                let cb = self.command_buffer_at("expand_mix_norm");
+                self.encode_hc_expand(cb, &bbuf, &rbuf, sd, &expanded_buf, n_embd, n_hc, round)?;
+                let (splitbuf, obuf) = self.encode_hc_mix_norm(
+                    cb,
+                    &expanded_buf,
+                    hc_values,
+                    mix_weight,
+                    scale,
+                    base,
+                    gates,
+                    norm_weight,
+                    n_embd,
+                    n_hc,
+                    sinkhorn_iters,
+                    hc_eps,
+                    norm_eps,
+                    split_gates,
+                    Some(sd),
+                )?;
+                cb.commit();
+                self.wait_and_charge_gpu(&cb);
+                if cb.status() == metal::MTLCommandBufferStatus::Error {
+                    bail!("the HC expand + mix + norm command buffer failed");
+                }
+                let mut expanded = vec![0.0f32; hc_values];
+                let mut sp = vec![0.0f32; mix_hc];
+                let mut nm = vec![0.0f32; n_embd as usize];
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        expanded_buf.contents() as *const f32,
+                        expanded.as_mut_ptr(),
+                        expanded.len(),
+                    );
+                    std::ptr::copy_nonoverlapping(
+                        splitbuf.contents() as *const f32,
+                        sp.as_mut_ptr(),
+                        sp.len(),
+                    );
+                    std::ptr::copy_nonoverlapping(obuf.contents() as *const f32, nm.as_mut_ptr(), nm.len());
+                }
+                return Ok((expanded, sp, nm));
+            }
             let expanded = self.hc_expand_split(block, residual_hc, split, n_embd, n_hc, round)?;
             let (sp, nm) = self.hc_mix_then_norm(
                 &expanded,
@@ -4024,7 +4164,8 @@ impl V41Bridge {
             bail!("expand+mix: {} residual floats for {n_hc} x {n_embd}", residual_hc.len());
         }
         let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
-        if split.len() != mix_hc {
+        // Validated only when the host slice is the thing the gates come from.
+        if split_dev.is_none() && split.len() != mix_hc {
             bail!("expand+mix: {} split floats for a {mix_hc}-wide row", split.len());
         }
         if n_hc != 4 {
@@ -4037,7 +4178,13 @@ impl V41Bridge {
         };
         let bbuf = mk(block);
         let rbuf = mk(residual_hc);
-        let sbuf = mk(split);
+        // The gates are the caller's device buffer when it has one, and the host
+        // slice otherwise. This is the same choice `attention_output_then_after_attention`
+        // makes for the same reason: a chained caller has no host row to upload.
+        let sbuf = match split_dev {
+            Some(b) => b.clone(),
+            None => mk(split),
+        };
         // The activation that stays on the device: written by the expand,
         // read by the mix, never uploaded.
         let expanded = self.out_buffer((hc_values * 4) as u64, shared);
@@ -4059,7 +4206,7 @@ impl V41Bridge {
             hc_eps,
             norm_eps,
             split_gates,
-            None,
+            split_dev,
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
@@ -5809,10 +5956,20 @@ impl V41Bridge {
             let (lo, block) = self.attention_output_chain(
                 heads, head_dim, n_head, pos, compressed, low, b_weight, b_kind, b_in, b_out,
             )?;
+            // `expand_then_mix_norm` takes the split on the HOST, but a chained
+            // caller (`need_host == false`) leaves `attn_split` empty on purpose and
+            // hands the row over in `split_dev` instead. It must NOT be read back
+            // here: doing that settles the row on the host purely to upload it
+            // again, which is the round trip the merge exists to remove, and a
+            // previous attempt that did exactly that moved 129280 of 129280 floats.
+            // The device buffer is passed straight through instead, and the
+            // expand+mix consumes it with `encode_hc_expand` /
+            // `encode_hc_mix_norm(gates_dev)`.
             let (after, sp, nm) = self.expand_then_mix_norm(
                 &block,
                 residual_hc,
                 attn_split,
+                split_dev,
                 mix_weight,
                 mix_kind,
                 scale,
@@ -6935,6 +7092,16 @@ impl V41Bridge {
     /// measurable part of the cost rather than bookkeeping around it. A caller that has
     /// a command buffer open can encode the router into it and keep the results on the
     /// device; this path is for callers that want the host values.
+    ///
+    /// Returns how to get the selection, plus the buffer that carries it and is
+    /// still OPEN when the caller supplied one.
+    ///
+    /// The two arms return different handles on purpose. Committed-and-waited here
+    /// gives `Ready` rows. A passenger gives `Deferred`, because the selection is
+    /// not readable until the caller's one wait: returning zeroed rows there would
+    /// be a valid-shaped answer that every check passes and the MoE consumes.
+    /// `None` for the buffer goes with `Ready` on the non-passenger arm, and the
+    /// pair is one fact, so a caller cannot commit a buffer a callee already did.
     pub fn router_select(
         &self,
         logits: &[f32],
@@ -6942,8 +7109,18 @@ impl V41Bridge {
         n_expert_used: u32,
         expert_weight_scale: f32,
         logits_from: Option<RouterLogits<'_>>,
-    ) -> Result<RouterSelection> {
-        let cb = self.command_buffer_at("router");
+        // A command buffer the caller already has open. `Passenger` encodes the
+        // router into it and costs no open; the caller then owns the commit and
+        // the wait, and the selection is only valid after them, so nothing here
+        // reads it.
+        cb_in: carry::Buffers<'_>,
+    ) -> Result<(RouterSelectionHandle, Option<metal::CommandBuffer>)> {
+        let carried = matches!(cb_in, carry::Buffers::Passenger(_));
+        let owned_cb = match cb_in {
+            carry::Buffers::Passenger(c) => c.to_owned(),
+            carry::Buffers::None => self.command_buffer_at("router").to_owned(),
+        };
+        let cb: &metal::CommandBufferRef = &owned_cb;
         let b = self.encode_router_select(
             cb,
             logits,
@@ -6952,12 +7129,20 @@ impl V41Bridge {
             expert_weight_scale,
             logits_from,
         )?;
+        if carried {
+            // The caller's submission is still being filled: committing here would
+            // close a buffer that has the MoE's work still to come, and waiting
+            // here would read the selection before the logits matvec that fills it
+            // has even been submitted. The selection comes off `b` after the
+            // caller's one wait, through `RouterSelectionHandle`.
+            return Ok((RouterSelectionHandle::Deferred(b), Some(owned_cb)));
+        }
         cb.commit();
         self.wait_and_charge_gpu(cb);
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the router command buffer failed");
         }
-        Ok(b.read_back())
+        Ok((RouterSelectionHandle::Ready(b.read_back()), None))
     }
 
     /// Encode the router into a command buffer the CALLER owns, and hand back the device

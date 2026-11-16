@@ -23,7 +23,7 @@
 #![cfg(target_os = "macos")]
 
 use ds4_engine::gguf::{GgmlType, GgufFile};
-use ds4_metal::v41_bridge::{ours_name, ExpertSpan, KernelSource, MoeExpertQuant, V41Bridge};
+use ds4_metal::v41_bridge::{carry, ours_name, ExpertSpan, KernelSource, MoeExpertQuant, V41Bridge};
 use ds4_metal::v41_gpu::{self, V41Shape};
 
 const STAGES: &str = include_str!("v41_ref/france_meander_stages.tsv");
@@ -381,7 +381,7 @@ fn our_moe_id_kernels_are_bit_identical_to_his() {
         )
         .expect("router matvec");
     let bias = v41_gpu::read_f32_tensor(&g, bytes, "blk.2.exp_probs_b.bias").expect("bias");
-    let sel = bridge.router_select(&logits, &bias, used, 1.5, None).expect("router");
+    let sel = bridge.router_select(&logits, &bias, used, 1.5, None, carry::Buffers::None).expect("router").0.resolve();
 
     let offset_of = |name: &str| -> usize {
         let t = g

@@ -2022,3 +2022,290 @@ fn the_batched_entry_agrees_with_the_single_token_walk() {
     );
 }
 
+/// The phase-A command-buffer merge, gated on bit identity where it RUNS.
+///
+/// `the_batched_entry_agrees_with_the_single_token_walk` above passes
+/// `capture = true`, which forces the host-readback reference walk and is exactly
+/// what makes it an independent reference. The merge's own contract is the
+/// opposite: it exists to drop host reads, so the configuration that must be
+/// bit-identical is `capture = false` with `DS4_V41_MERGE=1`. Nothing checked
+/// that, so a merged run that produced all-zero logits (129280 of 129280 floats,
+/// argmax pinned at the last index) still left the gate green.
+///
+/// Two things are asserted, and the first keeps the second honest:
+///
+/// - the merged arm really merges. The merge folds a stage into a command buffer
+///   a later stage shares, so on the arm that can carry one it must LOWER the
+///   open count; an arm that quietly declined would compare two identical runs
+///   and prove nothing. The default phase set leaves the output chain unfused and
+///   the merge must decline there (see `merge_fuses` in `v41_step`), so the
+///   engaging arm sets `DS4_V41_PHASE_ATTN_OUT=1`.
+/// - every logit is bit-identical, merge off versus merge on, as `f32::to_bits`.
+///
+/// N=1 is a control in the sense that the cross-slot carrier has nothing to
+/// share with, so the DEFAULT unfused count must not move; the fused N=1 arm
+/// still folds stages WITHIN the one slot and so does get cheaper. Both must be
+/// bit-identical either way.
+#[test]
+fn the_merged_arm_is_bit_identical_where_it_runs() {
+    let _serial = env_gate();
+    let dir = iq1s_dir();
+    if !dir.is_dir() {
+        eprintln!("SKIP: no shard set at {}. Nothing was compared.", dir.display());
+        return;
+    }
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("read the shard dir")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "gguf"))
+        .collect();
+    paths.sort();
+    if paths.is_empty() {
+        eprintln!("SKIP: the shard dir holds no .gguf files. Nothing was compared.");
+        return;
+    }
+    let g = ShardedGguf::open_paths(&paths).expect("open the shard set");
+    let shape = V41Shape::from_gguf(g.meta_gguf()).expect("shape");
+    let source = V41Source::Sharded(&g);
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("SKIP: no Metal device ({e}). Nothing was compared.");
+            return;
+        }
+    };
+    let slices = g.shard_slices();
+    for (sl, path) in slices.iter().zip(paths.iter()) {
+        unsafe { bridge.register_mapping_file(sl, path) };
+    }
+    let layout = match ds4_engine::engram::EngramLayout::from_gguf(g.meta_gguf()) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("SKIP: this export does not describe its own engram ({e}).");
+            return;
+        }
+    };
+    let new_engram = || -> Option<Box<dyn ds4_engine::engram::EngramRows>> {
+        match ds4_engine::engram::EngramReader::open_sharded(&g, &paths, layout.clone()) {
+            Ok(r) => Some(Box::new(r) as Box<dyn ds4_engine::engram::EngramRows>),
+            Err(e) => {
+                eprintln!("SKIP: the engram reader would not open ({e}). Nothing was compared.");
+                None
+            }
+        }
+    };
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+
+    // `merge` off/on, `fused` selecting the arm the merge can ride in.
+    //
+    // The sweep is the WHOLE flag list, not just the two chained flags this test
+    // sets. `PHASE_FLAGS` is process-global and the tests in this binary run in
+    // one process; a gate that clears only its own two vars reads whatever the
+    // previous test left behind, and the default arm then trips the loud bail for
+    // a phase the merge never asked for. Every arm starts from a clean list.
+    let set_phase = |merge: bool, fused: bool| {
+        for k in PHASE_FLAGS {
+            std::env::remove_var(k);
+        }
+        if merge {
+            std::env::set_var("DS4_V41_MERGE", "1");
+        } else {
+            std::env::remove_var("DS4_V41_MERGE");
+        }
+        if fused {
+            std::env::set_var("DS4_V41_PHASE_ATTN_OUT", "1");
+            std::env::set_var("DS4_V41_PHASE_ATTN_HEADS", "1");
+        } else {
+            std::env::remove_var("DS4_V41_PHASE_ATTN_OUT");
+            std::env::remove_var("DS4_V41_PHASE_ATTN_HEADS");
+        }
+    };
+    let clear_phase = || {
+        std::env::remove_var("DS4_V41_MERGE");
+        std::env::remove_var("DS4_V41_PHASE_ATTN_OUT");
+        std::env::remove_var("DS4_V41_PHASE_ATTN_HEADS");
+        for k in PHASE_FLAGS {
+            std::env::remove_var(k);
+        }
+    };
+    let argmax = |v: &[f32]| {
+        v.iter()
+            .enumerate()
+            .max_by(|x, y| x.1.partial_cmp(y.1).unwrap())
+            .map(|(i, _)| i)
+            .unwrap_or(usize::MAX)
+    };
+    let report = |label: &str, off: &[Vec<u32>], on: &[Vec<u32>], cb_off: u64, cb_on: u64| -> usize {
+        let mut differed = 0usize;
+        let mut total = 0usize;
+        for (i, (a, b)) in off.iter().zip(on.iter()).enumerate() {
+            assert_eq!(a.len(), b.len(), "{label} pos {i}: logits length");
+            let d = a.iter().zip(b.iter()).filter(|(x, y)| x != y).count();
+            differed += d;
+            total += a.len();
+            let fa: Vec<f32> = a.iter().map(|x| f32::from_bits(*x)).collect();
+            let fb: Vec<f32> = b.iter().map(|x| f32::from_bits(*x)).collect();
+            eprintln!(
+                "merge gate [{label}] pos {i}: {d} of {} floats differ | merge off argmax {} \
+                 finite {}/{} | merge on argmax {} finite {}/{}",
+                a.len(),
+                argmax(&fa),
+                fa.iter().filter(|x| x.is_finite()).count(),
+                fa.len(),
+                argmax(&fb),
+                fb.iter().filter(|x| x.is_finite()).count(),
+                fb.len()
+            );
+        }
+        eprintln!(
+            "merge gate [{label}]: {differed} of {total} floats differ; command buffers \
+             {cb_off} -> {cb_on}"
+        );
+        differed
+    };
+    // The merge must either engage or, on an arm that cannot carry it, leave the
+    // count alone. Anything else makes the bit comparison vacuous or unsafe.
+    let check_engagement = |label: &str, fused: bool, cb_off: u64, cb_on: u64| {
+        if fused {
+            assert!(
+                cb_on < cb_off,
+                "merge gate [{label}]: the merged arm opened {cb_on} command buffers against \
+                 {cb_off} unmerged. It did not engage, so the bit-identity comparison would be \
+                 two identical runs and would prove nothing."
+            );
+        } else {
+            assert_eq!(
+                cb_on, cb_off,
+                "merge gate [{label}]: the unfused merged arm opened {cb_on} command buffers \
+                 against {cb_off} unmerged. The merge must decline here -- the unfused output \
+                 chain never encodes into the carrier, so opening one strands it and the \
+                 readback returns zeros."
+            );
+        }
+    };
+
+    // Single-token walk: `decode_step` per position. Slot per arm, because the
+    // bridge keeps ONE device window mirror per (slot, layer) and reusing a slot
+    // would run the second arm on the first arm's KV ring. capture = false is the
+    // point of this test: it is the configuration the merge is built for.
+    let run_single = |merge: bool, fused: bool, slot: usize, tokens: &[i32]| -> (Vec<Vec<u32>>, u64) {
+        set_phase(merge, fused);
+        let mut state = V41State::new(&shape);
+        let mut engram = new_engram()
+            .unwrap_or_else(|| panic!("the engram reader did not open; that is a failure, not a skip"));
+        let mut pre = Vec::new();
+        let mut logits: Vec<Vec<u32>> = Vec::new();
+        bridge.reset_cost();
+        for (pos, tok) in tokens.iter().enumerate() {
+            match v41_step::decode_step(
+                &bridge, &source, &shape, &mut state, slot, pos as u32, *tok,
+                engram.as_mut(), &mut pre, &mut (), false,
+            ) {
+                Ok((out, _report)) => logits.push(bits(&out)),
+                // Same rule as the repaired gate above: a reference that cannot
+                // run is a FAILURE. A silent `None` here would let "the merge
+                // agreed" and "the merge never ran" print the same thing.
+                Err(e) => panic!(
+                    "the merged-arm reference walk did not run (merge={merge} fused={fused}): {e}"
+                ),
+            }
+        }
+        bridge.close_cost();
+        let cbs = bridge.cost().command_buffers;
+        clear_phase();
+        (logits, cbs)
+    };
+
+    for (label, fused, tokens) in [
+        ("N=1 unfused (default)", false, vec![100i32]),
+        ("N=1 fused", true, vec![100]),
+        ("N=2 unfused (default)", false, vec![100, 107]),
+        ("N=2 fused", true, vec![100, 107]),
+    ] {
+        let (off, cb_off) = run_single(false, fused, 0, &tokens);
+        let (on, cb_on) = run_single(true, fused, 1, &tokens);
+        check_engagement(label, fused, cb_off, cb_on);
+        let differed = report(label, &off, &on, cb_off, cb_on);
+        assert_eq!(
+            differed, 0,
+            "merge gate [{label}]: the merge changed {differed} logits floats \
+             (merge off {cb_off} command buffers, merge on {cb_on})"
+        );
+    }
+
+    // Batched walk: the carrier, and therefore the cross-slot half of the merge,
+    // only exists here. `decode_step` passes `carry::Buffers::None`
+    // unconditionally, so the single-token loop above cannot exercise it. Four
+    // tokens in one forward pass, capture = false, merge off versus merge on,
+    // with four DISTINCT slots per arm so no lane lands on the other arm's ring.
+    let run_batch = |merge: bool, fused: bool| -> (Vec<Vec<u32>>, u64) {
+        set_phase(merge, fused);
+        let toks = [100i32, 107, 114, 121];
+        // Four lanes need four slots and the device keeps exactly
+        // `MAX_DECODE_SLOTS = 4` window mirrors, so there is no room to give the
+        // merged arm a disjoint slot range. Both arms therefore walk slots 0..3
+        // with FRESH states: each arm's window is seeded by its own first token,
+        // and the unmerged arm has fully drained before the merged one starts, so
+        // the two passes cannot read each other's rings. Handing the merged arm
+        // slots 4..7 is not an option -- `ensure_window` rejects the slot.
+        let slots = [0usize, 1, 2, 3];
+        // Four separate bindings: `eng[i].as_mut()` borrows the whole array, so
+        // the four `&mut` views cannot coexist unless the readers are distinct
+        // locals. Same for states, pres.
+        let mut e0 = new_engram().unwrap_or_else(|| panic!("engram 0 did not open"));
+        let mut e1 = new_engram().unwrap_or_else(|| panic!("engram 1 did not open"));
+        let mut e2 = new_engram().unwrap_or_else(|| panic!("engram 2 did not open"));
+        let mut e3 = new_engram().unwrap_or_else(|| panic!("engram 3 did not open"));
+        let mut en: [&mut dyn ds4_engine::engram::EngramRows; 4] =
+            [e0.as_mut(), e1.as_mut(), e2.as_mut(), e3.as_mut()];
+        let mut s0 = V41State::new(&shape);
+        let mut s1 = V41State::new(&shape);
+        let mut s2 = V41State::new(&shape);
+        let mut s3 = V41State::new(&shape);
+        let mut st: [&mut V41State; 4] = [&mut s0, &mut s1, &mut s2, &mut s3];
+        let mut p0 = Vec::new();
+        let mut p1 = Vec::new();
+        let mut p2 = Vec::new();
+        let mut p3 = Vec::new();
+        let mut pr: [&mut Vec<f32>; 4] = [&mut p0, &mut p1, &mut p2, &mut p3];
+        let mut out: Vec<Vec<u32>> = Vec::new();
+        bridge.reset_cost();
+        match v41_step::decode_step_batch(
+            &bridge, &source, &shape, &mut st, &slots, &toks, 0,
+            &mut en, &mut pr, &mut (), false,
+        ) {
+            Ok((l, _r)) => {
+                for v in l {
+                    out.push(bits(&v));
+                }
+            }
+            Err(e) => panic!(
+                "the merged-arm batched walk did not run (merge={merge} fused={fused}): {e}"
+            ),
+        }
+        bridge.close_cost();
+        let cbs = bridge.cost().command_buffers;
+        clear_phase();
+        (out, cbs)
+    };
+
+    for (label, fused) in [("N=4 unfused (default)", false), ("N=4 fused", true)] {
+        let (off, cb_off) = run_batch(false, fused);
+        let (on, cb_on) = run_batch(true, fused);
+        assert_eq!(off.len(), 4, "{label}: expected four lanes unmerged");
+        assert_eq!(on.len(), 4, "{label}: expected four lanes merged");
+        check_engagement(label, fused, cb_off, cb_on);
+        let differed = report(label, &off, &on, cb_off, cb_on);
+        eprintln!(
+            "merge gate [{label}]: {cb_off} -> {cb_on} command buffers over 4 lanes, which is \
+             {:.1} per lane before and {:.1} after",
+            cb_off as f64 / 4.0,
+            cb_on as f64 / 4.0
+        );
+        assert_eq!(
+            differed, 0,
+            "merge gate [{label}]: the merge changed {differed} logits floats across 4 lanes \
+             (merge off {cb_off} command buffers, merge on {cb_on})"
+        );
+    }
+}

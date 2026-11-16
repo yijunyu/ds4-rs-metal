@@ -15,7 +15,7 @@
 #![cfg(target_os = "macos")]
 
 use ds4_engine::gguf::{GgmlType, GgufFile};
-use ds4_metal::v41_bridge::{ExpertSpan, KernelSource, MoeExpertQuant, V41Bridge};
+use ds4_metal::v41_bridge::{carry, ExpertSpan, KernelSource, MoeExpertQuant, V41Bridge};
 use ds4_metal::v41_gpu::{self, V41Shape};
 
 fn floats(b: &[u8]) -> Vec<f32> {
@@ -92,7 +92,7 @@ fn the_two_moe_id_kernel_sources_agree_byte_for_byte() {
         )
         .expect("router matvec");
     let bias = v41_gpu::read_f32_tensor(&g, bytes, "blk.2.exp_probs_b.bias").expect("bias");
-    let sel = bridge.router_select(&logits, &bias, used, 1.5, None).expect("router");
+    let sel = bridge.router_select(&logits, &bias, used, 1.5, None, carry::Buffers::None).expect("router").0.resolve();
 
     let offset_of = |name: &str| -> usize {
         let t = g

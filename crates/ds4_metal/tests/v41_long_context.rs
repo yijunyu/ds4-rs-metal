@@ -19,7 +19,7 @@
 #![cfg(target_os = "macos")]
 
 use ds4_engine::gguf::{GgmlType, GgufFile};
-use ds4_metal::v41_bridge::{ExpertSpan, MoeExpertQuant, V41Bridge};
+use ds4_metal::v41_bridge::{carry, ExpertSpan, MoeExpertQuant, V41Bridge};
 use ds4_metal::v41_gpu::{self, V41Shape};
 
 /// Layer-2 rows only, from the 16-position run.
@@ -480,7 +480,7 @@ fn the_three_routed_moe_addressings_agree_on_his_bits() {
         .expect("router matvec");
     let bias = v41_gpu::read_f32_tensor(&g, bytes, &format!("blk.{L}.exp_probs_b.bias"))
         .expect("bias");
-    let sel = bridge.router_select(&logits, &bias, used, SCALE, None).expect("router");
+    let sel = bridge.router_select(&logits, &bias, used, SCALE, None, carry::Buffers::None).expect("router").0.resolve();
     assert_eq!(
         hash_i32(&sel.selected),
         want("moe_selected").1,

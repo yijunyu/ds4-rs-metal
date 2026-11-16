@@ -19,7 +19,7 @@
 #![cfg(target_os = "macos")]
 
 use ds4_engine::gguf::{GgmlType, GgufFile};
-use ds4_metal::v41_bridge::V41Bridge;
+use ds4_metal::v41_bridge::{carry, V41Bridge};
 use ds4_metal::v41_gpu::{self, V41Shape};
 
 const STAGES: &str = include_str!("v41_ref/france_meander_stages.tsv");
@@ -180,7 +180,7 @@ fn the_router_matches_the_reference_at_two_layers() {
             .expect("exp_probs_b.bias");
         assert_eq!(bias.len() as u32, n_expert);
         let sel =
-            bridge.router_select(&logits, &bias, used, EXPERT_WEIGHT_SCALE, None).expect("his router");
+            bridge.router_select(&logits, &bias, used, EXPERT_WEIGHT_SCALE, None, carry::Buffers::None).expect("his router").0.resolve();
 
         for (stage, got) in [
             ("moe_route_probs", hash(&sel.probs)),
@@ -264,7 +264,7 @@ fn the_router_matches_the_reference_at_two_layers() {
 
         // Anti-vacuity on the scale: a different one must move the weights.
         let other =
-            bridge.router_select(&logits, &bias, used, 2.5, None).expect("router at another scale");
+            bridge.router_select(&logits, &bias, used, 2.5, None, carry::Buffers::None).expect("router at another scale").0.resolve();
         assert_ne!(
             hash(&other.weights),
             hash(&sel.weights),
@@ -283,8 +283,8 @@ fn the_router_matches_the_reference_at_two_layers() {
         // bias" is therefore no evidence that the bias buffer is read at all.
         // A bias that must change the answer is what tests that.
         let unbiased = bridge
-            .router_select(&logits, &vec![0.0f32; n_expert as usize], used, EXPERT_WEIGHT_SCALE, None)
-            .expect("router without the bias");
+            .router_select(&logits, &vec![0.0f32; n_expert as usize], used, EXPERT_WEIGHT_SCALE, None, carry::Buffers::None)
+            .expect("router without the bias").0.resolve();
         assert_eq!(
             hash(&unbiased.probs),
             hash(&sel.probs),
@@ -301,8 +301,8 @@ fn the_router_matches_the_reference_at_two_layers() {
             let mut b = bias.clone();
             b[outsider as usize] += 1.0e3;
             let r = bridge
-                .router_select(&logits, &b, used, EXPERT_WEIGHT_SCALE, None)
-                .expect("router with a forced bias");
+                .router_select(&logits, &b, used, EXPERT_WEIGHT_SCALE, None, carry::Buffers::None)
+                .expect("router with a forced bias").0.resolve();
             assert_eq!(
                 r.selected[0], outsider,
                 "layer {layer}: a bias of +1000 on expert {outsider} did not put it first, so \
@@ -569,7 +569,7 @@ fn the_routed_experts_match_the_reference_at_two_layers() {
         let bias = v41_gpu::read_f32_tensor(&g, bytes, &format!("blk.{layer}.exp_probs_b.bias"))
             .expect("bias");
         let sel =
-            bridge.router_select(&logits, &bias, used, EXPERT_WEIGHT_SCALE, None).expect("router");
+            bridge.router_select(&logits, &bias, used, EXPERT_WEIGHT_SCALE, None, carry::Buffers::None).expect("router").0.resolve();
         assert_eq!(
             hash_i32(&sel.selected),
             want(layer, "moe_selected").1,
@@ -912,8 +912,11 @@ fn layer_0_closes_end_to_end_on_his_kernels() {
             used,
             EXPERT_WEIGHT_SCALE,
             None,
+            carry::Buffers::None,
         )
-        .expect("router");
+        .expect("router")
+        .0
+        .resolve();
     let gate = bridge
         .matmul_q8_0_bf16(q8("blk.0.ffn_gate_shexp.weight"), d, ff, &ffn_norm)
         .expect("gate");
@@ -1064,8 +1067,10 @@ fn the_batched_routed_experts_agree_with_the_single_token_path() {
     let bias =
         v41_gpu::read_f32_tensor(&g, bytes, &format!("blk.{layer}.exp_probs_b.bias")).expect("bias");
     let sel = bridge
-        .router_select(&logits, &bias, used, EXPERT_WEIGHT_SCALE, None)
-        .expect("router");
+        .router_select(&logits, &bias, used, EXPERT_WEIGHT_SCALE, None, carry::Buffers::None)
+        .expect("router")
+        .0
+        .resolve();
 
     let whole = |name: &str, ty| {
         v41_gpu::tensor_bytes(&g, bytes, name, ty).unwrap_or_else(|e| panic!("{name}: {e}")).0

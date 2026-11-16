@@ -17,7 +17,7 @@
 
 use ds4_engine::gguf::GgmlType;
 use ds4_engine::glm5_stream::{dequant_iq1_s, ShardedGguf};
-use ds4_metal::v41_bridge::{ExpertSpan, KernelSource, MoeExpertQuant, V41Bridge};
+use ds4_metal::v41_bridge::{carry, ExpertSpan, KernelSource, MoeExpertQuant, V41Bridge};
 use ds4_metal::v41_gpu::{self, V41Shape, V41Source};
 use std::path::PathBuf;
 
@@ -82,7 +82,7 @@ fn layer_0s_iq1_s_experts_compute_on_the_gpu_and_match_a_cpu_decode() {
     }
     let logits = bridge.matmul_f32(&rb, d, n_expert, &x).expect("router matvec");
     let bias = v41_gpu::read_f32_tensor_from(&src, "blk.0.exp_probs_b.bias").expect("bias");
-    let sel = bridge.router_select(&logits, &bias, used, EXPERT_WEIGHT_SCALE, None).expect("router");
+    let sel = bridge.router_select(&logits, &bias, used, EXPERT_WEIGHT_SCALE, None, carry::Buffers::None).expect("router").0.resolve();
     assert_eq!(sel.selected.len(), used as usize, "the router picked {} experts", sel.selected.len());
     eprintln!("layer 0 routes to experts {:?}", sel.selected);
 
@@ -266,7 +266,7 @@ fn our_iq2_xxs_sum6_matches_his_on_real_weights() {
     let logits = bridge.matmul_f32(&rb, d, n_expert, &x).expect("router matvec");
     let bias = v41_gpu::read_f32_tensor_from(&src, &format!("blk.{L}.exp_probs_b.bias"))
         .expect("bias");
-    let sel = bridge.router_select(&logits, &bias, used, EXPERT_WEIGHT_SCALE, None).expect("router");
+    let sel = bridge.router_select(&logits, &bias, used, EXPERT_WEIGHT_SCALE, None, carry::Buffers::None).expect("router").0.resolve();
 
     let span = |role: &str| -> ExpertSpan<'_> {
         let name = format!("blk.{L}.{role}.weight");

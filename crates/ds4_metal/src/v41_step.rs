@@ -27,6 +27,7 @@
 //! with it. That keeps the property that made the test worth having — a
 //! divergence names a layer and a stage rather than a logit hash.
 
+use crate::v41_bridge::carry;
 use crate::v41_bridge::{
     phase_on, AttentionDecode, AttnOutLow, CompressorPublish, ExpertSpan, GatherKv, IndexerChain,
     MoeExpertQuant, MoeTail, PlainWeight, RoutedMoe, RouterAfter, RouterLogits,
@@ -106,6 +107,42 @@ pub fn host_settle_on_attention(il: u32, pos: u32) -> bool {
     // `norm`, so an odd position at a kv source chained the project and then fed an
     // empty `norm` to the compressor ("compressor: 0 norm floats for an in_dim of 5120").
     kv_source(il) || scores_published_rows(il)
+}
+
+/// Whether the output chain will really encode into the buffer the project hands it.
+///
+/// False exactly when `attention_output_then_after_attention` reaches its
+/// host-settled arm, which encodes nothing, commits the project's buffer itself
+/// and returns no chain buffer. True whenever `DS4_V41_MERGE` is off for other
+/// reasons only if the chain is still chained, so the merge flag is the caller's
+/// question, not this one -- see `project_hands_a_buffer`.
+fn output_chain_encodes(il: u32, pos: u32) -> bool {
+    !host_settle_on_attention(il, pos)
+}
+
+/// Whether THIS walk's `hc_mix_norm_then_project` call can be handed a carrier.
+///
+/// Two conditions, both about an arm inside the callee that the caller cannot see
+/// from outside, so the caller asks here instead of finding out afterwards, when the
+/// buffer is already gone:
+///
+/// - the project must take the chained arm (`PHASE_PROJECT` on), because its other
+///   arm encodes nothing and the mix+project call refuses a caller-supplied buffer
+///   outright rather than dropping it;
+/// - the output chain must encode into it afterwards (`output_chain_encodes`),
+///   because the host-settled arm commits the buffer itself and returns no handle,
+///   and a carrier that never comes back is leaked -- Metal says so loudly
+///   ("dropped an open command buffer without calling commit").
+///
+/// Both are functions of the layer, `pos` and `merge`; the mix weight's type is a
+/// function of the layer, so `mix_wants_project` passes it in rather than deciding.
+pub fn project_takes_a_buffer(
+    il: u32,
+    pos: u32,
+    merge: bool,
+    mix_wants_project: bool,
+) -> bool {
+    merge && output_chain_encodes(il, pos) && mix_wants_project
 }
 
 /// The two layers carrying an engram table.
@@ -542,7 +579,17 @@ pub fn decode_step<T: StepTap>(
         // doubt (146 -> 114 cbs, drain 43.1 -> 29.9 ms, text identical), so it
         // is re-tested behind DS4_V41_MERGE=1 and A/B'd in BOTH orders.
         let merge = std::env::var("DS4_V41_MERGE").map(|v| v != "0").unwrap_or(false);
-        let need_host = !merge || capture || host_settle_on_attention(il, pos);
+        // Same condition as the batched walk below, and for the same reason: the
+        // merge may only drop the project's host read on a layer whose output
+        // chain really encodes into the project's buffer, and only the fused
+        // output arm does. This walk passes `carry::Buffers::None` either way, so
+        // the failure mode here is not a stranded carrier but a starved unfused
+        // arm: with `need_host` false the host `attn_split` is deliberately empty
+        // and the unfused chain reads it as gates.
+        let merge_fuses =
+            phase_on(PHASE_ATTN_OUT) && w.plain(&format!("blk.{il}.hc_ffn_fn.weight"))?.1 == PlainWeight::F32;
+        let need_host =
+            !merge || capture || !merge_fuses || host_settle_on_attention(il, pos);
         let _ = capture;
         // `pre` is tapped as this layer's INPUT, which is where the reference
         // taps it. Ours emitted it at the END of the layer instead, so every
@@ -615,6 +662,9 @@ pub fn decode_step<T: StepTap>(
             1,
             Some((&window_dev, window_slot)),
             need_host,
+            // The single-token walk opens `"attn_project"` itself: there is no
+            // second slot to share a submission with.
+            carry::Buffers::None,
         )?;
         let attn_split = proj.split;
         let norm = proj.norm;
@@ -1081,24 +1131,35 @@ pub fn decode_step<T: StepTap>(
         let sel_was_chained = sel_chained.is_some();
         let sel_handle = match sel_chained {
             Some(s) => s,
-            None => RouterSelectionHandle::Ready(bridge.router_select(
-                &logits_sep,
-                &exp_bias,
-                used,
-                EXPERT_WEIGHT_SCALE,
-                if route_chained {
-                    Some(RouterLogits {
-                        weight: gate_inp,
-                        kind: gate_kind,
-                        in_dim: d,
-                        n_expert,
-                        x: &ffn_norm,
-                        x_dev: None,
-                    })
-                } else {
-                    None
-                },
-            )?),
+            None => {
+                // The single-token walk keeps its own buffer per stage: there is
+                // no second slot to share one with, so it opens `"router"` and
+                // commits and waits it here. The buffer therefore comes back
+                // `None`, and there is nothing to hand the layer's one commit.
+                // The handle is `Ready` on this arm, so the rows are already in
+                // hand before the next reader of `sel` runs.
+                let (sel, back) = bridge.router_select(
+                    &logits_sep,
+                    &exp_bias,
+                    used,
+                    EXPERT_WEIGHT_SCALE,
+                    if route_chained {
+                        Some(RouterLogits {
+                            weight: gate_inp,
+                            kind: gate_kind,
+                            in_dim: d,
+                            n_expert,
+                            x: &ffn_norm,
+                            x_dev: None,
+                        })
+                    } else {
+                        None
+                    },
+                    carry::Buffers::None,
+                )?;
+                debug_assert!(back.is_none(), "a router that opened its own buffer committed it");
+                sel
+            }
         };
         // Two shapes reach this point and both must end with the five vectors in hand.
         //
@@ -1430,14 +1491,23 @@ pub fn decode_step<T: StepTap>(
 /// computed, this bails rather than silently letting one token's shape decide
 /// another's arithmetic.
 ///
-/// The command buffers are the point of the entry point. The project chain, the
-/// attention, the output chain and the router still open one buffer per slot --
-/// that is where the encodings differ -- so this is N submissions per layer, not
-/// one. The savings is the OTHER half: the per-slot work that used to be a
-/// separate submission by construction now rides in the buffers the loop already
-/// opens, and the tail (`hc_expand_split` + the residual fold) is applied per
-/// slot with that slot's own `after_attn`/`ffn_split` because the bridge's fused
-/// tail kernel has no token axis.
+/// The command buffers are the point of the entry point. PHASE A -- the project
+/// chain, the attention output chain and the router -- shares ONE buffer across
+/// all slots and commits it once at the layer boundary. The carrier is chosen
+/// lazily: the first slot that actually produces a buffer owns it, and every
+/// later slot is handed it as a passenger. A layer where no slot produces one
+/// opens nothing at all, so the arm cannot assume slot 0 has a buffer: the
+/// settled (`heads_from`/`router_after`) path returns the caller's handle
+/// unchanged and encodes into no buffer of its own.
+///
+/// The single-token walk always passes `None` and so still opens per stage --
+/// only the batched entry has a second slot to share with. Phase B (the MoE
+/// tail) keeps one buffer per slot, because expert ids are host-side and the
+/// tail cannot be encoded until the router's rows are readable. The tail
+/// (`hc_expand_split` + the residual fold) is applied per slot with that slot's
+/// own `after_attn`/`ffn_split` because the bridge's fused tail kernel has no
+/// token axis. So this is at most 2 submissions per layer (phase A, then the N
+/// tails), not N + N.
 ///
 /// Returns one logits vector and one [`StepReport`] per token, in slot order.
 /// `StepReport::engram_ns` is that slot's own engram read, since `rows_for`
@@ -1538,8 +1608,21 @@ pub fn decode_step_batch<T: StepTap>(
         // weights, so they take the same branch in every layer. `merge` and
         // `capture` are step-level too.
         let merge = std::env::var("DS4_V41_MERGE").map(|v| v != "0").unwrap_or(false);
-        let need_host = !merge || capture || host_settle_on_attention(il, pos);
         let b = |n: &str| format!("blk.{il}.{n}");
+        // The merge can only drop the project's host read on a layer where the
+        // output chain really ENCODES INTO the project's buffer. That is the
+        // fused output arm. The unfused arm runs `attention_output_chain` on the
+        // host, takes `block` back from a round trip, encodes into a buffer of
+        // its own and hands the carrier straight back untouched. Opening the
+        // carrier anyway left the caller committing a buffer that held only the
+        // project, so the five vectors read back as zeros and every logit went
+        // to 0.0 (129280 of 129280 floats, at N=1 and N=4). This is the
+        // `out_fused` condition below, and it must be decided BEFORE
+        // `need_host`, because `need_host` is what opens the carrier.
+        let merge_fuses =
+            phase_on(PHASE_ATTN_OUT) && w.plain(&b("hc_ffn_fn.weight"))?.1 == PlainWeight::F32;
+        let need_host =
+            !merge || capture || !merge_fuses || host_settle_on_attention(il, pos);
         let ratio = compress_ratio(il);
         let n_comp = if ratio != 0 { (pos + 1) / ratio } else { 0 };
         let own = v41_gpu::cache_owner(il as usize);
@@ -1715,6 +1798,19 @@ pub fn decode_step_batch<T: StepTap>(
         // one is sufficient and is the whole point of the split: the queue is
         // serial, so completion of the last implies completion of the rest.
         let mut phase_a_cbs: Vec<metal::CommandBuffer> = Vec::with_capacity(n_tokens);
+        // The ONE command buffer phase A opens per layer, when it opens one at
+        // all. `None` until the first slot that actually produces a buffer: the
+        // settled arm above hands `cb_in` back without ever opening one, so
+        // slot 0's buffer cannot be assumed to exist and a slot is not required
+        // to open one. A slot that finds the carrier set encodes into it and
+        // gets it back; a slot that finds it empty may open one, which then
+        // becomes the carrier for every later slot. Nothing is committed until
+        // the layer boundary, so what the slots share is one SUBMISSION per
+        // layer -- not one command buffer's worth of work: the per-slot uploads
+        // stay per slot (`upload_cursor` is only ever cleared by the single
+        // wait at the boundary), and every encode is ordered against the work
+        // already in the buffer by the encoders it passes through.
+        let mut carrier: Option<metal::CommandBuffer> = None;
         for i in 0..n_tokens {
             let slot = slot_of[i];
             let state = &mut *states[i];
@@ -1766,7 +1862,27 @@ pub fn decode_step_batch<T: StepTap>(
                 1,
                 Some((&window_dev, window_slot)),
                 need_host,
+                // The carrier, when an earlier slot opened one. `Passenger`
+                // borrows it so it stays `carrier`'s to keep: if this slot's
+                // project takes the unchained arm, which encodes nothing, the
+                // handle comes back in `proj.cb_open` and the next stage still
+                // has it. Committing it here on either arm would be wrong -- on
+                // the chained arm it has the output chain and the MoE still to
+                // come, and on the unchained arm nothing has been written to it.
+                match carrier.as_ref() {
+                    Some(c) => carry::Buffers::Passenger(c),
+                    None => carry::Buffers::None,
+                },
             )?;
+            if let Some(back) = proj.cb_open {
+                // The project encoded nothing and handed the carrier straight
+                // back. Re-seating it is not bookkeeping: without it the slot
+                // would fall through with `carrier` empty, open a fresh buffer
+                // for the attention, and pay the second submission this merge
+                // exists to remove.
+                debug_assert!(proj.cb.is_none());
+                carrier = Some(back);
+            }
             let attn_split = proj.split;
             let norm = proj.norm;
             let qr = proj.qr;
@@ -2010,9 +2126,11 @@ pub fn decode_step_batch<T: StepTap>(
             };
             let _ = &mut heads;
 
-            // The caller-held command buffer, moved out of `proj` so the layer
-            // can hand it to the MoE. It is `Some` exactly when the project had
-            // no host readback.
+            // The layer's command buffer, moved out of `proj` so the attention
+            // output chain can encode behind the project in it. It is `Some`
+            // exactly when the project had no host readback; on the slot that
+            // opened it this is that slot's open, on every later slot it is the
+            // carrier coming back unchanged.
             let mut proj_cb = proj.cb;
             let (low, block, after_attn, ffn_split, ffn_norm, sel_chained, attn_after, chain_cb) =
                 bridge.attention_output_then_after_attention(
@@ -2073,24 +2191,46 @@ pub fn decode_step_batch<T: StepTap>(
             let sel_was_chained = sel_chained.is_some();
             let sel_handle = match sel_chained {
                 Some(s) => s,
-                None => RouterSelectionHandle::Ready(bridge.router_select(
-                    &logits_sep,
-                    &exp_bias,
-                    used,
-                    EXPERT_WEIGHT_SCALE,
-                    if route_chained {
-                        Some(RouterLogits {
-                            weight: gate_inp,
-                            kind: gate_kind,
-                            in_dim: d,
-                            n_expert,
-                            x: &ffn_norm,
-                            x_dev: None,
-                        })
-                    } else {
-                        None
-                    },
-                )?),
+                None => {
+                    // The router rides in the layer's carrier when this slot has
+                    // one, and opens `"router"` when it does not. It does NOT
+                    // commit on the passenger arm; the `Deferred` handle it returns
+                    // resolves after the layer's one wait, like every other chained
+                    // arm's.
+                    let (sel, back) = bridge.router_select(
+                        &logits_sep,
+                        &exp_bias,
+                        used,
+                        EXPERT_WEIGHT_SCALE,
+                        if route_chained {
+                            Some(RouterLogits {
+                                weight: gate_inp,
+                                kind: gate_kind,
+                                in_dim: d,
+                                n_expert,
+                                x: &ffn_norm,
+                                x_dev: None,
+                            })
+                        } else {
+                            None
+                        },
+                        match carrier.as_ref() {
+                            Some(c) => carry::Buffers::Passenger(c),
+                            None => carry::Buffers::None,
+                        },
+                    )?;
+                    // `back` is `Some` exactly when the router was a passenger.
+                    // Its selection is only readable after the commit below, so
+                    // the handle is built from `sel_dev` rather than from `sel`.
+                    // `sel` is `Deferred` on the passenger arm and `Ready` on the
+                    // other, so the handle is passed through rather than rebuilt:
+                    // the type is what carries "not readable until the layer's
+                    // single wait".
+                    if let Some(cb) = back {
+                        carrier = Some(cb);
+                    }
+                    sel
+                }
             };
             // The buffer to commit is the one that CARRIES the chain, and that
             // is the bridge's return value, not the caller's original handle:
@@ -2099,13 +2239,15 @@ pub fn decode_step_batch<T: StepTap>(
             // Committing `proj_cb` here and trusting that the bridge had kept it
             // alive is what let the router's writes go unsubmitted, so the
             // selection read back as zeros on one layer and garbage on the next.
-            // PHASE A does NOT wait here. It commits, remembers the buffer, and
-            // lets the layer's single wait cover it -- see the tail of the loop.
-            // The status check moves with the wait, because a buffer's status is
-            // only meaningful once it has completed.
+            // PHASE A does NOT commit here. The handle goes back into the
+            // carrier, still OPEN, so the next slot encodes behind this one's
+            // work instead of opening and submitting a second buffer; the layer
+            // boundary commits the carrier once. Keeping a copy in
+            // `phase_a_cbs` is what still names the failing slot below, since a
+            // single buffer carries several slots and its status cannot.
             if let Some(cb) = chain_cb.or_else(|| proj_cb.take()) {
-                cb.commit();
-                phase_a_cbs.push(cb);
+                phase_a_cbs.push(cb.clone());
+                carrier = Some(cb);
             }
             phase_a.push(SlotPhaseA {
                 block,
@@ -2128,16 +2270,20 @@ pub fn decode_step_batch<T: StepTap>(
         // Accounting caveat, stated because it is a real consequence and not a
         // free win: `wait_and_charge_gpu` charges ONE buffer's GPU window and
         // consumes the single `cb_opened` encode stamp, which belongs to the
-        // last buffer opened. So on this path the N-1 earlier buffers block
-        // nobody and their GPU-busy time is not added to `gpu_ns`. The GPU work
-        // is unchanged and `command_buffers` is unchanged (that counter counts
-        // OPENS, and each slot still opens its own buffer); what drops is host
-        // blocking and per-slot GPU attribution. Per-site GPU time for the
-        // layer therefore lands entirely on the last slot's site.
-        debug_assert_eq!(phase_a_cbs.len(), phase_a.len());
-        if let Some(cb) = phase_a_cbs.last() {
-            bridge.wait_and_charge_gpu(cb);
+        // last buffer opened -- which, on a layer that shares its carrier, is
+        // the first slot's. So the charge covers the layer's whole window but
+        // is attributed to one site and one slot; `by_site_ns` for the layer is
+        // not a per-slot breakdown.
+        // The one commit for the layer: on the carrier the last slot handed
+        // back, never on a stale handle the caller kept. Every slot's uploads
+        // went into this buffer after the previous slot's encoding, and the
+        // single `wait_and_charge_gpu` below is what clears the upload cursor
+        // for all of them.
+        if let Some(cb) = carrier.take() {
+            cb.commit();
+            bridge.wait_and_charge_gpu(&cb);
         }
+        debug_assert_eq!(phase_a_cbs.len(), phase_a.len());
         // Now every slot's buffer has completed, so every status and every
         // readback is meaningful. Check the statuses first: a failed buffer
         // would make the readbacks below read garbage that looks like data.
