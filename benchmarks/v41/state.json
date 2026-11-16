@@ -767,6 +767,23 @@
       "what_this_does_not_say": "It does not implement decode_step_batch, does not claim any widening is done or bit-exact, and carries no timing. It does not claim StepReport should gain fields -- it says the batch entry returns N of them and sums or lists engram_ns.",
       "measured_by": "source reading of crates/ds4_metal/src/v41_step.rs:356-373, :492, :1400-1408 and a repo-wide grep for decode_step callers",
       "date": "2026-11-16"
+    },
+    {
+      "id": "delegating_n1_to_decode_step_is_safe_and_gateable_but_proves_nothing_about_speed_and_the_engram_call_is_the_real_refactor_2026_11_16",
+      "finding": "A first `decode_step_batch` that loops `for i in 0..n { decode_step(..., slots[i], pos, tokens[i], engrams[i], &mut pres[i], tap, capture) }` is CORRECT and SAFE -- it satisfies the once-per-position engram contract trivially, because each delegate call performs exactly one `rows_for` per token -- but it is NOT a widening: it still performs N separate encode+commit+wait cycles, so it can show no gain whatsoever. Its only value is establishing the entry point, the signature, the return shape, and above all the bit-identity gate that the later real widening must pass.",
+      "the_real_refactor": "decode_step's doc (:481-490) and body (:505-510) show the engram is consumed INSIDE the step, before any layer: 'Once per step, before any layer: the history advances inside this call, so asking per engram layer would consume two positions a token.' The step also already takes `slot` as a distinct parameter alongside `state`. So the genuine widening -- N tokens sharing ONE forward pass at one pos -- requires hoisting the N `rows_for` calls OUT of the shared layer loop and into the batch entry (session layer), then threading N row-slices into the shared segment. That hoist, not the loop, is the refactor that produces the 8->4 submission count.",
+      "why_it_matters": "It prevents a false positive: an N==1-delegating loop committed as 'decode_step_batch' must never be reported as a speed improvement, because it is structurally the same work as N sequential steps. It also names the exact edit the real widening needs (hoist the engram read), which is otherwise easy to miss because the delegation version hides it -- the delegation version never has to solve the engram problem at all.",
+      "count_based_evidence": {
+        "submissions_in_delegation_version": "N per layer per step (unchanged) -> no gain",
+        "submissions_if_first_submission_widens": "4 per layer for 4 slots (2 halves)",
+        "submissions_if_tail_kernels_also_widen": "2 per layer for 4 slots",
+        "engram_rows_for_calls_in_decode_step": "1, at :509, before the layer loop (:532)",
+        "decode_step_parameters": "11, including slot: usize distinct from state: &mut V41State",
+        "host_elimination_ceiling_recorded": "~11.9 tok/s (coder_kpi.note), so 24.8 needs 4-slot aggregation regardless"
+      },
+      "what_this_does_not_say": "It does not implement decode_step_batch or the hoist. It does not claim the delegation version is worthless -- it is the vehicle for the bit-identity gate. It carries no timing and claims no speedup from any version.",
+      "measured_by": "source reading of crates/ds4_metal/src/v41_step.rs:480-510 and benchmarks/v41/state.json coder_kpi",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
