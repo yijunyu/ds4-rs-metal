@@ -1776,10 +1776,14 @@ fn the_batched_entry_agrees_with_the_single_token_walk() {
                     logits.push(bits(&out));
                     fused.push(report.fused_attn_output);
                 }
-                Err(e) => {
-                    eprintln!("SKIP: the single-token walk did not run ({e}). Nothing was compared.");
-                    return None;
-                }
+                // HARD FAILURE, not a skip. A bailed reference yields no logits,
+                // and every consumer of `None` below returns without asserting
+                // anything, so the harness reported PASS while this gate compared
+                // NOTHING. That is how it passed vacuously for a long time; see
+                // the ledger row. `capture = true` is what makes this walk the
+                // independent host-readback reference, so an error here is news,
+                // never a reason to stop looking.
+                Err(e) => panic!("the single-token reference walk did not run: {e}"),
             }
         }
         Some((logits, fused))
@@ -1800,10 +1804,11 @@ fn the_batched_entry_agrees_with_the_single_token_walk() {
             engram.as_mut(), &mut pre, &mut (), true,
         ) {
             Ok((out, report)) => Some((bits(&out), report.fused_attn_output)),
-            Err(e) => {
-                eprintln!("SKIP: the single-token control did not run ({e}). Nothing was compared.");
-                None
-            }
+            // HARD FAILURE, not a skip -- same reason as in `single` above: the
+            // N-wide section below would otherwise compare against nothing and
+            // pass. This is a reference walk, so its error is a defect in the
+            // reference or in the shape, and both are worth failing on.
+            Err(e) => panic!("the explicit-token reference walk did not run: {e}"),
         }
     };
 
@@ -1932,10 +1937,11 @@ fn the_batched_entry_agrees_with_the_single_token_walk() {
         true,
     ) {
         Ok(v) => v,
-        Err(e) => {
-            eprintln!("SKIP: the widened N==4 call did not run ({e}). Nothing was compared.");
-            return;
-        }
+        // HARD FAILURE, not a skip. Returning here would leave the whole N-wide
+        // comparison unexecuted -- zero assertions, harness PASS -- which is the
+        // vacuous pass this test is supposed to prevent. If the widened body
+        // cannot run, that IS the finding.
+        Err(e) => panic!("the widened N==4 batched call did not run: {e}"),
     };
     assert_eq!(
         wide.0.len(),
