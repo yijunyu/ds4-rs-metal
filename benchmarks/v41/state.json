@@ -297,6 +297,22 @@
       "what_this_does_not_yet_show": "Nothing about speed, and nothing about the four-slot aggregate. This is one layer's routed MoE over three tokens, called directly, not a decode step and not a served path. The 604 command buffers and 9860 dispatches a token across four slots are untouched: this removes neither the per-slot submissions nor the per-layer calls, it only lets a routed MoE call carry several tokens. Pricing it belongs with the caller that can actually feed it several tokens, which the current decode step cannot.",
       "measured_by": "cargo test on the real export; no wall clock claimed, no timing in this row",
       "date": "2026-11-16"
+    },
+    {
+      "id": "two_submissions_a_token_a_layer_and_the_second_one_is_forced_by_a_host_read_2026_11_16",
+      "finding": "The decode step submits exactly twice a token a layer, and the second submission is forced, not incidental. v41_step.rs has one commit/wait (:1122) covering chained project + attention + router + selection, and encode_routed_moe owns the other (command_buffer_at(\"routed_moe\") then commit, ~:9409) covering the routed MoE. The MoE cannot join the first buffer because its ENCODE needs the selected expert ids on the host: the expert slab copies exactly those experts into the cache before the kernels are dispatched, so the selection must be readable before the MoE is encoded, and a selection written by an unsubmitted buffer is not readable. The file says this at the call site in as many words (v41_step.rs:1291-1298), and it was learned the hard way -- the comment records a selection that read back as zeros on one layer and garbage on the next when the router's writes went unsubmitted. So the floor is two submissions per token per layer, 80 a token across 40 layers, which is the 151 command buffers a token the earlier rows counted once the per-stage encodes are included.",
+      "count_based_evidence": {
+        "commits_in_v41_step": "exactly one: :1122 cb.commit() + bridge.wait_and_charge_gpu",
+        "second_submission": "encode_routed_moe: command_buffer_at(\"routed_moe\") + cb.commit(), encode_routed_moe at v41_bridge.rs:9606",
+        "forced_by": "v41_step.rs:1291-1298 -- the MoE encode needs the selected ids on the host, so the selection must complete first",
+        "prior_bug_recorded": "the same comment records the selection reading back as zeros/garbage when those writes went unsubmitted",
+        "n_layer": "40 (v41_step.rs:42-43)"
+      },
+      "why_it_matters": "It bounds what command-buffer merging can buy and rules out one plausible-looking design. The four slots' first submissions are mutually independent (each depends only on that slot's hidden state) and so are the four second submissions (each depends only on that slot's selection), so cross-slot batching is not blocked by this. But the two submissions WITHIN a token cannot be merged by submitting earlier, because the dependency is a host read in the middle, not a missing fence. A design that hoists the MoE encode into the first buffer would feed the slab stale experts and produce wrong experts silently rather than failing.",
+      "what_would_actually_help": "Widening the two submissions, not removing them: one first submission carrying four slots' project/attention/router work and one second carrying four slots' routed MoE. That is 2 submissions for 4 tokens a layer instead of 8, and it is what routed_moe_slots6_batch makes reachable for the second one. The first one still needs per-slot attention rings, which is the constraint batched_real_decode.rs:204-208 already documents. Enlarging the submitted work without reducing the count is also worth something -- submit_batching_probe_2026_11_14 measured 3906 ops/s at one op a submission against 214738 at 256 in one command buffer -- so the win is real even at the same submission count if each submission carries more.",
+      "not_established": "No speed claim. Whether the four first submissions can actually be driven concurrently on this device under the current llama-server contention (70.9 GB RSS, 1d18h uptime) is untested, and the host drifts 39% over three runs, so it could not be priced by wall clock here anyway.",
+      "measured_by": "source reading of v41_step.rs and v41_bridge.rs; no run, no wall clock",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
