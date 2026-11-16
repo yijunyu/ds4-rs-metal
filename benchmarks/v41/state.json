@@ -2080,6 +2080,31 @@
     "4. revisit V41_PREFIX_CACHE (gen.rs:196), a process-global single-snapshot Mutex whose correctness argument is the serialisation being removed"
    ],
    "measured_or_credited": "read: one source citation plus arithmetic; no new measurement and no tok/s claim"
+  },
+  "bank_provenance_verified_2026_11_15": {
+   "why": "The four-slot number is load-bearing for the entire campaign: the standing conclusion is that the gap to 24.8 is slot concurrency, and that rests on two stored bank measurements. Before building a concurrency change on top of them, their PROVENANCE had to be checked -- in particular whether they measured our ds4-server or the llama.cpp reference, which happens to be running on this host on port 8017. They are clean: both are our binary.",
+   "status": "READ. Files on disk plus a server log. No new benchmark, no tok/s claim.",
+   "provenance": {
+    "harness_outputs": "/tmp/bank_single.json, /tmp/bank_four.json, /tmp/v41-slots-bank2.json",
+    "shared_log": "/tmp/ds4-slots.log",
+    "log_says": "'ds4-server: listening on http://127.0.0.1:8811 (model id: iq2_xxs)' and 6 occurrences of 'ds4-server'",
+    "therefore": "measured against OUR server on port 8811, NOT the llama.cpp reference running on 8017 on this same host",
+    "protocol_match": "all three are 128 tokens_per_slot, 1019-token prompt, ctx 262144 -- exactly the goal's fixed protocol"
+   },
+   "the_two_four_slot_banks_agree": {
+    "bank_four": "aggregate_tok_s_median 4.521, four decode windows [29.05, 26.55, 29.41, 27.40] s",
+    "v41_slots_bank2": "aggregate_tok_s_median 7.295, serving_incl_prefill 6.946, four windows [17.1, 17.32, 17.07, 18.15] s",
+    "agreement": "In BOTH, the four windows are near-equal and the aggregate is close to the per-slot rate (4.521 vs 4.551; 7.295 vs 7.45). Near-equal windows with aggregate ~= per-slot is the signature of DISJOINT (serialised) service, not concurrent. Two independent runs agree.",
+    "run_to_run_spread": "4.521 vs 7.295 is a 1.61x spread between two runs of the SAME four-slot protocol on the SAME binary -- the host drift the ledger warns about (up to 39%). It does not change the direction: neither run shows aggregate rising above the single-slot rate.",
+    "single_slot_reference": "bank_single.json: aggregate 6.432, per_slot 6.492. Going 1 -> 4 slots moves aggregate 6.432 -> 4.521 (down) or -> 7.295 (flat). llama.cpp on the same host moves 10.65 -> 33.375 (3.13x up)."
+   },
+   "log_evidence_for_serialisation": {
+    "line_11_verbatim": "ds4-kvstats: prompt=1019 prev=1019 common=1019 reusable=100.0% would_prefill=0",
+    "reading": "every slot reused a 100% resident prefix (would_prefill=0), so the ~220 s 'prefill' figure in each ds4-profile line is NOT prompt processing -- it is the serialised 128-token decode stream of that slot waiting on the one GPU worker.",
+    "prefill_is_the_wall": "prefill=218639.0ms at line 11 against batch_wall_s 992.1 from bank_four.json: the four slots occupy the batch wall one after another."
+   },
+   "net": "the concurrency gap is CONFIRMED on verified-provenance measurements of our own binary. The blocker analysis (window_dev/key_cache_dev keyed by layer only; one-job-at-a-time worker loop; per-buffer waits that a reordering could overlap) stands as the work-list.",
+   "measured_or_credited": "read: three stored JSON harness outputs and one server log; no measurement performed and no tok/s claim"
   }
  },
  "reference_engines": {
