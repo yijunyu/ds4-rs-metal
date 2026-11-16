@@ -395,6 +395,26 @@
       "what_this_does_not_say": "It does not say the 604 CB / 9860 dispatch counts move, and it does not say the four-slot aggregate improves. Widening the MoE encode raises work per submission; whether four slots then run at ~4x is what still has to be measured, and per the 66.0 drift rule the evidence for it has to be count-based or interleaved rather than wall-clock.",
       "measured_by": "source reading of moe.metal, v41_bridge.rs, v41_moe.rs, v41_served_moe_kernel_timing.rs; no run",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_two_id_spaces_are_why_the_selection_is_one_flat_list_2026_11_16",
+      "finding": "The reason encode_routed_moe can carry only one selection for the whole dispatch is that its two expert bindings live in two DIFFERENT id spaces, and each space is only expressible as a single list. The slab branch stages the selected experts into a compact buffer and returns nei0 = used with zero offsets, so the kernel's idx is a slab slot and the id list is the identity [0..used). The non-slab branch binds the whole tensor and returns nei0 = n_total_expert with per-role offsets, so the id list must hold GLOBAL expert ids. Both are one list because both are one selection. A per-token selection needs the slab branch to stage the UNION of the tokens' experts and give each token its own compacted slot list, or the non-slab branch to hold n_tokens global id rows -- the second is the cheaper one to try, since nbi1 already strides it.",
+      "count_based_evidence": {
+        "slab_branch_returns": "v41_bridge.rs:10041 `(gb, 0u64, ub, 0u64, db, 0u64, used as u32)` -- offsets zero, nei0 = used",
+        "nonslab_branch_returns": "v41_bridge.rs:10046 `(gb, gi, ub, ui, db, di, n_total_expert)` -- per-role offsets, nei0 = n_total_expert",
+        "slab_is_compacted": "v41_bridge.rs:9993-9999 each unit copies expert e to `dst + slot*per` where slot is the SELECTION index, so slab slot k holds selected[k]",
+        "ids_are_therefore_identity": "v41_bridge.rs:9972 `slab_ids.push(slot as i32)` -- the slab id list is [0,1,...,used-1], not global expert numbers",
+        "one_list_for_the_dispatch": "v41_bridge.rs:10064 `let ids_for_kernel: &[i32] = if slab { &slab_ids } else { selected };`",
+        "stride_that_makes_rows_cheap": "v41_bridge.rs:8736 nbi1 = selected_experts * 4, already what a [token][used] global-id layout needs",
+        "union_cost": "the slab holds used experts a token today (`let slab_bytes = used as u64 * (2*gate_expert_bytes + down_expert_bytes)`, :10036); a union over 4 slots is at most 24 distinct experts, so at most 4x the slab bytes"
+      },
+      "the_two_ways_forward": {
+        "cheap_try": "give the non-slab branch n_tokens global id rows and launch pair z over used*n_tokens with sum6 y over n_tokens; no slab, no union, ids are already global, and nbi1 already strides. Costs the expert-cache path, which is the cached serving configuration, so this measures the shape and not the fast path.",
+        "serving_shape": "keep the slab and stage the union of the tokens' experts, then build a per-token compacted id row. Bounded work: the copy units become per-token and the pool must admit more experts a layer, while owner/used_at stay keyed by expert id and are unaffected."
+      },
+      "what_this_does_not_say": "It does not pick between the two, and it does not claim either is quick. It does mean the remaining work is allocation, copy and id bookkeeping in one file, with no kernel and no emitter change -- which is the property that made this path worth pursuing over the batched decoder substrate.",
+      "measured_by": "source reading of v41_bridge.rs; no run",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
