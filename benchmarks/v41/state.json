@@ -1452,6 +1452,31 @@
       "status": "Measured, single process, 7 steady-state tokens. Round median rejected by the harness and not written. Ledger 111 rows before this one.",
       "extends": "Corrects row 111. Bounds rows 109 and 110. Cites census_baseline.json, chain_arm.json.",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_batched_session_entry_is_bit_identical_at_four_slots_and_the_divergence_i_reported_was_my_test_aliasing_the_reference_ring_2026_11_16",
+      "finding": "The four-slot batched session walk exists and is bit-identical to four independent serial walks. V41DecodeSession::step_batch advances N sessions through ONE shared position via v41_step::decode_step_batch, keeps the engram one-call-per-position contract by taking one EngramRows per session, and refuses the two states that would corrupt silently: sessions at different positions (the pass decides layer branches once from (il,pos)) and sessions sharing a slot (a shared slot shares its K/V ring).",
+      "evidence": {
+        "gate": "crates/ds4_metal/tests/v41_session_step_batch_is_bit_identical.rs",
+        "method": "f32::to_bits() byte comparison, per position per slot; never a timing, so a slow host phase cannot affect it",
+        "n4": "4 slots x 3 positions = 1551360 logits bit-compared, 0 differ",
+        "n1": "1 slot x 3 positions = 387840 logits bit-compared, 0 differ",
+        "why_three_positions": "A batched path exercised only at the cold step proves nothing about re-entry; the second and third positions are where per-position state that a batched pass might carry incorrectly would show up.",
+        "invariant_test": "step_batch_refuses_sessions_at_different_positions passes: it desynchronises two sessions, asserts the desync actually happened (so the gate is not vacuous), and requires the refusal message to name position.",
+        "commit": "4aa4c4b",
+        "diffstat": "git show --stat 4aa4c4b: v41_runner.rs +94/-0, the gate +264/-0, +358/-0 total"
+      },
+      "corrects_my_own_diagnosis": {
+        "what_i_reported": "While building this gate I reported a real divergence at position 1: N=4 failed at slot 0 pos 1 with logits[0] 0xbffa65d6 vs 0xc002931d, and an N=1 narrowing probe also failed, 129279 of 129280 floats differing.",
+        "what_it_actually_was": "My test reused one slot for both arms. v41_bridge.rs:8581 documents that a slot window mirror is uploaded on first use and thereafter only the newly written row is copied, which is correct for a session decoding IN ORDER and wrong for a session that starts on a ring another session has already advanced. The serial arm advanced slot 0 to position 2 and the batched arm then started on that same advanced ring, so position 0 happened to agree and position 1 read the serial arm stale rows. Position 0 matching was the tell.",
+        "fix": "Each arm opens its own runner. Two mmaps and two Metal devices, no weight upload, so it is cheap. Not a workaround: it is what makes the two arms independent the way the claim requires.",
+        "not_a_defect_in_the_product": "No code under test was changed to make this pass. The only source edit is the addition of step_batch itself. The divergence was entirely in the test harness."
+      },
+      "what_this_does_not_say": "No throughput claim. Batching is a SCHEDULING change here and nothing was timed; the bit-identity result is what licenses pricing the scheduling change later, and it is the precondition for it, not a result about it. The 24.8 tok/s target is untouched by this row, and coder_kpi remains 5.228 tok/s at 191.27 ms.",
+      "why_this_matters_for_the_target": "The four-slot fan-out is the mechanism by which four positions could share one pass over the layers. Under the standing admissibility rule -- counts are admissible only when the work per submission is fixed -- a batched step is only usable if it provably computes the same thing. This row is that proof, at the exact width the server uses (MAX_DECODE_SLOTS=4) and across re-entry, and it is byte-based so it survives the host timing drift.",
+      "status": "code committed and gated; no KPI movement; ledger untouched by the run",
+      "extends": "the shadow of row 112",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
