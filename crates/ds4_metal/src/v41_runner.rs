@@ -253,6 +253,10 @@ pub struct V41PrefillSnapshot {
 /// One conversation's worth of state.
 pub struct V41DecodeSession<'a> {
     runner: &'a V41DecodeRunner,
+    /// Which per-slot device state this session owns (K/V ring set and
+    /// index-cache mirror). Two sessions sharing the runner must not share this,
+    /// or they blit into one another's rings; see MAX_DECODE_SLOTS.
+    slot: usize,
     state: V41State,
     engram: Box<dyn EngramRows>,
     /// The hyper-connection weights for the next layer, reseeded per position by
@@ -264,14 +268,32 @@ pub struct V41DecodeSession<'a> {
 
 impl<'a> V41DecodeSession<'a> {
     pub fn new(runner: &'a V41DecodeRunner) -> Result<Self> {
+        Self::with_slot(runner, 0)
+    }
+
+    /// Same, but owning a named slot's device state so several sessions can
+    /// share one runner without overwriting each other's K/V rings.
+    pub fn with_slot(runner: &'a V41DecodeRunner, slot: usize) -> Result<Self> {
+        if slot >= v41_step::MAX_DECODE_SLOTS {
+            anyhow::bail!(
+                "decode session slot {slot} out of range (MAX_DECODE_SLOTS = {})",
+                v41_step::MAX_DECODE_SLOTS
+            );
+        }
         Ok(Self {
             state: V41State::new(&runner.shape),
             engram: runner.engram()?,
             runner,
+            slot,
             pre: Vec::new(),
             pos: 0,
             logits: Vec::new(),
         })
+    }
+
+    /// This session's device slot.
+    pub fn slot(&self) -> usize {
+        self.slot
     }
 
     /// Feed one token at the current position and return its logits.
@@ -292,6 +314,7 @@ impl<'a> V41DecodeSession<'a> {
             &src,
             &self.runner.shape,
             &mut self.state,
+            self.slot,
             self.pos,
             token,
             self.engram.as_mut(),
@@ -329,7 +352,7 @@ impl<'a> V41DecodeSession<'a> {
             state: self.state.clone(),
             pos: self.pos,
             logits: self.logits.clone(),
-            rings: self.runner.bridge.window_snapshot(),
+            rings: self.runner.bridge.window_snapshot(self.slot),
         }
     }
 
@@ -355,8 +378,8 @@ impl<'a> V41DecodeSession<'a> {
         // overwrites the prefix's oldest rows. Put the snapshot's rings back
         // before decoding, and drop the key-cache mirror so its row count is
         // rebuilt from the cloned host cache.
-        self.runner.bridge.window_restore(&snap.rings)?;
-        self.runner.bridge.reset_session_mirrors();
+        self.runner.bridge.window_restore(self.slot, &snap.rings)?;
+        self.runner.bridge.reset_session_mirrors(self.slot);
         for t in &snap.tokens {
             self.engram.rows_for(*t)?;
         }

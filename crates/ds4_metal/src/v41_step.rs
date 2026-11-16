@@ -41,6 +41,14 @@ use ds4_engine::gguf::GgmlType;
 
 /// V4.1 has forty layers; `V41Shape::check` refuses a file that does not.
 pub const N_LAYER: u32 = 40;
+/// How many decode sessions may hold independent device state at once.
+///
+/// This is the "four slots" of the service protocol: the device K/V rings and
+/// the index-cache mirror are sized per slot so that four sessions do not
+/// overwrite one another. It is a capacity, not a promise that the scheduler
+/// runs four at once; the scheduler's job is to interleave them so their host
+/// waits overlap.
+pub const MAX_DECODE_SLOTS: usize = 4;
 /// `ds41_hc_split`'s Sinkhorn iteration count.
 pub const SINKHORN_ITERS: u32 = 20;
 /// The epsilon inside the HC split, which is not the model's RMS epsilon.
@@ -486,6 +494,7 @@ pub fn decode_step<T: StepTap>(
     src: &V41Source<'_>,
     shape: &V41Shape,
     state: &mut V41State,
+    slot: usize,
     pos: u32,
     token: i32,
     engram: &mut dyn EngramRows,
@@ -576,7 +585,7 @@ pub fn decode_step<T: StepTap>(
         let (qbw, qbk) = w.plain(&b("attn_q_b.weight"))?;
         let (kvw, kvk) = w.plain(&b("attn_kv.weight"))?;
         let window_slot = (pos % 128) as usize;
-        let window_dev = bridge.ensure_window(il as usize, &state.window[il as usize], head_dim)?;
+        let window_dev = bridge.ensure_window(slot, il as usize, &state.window[il as usize], head_dim)?;
         let proj = bridge.hc_mix_norm_then_project(
             &residual,
             hcw,
@@ -800,7 +809,7 @@ pub fn decode_step<T: StepTap>(
                 let iw = bridge.matmul_plain_round(ipw, ipk, d, idx_heads, &norm)?;
                 (iq, iw)
             };
-            let key_dev = bridge.sync_key_cache(own, &state.index_cache[own], idx_dim)?;
+            let key_dev = bridge.sync_key_cache(slot, own, &state.index_cache[own], idx_dim)?;
             let scores = bridge.indexer_score_one_dev(
                 &iq,
                 &iw,

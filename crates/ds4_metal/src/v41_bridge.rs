@@ -334,9 +334,18 @@ pub struct V41Bridge {
     /// Per-owner index-cache mirror on the device. The host still owns the
     /// authoritative rows; this only avoids re-uploading the whole cache on
     /// every `indexer_score_one` call.
-    key_cache_dev: Mutex<Vec<Option<(metal::Buffer, usize)>>>,
+    ///
+    /// Indexed `[slot][owner]`. Slot 0 is the single-session case and is the
+    /// only one any caller used before slot concurrency existed; keeping the
+    /// slot in the key is what stops two sessions writing the same mirror.
+    key_cache_dev: Mutex<Vec<Vec<Option<(metal::Buffer, usize)>>>>,
     /// Per-layer raw-KV ring mirror on the device (128 rows of head_dim).
-    window_dev: Mutex<Vec<Option<metal::Buffer>>>,
+    ///
+    /// Indexed `[slot][layer]`. One ring per (slot, layer) is what makes two
+    /// sessions independent: before this, two sessions wrote `pos % 128` into
+    /// the SAME ring and silently read each other's rows, which the bridge's
+    /// own doc comment called out as "WRONG" for any out-of-order adopt.
+    window_dev: Mutex<Vec<Vec<Option<metal::Buffer>>>>,
     /// Read ONCE a token in `reset_cost`, not per allocation: `env::var`
     /// allocates, and 1648 of them a token is ~1.6 ms of the very quantity
     /// being measured. Per-token is also exactly the granularity the
@@ -906,8 +915,19 @@ impl V41Bridge {
             out_pool: Mutex::new(HashMap::new()),
             out_pool_token: std::sync::atomic::AtomicU64::new(0),
             out_live: Mutex::new(Vec::new()),
-            key_cache_dev: Mutex::new((0..4).map(|_| None).collect()),
-            window_dev: Mutex::new((0..crate::v41_step::N_LAYER as usize).map(|_| None).collect()),
+            // One mirror set per slot. MAX_SLOTS is the concurrency the service
+            // layer is allowed to have in flight; allocating the outer vector at
+            // full size keeps a slot id a plain index with no growth path on the
+            // hot side. Slot 0 is allocated eagerly and behaves exactly as the
+            // single-session mirror always did.
+            key_cache_dev: Mutex::new(
+                (0..crate::v41_step::MAX_DECODE_SLOTS).map(|_| (0..4).map(|_| None).collect()).collect(),
+            ),
+            window_dev: Mutex::new(
+                (0..crate::v41_step::MAX_DECODE_SLOTS)
+                    .map(|_| (0..crate::v41_step::N_LAYER as usize).map(|_| None).collect())
+                    .collect(),
+            ),
             out_pool_on: std::sync::atomic::AtomicBool::new(false),
             out_pool_poison: std::sync::atomic::AtomicBool::new(false),
             out_poison_site: Mutex::new(None),
@@ -8344,6 +8364,7 @@ impl V41Bridge {
     /// window, without copying a new KV row. The mix chain blits the row in.
     pub fn ensure_window(
         &self,
+        dslot: usize,
         layer: usize,
         host: &[f32],
         head_dim: u32,
@@ -8353,6 +8374,10 @@ impl V41Bridge {
             bail!("ensure_window: layer {layer}, {} host floats for {cap}", host.len());
         }
         let mut ws = self.window_dev.lock().unwrap();
+        if dslot >= ws.len() {
+            bail!("ensure_window: decode slot {dslot} out of range ({})", ws.len());
+        }
+        let ws = &mut ws[dslot];
         if layer >= ws.len() {
             bail!("ensure_window: layer {layer} out of range");
         }
@@ -8368,16 +8393,32 @@ impl V41Bridge {
 
     /// Drop the per-layer window and per-owner key-cache DEVICE mirrors.
     ///
-    /// They are single copies shared by every session: the window is uploaded
-    /// on first use and thereafter only the newly written slot is copied, and
-    /// the key cache is keyed by its row count. That is correct for sessions
-    /// that start at position 0 in order, and it is WRONG for a session that
-    /// adopts a prefilled state at position N -- the ring still holds another
-    /// session's later positions. A prefix-reuse adopt therefore resets the
-    /// mirrors and pays one full upload, which is 10.5 MB over all layers.
-    pub fn reset_session_mirrors(&self) {
-        for c in self.key_cache_dev.lock().unwrap().iter_mut() {
-            *c = None;
+    /// The mirrors are now keyed by (decode slot, layer), so two slots no longer
+    /// share one ring. Within a slot the old caveat still applies: the window is
+    /// uploaded on first use and thereafter only the newly written row is
+    /// copied, which is correct for a session decoding in order but WRONG for a
+    /// session that adopts a prefilled state at position N, because the ring
+    /// still holds that slot's later positions. A prefix-reuse adopt therefore
+    /// resets the mirrors and pays one full upload, 10.5 MB over all layers.
+    ///
+    /// The window mirrors are dropped too, not just the key caches: after the
+    /// window became per-slot they are no longer implicitly invalidated by
+    /// another session's traffic, so an adopt that reused a stale ring would
+    /// now stay stale instead of being clobbered. Clearing both is what keeps
+    /// the adopt path's full-upload guarantee true.
+    pub fn reset_session_mirrors(&self, dslot: usize) {
+        let mut kc = self.key_cache_dev.lock().unwrap();
+        if let Some(c) = kc.get_mut(dslot) {
+            for e in c.iter_mut() {
+                *e = None;
+            }
+        }
+        drop(kc);
+        let mut wd = self.window_dev.lock().unwrap();
+        if let Some(ws) = wd.get_mut(dslot) {
+            for e in ws.iter_mut() {
+                *e = None;
+            }
         }
     }
 
@@ -8389,8 +8430,11 @@ impl V41Bridge {
     /// session that decodes even one token overwrites the oldest rows of the
     /// prefix it just prefilled. A reusable snapshot therefore has to carry the
     /// rings themselves, not the stale host template.
-    pub fn window_snapshot(&self) -> Vec<Option<Vec<f32>>> {
-        let ws = self.window_dev.lock().unwrap();
+    pub fn window_snapshot(&self, dslot: usize) -> Vec<Option<Vec<f32>>> {
+        let guard = self.window_dev.lock().unwrap();
+        let Some(ws) = guard.get(dslot) else {
+            return Vec::new();
+        };
         ws.iter()
             .map(|o| {
                 o.as_ref().map(|b| {
@@ -8410,8 +8454,12 @@ impl V41Bridge {
     }
 
     /// Put a snapshot's rings back into the device buffers before decoding.
-    pub fn window_restore(&self, rings: &[Option<Vec<f32>>]) -> Result<()> {
-        let mut ws = self.window_dev.lock().unwrap();
+    pub fn window_restore(&self, dslot: usize, rings: &[Option<Vec<f32>>]) -> Result<()> {
+        let mut guard = self.window_dev.lock().unwrap();
+        if dslot >= guard.len() {
+            bail!("window restore: decode slot {dslot} out of range");
+        }
+        let ws = &mut guard[dslot];
         for (i, r) in rings.iter().enumerate() {
             let Some(v) = r else { continue };
             if i >= ws.len() {
@@ -8437,6 +8485,7 @@ impl V41Bridge {
     /// authoritative; only the slot just written is copied after the first use.
     pub fn sync_window(
         &self,
+        dslot: usize,
         layer: usize,
         host: &[f32],
         slot: usize,
@@ -8444,14 +8493,17 @@ impl V41Bridge {
         head_dim: u32,
     ) -> Result<metal::Buffer> {
         let cap = 128usize * head_dim as usize;
-        if layer >= self.window_dev.lock().unwrap().len()
-            || host.len() != cap
-            || slot >= 128
-            || kv.len() != head_dim as usize
         {
+            let g = self.window_dev.lock().unwrap();
+            if dslot >= g.len() || layer >= g[dslot].len() {
+                bail!("window sync: decode slot {dslot} layer {layer} out of range");
+            }
+        }
+        if host.len() != cap || slot >= 128 || kv.len() != head_dim as usize {
             bail!("window sync: layer {layer}, host {}, slot {slot}, kv {}", host.len(), kv.len());
         }
-        let mut ws = self.window_dev.lock().unwrap();
+        let mut guard = self.window_dev.lock().unwrap();
+        let ws = &mut guard[dslot];
         let entry = &mut ws[layer];
         if entry.is_none() {
             let b = self.out_buffer_kept((cap * 4) as u64, MTLResourceOptions::StorageModeShared);
@@ -8476,6 +8528,7 @@ impl V41Bridge {
     /// or a grow. Returns the device buffer for `indexer_score_one_dev`.
     pub fn sync_key_cache(
         &self,
+        dslot: usize,
         owner: usize,
         host: &[f32],
         head_dim: u32,
@@ -8484,8 +8537,11 @@ impl V41Bridge {
             bail!("key cache sync: owner {owner}, {} floats, head_dim {head_dim}", host.len());
         }
         let rows = host.len() / head_dim as usize;
-        let mut caches = self.key_cache_dev.lock().unwrap();
-        let entry = &mut caches[owner];
+        let mut guard = self.key_cache_dev.lock().unwrap();
+        if dslot >= guard.len() {
+            bail!("key cache sync: decode slot {dslot} out of range");
+        }
+        let entry = &mut guard[dslot][owner];
         let need = (host.len() * 4) as u64;
         if let Some((buf, have)) = entry {
             if *have == rows {
