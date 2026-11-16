@@ -907,6 +907,31 @@
       "what_this_does_not_say": "It does not say the hoist is implemented or that it preserves the walk. It is a reading of the reader's body and lifetime shape, not a measurement, and it must be gated by comparing the widened arm's logits bit-for-bit against N separate single-token walks. Note also that a distinct reader is not the same thing as a distinct DEVICE SLOT: the `reset_session_mirrors` finding recorded separately says resetting a mirror is not a cold start, so the gate must give each arm its own slot as well as its own reader.",
       "measured_by": "Direct reading of `EngramReader::rows_for` at `crates/ds4_engine/src/engram.rs:1019-1031` and of the call site at `crates/ds4_metal/src/v41_step.rs:509` at commit `e91ad83`.",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_widened_batch_body_that_landed_is_layer_outer_slot_inner_so_it_shares_control_flow_but_not_submissions_2026_11_16",
+      "finding": "The in-progress widened `decode_step_batch` is LAYER-OUTER, SLOT-INNER: the layer loop runs `for il in 0..N_LAYER` once and each layer's body opens `for i in 0..n_tokens { let slot = slot_of[i]; let state = &mut *states[i]; let mut residual = residuals[i].clone(); ... }`. So what is shared across the four slots is the CONTROL FLOW and every decision that depends only on `pos` and `il` (need_host, compress_ratio, chaining, the quant arm), while each slot still opens and commits its own command buffers per layer. The author's own doc comment states the consequence plainly: 'this is N submissions per layer, not one.'",
+      "what_this_means_for_the_two_submission_target": "It means the 8 -> 2 submissions per layer target is NOT reached by this increment and must not be claimed as reached. What the increment genuinely buys is: (a) the N==1 equivalence is preserved by construction, since one code path serves both; (b) the batch signature and per-slot slice threading now exist, so a later increment can merge the submissions without another signature change; (c) the position-dependent decisions are hoisted out of the slot loop, which is the prerequisite for sharing buffers, not the sharing itself. The submission count is unchanged.",
+      "the_correctness_properties_that_did_land": {
+        "engram_reads_hoisted_before_the_layer_loop": true,
+        "engram_reads_per_slot_per_position": 1,
+        "engram_borrows_taken_disjointly": "via `split_first_mut` on `&mut [&mut dyn EngramRows]`",
+        "duplicate_slots_rejected_before_any_device_work": true,
+        "per_slot_state_used_for_ensure_window": "`ensure_window(slot, il, &state.window[il], head_dim)`",
+        "layer_loop_iterations_per_call": "N_LAYER, independent of n_tokens",
+        "slot_loop_iterations_per_layer": "n_tokens"
+      },
+      "count_based_evidence": {
+        "slot_loops_inside_the_layer_body": 1,
+        "layer_loops_per_call": 1,
+        "submissions_per_layer_before": 8,
+        "submissions_per_layer_after_this_increment": 8,
+        "submissions_per_layer_target": 2,
+        "engram_rows_for_calls_per_slot_per_call": 1
+      },
+      "what_this_does_not_say": "It does not say the widened body is CORRECT or that it has been gated. At the time of writing the N==4 byte-identity gate has not been run against this body, and until it is the body carries no credit. It also does not say the per-slot tail is widened -- the author's doc comment still describes applying the tail per slot 'because the bridge's fused tail kernel has no token axis', which is the WITHDRAWN conclusion recorded separately: the fused kernel is dead code on this path and `encode_hc_expand` is token-axis aware, so the tail can be widened by host arithmetic in a later increment.",
+      "measured_by": "Reading the working-tree diff of `crates/ds4_metal/src/v41_step.rs` (the `for i in 0..n_tokens` at the head of the per-layer body) at commit `8dd501b` plus uncommitted changes; submission counts are structural, from the buffer-opening sites, not timed.",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
