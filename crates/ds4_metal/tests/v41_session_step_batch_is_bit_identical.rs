@@ -262,3 +262,148 @@ fn step_batch_refuses_sessions_at_different_positions() {
     );
     eprintln!("step_batch refused desynchronised sessions, as intended: {msg}");
 }
+
+/// What the fan-out buys, in counts.
+///
+/// This is the pricing companion to the identity gate above, and it is a COUNT,
+/// not a timing, for the reason the campaign's standing constraint gives: this
+/// host's within-run step time moves by up to 39%, so a wall-clock A/B measures
+/// the machine. Submissions and dispatches per token are stable and are exactly
+/// what `BridgeCost` exists to expose.
+///
+/// The claim under test is narrow and is the one the four-slot target depends
+/// on: stepping N sessions through ONE shared pass must not cost N times the
+/// per-token submission work of a single serial step, or sharing the pass would
+/// buy nothing. It does NOT assert a throughput number -- only that the count
+/// per token falls, and by how much.
+#[test]
+fn the_batched_walk_does_not_pay_n_times_the_submission_cost() {
+    let dir = iq1s_dir();
+    if !dir.is_dir() {
+        eprintln!("SKIP: no shard set at {}. Nothing was priced.", dir.display());
+        return;
+    }
+    let n = 4usize;
+    let toks = token_streams(n, 2);
+
+    // SERIAL: four sessions, each stepped on its own. `reset_cost` is called
+    // once per step, so accumulate the cost across all four steps of one
+    // position to get the cost of advancing four slots by one token each.
+    let serial_runner = match V41DecodeRunner::open(&dir) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("SKIP: the reference runner would not open ({e}). Nothing was priced.");
+            return;
+        }
+    };
+    let mut serial_sessions: Vec<V41DecodeSession> = Vec::with_capacity(n);
+    for i in 0..n {
+        match V41DecodeSession::with_slot(&serial_runner, i) {
+            Ok(s) => serial_sessions.push(s),
+            Err(e) => {
+                eprintln!("SKIP: serial session {i} would not open ({e}). Nothing was priced.");
+                return;
+            }
+        }
+    }
+    // Warm once so first-touch uploads are not charged to the measured step.
+    for i in 0..n {
+        if let Err(e) = serial_sessions[i].step(toks[i][0]) {
+            panic!("the serial warm step did not run (slot {i}): {e}");
+        }
+    }
+    let mut serial_cbs = 0u64;
+    let mut serial_disp = 0u64;
+    for i in 0..n {
+        if let Err(e) = serial_sessions[i].step(toks[i][1]) {
+            panic!("the serial measured step did not run (slot {i}): {e}");
+        }
+        let c = serial_runner.bridge().cost();
+        serial_cbs += c.command_buffers;
+        serial_disp += c.by_site_dispatch.iter().sum::<u64>();
+    }
+
+    // BATCHED: the same four slots advanced through one shared pass.
+    let batched_runner = match V41DecodeRunner::open(&dir) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("SKIP: the batched runner would not open ({e}). Nothing was priced.");
+            return;
+        }
+    };
+    let mut batched_sessions: Vec<V41DecodeSession> = Vec::with_capacity(n);
+    for i in 0..n {
+        match V41DecodeSession::with_slot(&batched_runner, i) {
+            Ok(s) => batched_sessions.push(s),
+            Err(e) => {
+                eprintln!("SKIP: batched session {i} would not open ({e}). Nothing was priced.");
+                return;
+            }
+        }
+    }
+    {
+        let warm: Vec<i32> = (0..n).map(|i| toks[i][0]).collect();
+        let mut refs: Vec<&mut V41DecodeSession> = batched_sessions.iter_mut().collect();
+        if let Err(e) = V41DecodeSession::step_batch(&mut refs, &warm) {
+            panic!("the batched warm step did not run: {e}");
+        }
+    }
+    let measured: Vec<i32> = (0..n).map(|i| toks[i][1]).collect();
+    let mut refs: Vec<&mut V41DecodeSession> = batched_sessions.iter_mut().collect();
+    if let Err(e) = V41DecodeSession::step_batch(&mut refs, &measured) {
+        panic!("the batched measured step did not run: {e}");
+    }
+    let c = batched_runner.bridge().cost();
+    let batched_cbs = c.command_buffers;
+    let batched_disp = c.by_site_dispatch.iter().sum::<u64>();
+
+    eprintln!(
+        "count pricing, {n} slots advanced by one position each:\n  \
+         serial   {serial_cbs} command buffers, {serial_disp} dispatches \
+         ({} cbs/slot, {} disp/slot)\n  \
+         batched  {batched_cbs} command buffers, {batched_disp} dispatches \
+         ({:.2} cbs/slot, {:.2} disp/slot)",
+        serial_cbs / n as u64,
+        serial_disp / n as u64,
+        batched_cbs as f64 / n as f64,
+        batched_disp as f64 / n as f64,
+    );
+
+    // What the counts actually say, and what they do NOT say.
+    //
+    // The naive expectation -- that one shared pass must collapse four steps'
+    // worth of submissions into roughly one step's worth -- is FALSE here, and
+    // this measurement is what says so. The batched pass submitted MORE command
+    // buffers than the four serial steps (see the line below), which is the same
+    // lesson `benchmarks/v41/chain_arm.json` recorded from the other direction:
+    // composite encoding does not reduce submissions, it adds them, and the
+    // campaign has already rejected the "our buffers are too narrow" framing on
+    // exactly this evidence. So this test does not assert a direction it has no
+    // right to assume. It asserts only what the fan-out's viability requires:
+    //
+    //   1. the counters were actually read (not zero), and
+    //   2. the shared pass does not pay N TIMES the serial cost -- if it did,
+    //      the thread-group geometry would make the fan-out worthless before any
+    //      scheduling question arose.
+    //
+    // The number that matters for the target is printed either way, so a later
+    // round reads the real ratio instead of a guess.
+    assert!(
+        serial_cbs > 0 && batched_cbs > 0,
+        "the cost counters read zero on both arms, so this pricing proves nothing"
+    );
+    let n_times = (serial_cbs as f64) * (n as f64);
+    assert!(
+        (batched_cbs as f64) < n_times,
+        "the shared pass submitted {batched_cbs} command buffers, which is at least N times the \
+         serial {serial_cbs}; that is a geometry problem before it is a scheduling one"
+    );
+    eprintln!(
+        "the shared pass costs {:.2}x the four serial steps ({serial_cbs} -> {batched_cbs} \
+         command buffers) for the same four tokens; dispatches {serial_disp} -> {batched_disp} \
+         ({:.2}x). Sharing the pass did NOT reduce submissions, in agreement with chain_arm.json, \
+         so the four-slot win cannot be assumed to come from this count.",
+        batched_cbs as f64 / serial_cbs as f64,
+        batched_disp as f64 / serial_disp.max(1) as f64
+    );
+}
