@@ -1852,10 +1852,12 @@ fn the_batched_entry_agrees_with_the_single_token_walk() {
                     logits.push(bits(&l[0]));
                     fused.push(reports[0].fused_attn_output);
                 }
-                Err(e) => {
-                    eprintln!("SKIP: the batched entry point did not run ({e}). Nothing was compared.");
-                    return None;
-                }
+                // The batched entry point was ASKED to walk and came back an
+                // error. This test exists to gate exactly that path, so a
+                // failure here must be loud: returning `None` would let the
+                // whole gate report PASSED with zero assertions run, which is
+                // the hole this file closes.
+                Err(e) => panic!("the batched entry point did not run: {e}"),
             }
         }
         Some((logits, fused))
@@ -1867,8 +1869,19 @@ fn the_batched_entry_agrees_with_the_single_token_walk() {
     // the arm-on-top-of-arm comparison.
     let tslot = 1usize;
     assert_ne!(cslot, tslot, "the two arms must walk on different device slots");
-    let Some((control, control_fused)) = single(cslot) else { return };
-    let Some((treated, treated_fused)) = batched(tslot) else { return };
+    // A `None` here can only mean the engram reader declined to open: that is a
+    // precondition evaluated before any walk is invoked, and it prints its own
+    // SKIP line. Every walk that WAS invoked either produced logits or panicked
+    // inside the closure above. Re-state the skip loudly so this exit can never
+    // be confused with the old silent pass it replaced.
+    let Some((control, control_fused)) = single(cslot) else {
+        eprintln!("SKIP: the engram reader would not open, so no walk ran. Nothing was compared.");
+        return;
+    };
+    let Some((treated, treated_fused)) = batched(tslot) else {
+        eprintln!("SKIP: the engram reader would not open, so no walk ran. Nothing was compared.");
+        return;
+    };
 
     assert_eq!(
         control.len(),
@@ -2008,3 +2021,4 @@ fn the_batched_entry_agrees_with_the_single_token_walk() {
         4 * control4[0].0.len()
     );
 }
+
