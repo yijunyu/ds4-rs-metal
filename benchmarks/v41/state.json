@@ -331,6 +331,20 @@
       "what_this_does_not_say": "It does not say cross-slot batching is impossible, only that this particular unconnected subsystem is not the route. The independent, still-open option is to widen the two submissions v41 already makes (one per token, forced by the host read of the selection) so each carries four slots' work, which reuses v41's own pipeline and its existing mirrors keyed by (decode slot, layer) -- MAX_DECODE_SLOTS=4 is already a scheduler capacity, and V41State is already independently clonable, so the per-slot state discipline is already in place.",
       "measured_by": "source audit of batched_decode.rs, deferred.rs, v41_step.rs, v41_bridge.rs; no run",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_two_moe_quant_sets_intersect_in_one_type_2026_11_16",
+      "finding": "The borrowed-substrate route would need new kernels before it could read one expert. The batched MoE GEMM's kinfo accepts Q8_0, Q2_K, Q4_K and IQ2_XXS and bails on everything else (deferred.rs:16761-16767). v41's MoE accepts IQ1_S, IQ1_M, IQ2_XS, IQ2_XXS for gate/up and adds Q2_K for down (v41_bridge.rs:10607-10636), and the gate/up kernels are the *_pair_swiglu_f32 family, which the batched substrate's mul_mm_id GEMM does not implement in any quant. The intersection is IQ2_XXS alone, and IQ2_XXS on the v41 side is still the pair kernel rather than the mm_id kernel, so the overlap buys nothing.",
+      "count_based_evidence": {
+        "batched_moe_quants": "Q8_0, Q2_K, Q4_K, IQ2_XXS -- else anyhow::bail! (deferred.rs:16761-16767)",
+        "v41_gate_up_quants": "IQ1_S, IQ1_M, IQ2_XS, IQ2_XXS (v41_bridge.rs:10609-10612)",
+        "v41_down_quants": "those four plus Q2_K (v41_bridge.rs:10625-10629)",
+        "intersection": "IQ2_XXS only, and v41 routes it to the pair kernel, not the mm_id kernel",
+        "v41_owns_these_emitters": "v41_bridge.rs:10618 and 10635 both require_defined -- the pair kernels are v41's own emitters"
+      },
+      "why_it_matters": "It turns 'port v41 onto the batched driver' from a plumbing job into a kernel-authoring job, on top of the B>=4 nondeterminism recorded in the previous row. The expert GEMM is the single reason that substrate is interesting at B=4, and it cannot read the export. Anything that can is v41's own pair/sum6 kernels, which is what routed_moe_slots6_batch already widens.",
+      "measured_by": "source reading of deferred.rs and v41_bridge.rs; no run",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
