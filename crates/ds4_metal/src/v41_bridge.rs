@@ -9921,13 +9921,27 @@ impl V41Bridge {
         // so 72 is the measured knee. `DS4_V41_EXPERT_CACHE=0` disables it, 48 is
         // the cheaper ~15 GiB setting, and a smaller number is honoured.
         let env_slots = std::env::var("DS4_V41_EXPERT_CACHE").ok();
+        // The pool has to hold every DISTINCT expert the call selects, not
+        // `used` of them. With a token axis `selected` is `n_tokens * used`
+        // long and the tokens are given disjoint sets, so a pool sized against
+        // `used` alone would pass this filter and then evict experts WITHIN a
+        // single call -- `slot_for` would hand back the slot it had just
+        // overwritten, and token 0's gate would be read from token 3's weights.
+        // The kernel would still run and still return numbers, which is why
+        // this has to be a refusal and not a warning.
+        let distinct = {
+            let mut ids: Vec<i32> = selected.to_vec();
+            ids.sort_unstable();
+            ids.dedup();
+            ids.len() as u32
+        };
         let cache_slots: Option<u32> = env_slots
             .as_deref()
             .and_then(|v| v.parse::<u32>().ok())
-            .filter(|s| *s >= used as u32)
+            .filter(|s| *s >= distinct)
             .or_else(|| match env_slots.as_deref() {
                 Some("0") | Some("off") | Some("none") => None,
-                None => Some(72).filter(|s| *s >= used as u32),
+                None => Some(72).filter(|s| *s >= distinct),
                 Some(_) => None,
             });
         let mut slab_ids: Vec<i32> = Vec::new();
@@ -10051,8 +10065,15 @@ impl V41Bridge {
             (gb, 0u64, ub, 0u64, db, 0u64, slots)
         } else if slab {
             let started = std::time::Instant::now();
-            let gate_len = used as u64 * gate_expert_bytes;
-            let down_len = used as u64 * down_expert_bytes;
+            // One slab slot per ENTRY of `selected`, which is `n_tokens * used`
+            // when a token axis is in play -- NOT `used`. The loop below writes
+            // slot `i` for the i-th entry, so sizing this at `used` would make
+            // the second token's first expert overwrite the first token's first
+            // expert, and every token would then read a neighbour's weights
+            // while the kernel faithfully indexed the ids it was handed.
+            let n_ids = selected.len() as u64;
+            let gate_len = n_ids * gate_expert_bytes;
+            let down_len = n_ids * down_expert_bytes;
             let gb = self.expert_slab(0, gate_len);
             let ub = self.expert_slab(1, gate_len);
             let db = self.expert_slab(2, down_len);
@@ -10151,7 +10172,7 @@ impl V41Bridge {
             self.charge_up(slab_bytes);
             self.cost.lock().unwrap().slab_bytes += slab_bytes;
             self.charge_host_site("moe_slab", started.elapsed().as_nanos() as u64);
-            (gb, 0u64, ub, 0u64, db, 0u64, used as u32)
+            (gb, 0u64, ub, 0u64, db, 0u64, n_ids as u32)
         } else {
             let (gb, gi) = wrap(gate, gate_tensor_bytes)?;
             let (ub, ui) = wrap(up, gate_tensor_bytes)?;
