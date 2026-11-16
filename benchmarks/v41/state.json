@@ -376,6 +376,25 @@
       "what_this_does_not_say": "It does not make the widening a small change. The slab and pool builders still derive their slots from ONE `selected` slice (v41_bridge.rs:9972, :9996) and ids_for_kernel is one flat list (:10064), so a per-token selection means the slabs must hold the union of the tokens' experts with per-token slot maps -- and the expert cache's owner/used_at bookkeeping is keyed by expert id, which stays correct, while slab_ids becomes per-token. It also does not say the sum6 side is free: its dst already strides by token*nb1 and its id read is the same nbi1 form, but that has to be confirmed against the same reasoning rather than assumed from this row.",
       "measured_by": "source reading of moe.metal, v41_bridge.rs, macos.rs; no run",
       "date": "2026-11-16"
+    },
+    {
+      "id": "both_served_moe_kernels_are_per_token_id_native_and_the_batch_proof_is_on_a_different_kernel_2026_11_16",
+      "finding": "The previous row left the sum6 side to be confirmed rather than assumed. It confirms, and in the stronger direction: the served down kernel reads the expert id DIRECTLY from a per-token id list (`token_ids[expert_slot]`), so it is not the constrained side -- the pair kernel is, because it needs the expert's bytes as separately bound pointers rather than as an index. Separately, the 3-token byte-exactness proof already committed exercises routed_moe_slots6_batch, i.e. kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32, which is NOT the served kernel: the served path uses the _id_ family named by MoEExpertQuant::pair_kernel. The proof is sound for what it ran against, and that is not what serves tokens.",
+      "count_based_evidence": {
+        "sum6_token_on_y": "moe.metal:5917 `const uint token = tgpig.y;`",
+        "sum6_per_token_ids": "moe.metal:5918 `device const int32_t *token_ids = (device const int32_t *)(ids + (uint64_t)token * args.nbi1);`",
+        "sum6_reads_expert_directly": "moe.metal:5927 `const int32_t expert = token_ids[expert_slot];` then src0s + (expert - tp_expert_base)*nb02 -- the id indexes the tensor, so no per-expert binding is needed",
+        "sum6_token_strides": "moe.metal:5919 src1 + token*nb12; :5988 dst + token*nb1",
+        "pair_is_the_constrained_side": "moe.metal:3605-3611 the pair kernel reads i02 from the id list but then requires src0_gate/src0_up with (int64_t)i02b * args.nb02 -- one bound tensor plus an id offset, which is why the six-slot variant exists at all",
+        "served_pair_is_id_family": "v41_bridge.rs:10609-10612 MoEExpertQuant::pair_kernel returns kernel_mul_mv_id_*_pair_swiglu_f32",
+        "batch_proof_ran_slots6": "crates/ds4_metal/tests/v41_moe.rs:1111 calls routed_moe_slots6_batch -> v41_bridge.rs:9311 specialises kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32",
+        "served_probe_uses_ids": "crates/ds4_metal/tests/v41_served_moe_kernel_timing.rs:17-23 states it drives `V41Bridge::routed_moe_ids`, the exact call v41_step.rs makes 40 times a token",
+        "both_id_kernels_share_the_stride": "v41_bridge.rs:8736 nbi1 = selected_experts * 4 is set once for the shared args struct both _id_ kernels receive"
+      },
+      "why_this_matters": "It makes the widening a known quantity on both kernels rather than on one: z spans used*n_tokens for the pair kernel, y spans n_tokens for the sum6 kernel, both id reads already stride by nbi1, and nb1/nb12 are already per-token output and input strides. What is left is host-side only -- building slab_ids per token, and the union-of-experts slab the pool has to hold -- which is bookkeeping, not a kernel.",
+      "what_this_does_not_say": "It does not say the 604 CB / 9860 dispatch counts move, and it does not say the four-slot aggregate improves. Widening the MoE encode raises work per submission; whether four slots then run at ~4x is what still has to be measured, and per the 66.0 drift rule the evidence for it has to be count-based or interleaved rather than wall-clock.",
+      "measured_by": "source reading of moe.metal, v41_bridge.rs, v41_moe.rs, v41_served_moe_kernel_timing.rs; no run",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
