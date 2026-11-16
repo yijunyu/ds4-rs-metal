@@ -1914,6 +1914,57 @@
     "Wall-clock fields here are from a host that drifts 39-46% over a 3-run protocol. The 14 hot tokens are consecutive within one process, so the RATIO pre:post is far more trustworthy than the absolute ms."
    ],
    "measured_or_credited": "measured: 14 steady-state tokens, split sums exactly, no code changed and no tok/s claim"
+  },
+  "drain_scales_with_commit_count_arm_2026_11_15": {
+   "why": "The prior entry priced the commit lever analytically at ~207 us of pre per commit and flagged it as arithmetic to be tested. DS4_V41_PHASE_MOE_TAIL=0 gives a bit-identical arm differing only in commit count (386 vs 306, 80 apart), both at 40 host charges, so the slope is now measured rather than multiplied out.",
+   "instrument": {
+    "arm": "DS4_V41_PHASE_MOE_TAIL=0 (386 cbs) vs default (306 cbs); DS4_V41_DRAIN_SPLIT=1 + DS4_V41_CB_CENSUS=1",
+    "script": "/tmp/r8_arm.sh",
+    "logs": [
+     "/tmp/ds4-v41-tailon.log",
+     "/tmp/ds4-v41-tailoff.log"
+    ],
+    "steady_state_filter": "tokens whose host total < 2 ms, i.e. expert cache warm; 17 of 33 tokens on each arm",
+    "caveat": "the two arms ran as separate processes back to back, NOT interleaved in one process, so this is weaker than an interleaved A/B. The drift-immune fields are the counts (306/386 cbs, 40 host charges both)."
+   },
+   "measured_steady_state_medians_ms": {
+    "tailon_306cbs": {
+     "pre": 47.7,
+     "post": 49.0,
+     "drain": 95.8,
+     "gpu": 81.0,
+     "encode": 28.9,
+     "step": 213.8
+    },
+    "tailoff_386cbs": {
+     "pre": 54.8,
+     "post": 59.5,
+     "drain": 113.7,
+     "gpu": 79.8,
+     "encode": 28.0,
+     "step": 229.7
+    },
+    "delta": {
+     "pre": 7.1,
+     "post": 10.5,
+     "drain": 17.9,
+     "gpu": -1.2,
+     "encode": -0.9,
+     "step": 15.8
+    }
+   },
+   "what_it_shows": [
+    "GPU busy is FLAT across the two arms (-1.2 ms) while drain rises 17.9 ms. The 80 extra commits therefore cost device-queue time, not device-compute time -- the signature of per-commit submission overhead rather than more work.",
+    "pre rises +7.1 ms over 80 removed commits = +89 us/commit, same sign as the predicted +207 us/commit and about 43% of that slope. The analytic projection was the right order and the right direction.",
+    "post ALSO rises, +10.5 ms. The earlier model that treated post (completion delivery) as not addressed by removing commits is not supported: both halves of drain scale with the commit count on this evidence.",
+    "So drain is per-commit in both halves, and the accepted moe_tail fusion is worth roughly 18 ms of drain and ~16 ms of step on this pairing."
+   ],
+   "what_it_does_not_say": [
+    "The two arms are separate processes on a host that drifts 39-46% over a 3-run protocol, so the absolute deltas carry that risk. The step delta (15.8 ms) is smaller than the drain delta (17.9 ms), which is internally consistent only if gpu fell slightly -- it did -- but a single process interleaving would settle it.",
+    "89 us/commit vs the predicted 207 us/commit is a 43% match, not a confirmation of the coefficient. The per-commit average is not constant across the range and 306/386 are only two operating points.",
+    "No tok/s claim: the step medians (213.8 / 229.7) are for a single token each in a cold process. Only the counts are drift-immune."
+   ],
+   "measured_or_credited": "measured: paired bit-identical arms, 80-commit difference, GPU busy flat and drain up; no code changed, no tok/s claim"
   }
  },
  "reference_engines": {
