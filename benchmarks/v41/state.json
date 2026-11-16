@@ -205,6 +205,23 @@
       "risks": "The dst side does NOT generalize for free on the pair kernel: dst_gate_cur is offset by 'idx*args.ne0 + i12*args.ne1*args.ne0' so it already carries i12, but the mid/down side computes 'pair_row = i12*nei0 + idx' against a mid buffer that is currently sized used*mid_dim for ONE token (v41_bridge.rs:9305-9309 allocates gbuf/ubuf/mbuf at act_len = used*mid_dim). The destination buffers and mid_row_stride/weight_stride must grow to used*n_tokens before n_tokens is raised, or the kernel writes past the slab. This is the same class of failure that killed DS4_V41_CB_BATCH at 6128d72 (use-after-free), so the buffer sizing is the thing to land first and verify by dispatch count before any timing.",
       "measured_by": "source reading only; no run, no wall clock, so it is admissible under the round 66.0 drift constraint",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_two_slots6_kernels_use_different_grid_axes_for_the_token_dimension_2026_11_16",
+      "finding": "The pair and sum6 slots6 kernels do NOT carry the token dimension on the same grid axis, so the previous row's 'z = n_tokens*used' covers only half the pair. pair reads the composite token*expert index from z ('iid1 = tgpig.z / args.nei0', 'idx = tgpig.z % args.nei0') and never reads tgpig.y. sum6 reads the token from y ('const uint token = tgpig.y'), indexes 'src1 + token*args.nb12' and writes dst per token, and never reads tgpig.z in its preamble. v41 launches pair as (gate_groups, 1, used) and sum6 as (down_groups, 1, 1), so sum6 has its token axis collapsed to y = 1 independently of the pair's z extent. Raising only the pair's z would give the pair B tokens while sum6 still produced one, with no error raised.",
+      "count_based_evidence": {
+        "pair_uses_z_for_token_expert": "benchmarks/ds4_msl/upstream_v41/metal/moe.metal:3903-3904 (iid1 = tgpig.z / args.nei0; idx = tgpig.z % args.nei0)",
+        "pair_never_reads_y": "benchmarks/ds4_msl/upstream_v41/metal/moe.metal:3878-3965 (no tgpig.y anywhere in the kernel body)",
+        "sum6_uses_y_for_token": "benchmarks/ds4_msl/upstream_v41/metal/moe.metal:6019 (const uint token = tgpig.y)",
+        "sum6_token_input_stride": "benchmarks/ds4_msl/upstream_v41/metal/moe.metal:6020 (token_src1 = src1 + token*args.nb12)",
+        "sum6_ignores_z": "benchmarks/ds4_msl/upstream_v41/metal/moe.metal:6000-6050 (preamble reads x and y only)",
+        "v41_pair_launch": "crates/ds4_metal/src/v41_bridge.rs:9364 (MTLSize::new(gate_groups, 1, used as u64))",
+        "v41_sum6_launch": "crates/ds4_metal/src/v41_bridge.rs:9388 (MTLSize::new(down_groups, 1, 1))"
+      },
+      "correction": "This corrects the previous row (the_batch_dimension_is_present_in_the_kernels_and_collapsed_at_every_call_site_2026_11_16), which recorded the sum6 launch as (down_groups, 1, 1) without stating that y is sum6's token axis. The previous row's substantive claim -- that the token dimension exists in the kernels and args constructor and is collapsed at the call sites -- stands and is strengthened: there are TWO independent collapses on two different axes, and setting them consistently is part of the work rather than a detail of it.",
+      "why_it_matters": "A batching change that raises the pair grid's z and the n_tokens argument but leaves sum6's y at 1 would produce the wrong output for tokens 2..B while every dispatch count still looked plausible -- the exact failure shape the gates exist to catch. The mid buffer also has to be read with the right per-token stride: sum6 consumes mid through nb11/nb12, while pair writes it through mid_row_stride/weight_stride, so the layout that satisfies both is the thing to derive before either extent is raised.",
+      "measured_by": "source reading only; no run, no wall clock",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
