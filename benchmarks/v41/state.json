@@ -105,6 +105,15 @@
       "correction": "This round first priced a hypothetical: four slots batching with GPU and serialization both flat would give 4000/191.27 = 20.91 tok/s. That figure is WRONG as a projection and is superseded. It assumed the batch adds no per-slot cost, whereas cluster_kpi measures a real four-slot run at 7.295 aggregate. 20.91 is an upper bound on a batch that does not exist, not a forecast, and it is still below 24.8.",
       "measured_by": "Values read from benchmarks/v41/state.json: coder_kpi.step_ms, coder_kpi.note, cluster_kpi.aggregate_tok_s_median, cluster_kpi.per_slot_tok_s_median",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_four_slot_batch_ran_serially_overlap_factor_0_945_2026_11_16",
+      "finding": "cluster_kpi's four-slot batch did not overlap at all. Its own decode_windows_s [17.1, 17.32, 17.07, 18.15] sum to 69.64 s against a batch_wall_s of 73.7 s, giving an overlap factor sum(window)/wall = 0.945 where 1.0 means perfectly serial and 0.25 would mean four-way concurrency. wall / mean(window) = 4.23, i.e. the four requests ran one after another. Recomputing the harness's own aggregate formula, 4*(128-1)/69.64 = 7.295, reproduces the stored aggregate_tok_s_median to three decimals, so the reading is the stored one.",
+      "calibration": "Arithmetic over cluster_kpi values only; no wall-clock comparison between arms, so the 39% host drift is not involved. The 0.945 is a ratio of two times measured inside the SAME batch, which is exactly the same-process-lifetime evidence the campaign requires.",
+      "why_it_matters": "This names the aggregation gap. cluster_kpi's 6.946 / 7.295 is not a batching engine measured under load; it is four sequential requests, so the 0.979x-vs-per-slot ratio is the arithmetic of serialization and not an efficiency loss to tune. bench/v41_slots.py predicted this outcome in its own docstring before the run -- 'with a serialising worker the windows are disjoint, so the aggregate equals the single-slot rate no matter how many requests are queued' -- and the measurement matches that branch. The route to 17.5 is therefore a scheduling change and not a kernel change, and no four-slot number above the single-slot rate can be claimed until the worker loop can advance more than one session.",
+      "correction": "cluster_kpi's key is aggregate_tok_s_median with slots=4, which reads as a concurrency result. It is a QUEUE result. The field is not wrong -- the harness computes an overlap-aware aggregate exactly as documented -- but the label invites the wrong inference, so any statement about four-slot capability must carry the 0.945 overlap factor.",
+      "measured_by": "Values read from benchmarks/v41/state.json cluster_kpi: decode_windows_s, batch_wall_s, aggregate_tok_s_median, tokens_per_slot",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
