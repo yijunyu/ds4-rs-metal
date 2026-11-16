@@ -327,6 +327,100 @@ impl<'a> V41DecodeSession<'a> {
         Ok(&self.logits)
     }
 
+    /// Step several sessions through ONE shared position, all at once.
+    ///
+    /// This is the batched entry the single-token `step` above deliberately is
+    /// not: that method's contract is one engram call per position, and a naive
+    /// batched *session* would break it. `v41_step::decode_step_batch` keeps the
+    /// contract instead of breaking it, by taking one `EngramRows` per slot and
+    /// asking each exactly once at the shared position — which is why this is a
+    /// separate entry point rather than a loop around `step`.
+    ///
+    /// Every session must sit at the SAME position, because the layer loop
+    /// decides branches that depend on `(il, pos)` once for the whole batch, and
+    /// each session must own a distinct slot, because a shared slot shares its
+    /// K/V ring. Both are checked here rather than left to produce wrong logits.
+    ///
+    /// The engram history and the device mirrors advance exactly once per
+    /// session, so a caller that feeds every slot every token sees the same
+    /// state it would have seen from N separate `step` calls — which is the
+    /// property the bit-identity gate tests.
+    pub fn step_batch(sessions: &mut [&mut Self], tokens: &[i32]) -> Result<()> {
+        let n = sessions.len();
+        if n == 0 {
+            bail!("step_batch: no sessions");
+        }
+        if tokens.len() != n {
+            bail!("step_batch: {} sessions but {} tokens", n, tokens.len());
+        }
+        // The runner is shared by every session and is only ever read here, so
+        // take that reference (and the shape/source/bridge it reaches) BEFORE
+        // the loop below hands out disjoint `&mut` pieces of each session. The
+        // token boundary (`reset_cost`) is crossed once for the batch, exactly
+        // as it is crossed once per token in the serial walk.
+        let runner = sessions[0].runner;
+        runner.bridge.reset_cost();
+        let pos = sessions[0].pos;
+        for (i, s) in sessions.iter().enumerate() {
+            if s.pos != pos {
+                bail!(
+                    "step_batch: session {i} is at position {} but session 0 is at {pos}; the \
+                     batched walk shares one position and cannot converge sessions that have \
+                     consumed different numbers of tokens",
+                    s.pos
+                );
+            }
+            if !std::ptr::eq(s.runner, runner) {
+                bail!("step_batch: session {i} belongs to a different runner than session 0");
+            }
+        }
+
+        // Each field must be borrowed from a distinct session, so hand out
+        // disjoint `&mut` pieces the same way the batch entry does for engrams.
+        let mut states: Vec<&mut V41State> = Vec::with_capacity(n);
+        let mut engrams: Vec<&mut dyn EngramRows> = Vec::with_capacity(n);
+        let mut pres: Vec<&mut Vec<f32>> = Vec::with_capacity(n);
+        let mut slots: Vec<usize> = Vec::with_capacity(n);
+        for s in sessions.iter_mut() {
+            slots.push(s.slot);
+            states.push(&mut s.state);
+            engrams.push(s.engram.as_mut());
+            pres.push(&mut s.pre);
+        }
+        for i in 0..n {
+            for j in (i + 1)..n {
+                if slots[i] == slots[j] {
+                    bail!(
+                        "step_batch: sessions {i} and {j} both own slot {}; a shared slot shares \
+                         the KV ring, so each session needs its own",
+                        slots[i]
+                    );
+                }
+            }
+        }
+
+        let src = runner.source();
+        let (outs, _reports) = v41_step::decode_step_batch(
+            &runner.bridge,
+            &src,
+            &runner.shape,
+            &mut states,
+            &slots,
+            tokens,
+            pos,
+            &mut engrams,
+            &mut pres,
+            &mut (),
+            false,
+        )?;
+
+        for (s, out) in sessions.iter_mut().zip(outs) {
+            s.pos += 1;
+            s.logits = out;
+        }
+        Ok(())
+    }
+
     /// Walk a prompt, position by position, keeping the last token's logits.
     ///
     /// This IS the prefill: V4.1's compressed-KV and indexer caches are built by
