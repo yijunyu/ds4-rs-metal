@@ -2009,6 +2009,77 @@
     "No tok/s claim is credited for any of this; the 4.88 figure is the same arithmetic applied to one median step, not a measurement."
    ],
    "measured_or_credited": "measured inputs (commit counts, 80-commit arm slope), arithmetic output clearly separated; no code changed"
+  },
+  "slot_concurrency_blockers_are_localised_2026_11_15": {
+   "why": "The campaign's standing conclusion is that the gap to 24.8 tok/s is slot concurrency, not per-step kernel speed. That conclusion was a black box: four slots serialise, nobody had located WHY. A read-only source audit now localises both blockers to named lines, so the next round has a work-list instead of a thesis. It also corrects a wrong assumption about what blocks concurrency.",
+   "status": "READ-ONLY SOURCE AUDIT. No file modified, no benchmark run, no tok/s claim. Every claim below is a source citation or arithmetic on already-recorded numbers.",
+   "what_blocks_concurrency": [
+    {
+     "blocker_1_device_mirrors_are_process_wide": {
+      "file": "crates/ds4_metal/src/v41_bridge.rs",
+      "decl": "window_dev: Mutex<Vec<Option<metal::Buffer>>> :339 and key_cache_dev :337, sized 0..N_LAYER at :909-910",
+      "keyed_by": "layer only -- ensure_window(layer, host, head_dim) :8345; sync_window :8438; window_snapshot :8392; window_restore :8413",
+      "reached_from": "v41_step.rs:579 'let window_dev = bridge.ensure_window(il as usize, &state.window[il as usize], head_dim)?;'",
+      "mechanism": "ONE 128-row device KV ring per layer for the whole process. Two sessions blit into the same ring at pos % 128 and silently read each other's rows.",
+      "bridge_own_words": "v41_bridge.rs:8370-8377 -- 'They are single copies shared by every session ... it is WRONG for a session that adopts a prefilled state at position N'",
+      "this_is_the_shared_resource": "crates/ds4_server/src/lib.rs:250 'the GPU K/V rings are shared across sessions' is literally true of these two fields, and of nothing else"
+     }
+    },
+    {
+     "blocker_2_worker_loop_is_one_job_at_a_time": {
+      "file": "crates/ds4_server/src/lib.rs:456-499",
+      "mechanism": "rx.recv_timeout returns ONE Job; serve_inference runs prefill AND the whole decode loop to completion inside catch_unwind before the loop iterates. No spawn, no pool, no yield.",
+      "runner_is_not_send": "lib.rs:213-214 -- the runner is !Send, so it cannot move to a second thread; the only available shape is N sessions interleaved on the one worker thread",
+      "consequence": "a second request never starts until the first finishes, regardless of what the device mirrors do"
+     }
+    }
+   ],
+   "what_does_NOT_block_concurrency": [
+    "Not the borrow checker. A signature scan of all 10563 lines of v41_bridge.rs finds exactly one &mut self method and it belongs to LayerPool (:493), a stack-local LRU expert pool, not V41Bridge. Every bridge method on the decode path takes &self.",
+    "Not a compile error. V41DecodeSession (v41_runner.rs:254) holds runner: &'a V41DecodeRunner plus its OWN V41State; two or four of them over one runner already type-check today.",
+    "Not aliasing on the runner. Every public V41DecodeRunner method is &self (:182 shape, :202 bridge, :206 source, :217 engram)."
+   ],
+   "smallest_enabling_change": {
+    "step_1": "index window_dev (and key_cache_dev) by (slot, layer) instead of layer; thread a slot id from V41DecodeSession through decode_step (v41_step.rs:484) to ensure_window (v41_bridge.rs:8345) and the mix chain at v41_step.rs:607. This removes the only correctness blocker.",
+    "step_2": "make serve_inference resumable so N sessions interleave on the one !Send worker thread. This is the larger piece; there is no coroutine/state-machine precursor in the tree.",
+    "step_3": "revisit the prefix-cache invariant: V41_PREFIX_CACHE (gen.rs:196) is a process-global Mutex<Option<V41PrefixEntry>> holding ONE snapshot, and its correctness argument IS the serialisation at lib.rs:247-259."
+   },
+   "no_batched_escape_hatch": {
+    "search": "step_batch / n_seq / seq_id / base_slot / kv_slots return ZERO Rust hits in the v41 path (only llama.cpp shim C files)",
+    "why_deliberate": "v41_runner.rs:279-283 -- the engram is asked for exactly one position per call; skipping shifts every row after it and calling twice consumes a position, and 'Both are silent'",
+    "conclusion": "for Ds41 this is a MISSING API SURFACE, not a disabled flag"
+   },
+   "falsifier_carried_forward": {
+    "warning": "METAL'S QUEUE IS SERIAL (v41_bridge.rs:203-204). N slots interleave but never execute GPU work simultaneously, so four slots buy OVERLAP OF HOST ENCODE WITH DEVICE WORK, not 4x device throughput.",
+    "arithmetic_on_recorded_medians_ms": "213.8 step = 81.0 GPU + 95.8 drain + 28.9 encode + 17.8 upload + 0.1 host",
+    "ceiling": "a maximally optimistic overlap that hid ALL host work except drain still leaves GPU+drain = 176.8 ms per slot; four slots of that is 5.66 aggregate tok/s, which is BELOW the 6.946 already recorded. Any plan that assumes 4x from four slots contradicts this unless the drain itself is overlapped across slots.",
+    "therefore": "the target is reachable only by ALSO overlapping drain across slots -- which the serial queue permits only if slot B's GPU work is in flight while slot A's host waits. That is the specific mechanism to build and test next.",
+    "corroboration": "the ledger's own control agrees the host CAN do it: llama.cpp goes 10.65 -> 33.375 aggregate (3.13x) on this same host, export and protocol, while ours goes 6.432 -> 4.521."
+   },
+   "measured_or_credited": "measured/read: source citations from a read-only audit plus arithmetic on previously recorded medians; NO new measurement, NO tok/s claim, NO code changed"
+  },
+  "drain_is_per_buffer_so_slots_can_overlap_2026_11_15": {
+   "why": "The blocker analysis recorded a falsifier: four slots buy host/device overlap, not 4x, and a maximally pessimistic arithmetic (all host work serial) put four slots at 5.66 aggregate, BELOW the 6.946 already recorded. That falsifier turns on ONE question -- does a slot's drain block the whole queue, or only that slot's own command buffer? The source answers it, and the answer is what makes the concurrency plan viable or worthless.",
+   "status": "READ. Source citation only. No benchmark, no tok/s claim.",
+   "what_the_code_does": {
+    "file": "crates/ds4_metal/src/v41_bridge.rs:2173-2199",
+    "call": "cb.wait_until_completed()",
+    "meaning": "waits on ONE SPECIFIC command buffer, not on the queue. On a serial queue this returns as soon as THAT buffer completes. It does not prevent the host from encoding another slot's buffer, and it does not prevent the device from executing work already committed.",
+    "the_only_serial_resource": "v41_bridge.rs:203-204 -- 'Metal's queue is serial, so deferring the wait preserves GPU execution order for free'. The QUEUE is serial; the WAIT is per-buffer."
+   },
+   "why_this_decides_the_plan": "The overlap is available exactly when the host encodes slot B's command buffers BEFORE waiting on slot A's. Today the host commits-then-waits immediately, 306 times per token, so no overlap exists and four slots sum their step times (the observed 6.432 -> 4.521 fall). Reordering to encode B then wait A is what converts the serial queue into aggregate throughput, and it is a HOST-SIDE scheduling change, not a kernel change.",
+   "corrected_bounds": {
+    "pessimistic_bound_DISCARDED": "213.8 ms per slot fully serial => 4 slots = 5.66 aggregate. This is the bound for a host that waits immediately, i.e. what we do today. It is NOT a property of Metal.",
+    "optimistic_bound": "81.0 ms GPU busy per slot is the part that INTERLEAVES in count on the one queue; the 132.8 ms of host-side drain+encode+upload can hide under other slots' GPU work. Four slots at GPU-bound would be 4/0.081 ~ 49 tok/s ceiling, far above the 24.8 target.",
+    "realistic_target": "24.8 aggregate needs 161.3 ms/step per slot with four slots interleaved; our fast single-slot step is 146.1 ms, already under it. So the target needs OVERLAP, not a faster step -- consistent with the_gap_is_slot_concurrency_not_step_speed_2026_11_15."
+   },
+   "the_work_list": [
+    "1. index window_dev / key_cache_dev by (slot, layer); thread slot through decode_step -> ensure_window (correctness blocker)",
+    "2. make the worker loop hold N in-flight sessions on the one !Send runner thread (resumable serve_inference)",
+    "3. reorder the commit/wait so slot B is encoded before slot A is waited on -- this is the step that actually produces the overlap",
+    "4. revisit V41_PREFIX_CACHE (gen.rs:196), a process-global single-snapshot Mutex whose correctness argument is the serialisation being removed"
+   ],
+   "measured_or_credited": "read: one source citation plus arithmetic; no new measurement and no tok/s claim"
   }
  },
  "reference_engines": {
