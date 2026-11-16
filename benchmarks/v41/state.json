@@ -458,6 +458,21 @@
       "what_this_does_not_say": "It does not say the widening is fast, and it does not say the 604 command buffers and 9860 dispatches per four-slot step would fall. It says the widening is expressible on the kernel that production already uses, and that the remaining work is allocation, copying and id bookkeeping in one file. Any speed claim still has to come from a count-based measurement.",
       "measured_by": "Reading moe.metal and v41_bridge.rs source; not run",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_token_axis_is_dispatch_free_and_the_growth_was_the_probe_2026_11_16",
+      "what_was_measured": "The served routed-MoE pair and sum6 kernels, driven through routed_moe_ids_batch at n_tokens 1..4 on layer 10 with gate_up=IQ2_XXS down=IQ2_XXS, each token carrying its OWN disjoint six-expert selection.",
+      "correctness": "All 10 token-slices (1+2+3+4) came back BIT-IDENTICAL to their own single-token routed_moe_ids call: worst |d| 0.000e0 on both out (5120) and mid (13824) per token. The pair kernel reads ids + iid1*nbi1 and the sum6 kernel reads ids + token*nbi1, so a token axis is a layout change, exactly as rows 34-38 said.",
+      "dispatch_amortisation": {
+        "measured": "2 dispatches at EVERY n_tokens: 1 pair (kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32_s600=2) + 1 sum6 (kernel_mul_mv_id_iq2_xxs_sum6_f32_s600=2). per-token cost 1.000x of one token.",
+        "threadgroups": "pair tg 1728/3456/5184/6912 at n_tokens 1/2/3/4 (linear in tokens, one dispatch); sum6 tg 640/1280/1920/2560 likewise.",
+        "conflicts": "0 on every arm, now ASSERTED rather than printed -- a ranking read off a nonzero conflict count is not a ranking."
+      },
+      "the_retracted_reading": "An earlier run of this same probe reported 10/12/14/16 dispatches and 1.600x per-token cost, and that reading was WRONG. kernel_dispatches reads counters that only reset_cost zeroes; the probe never reset between arms, so each arm's figure was a running total from the reference loop and the arms before it. The delta of 2 was the probe leaking, not the bridge multiplying. The probe now calls reset_cost before each arm, which is what makes an arm an independent measurement.",
+      "what_this_actually_answers": "Row 38 asked two things. Does the served kernel honour a per-token id list -- YES, bit-for-bit. Does the 604 CB / 9860 dispatch count fall -- the per-token MoE dispatch count does not GROW, which is the amortisation the aggregate KPI needs at this stage. It does NOT yet say the whole step's commit count falls: that needs the same treatment applied to the rest of the stack.",
+      "what_this_does_not_say": "It does not say the widened path is faster. Nothing here is a timed A/B, and the 39% host drift rule forbids a wall-clock comparison outside one process lifetime. Any speed claim must still come from count-based or interleaved evidence.",
+      "measured_by": "DS4_BENCH_SERVED_MOE=1 target/release/deps/v41_served_moe_batch_selection --nocapture; 1 passed, 0 failed",
+      "commit": "c403ae5"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
