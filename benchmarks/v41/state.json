@@ -890,6 +890,23 @@
       "what_this_does_not_say": "It does not say any of this is implemented, and it does not say the arithmetic is sufficient for correctness. It is a derivation from the kernel's own indexing expressions, not a measurement. It must be validated by model-output bit identity against the one-token walk, never by shape or length checks: the `round: false` regression at `v41_bridge.rs:10439-10443` moved the argmaxes to [201, 15, 201, 134] from [305, 305, 16, 145] with every buffer correctly sized.",
       "measured_by": "Derived from the indexing expressions in `kernel_dsv4_hc_expand4` (`dsv4_hc.metal:652-692`) and the argument construction in `encode_hc_expand` (`v41_bridge.rs:3113-3168`) at commit `53ecc42`.",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_engram_rows_are_a_borrow_of_the_readers_own_buffer_so_one_reader_per_slot_is_a_correctness_requirement_not_a_style_choice_2026_11_16",
+      "finding": "`EngramRows::rows_for` (`crates/ds4_engine/src/engram.rs:1019-1031`) returns `&[Vec<f32>]` that is a borrow of the READER'S OWN INTERNAL BUFFER: the body ends with `let (tables, rows, ids) = (&self.tables, &mut self.rows, &self.ids);` ... `Ok(&self.rows)`. It is `&mut self` and the returned slice aliases `self.rows`. Two consequences bear directly on the widened entry: (1) a second `rows_for` call on the SAME reader overwrites the rows the first call returned, so holding a slice across a later call on that reader is a silent wrong-answer bug, not a lifetime error, if the borrows do not overlap; and (2) the N slots must therefore each own a DISTINCT reader -- exactly one reader per slot, never one reader walked twice for two slots.",
+      "why_the_hoist_is_still_feasible": "The hoist the widened body needs -- one `rows_for` per slot BEFORE the shared layer loop -- is still expressible, because `engrams: &mut [&mut dyn EngramRows]` is a slice of disjoint handles: N simultaneous disjoint `&mut` reborrows through distinct indices are permitted, so the N row slices can be held live across the shared `for il in 0..N_LAYER` loop. But this is precisely the kind of borrow subtlety that makes the change delicate, and it is the reason the hoist must be a single explicit step before the layer loop rather than a call placed wherever it is convenient.",
+      "the_contract_that_makes_this_load_bearing": "The contract at `engram.rs:871-882` is that `rows_for` is called EXACTLY ONCE PER POSITION, IN ORDER, and that calling it twice consumes a position while skipping a call shifts every later row. `decode_step` currently satisfies this because it is called once per token and calls `rows_for` once inside `decode_step` (the call is at `v41_step.rs:509`, before `for il in 0..N_LAYER` at `:532`). A widened body that called `rows_for` inside the layer loop would break the contract by a factor of N_LAYER.",
+      "count_based_evidence": {
+        "engram_reads_per_position_required_by_the_contract": 1,
+        "engram_layers_that_consume_rows": 2,
+        "n_layer_per_the_loop_bound": 40,
+        "readers_required_per_widened_slot": 1,
+        "readers_that_may_be_shared_between_slots": 0,
+        "engram_reads_per_position_if_the_call_stayed_in_the_layer_loop": 40
+      },
+      "what_this_does_not_say": "It does not say the hoist is implemented or that it preserves the walk. It is a reading of the reader's body and lifetime shape, not a measurement, and it must be gated by comparing the widened arm's logits bit-for-bit against N separate single-token walks. Note also that a distinct reader is not the same thing as a distinct DEVICE SLOT: the `reset_session_mirrors` finding recorded separately says resetting a mirror is not a cold start, so the gate must give each arm its own slot as well as its own reader.",
+      "measured_by": "Direct reading of `EngramReader::rows_for` at `crates/ds4_engine/src/engram.rs:1019-1031` and of the call site at `crates/ds4_metal/src/v41_step.rs:509` at commit `e91ad83`.",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
