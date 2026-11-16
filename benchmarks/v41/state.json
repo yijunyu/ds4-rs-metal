@@ -751,6 +751,22 @@
       "what_this_does_not_say": "It does not implement decode_step_batch, does not claim any widening is done or bit-exact, and carries no timing. It also does not claim the shared segment is free: resolving weights and the arm decisions still costs host work once per layer, which the ledger's earlier budget arithmetic already accounts for separately (encode 34.7 ms, drain 61.0 ms of the 195.0 ms step).",
       "measured_by": "source reading of crates/ds4_metal/src/v41_step.rs:62,73,82,87,100,112,229,432,442,544,545,788,849,874-875,991,996,1251,1303-1344",
       "date": "2026-11-16"
+    },
+    {
+      "id": "decode_step_returns_a_flat_pair_so_a_widened_entry_must_return_n_of_them_and_aggregate_engram_ns_2026_11_16",
+      "finding": "`decode_step` (v41_step.rs:492) returns `Result<(Vec<f32>, StepReport)>` and ends at :1408 with `Ok((out, report))`. `StepReport` (:356-373) is a flat Copy struct with exactly two fields: `fused_attn_output: bool` (:364) and `engram_ns: u64` (:372) -- no containers, no per-layer data. So a widened entry must return N of these pairs (or a struct holding N logits vectors and N reports); it cannot return one StepReport for N tokens.",
+      "the_aggregation_detail": "`engram_ns` is documented (:365-372) as 'Nanoseconds spent reading this position's engram rows ... Reported because the read is the one part of a step that touches the disk, and it lands in neither the GPU counter nor any command buffer's attribution -- it would otherwise be invisible inside `rest`, which is exactly where a harness that prefetched the rows used to hide it altogether.' N tokens at one position incur N engram reads, so the widened entry must either report N per-token engram_ns values or aggregate them as a SUM. Reporting one token's engram_ns for the whole batch would under-report by a factor of N the single host read that touches disk -- and that field exists precisely to keep such host work visible.",
+      "why_it_matters": "It pins the shape the widened entry must have and closes a silent under-reporting hole in the one field that exists to expose host-side disk work. It also confirms the batch entry needs no change to StepReport itself, only N of them -- consistent with the already-recorded conclusion that `V41State` needs no structural change either.",
+      "count_based_evidence": {
+        "StepReport_fields": "2 (fused_attn_output, engram_ns)",
+        "StepReport_container_fields": "0",
+        "engram_reads_per_batch": "N, one per token, N rows_for calls before the layer loop",
+        "callers_of_decode_step_outside_v41_step_rs": "0 (the ds4_engine hits are a different function, decode_step_with_attn)",
+        "decode_step_line_span": "492-1408, ending Ok((out, report))"
+      },
+      "what_this_does_not_say": "It does not implement decode_step_batch, does not claim any widening is done or bit-exact, and carries no timing. It does not claim StepReport should gain fields -- it says the batch entry returns N of them and sums or lists engram_ns.",
+      "measured_by": "source reading of crates/ds4_metal/src/v41_step.rs:356-373, :492, :1400-1408 and a repo-wide grep for decode_step callers",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
