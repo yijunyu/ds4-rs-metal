@@ -9222,14 +9222,59 @@ impl V41Bridge {
         n_total_expert: u32,
         clamp: f32,
     ) -> Result<RoutedMoe> {
+        self.routed_moe_slots6_batch(experts, x, route_weights, mid_dim, out_dim, n_total_expert, clamp, 1)
+    }
+
+    /// The same six-slot routed MoE over `n_tokens` tokens in ONE dispatch pair.
+    ///
+    /// This is the batch form the single-token entry cannot express. The layout
+    /// falls out of the strides the kernels already use, so nothing below the
+    /// call site changes: with `t` the token index and `s` the expert slot,
+    /// pair writes gate/up/down-mid at `(t*used + s)*mid_dim`, sum6 reads mid
+    /// at the same place (`token*nb12 + slot*nb11`), and sum6 writes out at
+    /// `t*out_dim`. All four are therefore token-major with the token stride the
+    /// kernels already compute; the only thing the single-token path was missing
+    /// is a token extent large enough to hold them.
+    ///
+    /// The two kernels carry the token index on DIFFERENT grid axes -- pair on
+    /// `z` (`iid1 = tgpig.z / nei0`), sum6 on `y` (`token = tgpig.y`) -- so the
+    /// two dispatches are widened separately. Sharing one axis between them
+    /// produces wrong output for tokens 2..n rather than a crash, which is why
+    /// the extents are written out here rather than derived from a common value.
+    #[allow(clippy::too_many_arguments)]
+    pub fn routed_moe_slots6_batch(
+        &self,
+        experts: &[RoutedExpert],
+        x: &[f32],
+        route_weights: &[f32],
+        mid_dim: u32,
+        out_dim: u32,
+        n_total_expert: u32,
+        clamp: f32,
+        n_tokens: u32,
+    ) -> Result<RoutedMoe> {
         let used = experts.len();
         if used != 6 {
             bail!("the slots6 kernels take exactly six experts, not {used}");
         }
-        if route_weights.len() != used {
-            bail!("{} route weights for {used} experts", route_weights.len());
+        if route_weights.len() != used * n_tokens as usize {
+            bail!(
+                "{} route weights for {used} experts over {n_tokens} tokens",
+                route_weights.len()
+            );
         }
-        let in_dim = x.len() as u32;
+        if n_tokens == 0 {
+            bail!("routed MoE: zero tokens");
+        }
+        // `x` is `n_tokens` token rows back to back, so its length is the token
+        // count times one row; the row itself must still be the model width.
+        if x.len() % n_tokens as usize != 0 {
+            bail!(
+                "{} floats is not a whole number of rows over {n_tokens} tokens",
+                x.len()
+            );
+        }
+        let in_dim = (x.len() / n_tokens as usize) as u32;
         if in_dim % 256 != 0 || mid_dim % 256 != 0 {
             bail!("routed MoE: his host refuses in_dim {in_dim} / mid_dim {mid_dim} unless both \
                    are multiples of 256");
@@ -9302,11 +9347,16 @@ impl V41Bridge {
             (route_weights.len() * 4) as u64,
             shared,
         );
+        // One expert-slot block per token: `act_len` is the single-token size and
+        // the kernels index the token dimension on top of it, so every activation
+        // buffer is `n_tokens` of them. `out` is `out_dim` a token, and sum6
+        // already steps it by `token * nb1` with `nb1 = out_dim * 4`.
         let act_len = used * mid_dim as usize;
-        let gbuf = self.out_buffer((act_len * 4) as u64, shared);
-        let ubuf = self.out_buffer((act_len * 4) as u64, shared);
-        let mbuf = self.out_buffer((act_len * 4) as u64, shared);
-        let obuf = self.out_buffer((out_dim as usize * 4) as u64, shared);
+        let act_bytes = (act_len * n_tokens as usize * 4) as u64;
+        let gbuf = self.out_buffer(act_bytes, shared);
+        let ubuf = self.out_buffer(act_bytes, shared);
+        let mbuf = self.out_buffer(act_bytes, shared);
+        let obuf = self.out_buffer((out_dim as usize * n_tokens as usize * 4) as u64, shared);
 
         let gate_args = MulMvIdArgs::routed(
             in_dim,
@@ -9316,7 +9366,7 @@ impl V41Bridge {
             gate_expert_bytes as u64,
             1,
             used as u32,
-            1,
+            n_tokens,
             ROUTED_NR0,
         );
         let down_args = MulMvIdArgs::routed(
@@ -9327,7 +9377,7 @@ impl V41Bridge {
             down_expert_bytes as u64,
             used as u32,
             used as u32,
-            1,
+            n_tokens,
             ROUTED_NR0,
         );
         let act = MoeSwigluWeightArgs {
@@ -9379,8 +9429,11 @@ impl V41Bridge {
             enc.set_buffer(17, Some(&mbuf), 0);
             enc.set_buffer(18, Some(&wbuf), 0);
             enc.set_threadgroup_memory_length(0, ROUTED_GATE_SMEM);
+            // pair carries the token on `z`: `iid1 = tgpig.z / nei0` is the token
+            // and `idx = tgpig.z % nei0` the expert slot, so z is the two
+            // together, token-major.
             self.counted_dispatch(enc, 
-                MTLSize::new(gate_groups, 1, used as u64),
+                MTLSize::new(gate_groups, 1, used as u64 * n_tokens as u64),
                 MTLSize::new(32, ROUTED_NSG, 1),
             );
             enc.end_encoding();
@@ -9400,8 +9453,11 @@ impl V41Bridge {
             enc.set_buffer(8, Some(&obuf), 0);
             // The down side asks for no threadgroup memory, and his encoder
             // skips the call entirely rather than passing zero.
+            //
+            // sum6 carries the token on `y` (`const uint token = tgpig.y`), NOT on
+            // z the way pair does. z stays 1 here.
             self.counted_dispatch(enc, 
-                MTLSize::new(down_groups, 1, 1),
+                MTLSize::new(down_groups, n_tokens as u64, 1),
                 MTLSize::new(32, ROUTED_NSG, 1),
             );
             enc.end_encoding();
@@ -9420,10 +9476,10 @@ impl V41Bridge {
             v
         };
         Ok(RoutedMoe {
-            gate: read(&gbuf, act_len),
-            up: read(&ubuf, act_len),
-            mid: read(&mbuf, act_len),
-            out: read(&obuf, out_dim as usize),
+            gate: read(&gbuf, act_len * n_tokens as usize),
+            up: read(&ubuf, act_len * n_tokens as usize),
+            mid: read(&mbuf, act_len * n_tokens as usize),
+            out: read(&obuf, out_dim as usize * n_tokens as usize),
             // The slots6 path takes no tail: it is the Q2 export's arm, and the
             // chained tail is wired on the ids path the IQ1_S walk uses.
             tail: None,

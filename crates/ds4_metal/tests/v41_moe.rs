@@ -1011,3 +1011,161 @@ fn layer_0_closes_end_to_end_on_his_kernels() {
         hash(&next)
     );
 }
+
+/// The batch form of the six-slot routed MoE must agree with the single-token
+/// form token for token.
+///
+/// The single-token call is the oracle here, and it is already pinned to his
+/// engine by `the_routed_experts_match_the_reference_at_two_layers` above, so
+/// this test does not need a fixture row of its own: it inherits that one.
+///
+/// **Why this earns its keep.** The two slots6 kernels carry the token index on
+/// different grid axes -- the pair kernel on `z` (`iid1 = tgpig.z / nei0`) and
+/// sum6 on `y` (`token = tgpig.y`). Launching both with the same widened axis,
+/// or widening neither, does not fault: it silently leaves tokens 1..n reading
+/// and writing token 0's slots, and every token comes back equal to the first.
+/// Feeding genuinely different tokens in and requiring the per-token slices to
+/// differ from each other as well as to match their serial counterparts is what
+/// catches that. A shared-input version of this test passes against the broken
+/// axis, which is why the inputs below are perturbed per token.
+#[test]
+fn the_batched_routed_experts_agree_with_the_single_token_path() {
+    let Some(path) = gguf_path() else {
+        eprintln!("SKIP the_batched_routed_experts_agree_with_the_single_token_path: no V4.1 GGUF.");
+        return;
+    };
+    let Ok(bridge) = V41Bridge::open() else {
+        eprintln!("SKIP the_batched_routed_experts_agree_with_the_single_token_path: no device.");
+        return;
+    };
+    use ds4_metal::v41_bridge::RoutedExpert;
+
+    let g = GgufFile::open(&path).expect("open");
+    let shape = V41Shape::from_gguf(&g).expect("shape");
+    let src = ds4_engine::layer_view::MmapSource::open(&path).expect("mmap");
+    let bytes = src.as_slice();
+    let (d, ff, n_expert, used) =
+        (shape.d_embd, shape.n_ff_exp, shape.n_expert, shape.n_expert_used);
+    let gate_expert_bytes = (d as usize / 256) * 66 * ff as usize;
+    let down_expert_bytes = (ff as usize / 256) * 84 * d as usize;
+
+    let layer = 0u32;
+    let base = ffn_norm_fixture(layer);
+
+    // The same route at layer 0, re-derived rather than copied.
+    let (wgi, _) = v41_gpu::tensor_bytes(
+        &g,
+        bytes,
+        &format!("blk.{layer}.ffn_gate_inp.weight"),
+        GgmlType::F32,
+    )
+    .expect("ffn_gate_inp");
+    let logits = bridge.matmul_f32(wgi, d, n_expert, &base).expect("router matvec");
+    let bias =
+        v41_gpu::read_f32_tensor(&g, bytes, &format!("blk.{layer}.exp_probs_b.bias")).expect("bias");
+    let sel = bridge
+        .router_select(&logits, &bias, used, EXPERT_WEIGHT_SCALE, None)
+        .expect("router");
+
+    let whole = |name: &str, ty| {
+        v41_gpu::tensor_bytes(&g, bytes, name, ty).unwrap_or_else(|e| panic!("{name}: {e}")).0
+    };
+    let (ge, ue, de) = (
+        whole("blk.0.ffn_gate_exps.weight", GgmlType::IQ2_XXS),
+        whole("blk.0.ffn_up_exps.weight", GgmlType::IQ2_XXS),
+        whole("blk.0.ffn_down_exps.weight", GgmlType::Q2_K),
+    );
+    fn at(t: &[u8], stride: usize, e: i32) -> &[u8] {
+        let o = e as usize * stride;
+        &t[o..o + stride]
+    }
+    let experts: Vec<RoutedExpert> = sel
+        .selected
+        .iter()
+        .map(|&e| RoutedExpert {
+            gate: at(ge, gate_expert_bytes, e),
+            up: at(ue, gate_expert_bytes, e),
+            down: at(de, down_expert_bytes, e),
+        })
+        .collect();
+
+    // Three tokens, each a real row perturbed differently. Token 0 is the
+    // fixture input untouched, so the batch call also covers the pinned case.
+    let n_tokens = 3usize;
+    let mut x = vec![0.0f32; n_tokens * d as usize];
+    for t in 0..n_tokens {
+        for i in 0..d as usize {
+            x[t * d as usize + i] = base[i] * (1.0 + 0.05 * t as f32) + 0.001 * t as f32;
+        }
+    }
+    // Route weights per token, also distinct: the pair kernel folds them into
+    // mid, so a wrong token stride shows up here too.
+    let mut weights = vec![0.0f32; n_tokens * used as usize];
+    for t in 0..n_tokens {
+        for s in 0..used as usize {
+            weights[t * used as usize + s] = sel.weights[s] * (1.0 + 0.02 * t as f32);
+        }
+    }
+
+    let batched = bridge
+        .routed_moe_slots6_batch(
+            &experts,
+            &x,
+            &weights,
+            ff,
+            d,
+            n_expert,
+            SWIGLU_CLAMP_EXP,
+            n_tokens as u32,
+        )
+        .expect("batched routed MoE");
+    assert_eq!(batched.out.len(), n_tokens * d as usize);
+    assert_eq!(batched.mid.len(), n_tokens * used as usize * ff as usize);
+
+    let mut outs: Vec<Vec<f32>> = Vec::new();
+    for t in 0..n_tokens {
+        let row = &x[t * d as usize..(t + 1) * d as usize];
+        let w = &weights[t * used as usize..(t + 1) * used as usize];
+        let one = bridge
+            .routed_moe_slots6(&experts, row, w, ff, d, n_expert, SWIGLU_CLAMP_EXP)
+            .expect("single-token routed MoE");
+        let got = &batched.out[t * d as usize..(t + 1) * d as usize];
+        assert_eq!(
+            hash(got),
+            hash(&one.out),
+            "token {t}: the batch form disagrees with the single-token form. The suspect is the \
+             token axis: pair takes it on z (iid1 = tgpig.z / nei0) and sum6 on y (token = \
+             tgpig.y), so widening the wrong axis, or only one of them, leaves this token reading \
+             token 0's slots."
+        );
+        // The mid buffer too, since a correct out can in principle be reached
+        // from a mis-strided mid only if the errors cancel.
+        let m0 = t * used as usize * ff as usize;
+        let m1 = (t + 1) * used as usize * ff as usize;
+        assert_eq!(
+            hash(&batched.mid[m0..m1]),
+            hash(&one.mid),
+            "token {t}: mid agrees in out but not in the buffer, so the token stride into mid is \
+             wrong"
+        );
+        outs.push(one.out.clone());
+    }
+
+    // The tokens really are different, so the comparison above is not three
+    // copies of one answer agreeing with each other.
+    for a in 0..n_tokens {
+        for b in (a + 1)..n_tokens {
+            assert_ne!(
+                hash(&outs[a]),
+                hash(&outs[b]),
+                "tokens {a} and {b} produce identical output, so the per-token inputs are not \
+                 distinct and this test cannot see a collapsed token axis"
+            );
+        }
+    }
+
+    eprintln!(
+        "routed MoE batch: {n_tokens} tokens agree with the single-token path (token 0 {:016x})",
+        hash(&outs[0])
+    );
+}
