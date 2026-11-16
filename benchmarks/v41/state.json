@@ -572,6 +572,25 @@
       "what_this_does_not_say": "It is a source reading, not a measurement, and it prices nothing. It does not claim the widened entry will reach 24.8 -- the recorded host-elimination ceiling of ~11.9 tok/s still stands above it, so GPU-side work has to come down too. It does not claim the per-token-state arrangement costs nothing: it costs one more V41State per additional slot. And it does not touch the first of the two submissions a token a layer, which the two-submissions row shows is forced by the host read of the selected ids and stays forced however the consumer is shaped.",
       "measured_by": "source reading of crates/ds4_metal/src/v41_step.rs:377-402, :492-531, :532-571, :841-892; crates/ds4_metal/src/batched_decode.rs:1-40",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_slot_separability_precondition_holds_on_the_coder_export_2026_11_16",
+      "finding": "`two_interleaved_sessions_keep_their_own_state` (v41_decode_step_runs.rs:1494) is the executable precondition for any widened forward pass, and it had only ever been run against the IQ1_S shard set, which is ABSENT on this host (~/models/DeepSeek-V4.1-Flash-1017-UD-IQ1_S does not exist). It runs on the coder export by pointing DS4_V41_IQ1S_DIR at /Volumes/Data/coder/IQ2_XXS, and it PASSES: two sessions on different slots, fed DIFFERENT token streams and interleaved, each reproduced its own solo walk bit for bit (A argmax [201,201,16,150], B [201,866,6361,271]), and all 40 layers held distinct device rows between slot 0 and slot 1. The test's own doc records that this is exactly what makes the result non-vacuous: it deliberately builds the second session on a different slot and feeds the two sessions different tokens, because two sessions given the same tokens would have byte-identical rows for a legitimate reason and would pass on aliased slots. A first version of that test made precisely that mistake and reported a false alias.",
+      "why_it_matters": "It moves the widened-forward-pass precondition from 'asserted by 42adf2b keying the device KV mirrors by (slot, layer)' to 'measured on the coder weights this goal is defined over'. So the state-separability half of the widening barrier is CLOSED, and what remains is the sharing: the four loop-carried locals, the single selected_comp, the position-only window_slot, and the per-token StepReport scalars. It also says plainly what it does NOT license, in its own words: two sessions interleaved on one host thread still SERIALISE, because each decode_step commits and waits per buffer. So this is not overlap and it is not the 4x; it is permission to attempt the share.",
+      "count_based_evidence": {
+        "test": "crates/ds4_metal/tests/v41_decode_step_runs.rs:1494",
+        "fixture": "DS4_V41_IQ1S_DIR=/Volumes/Data/coder/IQ2_XXS (the default IQ1_S path is absent)",
+        "result": "1 passed; 0 failed; 4 filtered out; 20.64s",
+        "slot_mirrors": "40 layer(s) differ between slot 0 and slot 1 (40 of 40 layers hold device rows)",
+        "solo_A": "[201, 201, 16, 150]",
+        "solo_B": "[201, 866, 6361, 271]",
+        "interleaved_A": "[201, 201, 16, 150]",
+        "interleaved_B": "[201, 866, 6361, 271]",
+        "non_vacuity": "second session on a different slot, different token streams, slot rows asserted to differ"
+      },
+      "what_this_does_not_say": "It is not a concurrency or throughput measurement and quotes no wall-clock ratio -- it is deliberately counts-based because this host's within-run drift makes a ratio meaningless. It does not price the widened entry, which does not exist yet. And it does not touch the two-submissions-a-token-a-layer floor: per its own doc, each decode_step still commits and waits per buffer.",
+      "measured_by": "DS4_V41_IQ1S_DIR=/Volumes/Data/coder/IQ2_XXS target/release/deps/v41_decode_step_runs-af2fc0aac7d67106 two_interleaved_sessions_keep_their_own_state --nocapture --test-threads=1",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
