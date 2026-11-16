@@ -243,6 +243,23 @@
       "measured_by": "source reading only; no run, no wall clock",
       "date": "2026-11-16",
       "next_step": "Decide between (a) sizing gbuf/ubuf to n_tokens*mid_dim*mid_dim so the existing arithmetic is in bounds and correct-but-loose, or (b) treating gate/up as scratch that pair only needs within one threadgroup and giving every token the same region by leaving ne1 = 1 while driving i12 through the grid alone -- which requires unbinding i12 from ne1 in the write offset. (b) is tighter but changes kernel addressing; (a) costs memory and is provably safe. Whichever is chosen, the gate/up region must be checked by dispatch count and by the byte-exact gate, not by reasoning alone, because this is exactly the term that is invisible at one token."
+    },
+    {
+      "id": "the_repo_already_batches_moe_by_gathering_tokens_per_expert_2026_11_16",
+      "finding": "This repo already contains a byte-identical batched routed-MoE, and it amortizes the weight read by EXPERT-MAJOR TOKEN GATHERING rather than by widening a token grid. glm5_stream_metal.rs takes the needed experts, and for each one collects the tokens that routed to it, packs their hidden rows into one contiguous buffer, and runs ONE batched pass over all of them (swiglu_expert_batched with an explicit n_e row count, backed by matmul_expert_rows). The source states the amortization and the invariant in the same comment: 'for each needed expert (ascending), gather the tokens that routed to it (ascending s) and run its SwiGLU over ALL of them in ONE batched pass (weight read amortized across the rows) ... Byte-identical to the per-(expert,token) path: same kernels, and out[s] still accumulates experts in ascending-e order.' This is the same amortization goal as the slots6 widening, reached through a different structure, and it is already gated for bit-identity.",
+      "count_based_evidence": {
+        "gather_comment": "crates/ds4_metal/src/glm5_stream_metal.rs:1852-1857",
+        "gather_loop": "crates/ds4_metal/src/glm5_stream_metal.rs:1882-1893 (toks = tokens routed to e; x_e packed; swiglu_expert_batched over toks.len())",
+        "scoped_variant": "crates/ds4_metal/src/glm5_stream_metal.rs:1865-1878 (moe_routed_scoped, gated by DS4_MOE_GROUPED / DS4_MOE_SCOPED)",
+        "batched_expert_entry": "crates/ds4_metal/src/glm5_stream_metal.rs:391 (swiglu_expert_batched(..., n_e: usize, ...))",
+        "batched_matmul_entry": "crates/ds4_metal/src/glm5_stream_metal.rs:402 (matmul_expert_rows(..., n_e))",
+        "parity_gate": "crates/ds4_metal/src/glm5_stream_metal.rs:2839-2879 ([prefill-moe-parity] P vs per-row, bit-mismatches)"
+      },
+      "why_it_matters": "It gives the v41 batching arm a reference implementation that is already proven byte-identical on real models, and it changes which change is smallest. Widening the slots6 grid needs the gate/up addressing decision recorded in the previous row (the i12*ne1*ne0 term, 384x over-spaced). Expert-major gathering sidesteps that term entirely: each expert's pass already has the tokens contiguous in x_e, so the weight matrix is read once per expert per batch rather than once per expert per token, and no per-token grid extent is needed. The two are not mutually exclusive -- gathering composes with the six-slot binding -- but gathering is the cheaper first move and has a working precedent.",
+      "also_note": "It explains the previously unexplained fields. GlmRoutedMoeArgs carries n_tokens and mid_token_stride and laguna_session.rs sets them in 9 places, which is the consumption side of this same expert-major batch shape. So the repo has three related precedents: the gather strategy here, the GlmRoutedMoeArgs fields, and the MulMvIdArgs/slots6 token axis. They agree on the amortization and differ only in where the token index is carried.",
+      "open": "Whether expert-major gathering is applicable to v41's six-expert slab without disturbing the Q2 export's slot binding is not yet derived. The slab binds six experts at once per token precisely so the pair kernel can read six weights in one pass; gathering changes the unit from six-experts-one-token to one-expert-many-tokens, so the slab layout and the pair kernel's source of its six buffers would both have to change together. That is a larger change than the grid widening and a smaller change than a new kernel -- it should be priced against the gate/up decision before either is implemented.",
+      "measured_by": "source reading only; no run, no wall clock",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
