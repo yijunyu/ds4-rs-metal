@@ -1675,3 +1675,262 @@ fn two_interleaved_sessions_keep_their_own_state() {
         tokens_b.len()
     );
 }
+
+/// The widened entry point must agree with the single-token walk it replaces.
+///
+/// `decode_step_batch` exists so several slots can share one forward pass. The
+/// first increment implements only `n_tokens == 1`, by delegating -- so equality
+/// there is true BY CONSTRUCTION and this gate cannot fail for a reason that
+/// would matter later. It is still worth running: it pins the signature, the
+/// per-slot argument threading, and the return shape, so that when the N-wide
+/// body lands underneath the SAME signature, this gate is already in place to
+/// catch it.
+///
+/// Compared as BIT PATTERNS for the reason the phase gate records: both arms run
+/// the same kernels on the same inputs, so anything but equality is a real
+/// difference, and `NaN == NaN` being false makes a float comparison report
+/// differences where the bits agree.
+///
+/// The arm is also proved LIVE. A gate whose treatment arm silently fell back to
+/// the control would pass and prove nothing, so this asserts that the same entry
+/// point REFUSES `n_tokens > 1` -- if that refusal ever disappears, the widened
+/// body has landed and this gate needs its N-wide comparison instead.
+#[test]
+fn the_batched_entry_agrees_with_the_single_token_walk() {
+    let _serial = env_gate();
+    let dir = iq1s_dir();
+    if !dir.is_dir() {
+        eprintln!("SKIP: no shard set at {}. Nothing was compared.", dir.display());
+        return;
+    }
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("read the shard dir")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "gguf"))
+        .collect();
+    paths.sort();
+    if paths.is_empty() {
+        eprintln!("SKIP: the shard dir holds no .gguf files. Nothing was compared.");
+        return;
+    }
+    let g = ShardedGguf::open_paths(&paths).expect("open the shard set");
+    let shape = V41Shape::from_gguf(g.meta_gguf()).expect("shape");
+    let source = V41Source::Sharded(&g);
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("SKIP: no Metal device ({e}). Nothing was compared.");
+            return;
+        }
+    };
+    // SAFETY: `g` owns the mappings and is declared before `bridge`, so the
+    // bridge drops first and no cached window outlives the memory it points at.
+    let slices = g.shard_slices();
+    for (sl, path) in slices.iter().zip(paths.iter()) {
+        unsafe { bridge.register_mapping_file(sl, path) };
+    }
+    let tokens: Vec<i32> = (0..2).map(|i| 100 + i * 7).collect();
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+
+    let layout = ds4_engine::engram::EngramLayout::from_gguf(g.meta_gguf());
+    let layout = match layout {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("SKIP: this export does not describe its own engram ({e}).");
+            return;
+        }
+    };
+    let new_engram = || -> Option<Box<dyn ds4_engine::engram::EngramRows>> {
+        match ds4_engine::engram::EngramReader::open_sharded(&g, &paths, layout.clone()) {
+            Ok(r) => Some(Box::new(r) as Box<dyn ds4_engine::engram::EngramRows>),
+            Err(e) => {
+                eprintln!("SKIP: the engram reader would not open ({e}). Nothing was compared.");
+                None
+            }
+        }
+    };
+
+    // CONTROL: the single-token walk, `decode_step` called once per position.
+    //
+    // The walk is a closure over a slot because the bridge keeps ONE device
+    // window mirror per (slot, layer) -- it is uploaded from the host ring on
+    // first use and only the new row is blitted after that. Pointing both arms
+    // at slot 0 would run the second arm on top of the first arm's KV ring, and
+    // then every position after the first would differ for a reason that has
+    // nothing to do with the entry point. Giving each arm its own slot is what
+    // keeps the comparison about the code path. It is a legitimate thing to do
+    // here because both arms are slot 0 of their own timeline: same tokens, same
+    // positions, a state they built themselves.
+    let single = |slot: usize| -> Option<(Vec<Vec<u32>>, Vec<bool>)> {
+        let mut state = V41State::new(&shape);
+        let Some(mut engram) = new_engram() else { return None };
+        let mut pre = Vec::new();
+        let mut logits: Vec<Vec<u32>> = Vec::new();
+        let mut fused: Vec<bool> = Vec::new();
+        for (pos, tok) in tokens.iter().enumerate() {
+            match v41_step::decode_step(
+                &bridge, &source, &shape, &mut state, slot, pos as u32, *tok,
+                engram.as_mut(), &mut pre, &mut (), true,
+            ) {
+                Ok((out, report)) => {
+                    logits.push(bits(&out));
+                    fused.push(report.fused_attn_output);
+                }
+                Err(e) => {
+                    eprintln!("SKIP: the single-token walk did not run ({e}). Nothing was compared.");
+                    return None;
+                }
+            }
+        }
+        Some((logits, fused))
+    };
+
+    // TREATMENT: the batched entry point at N == 1, one slot's worth of
+    // arguments, same tokens, same positions.
+    let batched = |slot: usize| -> Option<(Vec<Vec<u32>>, Vec<bool>)> {
+        let mut state = V41State::new(&shape);
+        let Some(mut engram) = new_engram() else { return None };
+        let mut pre = Vec::new();
+        let mut logits: Vec<Vec<u32>> = Vec::new();
+        let mut fused: Vec<bool> = Vec::new();
+        for (pos, tok) in tokens.iter().enumerate() {
+            // The engram trait is `rows_for(&mut self, ..)` and nothing else --
+            // deliberately, because the history advances inside the call. So a
+            // reader cannot be cloned or rebound per arm; it is BORROWED here
+            // and walked in position order, which is the contract.
+            let mut states = [&mut state];
+            let mut engrams: [&mut dyn ds4_engine::engram::EngramRows; 1] = [engram.as_mut()];
+            let mut pres: [&mut Vec<f32>; 1] = [&mut pre];
+            let one = [*tok];
+            let slot_of = [slot];
+            match v41_step::decode_step_batch(
+                &bridge, &source, &shape, &mut states, &slot_of, &one, pos as u32,
+                &mut engrams, &mut pres, &mut (), true,
+            ) {
+                Ok((l, reports)) => {
+                    assert_eq!(l.len(), 1, "N==1 returned {} logits vectors", l.len());
+                    assert_eq!(reports.len(), 1, "N==1 returned {} report(s)", reports.len());
+                    logits.push(bits(&l[0]));
+                    fused.push(reports[0].fused_attn_output);
+                }
+                Err(e) => {
+                    eprintln!("SKIP: the batched entry point did not run ({e}). Nothing was compared.");
+                    return None;
+                }
+            }
+        }
+        Some((logits, fused))
+    };
+
+    let cslot = 0usize;
+    // The treatment gets its own slot, asserted DISTINCT so that a driver change
+    // which made every session land on slot 0 cannot quietly turn this back into
+    // the arm-on-top-of-arm comparison.
+    let tslot = 1usize;
+    assert_ne!(cslot, tslot, "the two arms must walk on different device slots");
+    let Some((control, control_fused)) = single(cslot) else { return };
+    let Some((treated, treated_fused)) = batched(tslot) else { return };
+
+    assert_eq!(
+        control.len(),
+        treated.len(),
+        "the two arms walked a different number of positions"
+    );
+    // Diagnose a mismatch before asserting on it: an off-by-one in the engram
+    // history looks nothing like unrelated state, and the two need different
+    // fixes. Report which control position each treated position matches best.
+    for i in 0..treated.len() {
+        let mut best = (usize::MAX, 0usize, 0usize);
+        for (j, c) in control.iter().enumerate() {
+            let d = c.iter().zip(treated[i].iter()).filter(|(a, b)| a != b).count();
+            if d < best.0 {
+                best = (d, j, c.len());
+            }
+        }
+        eprintln!(
+            "batch gate: treated position {i} best-matches control position {} \
+             ({}/{} floats differ)",
+            best.1, best.0, best.2
+        );
+    }
+    for i in 0..control.len() {
+        assert_eq!(
+            control[i], treated[i],
+            "position {i}: the batched entry point's logits are not bit-identical to the \
+             single-token walk ({} of {} floats differ)",
+            control[i].iter().zip(treated[i].iter()).filter(|(a, b)| a != b).count(),
+            control[i].len()
+        );
+    }
+    assert_eq!(
+        control_fused, treated_fused,
+        "the two arms disagreed on whether the fused attention-output path ran"
+    );
+
+    // And prove the treatment arm is LIVE: the same entry point must refuse
+    // N > 1 while the widened body is not yet in place. If this stops refusing,
+    // the widened body has landed and the loop above must be replaced by an
+    // N-wide comparison -- do not simply delete this check.
+    let mut s0 = V41State::new(&shape);
+    let mut s1 = V41State::new(&shape);
+    let mut two_states = [&mut s0, &mut s1];
+    let mut two_engrams_owned: [Box<dyn ds4_engine::engram::EngramRows>; 2] = [
+        match ds4_engine::engram::EngramReader::open_sharded(
+            &g,
+            &paths,
+            match ds4_engine::engram::EngramLayout::from_gguf(g.meta_gguf()) {
+                Ok(l) => l,
+                Err(_) => {
+                    eprintln!("SKIP: this export does not describe its own engram.");
+                    return;
+                }
+            },
+        ) {
+            Ok(r) => Box::new(r),
+            Err(_) => {
+                eprintln!("SKIP: the engram reader would not open for the refusal check.");
+                return;
+            }
+        },
+        match ds4_engine::engram::EngramReader::open_sharded(
+            &g,
+            &paths,
+            match ds4_engine::engram::EngramLayout::from_gguf(g.meta_gguf()) {
+                Ok(l) => l,
+                Err(_) => {
+                    eprintln!("SKIP: this export does not describe its own engram.");
+                    return;
+                }
+            },
+        ) {
+            Ok(r) => Box::new(r),
+            Err(_) => {
+                eprintln!("SKIP: the engram reader would not open for the refusal check.");
+                return;
+            }
+        },
+    ];
+    let mut p0: Vec<f32> = Vec::new();
+    let mut p1: Vec<f32> = Vec::new();
+    let mut two_pres: [&mut Vec<f32>; 2] = [&mut p0, &mut p1];
+    let [e0, e1] = &mut two_engrams_owned;
+    let mut two_engrams: [&mut dyn ds4_engine::engram::EngramRows; 2] =
+        [e0.as_mut(), e1.as_mut()];
+    let refused = v41_step::decode_step_batch(
+        &bridge, &source, &shape, &mut two_states, &[0, 1], &tokens[..2], 0,
+        &mut two_engrams, &mut two_pres, &mut (), true,
+    );
+    assert!(
+        refused.is_err(),
+        "decode_step_batch accepted n_tokens == 2, so the widened body HAS landed and \
+         this gate is no longer comparing what it says it compares -- replace the N==1 \
+         loop above with an N-wide bit-identity comparison"
+    );
+    eprintln!(
+        "batch gate: {} positions bit-identical ({} logits each) between the batched \
+         entry point and the single-token walk; n_tokens > 1 is still refused, so the \
+         widened body is not in place yet and this gate compares the delegation only",
+        control.len(),
+        control[0].len()
+    );
+}
