@@ -735,6 +735,22 @@
       "what_this_does_not_say": "It does not implement decode_step_batch, does not choose option (A) or (B) on the implementer's behalf beyond recommending (B) first, and does not claim the tail widening is impossible -- only that it is kernel-side work. It does not claim the earlier width-8 bit-exactness result covered the tail: that gate measured the ROUTED expert outputs only (out 5120 / mid 13824, 2 dispatches flat, 36/36 slices) and the tail was never in it. It carries no timing.",
       "measured_by": "source reading of crates/ds4_metal/src/v41_bridge.rs:7591-7645, :9149-9169, :9486-9494, :10384-10410, :9565-9594 and crates/ds4_metal/src/v41_step.rs:1012, :1233-1234, :1303-1344",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_weight_accessors_are_name_keyed_so_the_shared_per_layer_segment_of_the_widened_step_is_slot_independent_2026_11_16",
+      "finding": "The last structural precondition for the widened decode entry is closed: every weight accessor used by the layer body is keyed on NAME ONLY, never on slot. `Weights::f32v(&self, name: &str)` v41_step.rs:432, `Weights::plain(&self, name: &str)` :442, and the `espan` closure `|role: &str| -> Result<ExpertSpan<'_>>` :1251 all take a name/role and nothing else and are called as `b.(\"blk.{il}.{n}\")` with the layer index baked into the NAME. So the shared per-layer segment of a widened step can resolve its weights once and reuse them for all N tokens. Combined with the previously recorded facts, the split is now fully determined.",
+      "the_complete_determined_split": "SHARED once per layer per step: compress_ratio(il), kv_source(il), scores_published_rows(il), index_source(il), host_settle_on_attention(il,pos), engram_layer(il) (all (il,pos)-keyed, v41_step.rs:62,73,82,87,100,112); `merge` (env DS4_V41_MERGE read once per call, :544) and therefore `need_host` (:545); all weight lookups via f32v/plain/espan; and the chaining arm decisions idx_chained :788, gather_chained :849, out_fused :874, attn_chained :875, route_chained :991, router_after_chained :996. PER TOKEN, looped N times: residual (embed :527), pre seed (:528-530), window_slot (:587) and window_dev (:588), proj (:589), the five readback vectors, logits/selection, the routed MoE x/selected/route_weights, and the tail's after_attn/ffn_split.",
+      "why_it_matters": "It removes the last way the widening could have been blocked: had any accessor taken a slot or a per-token argument, the layer's weight resolution would have been per-token work and a shared segment could not exist. It also confirms the shared segment is pure (il,pos) control flow plus read-only weight views, which is exactly what makes N tokens at one pos able to share one carrier command buffer.",
+      "count_based_evidence": {
+        "weight_accessors_taking_a_slot": "0",
+        "weight_accessors": "3 (f32v :432, plain :442, espan :1251)",
+        "layer_index_encoded_in": "the weight NAME string, b(\"blk.{il}.{n}\")",
+        "shared_segment_inputs": "(il, pos) and read-only weights only",
+        "per_token_loop_carried_locals": "residual, pre, window_slot/window_dev, proj, 5 readback vectors, logits/selection, MoE x/selected/weights, tail after_attn/ffn_split"
+      },
+      "what_this_does_not_say": "It does not implement decode_step_batch, does not claim any widening is done or bit-exact, and carries no timing. It also does not claim the shared segment is free: resolving weights and the arm decisions still costs host work once per layer, which the ledger's earlier budget arithmetic already accounts for separately (encode 34.7 ms, drain 61.0 ms of the 195.0 ms step).",
+      "measured_by": "source reading of crates/ds4_metal/src/v41_step.rs:62,73,82,87,100,112,229,432,442,544,545,788,849,874-875,991,996,1251,1303-1344",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
