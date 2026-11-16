@@ -863,6 +863,33 @@
       "what_this_does_not_say": "It does not say the widened tail is implemented or correct -- it is not. The strides inside `HcExpandArgs` currently describe a one-row layout, so setting them wrongly yields plausible-looking wrong numbers, and the only admissible check is model-output bit identity: exactly the lesson recorded at `v41_bridge.rs:10439-10443`, where `round: false` moved the argmaxes to [201, 15, 201, 134] from [305, 305, 16, 145] with every buffer correctly sized and the kernel running happily. It also does not retract the per-layer submission floor of 2: the MoE still reads expert ids on the host and so cannot join submission #1.",
       "measured_by": "Source inspection and caller census at commit `53444cc`: grep for `shared_down_hc_expand4_q8_0` returns no host dispatch site; `encode_hc_expand` is called from :3036, :4046, :5925, :7627 and :10444, of which only :10444 is the MoE tail.",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_concrete_stride_arithmetic_for_widening_hc_expand_to_n_tokens_2026_11_16",
+      "finding": "`HcExpandArgs` (`v41_bridge.rs:7556-7576`) carries the complete set of per-token strides needed to widen `kernel_dsv4_hc_expand4` from one row to N rows, and the row-0 values currently sent by `encode_hc_expand` (:3113-3138) show exactly which fields are still one-row-only. The kernel indexes `block[ d*nb_block0 + t*nb_block1 ]`, `add[...nb_add1]`, `residual[ d*nb_res0 + h*nb_res1 + t*nb_res2 ]`, `post[ dst_hc*nb_post0 + t*nb_post1 ]`, `comb[ dst_hc*nb_comb0 + h*nb_comb1 + t*nb_comb2 ]` and writes `dst[ d*nb0 + dst_hc*nb1 + t*nb2 ]`.",
+      "the_stride_values_a_widened_form_must_use": {
+        "nb_block1_token_pitch": "n_embd * 4  (row pitch of the routed+shared block)",
+        "nb_add1_token_pitch": "n_embd * 4",
+        "nb_res2_token_pitch": "n_hc * n_embd * 4  (one HC vector per token)",
+        "nb_post1_token_pitch": "mix_hc * 4  (mix_hc = 2*n_hc + n_hc*n_hc = 24 at n_hc 4)",
+        "nb_comb2_token_pitch": "mix_hc * 4",
+        "nb2_dst_token_pitch": "n_hc * n_embd * 4",
+        "n_tokens": "N, not 1",
+        "launch_n_elem": "n_embd * N, not n_embd",
+        "nb_block0_nb_add0_nb_res0_nb_res1_nb_post0_nb_comb0_nb_comb1": "unchanged (row-0 inner strides)"
+      },
+      "the_buffer_binding_constraint_that_goes_with_it": "`encode_hc_expand` binds buffer 3 and buffer 4 to the SAME `sbuf` at fixed byte offsets `n_hc*4` and `2*n_hc*4` (:3149-3150). Those are the row-0 pointers of the `post` and `comb` regions, so a widened form must lay `post` and `comb` out contiguously per token behind those two offsets and make `nb_post1`/`nb_comb2` span them -- it cannot simply pass a longer slice and leave the offsets as they are, because offset `2*n_hc*4` is where token 0's comb starts under the one-row layout. The trailing `encode_bf16(cb, obuf, n_embd * n_hc)` at :3167 must likewise become `n_embd * n_hc * N`.",
+      "count_based_evidence": {
+        "hc_expand_args_strides_in_the_struct": 16,
+        "strides_that_must_change_for_n_tokens": 6,
+        "strides_that_stay_at_row_0_values": 7,
+        "fixed_byte_offsets_in_the_sbuf_bindings": 2,
+        "current_n_tokens_sent": 1,
+        "target_n_tokens_for_four_slots": 4
+      },
+      "what_this_does_not_say": "It does not say any of this is implemented, and it does not say the arithmetic is sufficient for correctness. It is a derivation from the kernel's own indexing expressions, not a measurement. It must be validated by model-output bit identity against the one-token walk, never by shape or length checks: the `round: false` regression at `v41_bridge.rs:10439-10443` moved the argmaxes to [201, 15, 201, 134] from [305, 305, 16, 145] with every buffer correctly sized.",
+      "measured_by": "Derived from the indexing expressions in `kernel_dsv4_hc_expand4` (`dsv4_hc.metal:652-692`) and the argument construction in `encode_hc_expand` (`v41_bridge.rs:3113-3168`) at commit `53ecc42`.",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
