@@ -260,6 +260,24 @@
       "open": "Whether expert-major gathering is applicable to v41's six-expert slab without disturbing the Q2 export's slot binding is not yet derived. The slab binds six experts at once per token precisely so the pair kernel can read six weights in one pass; gathering changes the unit from six-experts-one-token to one-expert-many-tokens, so the slab layout and the pair kernel's source of its six buffers would both have to change together. That is a larger change than the grid widening and a smaller change than a new kernel -- it should be priced against the gate/up decision before either is implemented.",
       "measured_by": "source reading only; no run, no wall clock",
       "date": "2026-11-16"
+    },
+    {
+      "id": "ne1_is_already_used_so_the_gate_and_up_token_stride_is_already_correct_2026_11_16",
+      "finding": "The previous row's gate/up concern was MY ERROR and it is retracted. That row claimed the pair kernel's token term i12*ne1*ne0 over-spaces tokens by mid_dim/used = 384x and needed an addressing decision. It does not. MulMvIdArgs::routed sets 'ne1: selected_experts as i32' (v41_bridge.rs:8751), not src0_rows, and the gate call passes selected_experts = used at positional 7 (v41_bridge.rs:9318). So ne1 = used = 6 and ne0 = src0_rows = mid_dim, giving a per-token pair destination stride of i12*used*mid_dim -- which is exactly the token-major block that mid already uses. The 384x came from reading ne1 as mid_dim; it never was.",
+      "count_based_evidence": {
+        "ne1_source": "crates/ds4_metal/src/v41_bridge.rs:8751 (ne1: selected_experts as i32)",
+        "gate_call_positionals": "crates/ds4_metal/src/v41_bridge.rs:9311-9320 (in_dim, mid_dim, n_total_expert, gate_row_bytes, gate_expert_bytes, 1, used, 1, ROUTED_NR0)",
+        "down_call_positionals": "crates/ds4_metal/src/v41_bridge.rs:9322-9331 (mid_dim, out_dim, n_total_expert, down_row_bytes, down_expert_bytes, used, used, 1, ROUTED_NR0)",
+        "pair_dst_gate_offset": "benchmarks/ds4_msl/upstream_v41/metal/moe.metal:3923 (dst_gate + (idx*ne0 + i12*ne1*ne0)*sizeof(float))",
+        "pair_write_range": "benchmarks/ds4_msl/upstream_v41/metal/moe.metal:3958-3960 (row < N_R0_IQ2_XXS && first_row+row < args.ne0, so writes stay in [0,ne0))",
+        "ne1_only_used_for_dst": "benchmarks/ds4_msl/upstream_v41/metal/moe.metal (args.ne1 appears only in dst offset expressions: 2784, 2891, 2960, 3029, 3126, 3237, 3238, 3306, 3412, 3469, 3923, 3924)"
+      },
+      "derived_agreement": "All four buffers agree on one token-major layout with stride used*mid_dim, verified by substituting the actual positionals: pair gate/up dst = i12*used*mid_dim + idx*mid_dim = (t*used+s)*mid_dim; pair mid = pair_row*mid_row_stride with pair_row = i12*nei0+idx, and mid_row_stride = mid_dim*4, giving (t*used+s)*mid_dim*4; sum6 src1 = token*nb12 + slot*nb11 with nb12 = src1_expert_rows*src1_row_bytes = used*mid_dim*4, giving (t*used+slot)*mid_dim*4; sum6 dst = token*nb1 with nb1 = out_dim*4. No kernel edit and no addressing decision is needed.",
+      "retraction": "Retracts the previous row's field 'open' (the RESOLVED paragraph claiming 384x over-spacing and proposing sizing gbuf/ubuf to n_tokens*mid_dim*mid_dim) and its 'next_step' (the (a)/(b) choice between over-sizing and unbinding i12 from ne1). Neither is necessary: ne1 already equals used. The previous row's other claims -- that mid and out are token-major and agree across both kernels, and that the remaining work is buffer growth plus two grid extents -- stand.",
+      "the_whole_change_now": "Four mechanical items, no addressing decision and no kernel edit. (1) Size gbuf/ubuf/mbuf to used*n_tokens*mid_dim floats and obuf to n_tokens*out_dim. (2) Pass n_tokens in place of the literal 1 at v41_bridge.rs:9319 and 9330 so nei1/ne12 and sum6's nb12 carry it. (3) Launch pair as (gate_groups, 1, n_tokens*used) and sum6 as (down_groups, n_tokens, 1). (4) Widen x, route_weights, selected and the RoutedMoe readback by n_tokens. No stride arithmetic changes.",
+      "why_it_matters": "This is the second self-correction in the batch derivation and it changes the cost estimate materially: the work is buffer sizing and two grid extents, with no kernel modification, so it does not touch the vendored upstream and cannot invalidate the byte-exact gate by changing addressing. It also means the expert-gather alternative recorded in the following row is NOT needed to avoid a gate/up problem, because there is no gate/up problem.",
+      "measured_by": "source reading only; no run, no wall clock",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
