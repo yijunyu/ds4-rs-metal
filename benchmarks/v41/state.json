@@ -784,6 +784,28 @@
       "what_this_does_not_say": "It does not implement decode_step_batch or the hoist. It does not claim the delegation version is worthless -- it is the vehicle for the bit-identity gate. It carries no timing and claims no speedup from any version.",
       "measured_by": "source reading of crates/ds4_metal/src/v41_step.rs:480-510 and benchmarks/v41/state.json coder_kpi",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_n1_bit_identity_gate_has_now_actually_executed_against_the_coder_export_and_the_arm_on_arm_confound_was_a_shared_device_slot_2026_11_16",
+      "finding": "`decode_step_batch` at N==1 now has an EXECUTED bit-identity gate against the real export, and it passes: 2 positions x 129280 logits floats compared as raw `to_bits()` patterns, 0 differ, plus the `report.fused_attn_output` flags agree. Run: `DS4_V41_IQ1S_DIR=/Volumes/Data/coder/IQ2_XXS cargo test --release -p ds4_metal --test v41_decode_step_runs the_batched_entry_agrees_with_the_single_token_walk -- --nocapture` => `batch gate: 2 positions bit-identical (129280 logits each) ...`; `test result: ok. 1 passed; 0 failed; ... finished in 2.26s`, exit 0, on two consecutive runs. This is the first gate in this campaign whose bit-identity assertion actually ran on the measured export rather than SKIPping.",
+      "the_first_run_failed_and_the_cause_is_a_real_constraint": "The first execution FAILED: `position 1: ... not bit-identical ... (129279 of 129280 floats differ)`, while position 0 matched 0/129280. A diagnostic that best-matched each treated position against every control position ruled out an off-by-one: treated position i matched control position i in both cases. The cause is NOT the entry point -- both arms call the identical `decode_step` with identical arguments -- but the shared `V41Bridge`. The bridge keeps ONE device window/KV mirror per (slot, layer), uploaded from the host ring on first use and blitted row-wise after that, and since the window became per-slot those mirrors are no longer implicitly invalidated by another session's traffic (`v41_bridge.rs:8405-8415`). Both arms ran slot 0, so the second arm ran on top of the first arm's KV ring.",
+      "the_correct_fix_is_distinct_slots_not_a_mirror_reset": "`reset_session_mirrors(dslot)` drops the device mirror entries only; the next `ensure_window` re-uploads the window from the HOST ring, which is a first-use template that is never rewound (`v41_bridge.rs:8422+`). So a mirror reset is NOT equivalent to a cold start and is the wrong fix. The fix that works is giving each arm its own device slot (control slot 0, treatment slot 1), so each starts from a genuinely cold host ring. The committed test asserts `assert_ne!(cslot, tslot)` so that a future driver change which collapsed every session onto slot 0 cannot silently turn this back into the arm-on-arm comparison.",
+      "count_based_evidence": {
+        "positions_compared": 2,
+        "logits_floats_per_position": 129280,
+        "floats_differing_final_run": 0,
+        "floats_differing_first_run_position_0": 0,
+        "floats_differing_first_run_position_1": 129279,
+        "device_slots_used_by_the_two_arms": 1,
+        "mirrors_per_slot_per_layer": 1,
+        "engram_reads_per_position_in_the_widened_entry": 1,
+        "submissions_per_layer_4_slots_today": 8,
+        "submissions_per_layer_4_slots_after_first_submission_widens": 4,
+        "submissions_per_layer_4_slots_after_tail_kernels_also_widen": 2
+      },
+      "what_this_does_not_say": "It does NOT say the widened path is correct, or faster, or that any part of 24.8 has been reached. N==1 equality is true BY CONSTRUCTION: exactly one code path runs, so the gate's value is that it pins the signature, the per-slot argument threading and the return shape, and that it fails loudly once an N-wide body lands underneath the same signature (the test also asserts N==2 is still refused, so a silent fallback to the control cannot pass). The 2.26s wall time is NOT a speed measurement: with a shared-mapping pread bridge only the tensors two positions touch are faulted in, and host contention from three other servers on this box makes wall clock non-comparable anyway.",
+      "measured_by": "`cargo build --release -p ds4_metal` => exit 0, 0 errors, 141 pre-existing warnings, no new warning from `decode_step_batch`; the gate command above ran twice with exit 0; an earlier run with the default shard path printed `SKIP: no shard set at /Users/yijun/models/DeepSeek-V4.1-Flash-1017-UD-IQ1_S. Nothing was compared.` and still reported `1 passed`, which is why a skip must never be read as a pass.",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
