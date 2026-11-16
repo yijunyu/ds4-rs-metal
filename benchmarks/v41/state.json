@@ -591,6 +591,21 @@
       "what_this_does_not_say": "It is not a concurrency or throughput measurement and quotes no wall-clock ratio -- it is deliberately counts-based because this host's within-run drift makes a ratio meaningless. It does not price the widened entry, which does not exist yet. And it does not touch the two-submissions-a-token-a-layer floor: per its own doc, each decode_step still commits and waits per buffer.",
       "measured_by": "DS4_V41_IQ1S_DIR=/Volumes/Data/coder/IQ2_XXS target/release/deps/v41_decode_step_runs-af2fc0aac7d67106 two_interleaved_sessions_keep_their_own_state --nocapture --test-threads=1",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_widened_entry_has_a_home_and_its_one_non_negotiable_contract_2026_11_16",
+      "finding": "The widened forward pass does not need to be a mutation of decode_step or of V41DecodeSession::step; it has a clean home beside them. V41DecodeSession (v41_runner.rs:254-267) owns exactly the four things a batch must multiply -- slot, state, engram, pre -- and MAX_DECODE_SLOTS already bounds it, with with_slot() (276) already refusing an out-of-range slot. So the shape is N sessions at one pos sharing one forward pass, added as a new entry, leaving decode_step's signature and step()'s behaviour bit-untouched. The one non-negotiable contract is stated by step's own doc comment (300-305) and repeated by the trait (engram.rs:871-882): the engram supplier must be called exactly once per TOKEN, in slot order, and both failure modes are SILENT -- skipping a call shifts every row after it, calling twice for one token consumes a position, and in both cases 'every value stays individually plausible'. That is why the batched form must be a deliberate new entry with its own gate rather than a loop over step().",
+      "why_it_matters": "It converts the barrier from a vague 'this is invasive' into a bounded change with one rule that cannot be inferred from any output: the number and order of engram reads. It also settles the safety argument -- keeping one V41State per token makes attention, the KV rings, the four per-owner caches and selected_comp per-sequence BY CONSTRUCTION, so the only genuinely new logic is calling the existing widened MoE entry once per layer with N-major selected/route_weights/x instead of N times with one. That is why the newly recorded separability result is the right precondition: it says the per-slot state arrangement this design leans on is already true on the coder weights.",
+      "count_based_evidence": {
+        "session_owns": "slot (254), state (260), engram (261), pre (264), pos (265) -- exactly what a batch multiplies",
+        "slot_bound": "MAX_DECODE_SLOTS, enforced by with_slot (276-282)",
+        "single_entry": "step (306) is documented as the only way in, to keep one engram call per position",
+        "engram_contract": "engram.rs:871-882 -- exactly once per position, in order; both errors silent",
+        "batch_seam": "v41_bridge.rs:9568 routed_moe_ids_batch (slab) / :9252 routed_moe_slots6_batch (resident)"
+      },
+      "what_this_does_not_say": "It is a design reading, not an implementation and not a measurement. It prices nothing and promises no throughput: the ~11.9 tok/s host-elimination ceiling still stands above this work, so widening alone cannot reach 24.8 and GPU-side work must also come down. It does not remove the two submissions a token a layer, which the two-submissions row shows is forced by the host read of the selected ids. And it does not claim the widened path will be faster until it is priced by DS4_V41_INTERLEAVE_AB, which is the only accepted instrument under the 39% drift rule.",
+      "measured_by": "source reading of crates/ds4_metal/src/v41_runner.rs:254-327, :389-397; crates/ds4_metal/src/v41_step.rs:492-531; crates/ds4_engine/src/engram.rs:871-882",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
