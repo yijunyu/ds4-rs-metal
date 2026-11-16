@@ -96,6 +96,15 @@
       "correction": "Earlier in this round the [201,201,16,150] appearing in the double-gate output was briefly read as the failing arm's logits. It is the CONTROL arm's logits; the doubled arm never ran a numeric comparison.",
       "measured_by": "target/release/deps/v41_decode_step_runs-af2fc0aac7d67106 with DS4_V41_IQ1S_DIR=/Volumes/Data/coder/IQ2_XXS, default name and DS4_V41_DOUBLE_KERNEL=laguna_q6_K_matmul_f32",
       "date": "2026-11-16"
+    },
+    {
+      "id": "four_slot_aggregate_is_0_98x_per_slot_and_the_target_needs_3_7x_2026_11_16",
+      "finding": "The two halves of the goal are constrained by the ledger's own numbers, and both constraints are tighter than the headline gap suggests. (1) cluster_kpi records aggregate_tok_s_median 7.295 against per_slot_tok_s_median 7.45, so four slots currently aggregate at 0.979x ONE slot -- not 4x. The four-slot path buys essentially no concurrency today, which is the whole of the 6.946-vs-17.5 gap. (2) coder_kpi records step_ms [149.28, 191.27, 207.55]; its own note states GPU busy is 84.2 ms and that host elimination alone caps at ~11.9 tok/s. Checked: 1000/84.2 = 11.88, so the stated ceiling is consistent with the recorded busy time, and it is BELOW the 24.8 target. Reaching 24.8 needs 40.32 ms per step, 3.70x better than the best of the three recorded runs and 4.74x better than the median the goal quotes.",
+      "calibration": "Arithmetic only, from values already stored in this file: no new measurement, and no wall-clock comparison is involved, so the 39% host drift does not apply to any number here. The 0.979x ratio is between two medians measured in the same committed protocol, so it is a like-for-like ratio.",
+      "why_it_matters": "It rules out the strategy the goal's own framing invites. Batching four slots cannot reach 24.8 even if the batch were perfect, because 84.2 ms of GPU busy per token caps a single token at 11.88 tok/s; and aggregation is not currently free, it is a 2% loss. So the campaign cannot treat four-slot aggregation as the route to 24.8, nor treat host elimination as sufficient. Both the GPU busy time and the per-slot serialization have to come down, and the aggregation factor has to go from 0.98x toward 4x, before either number moves.",
+      "correction": "This round first priced a hypothetical: four slots batching with GPU and serialization both flat would give 4000/191.27 = 20.91 tok/s. That figure is WRONG as a projection and is superseded. It assumed the batch adds no per-slot cost, whereas cluster_kpi measures a real four-slot run at 7.295 aggregate. 20.91 is an upper bound on a batch that does not exist, not a forecast, and it is still below 24.8.",
+      "measured_by": "Values read from benchmarks/v41/state.json: coder_kpi.step_ms, coder_kpi.note, cluster_kpi.aggregate_tok_s_median, cluster_kpi.per_slot_tok_s_median",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
