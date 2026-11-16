@@ -415,6 +415,22 @@
       "what_this_does_not_say": "It does not pick between the two, and it does not claim either is quick. It does mean the remaining work is allocation, copy and id bookkeeping in one file, with no kernel and no emitter change -- which is the property that made this path worth pursuing over the batched decoder substrate.",
       "measured_by": "source reading of v41_bridge.rs; no run",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_batch_widening_spec_and_the_probe_that_tests_it_on_the_served_kernel_2026_11_16",
+      "finding": "The remaining MoE work is now a written spec rather than an open question, and the first thing to build is a test rather than the widening. Everything the served path needs to carry a token axis is already in place at the kernel and args level (rows 34 and 35); what is missing is (a) a per-token selection at the three entry points that are all single-selection today, and (b) evidence that the served _id_ kernels actually honour a [token][used] list, which is the claim rows 34/35 derive from reading and which nothing has yet run. The second is cheap and should come first, because if it fails the derivation is wrong and the widening should not be written.",
+      "the_spec": {
+        "entry_points_that_are_single_selection": "v41_bridge.rs:9513 routed_moe_ids, :9567 routed_moe_ids_into, :9613 encode_routed_moe -- all take selected: &[i32]",
+        "only_n_tokens_sites_today": "v41_bridge.rs:8727 MulMvIdArgs::routed and :9254 routed_moe_slots6_batch; :3603 and :5621 are literal 1",
+        "what_the_widening_touches": "route_weights.len() != used guard (:9613-9614), in_dim = x.len() (:9620), ids_for_kernel (:10064), act_len/gout/uout/mout/obuf sizing (:10084-10094), and the two position-8 literals",
+        "launch_ranges": "pair z over used*n_tokens (moe.metal:3601-3602 iid1 = z/nei0, idx = z%nei0); sum6 y over n_tokens (moe.metal:5917)",
+        "id_layout": "token-major [token][used], strided by nbi1 which MulMvIdArgs::routed already sets to selected_experts*4 (v41_bridge.rs:8736)",
+        "single_call_site_to_update": "crates/ds4_metal/src/v41_step.rs:1310, the only routed_moe_ids caller"
+      },
+      "the_probe_to_build_first": "Extend crates/ds4_metal/tests/v41_served_moe_kernel_timing.rs, which already drives the real routed_moe_ids on the real export at a real IQ2_XXS layer with a checked-in activation: give it two tokens with DIFFERENT expert sets in one [token][used] list, launch pair z over used*2 and sum6 y over 2, and assert each token's output equals what routed_moe_ids returns for that token alone with its own selection. That single test would turn rows 34/35 from a source reading into a measured capability on the served kernel, and it needs no change to encode_routed_moe if the probe calls the kernels directly.",
+      "why_not_the_slots6_test_already_committed": "That one (v41_moe.rs:1111) runs kernel_mul_mv_slots6_* -- a different kernel from the served _id_ family, per row 35 -- and it gives all tokens the SAME selection, so it cannot detect the per-token case at all. It is sound for what it ran against and silent about what serves.",
+      "measured_by": "source reading of v41_bridge.rs, v41_step.rs, moe.metal, v41_served_moe_kernel_timing.rs; no run",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
