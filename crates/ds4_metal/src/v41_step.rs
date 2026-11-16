@@ -1693,17 +1693,34 @@ pub fn decode_step_batch<T: StepTap>(
         let gather_chained = phase_on(PHASE_GATHER);
         let sinks = w.f32v(&b("attn_sinks.weight"))?;
 
-        // The per-slot pass. Each slot opens its own project chain -- the
-        // encodings differ by slot (different `residual`/`pre` uploads, a
-        // different window mirror) -- then its own attention and output chain,
-        // and the router rides in whichever buffer the output chain left open.
+        // PHASE A. Each slot opens its own project chain -- the encodings
+        // differ by slot (different `residual`/`pre` uploads, a different
+        // window mirror) -- runs its attention and output chain, and commits
+        // the buffer the router rode in. What is shared across the slots is the
+        // WAIT: the queue is serial, so once the last slot's buffer has
+        // completed every earlier one has too, and one wait per layer replaces
+        // N. Everything phase B reads back is stashed per slot here.
+        struct SlotPhaseA {
+            block: Vec<f32>,
+            after_attn: Vec<f32>,
+            ffn_split: Vec<f32>,
+            ffn_norm: Vec<f32>,
+            sel_handle: RouterSelectionHandle,
+            attn_after: Option<crate::v41_bridge::AttnAfterBuffers>,
+            sel_was_chained: bool,
+            logits_sep: Vec<f32>,
+        }
+        let mut phase_a: Vec<SlotPhaseA> = Vec::with_capacity(n_tokens);
+        // The committed-but-unwaited buffers, in slot order. Waiting on the LAST
+        // one is sufficient and is the whole point of the split: the queue is
+        // serial, so completion of the last implies completion of the rest.
+        let mut phase_a_cbs: Vec<metal::CommandBuffer> = Vec::with_capacity(n_tokens);
         for i in 0..n_tokens {
             let slot = slot_of[i];
             let state = &mut *states[i];
             let mut residual = residuals[i].clone();
             let engram_rows = engram_rows_per_slot[i];
             let pre_i: &mut Vec<f32> = pres[i];
-            let mut report = reports[i];
 
             // ds41_graph_before_attention: the engram, then the HC mix.
             if engram_layer(il) {
@@ -1997,7 +2014,7 @@ pub fn decode_step_batch<T: StepTap>(
             // can hand it to the MoE. It is `Some` exactly when the project had
             // no host readback.
             let mut proj_cb = proj.cb;
-            let (mut low, block, mut after_attn, mut ffn_split, mut ffn_norm, sel_chained, attn_after, chain_cb) =
+            let (low, block, after_attn, ffn_split, ffn_norm, sel_chained, attn_after, chain_cb) =
                 bridge.attention_output_then_after_attention(
                     &mut heads,
                     head_dim,
@@ -2082,24 +2099,80 @@ pub fn decode_step_batch<T: StepTap>(
             // Committing `proj_cb` here and trusting that the bridge had kept it
             // alive is what let the router's writes go unsubmitted, so the
             // selection read back as zeros on one layer and garbage on the next.
+            // PHASE A does NOT wait here. It commits, remembers the buffer, and
+            // lets the layer's single wait cover it -- see the tail of the loop.
+            // The status check moves with the wait, because a buffer's status is
+            // only meaningful once it has completed.
             if let Some(cb) = chain_cb.or_else(|| proj_cb.take()) {
                 cb.commit();
-                bridge.wait_and_charge_gpu(&cb);
-                if cb.status() == metal::MTLCommandBufferStatus::Error {
-                    bail!(
-                        "the chained project + attention + router buffer failed \
-                         (slot {slot}, layer {il})"
-                    );
-                }
+                phase_a_cbs.push(cb);
             }
+            phase_a.push(SlotPhaseA {
+                block,
+                after_attn,
+                ffn_split,
+                ffn_norm,
+                sel_handle,
+                attn_after,
+                sel_was_chained,
+                logits_sep,
+            });
+        }
+
+        // ONE wait for the whole layer, on the last buffer committed. The queue
+        // is serial, so its completion implies every earlier slot's. This is the
+        // N waits -> 1 that the split exists for, and it is still a wait at the
+        // SAME layer boundary: nothing is left in flight across a layer, which
+        // is what keeps the readbacks below legal.
+        //
+        // Accounting caveat, stated because it is a real consequence and not a
+        // free win: `wait_and_charge_gpu` charges ONE buffer's GPU window and
+        // consumes the single `cb_opened` encode stamp, which belongs to the
+        // last buffer opened. So on this path the N-1 earlier buffers block
+        // nobody and their GPU-busy time is not added to `gpu_ns`. The GPU work
+        // is unchanged and `command_buffers` is unchanged (that counter counts
+        // OPENS, and each slot still opens its own buffer); what drops is host
+        // blocking and per-slot GPU attribution. Per-site GPU time for the
+        // layer therefore lands entirely on the last slot's site.
+        debug_assert_eq!(phase_a_cbs.len(), phase_a.len());
+        if let Some(cb) = phase_a_cbs.last() {
+            bridge.wait_and_charge_gpu(cb);
+        }
+        // Now every slot's buffer has completed, so every status and every
+        // readback is meaningful. Check the statuses first: a failed buffer
+        // would make the readbacks below read garbage that looks like data.
+        for (i, cb) in phase_a_cbs.iter().enumerate() {
+            if cb.status() == metal::MTLCommandBufferStatus::Error {
+                bail!(
+                    "the chained project + attention + router buffer failed \
+                     (slot {}, layer {il})",
+                    slot_of[i]
+                );
+            }
+        }
+
+        // PHASE B. The host vectors and the router selection, in slot order.
+        // Consumed by value: `sel_handle` and `attn_after` are one-shot device
+        // handles, resolved exactly once here.
+        for (i, pa) in phase_a.into_iter().enumerate() {
+            let slot = slot_of[i];
+            let mut report = reports[i];
+            let block = pa.block;
+            let mut after_attn = pa.after_attn;
+            let mut ffn_split = pa.ffn_split;
+            let mut ffn_norm = pa.ffn_norm;
+            let sel_was_chained = pa.sel_was_chained;
+            let logits_sep = pa.logits_sep;
+            let attn_after = pa.attn_after;
+            let sel_handle = pa.sel_handle;
+
             // Now, and only now, the host may read what the chain wrote. Reading
             // the handle is required on BOTH arms: the settled arm returns the
             // five vectors EMPTY and hands the handle back, so reading it only
             // in the chained arm is what fed an empty `ffn_norm` to the shared
             // expert ("shared expert: 0 inputs for n_embd 5120").
-            if let Some(attn_after) = attn_after.as_ref() {
-                let (lo, bl, aa, fs, fnm) = attn_after.read();
-                low = lo;
+            if let Some(attn_after_h) = attn_after.as_ref() {
+                let (low, bl, aa, fs, fnm) = attn_after_h.read();
                 after_attn = aa;
                 ffn_split = fs;
                 ffn_norm = fnm;
