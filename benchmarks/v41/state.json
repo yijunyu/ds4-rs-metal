@@ -78,6 +78,24 @@
       "correction": "crates/ds4_server/src/lib.rs:712 `serve_inference` was previously modelled as a monolithic blocking routine that would have to be threaded through with slots. It is only a (method, path) dispatcher onto handle_chat / handle_messages / handle_completions / handle_responses / handle_count_tokens; it contains no decode loop. The decode loop is in crates/ds4_server/src/gen.rs generate_ds41, reached with `runner: &AnyRunner` (AnyRunner::Ds41 variant). The serialisation to change is therefore the one-Job-at-a-time worker loop at :456-499, not a routine inside serve_inference.",
       "measured_by": "test two_interleaved_sessions_keep_their_own_state, ds4_metal, release, /tmp/r8-overlap2.log",
       "date": "2026-11-16"
+    },
+    {
+      "id": "chained_phase_boundaries_change_the_argmax_2026_11_16",
+      "finding": "`the_chained_stage_boundaries_do_not_change_the_logits` FAILS on the GSQ-RCO Coder IQ2_XXS export: the two separate arms agree with each other ([201,201,16,150], bit-identical top logits) but chaining the ten DS4_V41_PHASE_* boundaries yields [2162,90,204,77]. The test's own name asserts the opposite, so the chained path does not currently reproduce the separate path's argmax on this export.",
+      "calibration": "Reproduced at the parent commit 31817e3 in a clean worktree with byte-identical vectors, so this is NOT caused by 8d8d1eb (which only added a new #[test] and edited no shared code). Ran with DS4_V41_IQ1S_DIR=/Volumes/Data/coder/IQ2_XXS; the worktree needed a manual copy of crates/ds4_cuda, which is gitignored and untracked, before it would load the workspace at all.",
+      "why_it_matters": "The 10 phase flags are the mechanism a campaign would use to batch stage boundaries and cut command buffers per token, and cutting the command-buffer count is one of the few levers that attacks the 108.4 ms of non-GPU step time. A chain whose argmax diverges from the unchained path cannot be priced as an optimisation, because the two arms would not be computing the same thing. This is a precondition failure for phase chaining, not a speed result.",
+      "correction": "The chained arm is not claimed to be garbage: no fault was reported and its logits are finite. The claim is narrower and only that its argmax differs from the reproducible unchained argmax, which is what the assertion checks.",
+      "measured_by": "cargo test --release -p ds4_metal --test v41_decode_step_runs -- the_chained_stage_boundaries_do_not_change_the_logits (at 8d8d1eb and at 31817e3)",
+      "date": "2026-11-16"
+    },
+    {
+      "id": "double_kernel_gate_is_export_scoped_and_refuses_on_coder_2026_11_16",
+      "finding": "`doubling_a_writing_kernel_does_not_change_the_logits` FAILS on the Coder export, but at its DISPATCH precondition (line 1132), not at any numeric comparison: the doubled arm and the control both issue 2480 dispatches, so the pattern matched no kernel and the test declines to report. The numeric assertions below it never run.",
+      "calibration": "Checked the obvious typo theory and killed it: the test's default is `laguna_q6_K_matmul` while the registered pipeline is `laguna_q6_K_matmul_f32`, but matching is a substring test and would match anyway. Re-ran with the exact name `laguna_q6_K_matmul_f32`: still 2480 vs 2480. The kernel is genuinely not dispatched here.",
+      "why_it_matters": "v41_bridge routes Q6_K tensors to laguna_q6_K_matmul_f32, so the kernel only appears on an export that actually carries Q6_K. A GSQ-RCO IQ2_XXS export is overwhelmingly IQ2_XXS, so this default can never fire on the export this goal measures. Worth recording because the failure is easy to misread as a logit defect when it is the test protecting itself.",
+      "correction": "Earlier in this round the [201,201,16,150] appearing in the double-gate output was briefly read as the failing arm's logits. It is the CONTROL arm's logits; the doubled arm never ran a numeric comparison.",
+      "measured_by": "target/release/deps/v41_decode_step_runs-af2fc0aac7d67106 with DS4_V41_IQ1S_DIR=/Volumes/Data/coder/IQ2_XXS, default name and DS4_V41_DOUBLE_KERNEL=laguna_q6_K_matmul_f32",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
