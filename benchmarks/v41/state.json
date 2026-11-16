@@ -847,6 +847,22 @@
       "what_this_does_not_say": "It does not say the widened tail is CORRECT or that it is done. The strides in `HcExpandArgs` currently describe a one-row layout, and setting them wrongly would produce plausible-looking wrong numbers, so the widened tail must be gated by model-output bit identity and not by any shape or length check -- exactly the lesson recorded at `v41_bridge.rs:10439-10443`, where passing `round: false` moved the argmaxes to [201, 15, 201, 134] from [305, 305, 16, 145] with every buffer the right size and the kernel running happily.",
       "measured_by": "Source inspection of the emitted and upstream Metal kernels plus the host encoders at commit `e5e63da`; the `n_tokens != 1` guard read directly out of `dsv4_hc.metal:718`.",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_tail_uses_encode_hc_expand_directly_not_the_hc_expand_split_wrapper_and_the_single_token_fused_kernel_is_dead_code_2026_11_16",
+      "finding": "The earlier conclusion in this ledger that 'the tail's shared kernel has no token axis, so option (A) is kernel-side work' CONFATED TWO DIFFERENT THINGS. `hc_expand_split` (`v41_bridge.rs:7594`) is a standalone convenience wrapper that takes host slices, opens its own `command_buffer_at(\"hc\")`, commits, waits, and copies the result back to the host -- and yes, that wrapper has no token axis. But the MoE tail does NOT use it. The tail calls the low-level `encode_hc_expand` (defined at :3099) directly into the live command buffer at `v41_bridge.rs:10444`, and that encoder takes `&CommandBufferRef`, arbitrary buffers, and -- through `HcExpandArgs` -- an `n_tokens` field and a full per-token stride table.",
+      "the_single_token_fused_kernel_is_dead_code_on_this_path": "`kernel_dsv4_shared_down_hc_expand4_q8_0` is never bound or dispatched anywhere in the host code: a grep for it across `crates/ds4_metal/src/v41_bridge.rs` returns no dispatch site. The MoE tail uses the UNFUSED sequence instead -- `encode_shared_expert` (:10414) -> `encode_add2` (:10436) -> `encode_bf16` -> `encode_hc_expand` (:10444) -- all four of which scale to N rows by host arithmetic. So the one genuinely single-token kernel in this family is not on the path, and it is not a blocker.",
+      "why_this_matters": "It means the entire tail sequence for a four-slot widening is widenable by host arithmetic alone, with no Metal edit, so the achievable ceiling really is 2 submissions per layer rather than 4. Combined with the two prior rows -- submission #1 returning an uncommitted `cb` per slot, and the device mirrors already keyed `[dslot][owner]` -- every prerequisite for the 8 -> 2 submission reduction is now a host-side change confined to `v41_step.rs` plus stride arithmetic in `v41_bridge.rs`.",
+      "count_based_evidence": {
+        "hc_expand_split_wrapper_callers_in_the_tail": 0,
+        "tail_call_sites_into_encode_hc_expand": 1,
+        "tail_stages_that_scale_to_n_rows_by_host_arithmetic": 4,
+        "dispatch_sites_of_the_single_token_fused_kernel": 0,
+        "grep_hits_for_shared_down_hc_expand4_q8_0_in_host_code": 0
+      },
+      "what_this_does_not_say": "It does not say the widened tail is implemented or correct -- it is not. The strides inside `HcExpandArgs` currently describe a one-row layout, so setting them wrongly yields plausible-looking wrong numbers, and the only admissible check is model-output bit identity: exactly the lesson recorded at `v41_bridge.rs:10439-10443`, where `round: false` moved the argmaxes to [201, 15, 201, 134] from [305, 305, 16, 145] with every buffer correctly sized and the kernel running happily. It also does not retract the per-layer submission floor of 2: the MoE still reads expert ids on the host and so cannot join submission #1.",
+      "measured_by": "Source inspection and caller census at commit `53444cc`: grep for `shared_down_hc_expand4_q8_0` returns no host dispatch site; `encode_hc_expand` is called from :3036, :4046, :5925, :7627 and :10444, of which only :10444 is the MoE tail.",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
