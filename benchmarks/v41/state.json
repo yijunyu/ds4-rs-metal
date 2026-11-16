@@ -345,6 +345,22 @@
       "why_it_matters": "It turns 'port v41 onto the batched driver' from a plumbing job into a kernel-authoring job, on top of the B>=4 nondeterminism recorded in the previous row. The expert GEMM is the single reason that substrate is interesting at B=4, and it cannot read the export. Anything that can is v41's own pair/sum6 kernels, which is what routed_moe_slots6_batch already widens.",
       "measured_by": "source reading of deferred.rs and v41_bridge.rs; no run",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_batched_moe_is_test_only_and_the_served_path_cannot_be_widened_by_adding_n_tokens_2026_11_16",
+      "finding": "This corrects the next step implied by the two rows before it. routed_moe_slots6_batch -- the function proved byte-exact over three tokens -- is reachable from TESTS ONLY. The served path is a different function, encode_routed_moe, reached through routed_moe_ids, and it cannot be widened by adding an n_tokens argument: it hands the kernel ONE flat selection list shared by the whole dispatch, so widening the token axis there would make every token read token 0's experts. That is a silent wrong answer rather than a crash, because the kernel maps its slot axis into the list by idx = tgpig.z % nei0 and i11 = idx % ne11.",
+      "count_based_evidence": {
+        "served_call_chain": "v41_step.rs:1310 routed_moe_ids -> v41_bridge.rs:9507 routed_moe_ids -> v41_bridge.rs:9527 encode_routed_moe -> def :9606",
+        "slots6_batch_callers": "v41_bridge.rs:9225 (the single-token wrapper) and tests/v41_moe.rs:1111 only; no caller in src/ outside the wrapper",
+        "one_selection_for_all_tokens": "v41_bridge.rs:10064 `let ids_for_kernel: &[i32] = if slab { &slab_ids } else { selected };` -- length is `used`, not used*n_tokens",
+        "ids_built_from_one_selected": "v41_bridge.rs:9972 slab_ids.push(slot as i32) inside `for (slot,&e) in selected.iter().enumerate()`; :10064 the non-slab arm is `selected` itself",
+        "n_tokens_already_pinned_to_1": "v41_bridge.rs:10084 and :10094 -- gate_args/down_args MulMvIdArgs::routed both pass literal 1 in position 8",
+        "kernel_side_slot_index": "moe.metal:3904 idx = tgpig.z % args.nei0, then i11 = idx % args.ne11 indexes the flat list"
+      },
+      "why_the_two_paths_differ": "routed_moe_slots6_batch takes experts as a positional &[RoutedExpert] slice and binds each expert's tensor directly, so its token axis in z is independent of any host list. encode_routed_moe instead binds whole expert tensors once and passes an id list, which is why it can serve a 384-expert layer without resident buffers -- and also why its selection is a single dispatch-wide list. The property that makes it serveable is the same property that makes it single-token.",
+      "what_this_does_not_say": "It does not retract the 3-token byte-exactness result, which stands for the function it was run against. It does mean that result cannot be carried into the KPI by argument -- the served path has to be given a token axis of its own, most plausibly by giving encode_routed_moe a per-token selection (a slab_ids laid out per token, or a token-strided id buffer) rather than extending the list it already has. Until that exists, the batch work is a verified kernel-level capability with no consumer, and rows 30 and 31 should not be read as progress toward 24.8.",
+      "measured_by": "source reading of v41_bridge.rs and v41_step.rs; no run",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
