@@ -1406,3 +1406,72 @@ pub fn decode_step<T: StepTap>(
     }
     Ok((out, report))
 }
+
+/// Decode one token per slot, all at the SAME position.
+///
+/// The minimal increment: this is the widened entry point's final signature, but
+/// for now it only accepts `n_tokens == 1` and delegates to [`decode_step`]. That
+/// keeps the N==1 equivalence trivially true -- there is exactly one code path --
+/// while the N-wide body is built out underneath the same signature. Callers can
+/// be written against this signature now and keep working when N > 1 lands.
+///
+/// The per-slot arguments are threaded as slices so that a widened body needs no
+/// signature change: `states[i]`, `slot_of[i]`, `tokens[i]`, `engrams[i]` and
+/// `pres[i]` all belong to slot `i`. `pos` is shared: every token in the call is
+/// decoded as if it sat at the same position, which is the premise that lets the
+/// per-layer control flow be shared. The device rings are per slot and each token
+/// writes row `pos % 128` of its OWN mirror, so same-position tokens do not
+/// collide in the KV ring.
+///
+/// Refuses rather than truncating when the slices disagree in length: silently
+/// decoding the first token of a longer list would leave the other slots'
+/// positions unadvanced, which is a silent-wrong-answer failure.
+pub fn decode_step_batch<T: StepTap>(
+    bridge: &V41Bridge,
+    src: &V41Source<'_>,
+    shape: &V41Shape,
+    states: &mut [V41State],
+    slot_of: &[usize],
+    tokens: &[i32],
+    pos: u32,
+    engrams: &mut [Box<dyn EngramRows>],
+    pres: &mut [Vec<f32>],
+    tap: &mut T,
+    capture: bool,
+) -> Result<(Vec<Vec<f32>>, Vec<StepReport>)> {
+    let n_tokens = tokens.len();
+    if n_tokens == 0 {
+        bail!("decode_step_batch: zero tokens");
+    }
+    if states.len() != n_tokens || slot_of.len() != n_tokens || engrams.len() != n_tokens || pres.len() != n_tokens {
+        bail!(
+            "decode_step_batch: {} tokens but states={} slot_of={} engrams={} pres={}",
+            n_tokens,
+            states.len(),
+            slot_of.len(),
+            engrams.len(),
+            pres.len()
+        );
+    }
+    if n_tokens != 1 {
+        bail!(
+            "decode_step_batch: only n_tokens == 1 is implemented so far (got {}); the widened body is not in place yet",
+            n_tokens
+        );
+    }
+    let slot = slot_of[0];
+    let (logits, report) = decode_step(
+        bridge,
+        src,
+        shape,
+        &mut states[0],
+        slot,
+        pos,
+        tokens[0],
+        engrams[0].as_mut(),
+        &mut pres[0],
+        tap,
+        capture,
+    )?;
+    Ok((vec![logits], vec![report]))
+}
