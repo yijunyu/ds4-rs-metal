@@ -606,6 +606,37 @@
       "what_this_does_not_say": "It is a design reading, not an implementation and not a measurement. It prices nothing and promises no throughput: the ~11.9 tok/s host-elimination ceiling still stands above this work, so widening alone cannot reach 24.8 and GPU-side work must also come down. It does not remove the two submissions a token a layer, which the two-submissions row shows is forced by the host read of the selected ids. And it does not claim the widened path will be faster until it is priced by DS4_V41_INTERLEAVE_AB, which is the only accepted instrument under the 39% drift rule.",
       "measured_by": "source reading of crates/ds4_metal/src/v41_runner.rs:254-327, :389-397; crates/ds4_metal/src/v41_step.rs:492-531; crates/ds4_engine/src/engram.rs:871-882",
       "date": "2026-11-16"
+    },
+    {
+      "id": "what_widening_the_moe_alone_can_buy_and_why_it_cannot_be_the_whole_answer_2026_11_16",
+      "finding": "Priced from the ledger's own measured shares, widening ONLY the routed MoE to four tokens moves the step 195.0 -> ~154.1 ms, i.e. 5.13 -> 6.49 tok/s, a 26% gain. That is real but it is 3.8x short of 24.8, and the reason is structural rather than a matter of effort: the routed MoE is one stage of forty layers. The 66.9 served census puts routed_moe at 31.7 ms GPU / 54.6 ms wall, so even amortising its ENTIRE wall cost across four slots saves only 41.0 ms. The objective's target is the FOUR-SLOT AGGREGATE (currently 6.946 tok/s at 17.5 ms/step), and 24.8/4 = 6.20 tok/s per slot = 161.29 ms/step -- which the already-measured FAST per-slot segment of 146.10 ms = 6.845 tok/s ALREADY BEATS. So the per-slot kernel speed is not the gap and widening one stage is not the fix. The gap is that four slots currently run as a serial stream (measured 0.979x of one slot; bank_four pins four ~28 s windows inside a 992 s wall), so the aggregate is ~1x and not ~4x. Full sharing at today's per-slot cost would give 4 x 5.228 = 20.91 tok/s, still 1.19x short of 24.8 -- and llama.cpp -ub 512 shows 3.13x is attainable externally (10.646 -> 33.375 tok/s), so the headroom is real but it lives in the SUBMISSION STRUCTURE, not in one kernel.",
+      "why_it_matters": "It tells the next change where to aim and, more valuably, rules out a change that looks attractive. The two-submissions-a-token-a-layer row already showed the MoE cannot join the first buffer because its ENCODE needs the selected ids on the host. Widening the MoE alone therefore leaves the submission count at 8 per layer for four tokens (two per slot), which is the very thing the aggregate is losing to -- it would amortise the MoE's own cost and nothing else. The change that can matter is widening the FIRST submission -- the one carrying project, attention, after-attention and router -- so that four slots cost 2 submissions per layer total rather than 8. That is the change the barrier row describes, and this row is the arithmetic saying it is the only one big enough to be worth the risk.",
+      "count_based_evidence": {
+        "step_budget": "195.0 ms (gpu_busy 82.5, moe slab host 8.3, encode 34.7, drain+delivery 61.0 = 186.5, 95.6%)",
+        "moe_only_widening": "195.0 -> 154.1 ms = 6.49 tok/s (+26%)",
+        "all_host_cost_removed": "90.8 ms = 11.01 tok/s single-slot -- consistent with the recorded ~11.9 cap",
+        "target_budget": "24.8 aggregate => 40.32 ms/step, which is BELOW the 82.5 ms GPU busy alone",
+        "per_slot_target": "24.8/4 = 6.20 tok/s = 161.29 ms/step vs measured FAST per-slot 146.10 ms = 6.845 tok/s",
+        "full_share_today": "4 x 5.228 = 20.91 tok/s, 1.19x short of 24.8",
+        "external_proof": "llama.cpp -ub 512: 1 slot 10.646 -> 4 slot 33.375 tok/s = 3.13x"
+      },
+      "what_this_does_not_say": "It is arithmetic over previously measured shares, not a new measurement, and it prices no candidate by interleaving. The 54.6 ms MoE wall and the 195.0 ms step come from different rounds and are combined here as an estimate; the true batched saving must be established with DS4_V41_INTERLEAVE_AB inside one process lifetime, since this host drifts 39% and independent arm runs cannot price a kernel. It does not claim the first submission CAN be widened -- the per-slot attention ring is the known obstacle and is not solved here.",
+      "measured_by": "arithmetic over benchmarks/v41/state.json coder_kpi.note, the two-submissions row, and the 66.9 census row",
+      "date": "2026-11-16"
+    },
+    {
+      "id": "two_carried_claims_need_downgrading_because_their_sources_are_not_in_this_repo_2026_11_16",
+      "finding": "Two claims have been carried in this campaign's working notes that the repository does not support, and both were load-bearing for the widening plan. (1) 'the B=4 path is nondeterministic' -- crates/ds4_metal/tests/batched_real_decode.rs is a TEST, not a driver, and its header says the long-hunted B>=4 race was a debug_read-drain HARNESS ARTIFACT fixed in commit 6df5194f, with every isolated kernel byte-identical. (2) 'batched_real_decode.rs:204-208 records the per-slot attention ring as the limit' -- that file is tests/batched_real_decode.rs, not src/batched_real_decode.rs, and lines 204-208 are a different note entirely.",
+      "why_it_matters": "The first would have retired a path for a bad reason (a fixed harness bug) and the second pointed at a file that does not exist in src/, so a search for the ring constraint's home in the bridge came up empty and looked like the constraint had been dropped. Neither is a correctness problem in the code -- both are problems in the NOTES -- and this row exists so the next round does not re-derive a plan from either. Note the caveat on the first: 6df5194f is NOT in this repository's history (git show finds nothing), so the artifact claim is the test header's own statement and is UNVERIFIED here; it should not be upgraded to fact. And even if true it does not help this goal, because that test's stated product goal is 'COHERENT Bx throughput, NOT bit-identity' -- exactly the standard a 1/1 byte-identity gate forbids.",
+      "count_based_evidence": {
+        "batched_real_decode": "crates/ds4_metal/tests/batched_real_decode.rs (a TEST; src/ has no such file)",
+        "artifact_commit": "6df5194f -- not present in this repo (git show 6df5194f is empty)",
+        "product_goal": "test header: 'COHERENT Bx throughput, not bit-identity'",
+        "loader_limit": "requires DS4_GGUF as ONE regular file; the coder export is a six-shard directory, so this test cannot load it"
+      },
+      "what_this_does_not_say": "It does not say B=4 is safe to adopt for v41: the base path's standard is coherence and this goal's is 1/1 byte-identity, and the v41 token axis remains the only route measured bit-exact (widths 1..8 on both batch entries). It does not contradict the per-slot attention ring being the obstacle to widening the first submission -- only the file and line cited for it. And it closes nothing: the ring constraint must be re-located in the bridge before it can be priced.",
+      "measured_by": "git show 6df5194f (empty); ls crates/ds4_metal/src; sed -n '190,215p' crates/ds4_metal/tests/batched_real_decode.rs; grep DS4_GGUF",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
