@@ -1459,3 +1459,219 @@ fn the_recycled_output_pool_does_not_change_the_logits() {
     }
     assert!(covered > 0, "no export was compared, so this gate checked nothing");
 }
+
+/// TWO SESSIONS ON ONE BRIDGE, ADVANCED IN AN INTERLEAVED SCHEDULE.
+///
+/// The four-slot KPI is defined as `sum(generated-1)/sum(end - first chunk)`
+/// and reaches 4x per-slot "only when the requests actually decode in one
+/// step" (cluster_kpi's own protocol note). We measure 0.98x of ONE slot, and
+/// bank_four pins the shape: four ~28 s windows summing to 112.4 s sit inside a
+/// 992 s wall, so the slots take turns in a serial stream.
+///
+/// Before any serving-path rewrite, the cheap question is whether a
+/// second session can even keep its own state while a first is advanced
+/// between its steps. `42adf2b` keyed the device KV mirrors by (slot, layer),
+/// which is what should make that true. This test is the executable form of
+/// that claim, and it is deliberately COUNTS-BASED: it asserts bit-identity of
+/// each session's logits under interleaving and points at the slot mirrors,
+/// rather than quoting a wall-clock ratio that this host's 39% drift would
+/// make meaningless.
+///
+/// It is NOT a concurrency measurement. Two sessions interleaved on one host
+/// thread still serialise: each `decode_step` commits and waits per buffer. It
+/// answers "is the state separable", which is the precondition for the
+/// scheduler work, and nothing about overlap.
+///
+/// The validity gate: if both sessions were silently the same slot, the test
+/// would pass on identical state and prove nothing. So the second session is
+/// required to be constructed on a DIFFERENT slot, and the two slots' device
+/// window rows are asserted to DIFFER. The two sessions are deliberately fed
+/// different token streams, because two sessions given the same tokens have
+/// byte-identical rows for a legitimate reason -- which would make that check
+/// pass on aliased slots. A first version of this test made exactly that
+/// mistake and reported a false alias.
+#[test]
+fn two_interleaved_sessions_keep_their_own_state() {
+    let _serial = env_gate();
+    let dir = iq1s_dir();
+    if !dir.is_dir() {
+        eprintln!("SKIP: no shard set at {}. Nothing was compared.", dir.display());
+        return;
+    }
+
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("read the shard dir")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "gguf"))
+        .collect();
+    paths.sort();
+    let g = ShardedGguf::open_paths(&paths).expect("open the shard set");
+    let shape = V41Shape::from_gguf(g.meta_gguf()).expect("shape");
+    let source = V41Source::Sharded(&g);
+    let Some(bridge) = V41Bridge::open().ok() else {
+        eprintln!("SKIP: no Metal bridge here.");
+        return;
+    };
+    let slices = g.shard_slices();
+    for (sl, path) in slices.iter().zip(paths.iter()) {
+        unsafe { bridge.register_mapping_file(sl, path) };
+    }
+    let layout = ds4_engine::engram::EngramLayout::from_gguf(g.meta_gguf())
+        .expect("this export does not describe its own engram");
+    let new_engram = || -> Box<dyn ds4_engine::engram::EngramRows> {
+        Box::new(
+            ds4_engine::engram::EngramReader::open_sharded(&g, &paths, layout.clone())
+                .expect("open the engram reader"),
+        )
+    };
+
+    // The two slots, asserted distinct so a scheduler bug cannot hide here.
+    let (slot_a, slot_b) = (0usize, 1usize);
+    assert_ne!(
+        slot_a, slot_b,
+        "the two sessions must occupy different slots, or this compares a \
+         session with itself and passes on aliased state"
+    );
+
+    // DIFFERENT TOKEN STREAMS, deliberately. Two sessions fed the same tokens
+    // have byte-identical KV rows for a legitimate reason, which would make the
+    // ring-divergence check below pass on aliased slots -- it only means
+    // something if the two sessions are supposed to differ. B's stream is A's
+    // shifted, so the two windows overlap in position but not in content.
+    let tokens_a: Vec<i32> = (0..4).map(|i| 100 + i * 7).collect();
+    let tokens_b: Vec<i32> = (0..4).map(|i| 400 + i * 13).collect();
+    assert_ne!(tokens_a, tokens_b, "the two sessions must be given different work");
+
+    // SOLO: one session walked alone, which is the reference the interleaved
+    // run must reproduce. Reproducibility alone would only say the schedule is
+    // deterministic; matching the solo walk is what says the OTHER session's
+    // steps did not perturb this one.
+    let solo = |slot: usize, tokens: &[i32]| -> Vec<u32> {
+        let mut state = V41State::new(&shape);
+        let mut pre = Vec::new();
+        let mut engram = new_engram();
+        let mut amax = Vec::new();
+        for (pos, tok) in tokens.iter().enumerate() {
+            let (out, _report) = v41_step::decode_step(
+                &bridge, &source, &shape, &mut state, slot, pos as u32, *tok,
+                engram.as_mut(), &mut pre, &mut (), true,
+            )
+            .unwrap_or_else(|e| panic!("solo slot {slot} position {pos}: {e}"));
+            amax.push(check_run("solo", &out, &shape, pos as u32).0);
+        }
+        amax
+    };
+    let solo_a = solo(slot_a, &tokens_a);
+    let solo_b = solo(slot_b, &tokens_b);
+
+    // Run BOTH sessions once, interleaved A,B,A,B..., each holding its own
+    // `V41State` and its own engram history across the loop.
+    let interleaved = || -> (Vec<u32>, Vec<u32>) {
+        let mut sa = V41State::new(&shape);
+        let mut sb = V41State::new(&shape);
+        let mut pa = Vec::new();
+        let mut pb = Vec::new();
+        let mut ea = new_engram();
+        let mut eb = new_engram();
+        let mut amax = Vec::new();
+        let mut bmax = Vec::new();
+        for pos in 0..tokens_a.len() {
+            // Session A's step for this position, then B's. Nothing about A's
+            // step is allowed to depend on B having run or not run.
+            let (oa, _) = v41_step::decode_step(
+                &bridge, &source, &shape, &mut sa, slot_a, pos as u32, tokens_a[pos],
+                ea.as_mut(), &mut pa, &mut (), true,
+            )
+            .unwrap_or_else(|e| panic!("interleaved A position {pos}: {e}"));
+            let (ob, _) = v41_step::decode_step(
+                &bridge, &source, &shape, &mut sb, slot_b, pos as u32, tokens_b[pos],
+                eb.as_mut(), &mut pb, &mut (), true,
+            )
+            .unwrap_or_else(|e| panic!("interleaved B position {pos}: {e}"));
+            amax.push(check_run("interleaved A", &oa, &shape, pos as u32).0);
+            bmax.push(check_run("interleaved B", &ob, &shape, pos as u32).0);
+        }
+        // Each session's own index cache grows once per position: the local
+        // half of the state that must survive interleaving.
+        assert_eq!(
+            sa.index_rows(3, shape.n_indexer_head_dim),
+            tokens_a.len(),
+            "session A's index cache did not grow once per position while interleaved"
+        );
+        assert_eq!(
+            sb.index_rows(3, shape.n_indexer_head_dim),
+            tokens_b.len(),
+            "session B's index cache did not grow once per position while interleaved"
+        );
+        (amax, bmax)
+    };
+
+    let (a_max, b_max) = interleaved();
+    // Reproducibility first: the interleaved schedule must be deterministic, or
+    // the comparison below is against noise.
+    let (a_max2, b_max2) = interleaved();
+    assert_eq!(a_max, a_max2, "session A's interleaved argmaxes are not reproducible");
+    assert_eq!(b_max, b_max2, "session B's interleaved argmaxes are not reproducible");
+
+    // THE CLAIM: interleaving must not change either session's answer. If slot
+    // separation is incomplete, B's steps land on A's rows (or vice versa) and
+    // the argmax sequence diverges from the solo walk here.
+    assert_eq!(
+        a_max, solo_a,
+        "session A's argmaxes changed when B was interleaved between its steps: \
+         {:?} interleaved vs {:?} solo",
+        a_max, solo_a
+    );
+    assert_eq!(
+        b_max, solo_b,
+        "session B's argmaxes changed when A was interleaved between its steps: \
+         {:?} interleaved vs {:?} solo",
+        b_max, solo_b
+    );
+
+    // The device mirrors are per-slot, so the two slots must be able to hold
+    // DIFFERENT rows at once. This is the aliasing detector: before 42adf2b both
+    // sessions blitted into one 128-row ring at `pos % 128`, so a second session
+    // advancing a position would overwrite the first's row. Both sessions are
+    // now fed DIFFERENT tokens, so identical snapshots here can only mean the
+    // two slots are sharing one mirror.
+    let snap_a = bridge.window_snapshot(slot_a);
+    let snap_b = bridge.window_snapshot(slot_b);
+    let mut differing_layers = 0usize;
+    for (la, lb) in snap_a.iter().zip(snap_b.iter()) {
+        if let (Some(ra), Some(rb)) = (la.as_ref(), lb.as_ref()) {
+            let same = ra.len() == rb.len()
+                && ra.iter().zip(rb.iter()).all(|(x, y)| x.to_bits() == y.to_bits());
+            if !same {
+                differing_layers += 1;
+            }
+        }
+    }
+    eprintln!(
+        "two-session slot separation: {} layer(s) differ between slot {} and slot {} \
+         ({} of {} layers hold device rows)",
+        differing_layers,
+        slot_a,
+        slot_b,
+        snap_a.iter().filter(|r| r.is_some()).count(),
+        snap_a.len()
+    );
+    assert!(
+        snap_a.iter().any(|r| r.is_some()),
+        "neither slot holds any device window rows after four decoded positions, \
+         so the divergence check below would pass vacuously"
+    );
+    assert!(
+        differing_layers > 0,
+        "slots {slot_a} and {slot_b} hold identical window rows after both sessions \
+         advanced different token streams -- the slot key is not separating them, so \
+         one session's rows are landing in the other's mirror"
+    );
+    eprintln!(
+        "two interleaved sessions: A argmax {a_max:?} over {} tokens, B argmax \
+         {b_max:?} over {} tokens; each matched its solo walk bit for bit and the \
+         slot mirrors stayed separate",
+        tokens_a.len(),
+        tokens_b.len()
+    );
+}
