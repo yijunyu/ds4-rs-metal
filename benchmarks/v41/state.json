@@ -278,6 +278,25 @@
       "why_it_matters": "This is the second self-correction in the batch derivation and it changes the cost estimate materially: the work is buffer sizing and two grid extents, with no kernel modification, so it does not touch the vendored upstream and cannot invalidate the byte-exact gate by changing addressing. It also means the expert-gather alternative recorded in the following row is NOT needed to avoid a gate/up problem, because there is no gate/up problem.",
       "measured_by": "source reading only; no run, no wall clock",
       "date": "2026-11-16"
+    },
+    {
+      "id": "the_slots6_moe_batch_is_implemented_and_byte_exact_over_three_tokens_2026_11_16",
+      "finding": "The six-slot routed MoE now runs n_tokens tokens in the same two dispatches as one. routed_moe_slots6 delegates to routed_moe_slots6_batch with n_tokens = 1, so the pinned path is the identical code with the token extent set to one. No kernel was edited and no stride arithmetic changed: substituting the real call-site positionals shows pair gate/up at i12*ne1*ne0 + idx*ne0 with ne1 = selected_experts = used and ne0 = mid_dim, i.e. (t*used+s)*mid_dim; pair mid at pair_row*mid_row_stride = (t*used+s)*mid_dim*4; sum6 mid read at token*nb12 + slot*nb11 with nb12 = used*mid_dim*4, the same address; sum6 dst at token*nb1 with nb1 = out_dim*4. All four agree term for term, so the whole change is buffer sizing, two n_tokens positionals and two grid extents.",
+      "count_based_evidence": [
+        {
+          "new_entry": "crates/ds4_metal/src/v41_bridge.rs:9215 routed_moe_slots6 -> delegates with n_tokens 1",
+          "batch_entry": "crates/ds4_metal/src/v41_bridge.rs routed_moe_slots6_batch (blog + act_bytes + two n_tokens positionals + two extents)",
+          "pair_extent": "MTLSize::new(gate_groups, 1, used * n_tokens) -- token on z",
+          "sum6_extent": "MTLSize::new(down_groups, n_tokens, 1) -- token on y, z stays 1",
+          "buffers": "gbuf/ubuf/mbuf sized act_len * n_tokens * 4, obuf sized out_dim * n_tokens * 4, readback widened to match",
+          "test": "crates/ds4_metal/tests/v41_moe.rs the_batched_routed_experts_agree_with_the_single_token_path",
+          "real_weights": "3 tokens over the six real IQ2_XXS/Q2_K experts at layer 0, distinct route weights per token"
+        }
+      ],
+      "verification": "Ran on the real 182.72 GB export: 3 tokens agree with the single-token path, token 0 e9a3429ecf53f454. The single-token call is the oracle and is itself pinned to his engine, so this adds no new oracle and weakens none. Full v41_moe suite: 8 passed, 0 failed, and the reference test still reports layer 0 out e9a3429ecf53f454, which is the same hash the batch test reports for token 0 -- so n_tokens = 1 is byte-identical. The test also asserts the three tokens differ from one another, which is what a collapsed token axis would fail: pair takes the token on z and sum6 on y, and widening the wrong axis or only one of them returns token 0 for every token instead of faulting.",
+      "what_this_does_not_yet_show": "Nothing about speed, and nothing about the four-slot aggregate. This is one layer's routed MoE over three tokens, called directly, not a decode step and not a served path. The 604 command buffers and 9860 dispatches a token across four slots are untouched: this removes neither the per-slot submissions nor the per-layer calls, it only lets a routed MoE call carry several tokens. Pricing it belongs with the caller that can actually feed it several tokens, which the current decode step cannot.",
+      "measured_by": "cargo test on the real export; no wall clock claimed, no timing in this row",
+      "date": "2026-11-16"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
