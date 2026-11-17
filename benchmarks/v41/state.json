@@ -1582,6 +1582,18 @@
       "status": "wired and gated; counts down; no KPI movement; no timing claim",
       "extends": "rows 115, 117, 118, 119, 120",
       "date": "2026-11-17"
+    },
+    {
+      "id": "the_q5_K_matvec_already_has_a_token_axis_so_row_118s_blocker_is_a_launch_argument_not_a_kernel_2026_11_17",
+      "finding": "Row 118 named the plain matvec's single-vector launch as the blocker on every dense projection, and read the API as having no token axis at all. That is half right and the half that is wrong matters: `ds4_laguna_q5_K_matvec_fast_f32` ALREADY takes `n_tokens` (buffer 5), returns early when `tgpig.y >= n_tokens`, and selects its input vector as `p1 + (tgpig.y * (out_dim / rank) + group) * in_dim` (v41_ext.metal:163, :177, :183). The token axis exists in the kernel. What does not exist is the launch: `encode_matvec_qk` writes `n_tokens = 1` and dispatches `MTLSize::new(groups, 1, 1)` (v41_bridge.rs:3757, :3765).\nSo the increment row 118 predicted is real, and it is smaller than 'write a widened matvec': one scalar and one grid dimension.",
+      "measured": "Driven directly, no model, at the shared expert's real shape (5120 in, 2304 out), 4 DISTINCT input vectors, `rank = out_dim` so the group term is zero:\n  4 vectors x 5120 -> 9,216 output floats; 0 differ from four single-vector dispatches (f32::to_bits); 9,216 finite non-zero.\n  control: 6,912 of 9,216 floats differ from an answer that used vector 0 for all four.\n6,912 / 9,216 = 0.75 exactly -- three of four vector blocks, which is the correct count for a control sharing vector 0 and differing on 1..3. the identity is not vacuous.",
+      "what_this_does_not_establish": "Exactly one case: N=4, `rank == out_dim`, one `GgmlType` arm (Q5_K). NOT covered and not claimed: the grouped case at `rank < out_dim`, where the `group` term is non-zero and the input rows are interleaved by group; and every other arm of `encode_matvec_qk`/`encode_matvec_plain` -- `Q6_K`, `Q8_0`, `F32`, `F16` -- each of which is a separate kernel with its own argument table. Those must be gated before `encode_matvec_plain` is widened, because the caller is shared and a wrong grid reaches all of them at once.",
+      "why_this_matters_for_the_four_slot_target": "`shexp` is the whole of the remaining +200 buffers in the batched walk (160 of it) and `matvec_f32` another 160 that sits at 160/160 in BOTH arms today. Both route through the plain matvec. Widening it is now the single edit that addresses 320 of the 360 remaining submissions, which is why row 121 ordered the work this way.",
+      "gate": "crates/ds4_metal/tests/v41_q5k_matvec_token_axis.rs, fn the_q5k_matvec_widens_to_n_vectors_bit_for_bit. Drive-only: no weights, no model, 0.10 s. Asserts the matvec ran (9,216/9,216 finite non-zero), wide == narrow on f32::to_bits, and wide differs from the vector-0-only control in more than half the floats.",
+      "binding": "`universal` over the declared space (in_dim 5120, out_dim 2304, N 4, rank=out_dim, Q5_K) and carrying a refuting class. The grouped case and the other dtype arms are explicitly OUT of the declared space and are not claimed.",
+      "status": "primitive gated; caller NOT widened; no KPI movement; no timing",
+      "extends": "rows 115, 117, 118, 121",
+      "date": "2026-11-17"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
