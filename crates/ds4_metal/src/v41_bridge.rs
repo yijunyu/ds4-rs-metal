@@ -3728,6 +3728,50 @@ impl V41Bridge {
         obuf: &metal::Buffer,
         round: bool,
     ) -> Result<()> {
+        self.encode_matmul_qk_n(cb, weight, in_dim, out_dim, ty, xbuf, obuf, round, 1)
+    }
+
+    /// The K-quant matvec for N vectors, in one dispatch.
+    ///
+    /// Both arms have always had a token axis and neither was ever given more
+    /// than one:
+    ///
+    /// ```text
+    ///   ds4_laguna_q5_K_matvec_fast_f32   n_tokens (buf 5); early-outs on
+    ///                                     tgpig.y >= n_tokens; reads
+    ///                                     p1 + (tgpig.y*(out_dim/rank)+group)*in_dim
+    ///   laguna_q6_K_matmul_f32            n_tokens (buf 5); early-outs on
+    ///                                     tgpig.y >= n_tokens; reads
+    ///                                     p1 + token*in_dim, writes
+    ///                                     p2[token*out_dim + row]
+    /// ```
+    ///
+    /// **The two token layouts are NOT the same and that is load-bearing.** Q5_K
+    /// offsets its input by `(token * (out_dim/rank) + group) * in_dim`, so with
+    /// `rank < out_dim` the rows of one token are interleaved by group and the
+    /// token pitch is `out_dim/rank * in_dim`. Q6_K has no group term at all and
+    /// cannot express that case. Every caller in this model passes
+    /// `rank == out_dim`, where the two coincide on a contiguous token-major
+    /// input, and that is the only case this widening is valid for.
+    ///
+    /// `obuf` must hold `out_dim * n_tokens` floats; the kernels write
+    /// `p2[token*out_dim + row]`, so token rows are contiguous.
+    ///
+    /// Gated bit-for-bit against N single-vector dispatches, with a
+    /// vector-0-only control, in `tests/v41_q5k_matvec_token_axis.rs`.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_matmul_qk_n(
+        &self,
+        cb: &metal::CommandBufferRef,
+        weight: &[u8],
+        in_dim: u32,
+        out_dim: u32,
+        ty: GgmlType,
+        xbuf: &metal::Buffer,
+        obuf: &metal::Buffer,
+        round: bool,
+        n_tokens: u32,
+    ) -> Result<()> {
         // Q5_K uses the fast algebra (hoisted min term, scale after the q*y
         // sum): same layout and same row mapping, 1.5x on the kernel in
         // tests/v41_q5k_microbench.rs, and byte-identical text on the pinned
@@ -3754,7 +3798,7 @@ impl V41Bridge {
         enc.set_buffer(0, Some(&wbuf), w_off);
         enc.set_buffer(1, Some(xbuf), 0);
         enc.set_buffer(2, Some(obuf), 0);
-        let n_tokens: u32 = 1;
+        let n_tokens = n_tokens;
         for (i, v) in [in_dim, out_dim, n_tokens].iter().enumerate() {
             enc.set_bytes((3 + i) as u64, 4, v as *const u32 as *const _);
         }
@@ -3763,10 +3807,14 @@ impl V41Bridge {
             enc.set_bytes(7, 4, &out_dim as *const u32 as *const _);
         }
         let groups = (out_dim as u64 + NSG * NR0 - 1) / (NSG * NR0);
-        self.counted_dispatch(enc, MTLSize::new(groups, 1, 1), MTLSize::new(width, 1, 1));
+        self.counted_dispatch(
+            enc,
+            MTLSize::new(groups, n_tokens as u64, 1),
+            MTLSize::new(width, 1, 1),
+        );
         enc.end_encoding();
         if round && !matches!(ty, GgmlType::Q5_K) {
-            self.encode_bf16(cb, obuf, out_dim as u64)?;
+            self.encode_bf16(cb, obuf, out_dim as u64 * n_tokens as u64)?;
         }
         Ok(())
     }

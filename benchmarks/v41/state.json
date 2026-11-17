@@ -1594,6 +1594,18 @@
       "status": "primitive gated; caller NOT widened; no KPI movement; no timing",
       "extends": "rows 115, 117, 118, 121",
       "date": "2026-11-17"
+    },
+    {
+      "id": "both_K_quant_matvec_arms_widen_to_N_vectors_the_q6_K_layout_differs_from_q5_K_and_only_rank_equals_out_dim_is_covered_2026_11_17",
+      "finding": "`encode_matmul_qk_n` now takes `n_tokens` and dispatches `MTLSize::new(groups, n_tokens, 1)`; `encode_matmul_qk` delegates with N=1 so both existing callers are unchanged. Both K-quant arms were driven directly at the shared expert's real shape and both agree bit-for-bit with N single-vector dispatches:\n  q5_K: 4 x 5120 -> 9,216 floats, 0 differ, 9,216 finite non-zero; control 6,912/9,216 differ from vector-0-only\n  q6_K: same, 0 differ, 9,216 finite non-zero; control 6,912/9,216\nBoth controls are 0.75 exactly -- three of four vector blocks -- so neither identity is vacuous.",
+      "the_two_arms_do_NOT_share_a_token_layout_and_that_is_load_bearing": "`ds4_laguna_q5_K_matvec_fast_f32` reads `p1 + (tgpig.y * (out_dim/rank) + group) * in_dim` and writes `p2 + tgpig.y * out_dim` (v41_ext.metal:183, and the `_r` variant at :381). `laguna_q6_K_matmul_f32` has NO group term: it reads `p1 + token*in_dim` and writes `p2[token*out_dim + row]` (emitted/laguna.metal:447, :488). With `rank < out_dim` the Q5_K token pitch is `(out_dim/rank) * in_dim`, not `out_dim * in_dim`, and the token-major contiguity assumption breaks. Q6_K cannot express the grouped case at all.\nEvery caller of `encode_matmul_qk` in this model passes `rank == out_dim`, where the two coincide. **The widening is valid only under that precondition**, and the code comment states it rather than leaving it to be rediscovered.",
+      "the_gate_held_after_the_widening": "The four-slot bit-identity gate was re-run on the real model after the dispatch changed: 4 slots x 3 positions, 1,551,360 logits all equal; N=1 387,840 all equal. 4 tests, 0 failed, 24.0 s. So widening the shared dispatch did not disturb the arithmetic of the path that uses it.",
+      "what_this_does_not_do_yet": "Nothing calls `encode_matmul_qk_n` with N>1. `encode_shared_expert` still issues its gate/up/down matvecs per slot, so `shexp` is still 160 buffers in the batched arm. Wiring it additionally needs `kernel_swiglu_flat_f32` to cover N rows: that kernel is FLAT (`src0[i]`, `src1[i]`, `dst[i]` under a 1-D grid bounded by `args.ne0`), so N contiguous tokens need only `ne0 = n_ff * N` and no kernel change -- which makes the remaining edit smaller than the matvec one, not larger.",
+      "counts_unchanged": "batched 1424 cbs / 9400 dispatches, serial 1224 / 9920. No site moved, because nothing was wired to N yet. This row is primitive-gating only.",
+      "binding": "`universal` over the declared space: in_dim 5120, out_dim 2304, N=4, rank=out_dim, Q5_K and Q6_K. The grouped case (`rank < out_dim`) and the Q8_0 / F32 / F16 / BF16 arms are OUT of the declared space and are not claimed -- the latter three route through `encode_matvec_args`, a different dispatch that this row does not touch.",
+      "status": "both K-quant arms widened and gated; caller not wired to N; no KPI movement; no timing",
+      "extends": "rows 118, 121, 122",
+      "date": "2026-11-17"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
