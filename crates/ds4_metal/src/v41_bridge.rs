@@ -559,6 +559,20 @@ pub struct BridgeCost {
     /// 10 ms a token -- so a fusion has to remove DISPATCHES to be worth
     /// anything, and this is the column that ranks the candidates.
     pub by_site_dispatch: [u64; BridgeCost::SITES],
+    /// Weight bytes a site asked the GPU to READ, summed over its dispatches.
+    ///
+    /// This is the column row 137 named as missing: `by_site_gpu_ns` alone
+    /// cannot say whether a site is slow because its kernel streams badly or
+    /// because it was asked to move a lot, and dividing one by the other needs
+    /// the bytes. Charged in `weight_buffer`, which is the single funnel every
+    /// matvec weight passes through, against whichever site is OPEN at that
+    /// moment -- the same `open_site` the dispatch counter uses, so a site's
+    /// bytes and its dispatches cannot land on different sites.
+    ///
+    /// Not a DRAM-traffic count: a weight read twice is charged twice, which is
+    /// what a rate over this column means. It also cannot see no-copy windows
+    /// being re-read by a second dispatch, only the binding.
+    pub by_site_bytes: [u64; BridgeCost::SITES],
     /// Bytes asked of `out_buffer`, so the output pool's footprint is a number
     /// rather than a guess, and how many of those came from the pool.
     pub out_alloc_bytes: u64,
@@ -787,6 +801,7 @@ impl Default for BridgeCost {
             by_site,
             by_site_ns: [0; BridgeCost::SITES],
             by_site_gpu_ns: [0; BridgeCost::SITES],
+            by_site_bytes: [0; BridgeCost::SITES],
             by_site_dispatch: [0; BridgeCost::SITES],
             out_alloc_bytes: 0,
             out_recycled: 0,
@@ -1098,10 +1113,18 @@ impl V41Bridge {
     /// requests. Env-gated at the call site; this method only reads.
     pub fn census_summary(&self, label: &str, step_ms: f64) -> String {
         let c = self.cost();
-        let mut rows: Vec<(&'static str, u64, u64, u64)> = BridgeCost::LABELS
+        let mut rows: Vec<(&'static str, u64, u64, u64, u64)> = BridgeCost::LABELS
             .iter()
             .enumerate()
-            .map(|(i, l)| (*l, c.by_site_ns[i], c.by_site_gpu_ns[i], c.by_site_dispatch[i]))
+            .map(|(i, l)| {
+                (
+                    *l,
+                    c.by_site_ns[i],
+                    c.by_site_gpu_ns[i],
+                    c.by_site_dispatch[i],
+                    c.by_site_bytes[i],
+                )
+            })
             .filter(|r| r.1 > 0 || r.3 > 0)
             .collect();
         // Split host charges out BEFORE the top-6 cut. Sorting the whole set by
@@ -1112,12 +1135,20 @@ impl V41Bridge {
         // step and left the other 113 ms unaccounted for, which read as if the
         // step were mostly GPU. It is not: the slab memcpy is 41.5 MB a layer
         // and it is charged as host time.
-        let mut host: Vec<(&'static str, u64, u64, u64)>;
+        let mut host: Vec<(&'static str, u64, u64, u64, u64)>;
         rows.retain(|r| !BridgeCost::is_host_site(r.0));
         host = BridgeCost::LABELS
             .iter()
             .enumerate()
-            .map(|(i, l)| (*l, c.by_site_ns[i], c.by_site_gpu_ns[i], c.by_site_dispatch[i]))
+            .map(|(i, l)| {
+                (
+                    *l,
+                    c.by_site_ns[i],
+                    c.by_site_gpu_ns[i],
+                    c.by_site_dispatch[i],
+                    c.by_site_bytes[i],
+                )
+            })
             .filter(|r| BridgeCost::is_host_site(r.0) && r.1 > 0)
             .collect();
         let host_ns: u64 = host.iter().map(|r| r.1).sum();
@@ -1167,11 +1198,24 @@ impl V41Bridge {
             },
             c.slab_bytes as f64 / (1u64 << 30) as f64,
         ));
-        for (l, wall, site_gpu, d) in rows.iter().take(6) {
+        for (l, wall, site_gpu, d, byt) in rows.iter().take(6) {
+            // The rate is the column row 137 said was missing: a site's GB/s,
+            // from the bytes it bound over the GPU time it was charged. "--"
+            // where no bytes were bound (a pure compute site), never 0.
+            // `site_gpu` is NANOSECONDS, so seconds is /1e9 and GB/s is
+            // bytes / (ns/1e9) / 1e9 = bytes/ns. The first cut divided by
+            // (ns/1e9) only and printed 318,288,285,250 GB/s -- caught by the
+            // byte probe's own output, which is why that probe prints the line.
+            let rate = if *byt > 0 && *site_gpu > 0 {
+                format!("{:5.0} GB/s", *byt as f64 / *site_gpu as f64)
+            } else {
+                "     --".to_string()
+            };
             s.push_str(&format!(
-                "\n  {l:<18} {:6.1} ms GPU  {:6.1} ms wall  {d:4} disp",
+                "\n  {l:<18} {:6.1} ms GPU  {:6.1} ms wall  {d:4} disp  {:5.2} MB  {rate}",
                 *site_gpu as f64 / 1e6,
-                *wall as f64 / 1e6
+                *wall as f64 / 1e6,
+                *byt as f64 / 1e6
             ));
         }
         // Host charges in their own block, ranked by host time. These submit no
@@ -1183,7 +1227,7 @@ impl V41Bridge {
             step_ms,
             if step_ms > 0.0 { 100.0 * (host_ns as f64 / 1e6) / step_ms } else { 0.0 }
         ));
-        for (l, wall, _site_gpu, _d) in host.iter().take(4) {
+        for (l, wall, _site_gpu, _d, _byt) in host.iter().take(4) {
             s.push_str(&format!("\n  {l:<18} {:6.1} ms HOST", *wall as f64 / 1e6));
         }
         s
@@ -1758,6 +1802,14 @@ impl V41Bridge {
     }
 
     fn weight_buffer(&self, w: &[u8]) -> (metal::Buffer, u64) {
+        // Charge these bytes to the site that is open now. Every matvec weight
+        // is bound through here, so this is the one funnel that makes a
+        // per-site GB/s computable; see `BridgeCost::by_site_bytes`.
+        if w.len() > 0 {
+            if let Some((site, _)) = *self.open_site.lock().unwrap() {
+                self.cost.lock().unwrap().by_site_bytes[site] += w.len() as u64;
+            }
+        }
         let shared = MTLResourceOptions::StorageModeShared;
         let p = w.as_ptr() as usize;
         let registered = {
