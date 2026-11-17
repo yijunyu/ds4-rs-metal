@@ -2302,26 +2302,38 @@ pub fn decode_step_batch<T: StepTap>(
             }
         }
 
-        // PHASE B. The host vectors and the router selection, in slot order.
-        // Consumed by value: `sel_handle` and `attn_after` are one-shot device
-        // handles, resolved exactly once here.
+        // PHASE B, PASS 1: resolve every slot's one-shot handles into host
+        // vectors. This pass exists ONLY so the shared expert can run once for
+        // the whole layer: `ffn_norm` for a slot does not exist until that
+        // slot's `attn_after` handle has been read, the read consumes the handle
+        // by value, and `phase_a` is drained by this loop -- so a single pass
+        // cannot both produce all N norms and then use them jointly.
+        //
+        // Splitting is behaviour-preserving: nothing here touches the GPU, and
+        // each slot's own vectors are the ones the one-pass version would have
+        // had at the same point.
+        struct SlotPhaseB {
+            block: Vec<f32>,
+            after_attn: Vec<f32>,
+            ffn_split: Vec<f32>,
+            ffn_norm: Vec<f32>,
+            sel: crate::v41_bridge::RouterSelection,
+            sel_was_chained: bool,
+            logits_sep: Vec<f32>,
+        }
+        let mut slots_b: Vec<SlotPhaseB> = Vec::with_capacity(n_tokens);
         for (i, pa) in phase_a.into_iter().enumerate() {
             let slot = slot_of[i];
-            let mut report = reports[i];
-            let block = pa.block;
             let mut after_attn = pa.after_attn;
             let mut ffn_split = pa.ffn_split;
             let mut ffn_norm = pa.ffn_norm;
-            let sel_was_chained = pa.sel_was_chained;
-            let logits_sep = pa.logits_sep;
             let attn_after = pa.attn_after;
             let sel_handle = pa.sel_handle;
 
-            // Now, and only now, the host may read what the chain wrote. Reading
-            // the handle is required on BOTH arms: the settled arm returns the
-            // five vectors EMPTY and hands the handle back, so reading it only
-            // in the chained arm is what fed an empty `ffn_norm` to the shared
-            // expert ("shared expert: 0 inputs for n_embd 5120").
+            // Reading the handle is required on BOTH arms: the settled arm
+            // returns the five vectors EMPTY and hands the handle back, so
+            // reading it only in the chained arm is what fed an empty
+            // `ffn_norm` to the shared expert ("shared expert: 0 inputs").
             if let Some(attn_after_h) = attn_after.as_ref() {
                 let (low, bl, aa, fs, fnm) = attn_after_h.read();
                 after_attn = aa;
@@ -2331,23 +2343,82 @@ pub fn decode_step_batch<T: StepTap>(
                 if std::env::var("DS4_V41_SEL_DEBUG").is_ok() {
                     eprintln!(
                         "ds4-attndebug: pos={pos} layer={il} slot={slot} low={} block={} after={} split={} norm={}",
-                        low.len(), block.len(), after_attn.len(), ffn_split.len(), ffn_norm.len()
+                        low.len(), pa.block.len(), after_attn.len(), ffn_split.len(), ffn_norm.len()
                     );
                 }
             }
-            // The router rode in the buffer just committed, so its rows are
-            // readable now. This is where the chained arm gets the ids the MoE's
-            // encode needs: the expert slab copies exactly these experts, so the
-            // selection must be host-readable BEFORE the MoE is encoded.
             let sel = sel_handle.resolve();
             if std::env::var("DS4_V41_SEL_DEBUG").is_ok() {
                 eprintln!(
                     "ds4-seldebug: pos={pos} layer={il} slot={slot} chained={} selected={:?} weights={:?} route_chained={route_chained}",
-                    sel_was_chained,
-                    sel.selected,
-                    sel.weights,
+                    pa.sel_was_chained, sel.selected, sel.weights,
                 );
             }
+            // `tail_ok` follows from `need_host` and the phase gates, so it is a
+            // function of `(il, pos)` alone and cannot legitimately differ
+            // between slots at one position. It is checked here, once per slot,
+            // exactly where the one-pass version checked it.
+            let tail_ok = attn_after.is_none() && !after_attn.is_empty() && !ffn_split.is_empty();
+            if !tail_ok && attn_after.is_some() {
+                bail!(
+                    "decode_step_batch: layer {il}, position {pos}: the attention did not \
+                     settle on the host (attn_after handle present, after_attn {} floats, \
+                     ffn_split {} floats) -- the batch body has no host vectors to fold, \
+                     so it cannot apply this layer's tail for any slot",
+                    after_attn.len(),
+                    ffn_split.len()
+                );
+            }
+            slots_b.push(SlotPhaseB {
+                block: pa.block,
+                after_attn,
+                ffn_split,
+                ffn_norm,
+                sel,
+                sel_was_chained: pa.sel_was_chained,
+                logits_sep: pa.logits_sep,
+            });
+        }
+
+        // THE SHARED EXPERT, ONCE FOR THE LAYER.
+        //
+        // This is 160 of the four-slot batched walk's remaining extra command
+        // buffers -- four `shexp` submissions a layer where four serial steps pay
+        // none. `shared_expert_n` takes all N norms at once and needs the gate,
+        // up and down matvecs on a K-quant arm (the arms with a token axis); on
+        // anything else it REFUSES rather than computing token 0 N times, which
+        // is why it is only used when the types allow it.
+        //
+        // The norms are stacked contiguously in slot order, which is what the
+        // per-token strides require.
+        let shared_wide: Option<Vec<f32>> = if slots_b.len() > 1 {
+            let mut stacked: Vec<f32> = Vec::with_capacity(slots_b.len() * d as usize);
+            for s in slots_b.iter() {
+                stacked.extend_from_slice(&s.ffn_norm);
+            }
+            match bridge.shared_expert_n(
+                gw, gk, uw, uk, dw, dk, &stacked, d, ff, SWIGLU_CLAMP_EXP,
+                slots_b.len() as u32,
+            ) {
+                Ok(v) => Some(v),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+
+        // PHASE B, PASS 2: the router selection, the routed MoE, and the tail.
+        for (i, sb) in slots_b.into_iter().enumerate() {
+            let slot = slot_of[i];
+            let mut report = reports[i];
+            let block = sb.block;
+            let after_attn = sb.after_attn;
+            let ffn_split = sb.ffn_split;
+            let ffn_norm = sb.ffn_norm;
+            let sel_was_chained = sb.sel_was_chained;
+            let logits_sep = sb.logits_sep;
+            let sel = sb.sel;
+
             let logits = sel.logits.clone().unwrap_or(logits_sep);
             tap.see(pos, il, Stage::RouteLogits, &logits)?;
 
@@ -2366,49 +2437,15 @@ pub fn decode_step_batch<T: StepTap>(
                     let _ = writeln!(f, "{pos},{il},{slot},{}", ids.join(","));
                 }
             }
-
-            // This body never hands the bridge a tail (see the `None` below);
-            // it applies the tail per slot on the host instead.
-            //
-            // Why not batch it: the bridge's fused tail entry point takes ONE
-            // token's `after_attn`/`ffn_split` as HOST slices, and the host-side
-            // helper that splits them (`hc_expand_split`) has no token axis. The
-            // Metal kernel underneath (`kernel_dsv4_hc_expand4`) IS token-aware
-            // -- it takes `n_tokens` and per-token strides -- but reaching it
-            // means widening the split helper, the residual/post/comb buffers
-            // and the `after_attn.len() == n_hc * out_dim` guard in
-            // `v41_bridge.rs` to N rows, and routing around
-            // `kernel_dsv4_shared_down_hc_expand4_q8_0`, which is hard-gated to
-            // `n_tokens == 1`. That is a separate, measurable increment; this
-            // one is verified bit-exact first.
-            //
-            // A consequence of passing no tail is that the bridge never computes
-            // the shared expert here, so this body must compute it itself and
-            // UNCONDITIONALLY. Gating it on a "chained" flag -- which is what
-            // the single-token walk does, because a passed tail supplies the
-            // shared expert for it -- left an empty shared vector and produced
-            // "moe tail: 0 block floats for n_embd 5120".
-            //
-            // `tail_ok` says whether the five attention vectors actually reached
-            // the host, which the per-slot fold below depends on. Every term of
-            // it follows from `need_host` and the phase gates, so it is a
-            // function of `il` and `pos` alone and cannot legitimately differ
-            // between slots at one position. If it ever does, the slots would
-            // take different fold shapes and silently picking one would corrupt
-            // the other, so refuse the layer loudly instead.
-            let tail_ok = attn_after.is_none() && !after_attn.is_empty() && !ffn_split.is_empty();
-            if !tail_ok && attn_after.is_some() {
-                bail!(
-                    "decode_step_batch: layer {il}, position {pos}: the attention did not \
-                     settle on the host (attn_after handle present, after_attn {} floats, \
-                     ffn_split {} floats) -- the batch body has no host vectors to fold, \
-                     so it cannot apply this layer's tail for any slot",
-                    after_attn.len(),
-                    ffn_split.len()
-                );
-            }
-            let shared_sep =
-                bridge.shared_expert(gw, gk, uw, uk, dw, dk, &ffn_norm, d, ff, SWIGLU_CLAMP_EXP)?;
+            let _ = &block;
+            let shared_sep = match shared_wide.as_ref() {
+                Some(v) => {
+                    let off = i * d as usize;
+                    v[off..off + d as usize].to_vec()
+                }
+                None => bridge
+                    .shared_expert(gw, gk, uw, uk, dw, dk, &ffn_norm, d, ff, SWIGLU_CLAMP_EXP)?,
+            };
 
             let route: Vec<i32> = if std::env::var("DS4_V41_PIN_ROUTE").as_deref() == Ok("1") {
                 (0..sel.selected.len() as i32).collect()
