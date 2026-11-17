@@ -3008,6 +3008,50 @@ impl V41Bridge {
         }
     }
 
+    /// `encode_matmul_plain` for N token rows, where the arm supports it.
+    ///
+    /// Only the K-quant arms have a token axis (`encode_matmul_qk_n`); every
+    /// other arm goes through `encode_matvec_args`, which launches `y = 1` and
+    /// would silently compute token 0 N times. So N > 1 on those arms is
+    /// REFUSED here rather than approximated -- a wrong-row result is far more
+    /// expensive to notice than a bail.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_matmul_plain_n(
+        &self,
+        cb: &metal::CommandBufferRef,
+        weight: &[u8],
+        kind: PlainWeight,
+        in_dim: u32,
+        out_dim: u32,
+        xbuf: &metal::Buffer,
+        obuf: &metal::Buffer,
+        round: bool,
+        n_tokens: u32,
+    ) -> Result<()> {
+        let want = Self::plain_weight_bytes(kind, in_dim, out_dim)?;
+        if weight.len() as u64 != want {
+            bail!(
+                "{kind:?} matvec: {} weight bytes for {in_dim} x {out_dim}, want {want}",
+                weight.len()
+            );
+        }
+        match kind {
+            PlainWeight::Q5_K => self.encode_matmul_qk_n(
+                cb, weight, in_dim, out_dim, GgmlType::Q5_K, xbuf, obuf, round, n_tokens,
+            ),
+            PlainWeight::Q6_K => self.encode_matmul_qk_n(
+                cb, weight, in_dim, out_dim, GgmlType::Q6_K, xbuf, obuf, round, n_tokens,
+            ),
+            other if n_tokens == 1 => {
+                self.encode_matmul_plain(cb, weight, other, in_dim, out_dim, xbuf, obuf, round)
+            }
+            other => bail!(
+                "{other:?} matvec: {n_tokens} token rows requested, but only the K-quant arms \
+                 have a token axis; this arm still launches one vector"
+            ),
+        }
+    }
+
     /// `ds41_bf16` on the MoE block and the HC expand after it, in ONE command
     /// buffer.
     ///
@@ -7723,36 +7767,94 @@ impl V41Bridge {
         n_ff: u32,
         clamp: f32,
     ) -> Result<metal::Buffer> {
-        if x_len != n_embd as usize {
-            bail!("shared expert: {x_len} inputs for n_embd {n_embd}");
+        let n_tokens = if n_embd == 0 { 1 } else { (x_len / n_embd as usize) as u32 };
+        if n_tokens == 0 || x_len != n_embd as usize * n_tokens as usize {
+            bail!("shared expert: {x_len} inputs is not a whole number of {n_embd}-wide tokens");
+        }
+        self.encode_shared_expert_n(
+            cb, xbuf, x_len, gate_w, gate_kind, up_w, up_kind, down_w, down_kind, n_embd, n_ff,
+            clamp, n_tokens,
+        )
+    }
+
+    /// The shared expert for N tokens, in ONE command buffer.
+    ///
+    /// Three stages, and each widens differently:
+    ///
+    /// - gate and up are plain matvecs. Their Q5_K/Q6_K arms go through
+    ///   `encode_matmul_qk_n`, which takes `n_tokens`; every other arm goes
+    ///   through `encode_matvec_args`, which still launches `y = 1` and is
+    ///   therefore only valid at `n_tokens == 1`. That is checked, not assumed.
+    /// - the SwiGLU is FLAT: `kernel_swiglu_flat_f32` reads `src0[i]`, `src1[i]`
+    ///   and writes `dst[i]` under a 1-D grid bounded by `args.ne0`. N contiguous
+    ///   token rows are therefore `ne0 = n_ff * N` with no kernel change.
+    /// - the down projection is another plain matvec over the same N rows.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_shared_expert_n(
+        &self,
+        cb: &metal::CommandBufferRef,
+        xbuf: &metal::Buffer,
+        x_len: usize,
+        gate_w: &[u8],
+        gate_kind: PlainWeight,
+        up_w: &[u8],
+        up_kind: PlainWeight,
+        down_w: &[u8],
+        down_kind: PlainWeight,
+        n_embd: u32,
+        n_ff: u32,
+        clamp: f32,
+        n_tokens: u32,
+    ) -> Result<metal::Buffer> {
+        if x_len != n_embd as usize * n_tokens as usize {
+            bail!("shared expert: {x_len} inputs for {n_tokens} tokens of n_embd {n_embd}");
+        }
+        // The two arms that cannot take N yet: everything except the K-quants
+        // launches y = 1, so an N-token call on them would compute token 0 N
+        // times and return three wrong rows. Refuse rather than produce that.
+        let k_quant = |k: PlainWeight| matches!(k, PlainWeight::Q5_K | PlainWeight::Q6_K);
+        if n_tokens != 1 && !(k_quant(gate_kind) && k_quant(up_kind) && k_quant(down_kind)) {
+            bail!(
+                "shared expert: {n_tokens} tokens needs both matvecs on a K-quant arm \
+                 (gate {gate_kind:?}, up {up_kind:?}, down {down_kind:?}); the other arms still \
+                 launch one vector"
+            );
         }
         let glu_pso = self.pipeline("kernel_swiglu_flat_f32")?;
         let n = n_ff as usize;
+        let n_all = n * n_tokens as usize;
         let glu_args = GluArgs {
             ne00: n as i32,
             nb01: n as u64 * 4,
             ne10: n as i32,
             nb11: n as u64 * 4,
-            ne0: n as i32,
+            ne0: n_all as i32,
             nb1: n as u64 * 4,
             i00: 0,
             i10: 0,
             alpha: 1.0,
             limit: clamp,
         };
-        let nth = (glu_pso.max_total_threads_per_threadgroup() as u64).min(256).min(n as u64).max(1);
-        let glu_groups = (n as u64 + nth - 1) / nth;
+        let nth = (glu_pso.max_total_threads_per_threadgroup() as u64)
+            .min(256)
+            .min(n_all as u64)
+            .max(1);
+        let glu_groups = (n_all as u64 + nth - 1) / nth;
 
         let shared = MTLResourceOptions::StorageModeShared;
-        let ff_bytes = (n * 4) as u64;
+        let ff_bytes = (n_all * 4) as u64;
         let gbuf = self.out_buffer(ff_bytes, shared);
         let ubuf = self.out_buffer(ff_bytes, shared);
         let mbuf = self.out_buffer(ff_bytes, shared);
-        let out_len = n_embd as usize;
+        let out_len = n_embd as usize * n_tokens as usize;
         let obuf = self.out_buffer((out_len * 4) as u64, shared);
 
-        self.encode_matmul_plain(cb, gate_w, gate_kind, n_embd, n_ff, xbuf, &gbuf, true)?;
-        self.encode_matmul_plain(cb, up_w, up_kind, n_embd, n_ff, xbuf, &ubuf, true)?;
+        self.encode_matmul_plain_n(
+            cb, gate_w, gate_kind, n_embd, n_ff, xbuf, &gbuf, true, n_tokens,
+        )?;
+        self.encode_matmul_plain_n(
+            cb, up_w, up_kind, n_embd, n_ff, xbuf, &ubuf, true, n_tokens,
+        )?;
         {
             let enc = cb.new_compute_command_encoder();
             self.set_pipeline(enc, &glu_pso);
@@ -7767,9 +7869,68 @@ impl V41Bridge {
             self.counted_dispatch(enc, MTLSize::new(glu_groups, 1, 1), MTLSize::new(nth, 1, 1));
             enc.end_encoding();
         }
-        self.encode_bf16(cb, &mbuf, n as u64)?;
-        self.encode_matmul_plain(cb, down_w, down_kind, n_ff, n_embd, &mbuf, &obuf, true)?;
+        self.encode_bf16(cb, &mbuf, n_all as u64)?;
+        self.encode_matmul_plain_n(
+            cb, down_w, down_kind, n_ff, n_embd, &mbuf, &obuf, true, n_tokens,
+        )?;
         Ok(obuf)
+    }
+
+    /// The shared expert for N token rows in ONE command buffer.
+    ///
+    /// Token rows are contiguous and token-major: `x` is `N * n_embd`, the
+    /// result is `N * n_embd`, and both intermediate matvec outputs are
+    /// `N * n_ff`. The gate/up/down matvecs must be on a K-quant arm (the only
+    /// ones with a token axis); every other arm is refused rather than silently
+    /// computing token 0 N times.
+    ///
+    /// This exists so the four-slot batched walk can pay the shared expert once
+    /// a layer instead of once a slot. It is not wired to a caller yet --
+    /// `decode_step_batch` still computes it per slot inside phase B -- and
+    /// `tests/v41_shexp_token_axis.rs` is the gate that must pass before it is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shared_expert_n(
+        &self,
+        gate_w: &[u8],
+        gate_kind: PlainWeight,
+        up_w: &[u8],
+        up_kind: PlainWeight,
+        down_w: &[u8],
+        down_kind: PlainWeight,
+        x: &[f32],
+        n_embd: u32,
+        n_ff: u32,
+        clamp: f32,
+        n_tokens: u32,
+    ) -> Result<Vec<f32>> {
+        if n_tokens == 0 {
+            bail!("shared expert: zero tokens");
+        }
+        if x.len() != n_embd as usize * n_tokens as usize {
+            bail!(
+                "shared expert: {} inputs for {n_tokens} tokens of n_embd {n_embd}",
+                x.len()
+            );
+        }
+        let shared = MTLResourceOptions::StorageModeShared;
+        let xbuf =
+            self.counted_buffer_with_data(x.as_ptr() as *const _, (x.len() * 4) as u64, shared);
+        let out_len = n_embd as usize * n_tokens as usize;
+        let cb = self.command_buffer_at("shexp");
+        let obuf = self.encode_shared_expert_n(
+            cb, &xbuf, x.len(), gate_w, gate_kind, up_w, up_kind, down_w, down_kind, n_embd,
+            n_ff, clamp, n_tokens,
+        )?;
+        cb.commit();
+        self.wait_and_charge_gpu(&cb);
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the fused shared-expert command buffer failed");
+        }
+        let mut got = vec![0.0f32; out_len];
+        unsafe {
+            std::ptr::copy_nonoverlapping(obuf.contents() as *const f32, got.as_mut_ptr(), out_len);
+        }
+        Ok(got)
     }
 
     pub fn shared_expert(
