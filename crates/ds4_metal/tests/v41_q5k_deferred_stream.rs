@@ -148,3 +148,153 @@ fn the_v41_q5k_attention_projections_stream_when_deferred() {
         "the pass streamed nothing, so the rate is meaningless"
     );
 }
+
+/// The rate as a function of how many dispatches share one command buffer.
+///
+/// Row 135 measured 80 dispatches in ONE cb at 255.5 GB/s; row 133 measured one
+/// per cb and saw 14-63 GB/s. The served path sits at **16.2 per cb** (151
+/// command buffers, 2465 dispatches a token, round 68), which is far closer to
+/// the one-per-cb end. This sweeps the intermediate values on the same weights
+/// and the same kernel, so the curve is what decides whether the served path is
+/// in a collapse region or already on the plateau.
+///
+/// Every arm streams the SAME 2.31 GB, so the byte count cannot confound it.
+#[test]
+fn the_stream_rate_as_a_function_of_dispatches_per_command_buffer() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let dev = bridge.device();
+    let shared = MTLResourceOptions::StorageModeShared;
+    let pso = bridge.ours_pipeline("laguna_q5_K_matvec_fast_f32").expect("q5_K");
+    let queue = dev.new_command_queue();
+
+    let mut weights: Vec<metal::Buffer> = Vec::new();
+    let mut xs: Vec<metal::Buffer> = Vec::new();
+    let mut outs: Vec<metal::Buffer> = Vec::new();
+    for (_, in_dim, out_dim) in SHAPES.iter() {
+        let rb = row_bytes(*in_dim);
+        for _ in 0..LAYERS {
+            let w = dev.new_buffer(out_dim * rb, shared);
+            fill(&w, (out_dim * rb) as usize);
+            weights.push(w);
+        }
+        xs.push(dev.new_buffer(in_dim * 4, shared));
+        outs.push(dev.new_buffer(out_dim * 4, shared));
+    }
+
+    // `per_cb` dispatches per command buffer. 80 total dispatches, so per_cb
+    // must divide 80 for a clean split; the values below all do.
+    let run = |per_cb: usize| -> (f64, u64) {
+        let t0 = Instant::now();
+        let mut bytes = 0u64;
+        let mut done = 0usize;
+        while done < LAYERS * SHAPES.len() {
+            let cb = queue.new_command_buffer();
+            for _ in 0..per_cb.min(LAYERS * SHAPES.len() - done) {
+                let k = done;
+                let i = k / LAYERS;
+                let (_, in_dim, out_dim) = SHAPES[i];
+                let rb = row_bytes(in_dim);
+                let groups = (out_dim + NSG * NR0 - 1) / (NSG * NR0);
+                let enc = cb.new_compute_command_encoder();
+                enc.set_compute_pipeline_state(&pso);
+                enc.set_buffer(0, Some(&weights[k]), 0);
+                enc.set_buffer(1, Some(&xs[i]), 0);
+                enc.set_buffer(2, Some(&outs[i]), 0);
+                enc.set_bytes(3, 4, &(in_dim as u32) as *const u32 as *const _);
+                enc.set_bytes(4, 4, &(out_dim as u32) as *const u32 as *const _);
+                enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+                enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+                enc.set_bytes(7, 4, &(out_dim as u32) as *const u32 as *const _);
+                enc.dispatch_thread_groups(
+                    MTLSize::new(groups, 1, 1),
+                    MTLSize::new(NSG * 32, 1, 1),
+                );
+                enc.end_encoding();
+                bytes += out_dim * rb;
+                done += 1;
+            }
+            cb.commit();
+            cb.wait_until_completed();
+        }
+        (t0.elapsed().as_secs_f64(), bytes)
+    };
+
+    println!();
+    println!("Q5_K attention projections, same 2.31 GB, by dispatches per command buffer");
+    println!();
+    // FORCE RESIDENCY, and say why. The 2.31 GB of weights live in a machine
+    // whose swap is nearly full (10.4 of 11.2 GiB used, 37% free). Repeating a
+    // pass can therefore measure page reclamation rather than streaming: the
+    // same 80-per-cb test read 184.5, 251.3 and 394.1 GB/s in three runs, a 2.1x
+    // spread that no kernel change explains. Touching every buffer first makes
+    // the pages resident, so the number that follows is the kernel's.
+    for w in weights.iter() {
+        unsafe {
+            let p = w.contents() as *const u8;
+            let mut acc = 0u8;
+            let mut i = 0usize;
+            while i < w.length() as usize {
+                acc = acc.wrapping_add(*p.add(i));
+                i += 4096;
+            }
+            std::hint::black_box(acc);
+        }
+    }
+    println!("  (weights touched resident before each arm)");
+    println!("  {:>6}  {:>8}  {:>12}  {:>10}", "per cb", "cbs", "median GB/s", "vs 1-per");
+    println!("  {:>6}  {:>8}  {:>12}  {:>10}", "------", "---", "-----------", "--------");
+
+    let mut base: Option<f64> = None;
+    for &per_cb in &[80usize, 40, 20, 16, 10, 8, 5, 4, 2, 1] {
+        // Residency per arm, before the warm pass and again before each repeat:
+        // the point of this test is the kernel's rate, not the page cache's.
+        let touch = || {
+            for w in weights.iter() {
+                unsafe {
+                    let p = w.contents() as *const u8;
+                    let mut acc = 0u8;
+                    let mut i = 0usize;
+                    while i < w.length() as usize {
+                        acc = acc.wrapping_add(*p.add(i));
+                        i += 4096;
+                    }
+                    std::hint::black_box(acc);
+                }
+            }
+        };
+        touch();
+        let _ = run(per_cb); // warm
+        let mut rates: Vec<f64> = (0..5)
+            .map(|_| {
+                touch();
+                let (s, b) = run(per_cb);
+                b as f64 / s / 1e9
+            })
+            .collect();
+        rates.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let med = rates[rates.len() / 2];
+        if base.is_none() {
+            base = Some(med);
+        }
+        let cbs = (LAYERS * SHAPES.len()).div_ceil(per_cb);
+        println!(
+            "  {:>6}  {:>8}  {:>12.1}  {:>9.1}x   {:.1}-{:.1}",
+            per_cb,
+            cbs,
+            med,
+            med / base.unwrap(),
+            rates[0],
+            rates[rates.len() - 1]
+        );
+    }
+    println!();
+    println!("  production sits at 16.2 per cb (151 cbs, 2465 dispatches a token)");
+    println!("  the last column is the spread across the 5 repeats per row");
+    println!();
+}
