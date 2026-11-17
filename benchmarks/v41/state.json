@@ -1711,6 +1711,17 @@
       "status": "measurement + correction; no code change; no KPI movement",
       "extends": "rows 118, 130, 131",
       "date": "2026-11-17"
+    },
+    {
+      "id": "the_q5_K_microbench_numbers_are_latency_not_bandwidth_and_the_same_defect_its_own_predecessor_recorded_would_have_caught_it_2026_11_17",
+      "finding": "I ran `v41_q5k_microbench::the_q5_k_matvec_streams_at_the_production_geometry` as the way to test whether this codebase's Q5_K kernels can approach the 125 GB/s that `streaming_bw2` measures on distinct Q4_K weights. It reports:\n  4096 x 1024  x320   7.8 GB/s   (0.37 ms/dispatch, per_cb)\n  4096 x 8192  x40   14.2 GB/s   (1.63 ms/dispatch, per_cb)\n  8192 x 5120  x40   63.5 GB/s   (0.45 ms/dispatch, per_cb)\n**These are not bandwidth figures and must not be quoted as such.** The harness commits and waits once per dispatch (`per_cb` in its own label), so each number is one dispatch's latency, not a streaming rate. `streaming_bw2`'s own header records this exact defect being found and fixed once already: its first cut used the per-op path, measured 24 GB/s, and it says plainly '252 round-trips -> measured 24 GB/s = dispatch latency, not bandwidth'. I re-ran a measurement whose predecessor had already written down why it does not measure what its name says.",
+      "what_that_means_for_row_132": "Row 132's 125 GB/s comes from the DEFERRED path (all 252 matvecs in one command buffer), so it stands and is the right figure for streaming. Its comparison against these Q5_K numbers is not valid, and I did not make it -- but the plan I stated at the end of row 132, 'measure whether the V4.1 kernels reach 125 GB/s', is still undone. The 7.8-63.5 GB/s above does not answer it in either direction.",
+      "what_it_does_show_incidentally": "The 8192x5120 shape reaching 63.5 GB/s where 4096x1024 reaches 7.8 says the rate is dominated by per-dispatch overhead at small out_dim, which is the same conclusion the round-68 submit-overhead probe reached from the other side (batching pays, per-op submission does not). It is consistent with, not evidence against, the stream rate; it is simply the wrong instrument.",
+      "what_would_answer_it": "A deferred variant of the same microbench: build the real attention projection shapes (attn_q_b [1280, 32768] Q5_K, attn_output_b [8192, 5120] Q5_K) and encode them all into ONE command buffer, then commit and wait once -- the shape `streaming_bw2` uses. `matmul_plain_n` is not sufficient (it commits internally); the deferred entry is `encode_matmul_plain`, which is private. So this needs either a test-only deferred harness or an example, and that is the next increment rather than this one.",
+      "the_honest_status_of_the_bandwidth_question": "Row 131: 7.96 GB a token at 191.27 ms = 42 GB/s overall, 96 GB/s over GPU-busy time. Row 132: 125 GB/s measured streaming on distinct Q4_K. Whether the V4.1 Q5_K/IQ-kernels reach 125, exceed it, or fall short on this export's real shapes and types is **open**, and it is the open question that decides whether the target needs a better kernel or a different arithmetic.",
+      "status": "measurement attempted with the wrong instrument; no conclusion claimed; no code change; no KPI movement",
+      "extends": "rows 118, 130, 131, 132",
+      "date": "2026-11-17"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
