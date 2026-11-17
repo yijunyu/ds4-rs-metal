@@ -1618,6 +1618,17 @@
       "status": "primitive widened and gated; not wired; no KPI movement; no timing",
       "extends": "rows 118, 121, 122, 123",
       "date": "2026-11-17"
+    },
+    {
+      "id": "hoisting_the_shared_expert_by_splitting_phase_B_took_the_batched_walks_lead_from_1_16x_to_1_07x_1304_buffers_2026_11_17",
+      "finding": "Phase B is now two passes. Pass 1 resolves each slot's one-shot `attn_after` handle and router selection into host vectors, because neither exists until the handle is read and the read consumes it by value -- so a single pass cannot both produce all N `ffn_norm` rows and then use them jointly. Pass 2 does the routed MoE and the tail. Nothing in pass 1 touches the GPU, and each slot carries exactly the vectors the one-pass version had at the same point, which is why the identity gate holds.\nWith every slot's `ffn_norm` in hand, `shared_expert_n` runs ONCE for the layer instead of once per slot:\n  batched command buffers  1424 -> 1304   (-120)\n  batched dispatches       9400 -> 8800   (-600)\n  ratio vs four serial     1.16x -> 1.07x\n-120 is exactly the `shexp` site going from 160 (4 slots x 40 layers) to 40 (1 x 40).",
+      "the_gate_held": "Four-slot bit identity after the restructure: 4 slots x 3 positions, 1,551,360 logits all equal; N=1 387,840 all equal; the desync refusal still fires. 4 tests, 0 failed, 43.6 s. This is the gate that matters here, because a two-pass split reorders host work across slots and any accidental dependence on slot order would move logits.",
+      "the_fallback_is_deliberate": "`shared_expert_n` refuses N > 1 unless all three matvecs are on a K-quant arm, so the hoist is attempted and falls back to the per-slot path on any refusal rather than failing the layer. On this export the shared expert is Q5_K throughout (verified by reading every shard's tensor table), so the hoist always takes; the fallback exists for the UD-IQ1_S export and for any future arm without a token axis.",
+      "where_the_remaining_140_buffers_are": "After this, the batched arm is 1304 against a serial 1224: 80 over. The two named sites were `shexp` (now 40) and `moe_tail` (already 40 from row 121), so the tail is now 80 of the 80 -- 40 `shexp` + 40 `moe_tail`, which are the same two submissions the serial arm does NOT pay (it takes the chained arm and pays neither). Closing them needs the chained tail kernel to take a token axis, which rows 61/63 record is hard-gated to `n_tokens == 1` (`kernel_dsv4_shared_down_hc_expand4_q8_0`).",
+      "what_this_does_not_say": "It does not say the batched walk is faster. No wall-clock claim: the host carried an unrelated VM at ~99% CPU throughout. The count moved from 1.16x to 1.07x and that is the whole claim. Row 118 still stands: the layer body re-streams every dense weight once per slot, so even at submission parity the fan-out shares no weight traffic -- the remaining lever there is the plain-matvec widening, whose only gated arms today are Q5_K and Q6_K.",
+      "status": "hoist wired and gated; counts down; no KPI movement; no timing claim",
+      "extends": "rows 117, 118, 121, 123, 124",
+      "date": "2026-11-17"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
