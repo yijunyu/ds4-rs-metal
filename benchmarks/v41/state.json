@@ -1722,6 +1722,17 @@
       "status": "measurement attempted with the wrong instrument; no conclusion claimed; no code change; no KPI movement",
       "extends": "rows 118, 130, 131, 132",
       "date": "2026-11-17"
+    },
+    {
+      "id": "the_42_GB_s_in_row_131_is_the_whole_step_and_the_kernels_run_at_96_so_125_GB_s_still_leaves_the_target_unreachable_2026_11_17",
+      "finding": "Row 131 quoted 42 GB/s and attributed the gap to the kernels. **Two different denominators are being conflated there and the difference changes the conclusion.**\n  whole step          7.96 GB / 191.27 ms  =  42 GB/s   <- row 131 quoted this\n  GPU busy only       7.96 GB /  82.9  ms  =  96 GB/s   <- what the kernels actually stream\n  measured elsewhere  125 GB/s            (streaming_bw2, distinct Q4_K, one command buffer)\nThe kernels are at 96, not 42. The other 108.4 ms of the step is host-side serialize, which round 69 already split into encode and drain.",
+      "what_that_does_to_the_target": "Even if the GPU ran at the 125 GB/s this codebase elsewhere demonstrates, AND host time went to ZERO:\n  7.96 GB at 125 GB/s = 63.7 ms  =  15.7 tok/s\n24.8 tok/s is 40.32 ms, so the GPU alone at 125 GB/s is **1.58x the entire budget**. A stream rate has to be reached that puts the GPU under 40.3 ms, which at 7.96 GB means **197 GB/s** -- 1.58x the 125 measured, and 0.68x llama.cpp's 290 on the same class of access.\nSo the target needs a higher stream rate than this codebase has ever measured, not merely 'the kernels are slow'. That is a different and harder statement than row 131 made.",
+      "the_honest_split_of_the_191_27_ms": "  GPU at today's 96 GB/s   82.9 ms   43.3%\n  host serialize          108.4 ms   56.7%\nBoth have to shrink. A GPU-only fix caps at 12.1 tok/s (1000/82.9); a host-only fix caps at 191.27/82.9 -> 1000/82.9 as well, since the GPU floor is the same. Reaching 40.3 ms needs 7.96 GB in 40.32 ms even with the host perfect.",
+      "what_this_corrects": "Row 131's 'the gap is the kernels' is too strong. The kernels are within 1.3x of the best stream rate this codebase measures (96 against 125), so kernel work is NOT where the whole 4.7x lives -- the host serialize is over half the step. Row 130 reached the same shape from the submission side. The correct statement is that BOTH the stream rate and the host serialize must improve, and the stream rate must exceed anything measured here today.",
+      "not_measured": "Whether the V4.1 Q5_K/IQ kernels reach 125 GB/s on this export's real shapes is still OPEN (row 133: the microbench I ran measures per-dispatch latency, not bandwidth, and the deferred path it would need is `deferred.rs`'s BatchScope, which the V4.1 bridge does not use). So the 96 GB/s is the served path's own figure and the 125 is a different quant type on a different harness; treating 96 as 'the kernel ceiling' is not established either.",
+      "status": "arithmetic on three measured figures; no code change; no KPI movement",
+      "extends": "rows 109, 130, 131, 132, 133",
+      "date": "2026-11-17"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
