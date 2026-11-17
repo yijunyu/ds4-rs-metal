@@ -3026,22 +3026,70 @@ impl V41Bridge {
         n_embd: u32,
         n_hc: u32,
     ) -> Result<(Vec<f32>, Vec<f32>)> {
+        self.round_then_expand_n(block, residual_hc, split, n_embd, n_hc, 1)
+    }
+
+    /// The MoE tail for N tokens in ONE submission.
+    ///
+    /// The four-slot batched walk currently calls the one-token form once per
+    /// slot per layer, which is four command buffers a layer where four serial
+    /// steps pay none (they take the chained arm). Measured, that is the whole
+    /// of the batched walk's +320 buffers: `shexp` and `moe_tail` at 0 -> 160
+    /// each, 160 = 4 slots x 40 layers.
+    ///
+    /// The inputs are token-major and CONTIGUOUS: `block` is `N * n_embd`,
+    /// `residual_hc` is `N * n_hc * n_embd`, and `split` is `N * mix_hc` rows
+    /// laid out end to end behind the fixed row-0 offsets the expand binding
+    /// uses. That contiguity is what the per-token strides require and what no
+    /// length check can verify -- see `encode_hc_expand_n`.
+    ///
+    /// `DS4_V41_FUSED_MOE_TAIL=0` still falls back to the split path, which is
+    /// per token by construction and therefore not widened here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_then_expand_n(
+        &self,
+        block: &[f32],
+        residual_hc: &[f32],
+        split: &[f32],
+        n_embd: u32,
+        n_hc: u32,
+        n_tokens: u32,
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        if n_tokens == 0 {
+            bail!("moe tail: zero tokens");
+        }
+        let n_tok = n_tokens as usize;
         if std::env::var("DS4_V41_FUSED_MOE_TAIL").as_deref() == Ok("0") {
+            if n_tokens != 1 {
+                bail!(
+                    "moe tail: DS4_V41_FUSED_MOE_TAIL=0 is the one-token split arm and cannot \
+                     take {n_tokens} tokens; the split path is per token by construction"
+                );
+            }
             let mut b = block.to_vec();
             self.bf16_round(&mut b)?;
             let residual = self.hc_expand_split(&b, residual_hc, split, n_embd, n_hc, true)?;
             return Ok((b, residual));
         }
         let hc_values = (n_embd * n_hc) as usize;
-        if block.len() != n_embd as usize {
-            bail!("moe tail: {} block floats for n_embd {n_embd}", block.len());
+        if block.len() != n_embd as usize * n_tok {
+            bail!(
+                "moe tail: {} block floats for {n_tokens} tokens of n_embd {n_embd}",
+                block.len()
+            );
         }
-        if residual_hc.len() != hc_values {
-            bail!("moe tail: {} residual floats for {n_hc} x {n_embd}", residual_hc.len());
+        if residual_hc.len() != hc_values * n_tok {
+            bail!(
+                "moe tail: {} residual floats for {n_tokens} tokens of {n_hc} x {n_embd}",
+                residual_hc.len()
+            );
         }
         let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
-        if split.len() != mix_hc {
-            bail!("moe tail: {} split floats for a {mix_hc}-wide row", split.len());
+        if split.len() != mix_hc * n_tok {
+            bail!(
+                "moe tail: {} split floats for {n_tokens} rows of {mix_hc}",
+                split.len()
+            );
         }
         if n_hc != 4 {
             bail!("moe tail: only the n_hc == 4 expand kernel is ported, not {n_hc}");
@@ -3053,19 +3101,26 @@ impl V41Bridge {
         let bbuf = mk(block);
         let rbuf = mk(residual_hc);
         let sbuf = mk(split);
-        let obuf = self.out_buffer((hc_values * 4) as u64, shared);
+        // `n_hc * n_embd * N` floats, NOT one token's worth. Left at `hc_values`
+        // when the caller was widened, and the gate caught it: the block came
+        // back bit-identical (20480 floats, 0 differ) while 61440 of 81920
+        // residual floats differed, because the expand wrote N tokens' output
+        // into a buffer sized for one and the readback ran off the end. A length
+        // assert on the INPUTS could not see this -- the inputs were the right
+        // size; the DESTINATION was not.
+        let obuf = self.out_buffer(((hc_values * 4) as u64) * n_tokens as u64, shared);
 
         let cb = self.command_buffer_at("moe_tail");
         // The round is in place on the block, and the expand reads it after.
-        self.encode_bf16(cb, &bbuf, n_embd as u64)?;
-        self.encode_hc_expand(cb, &bbuf, &rbuf, &sbuf, &obuf, n_embd, n_hc, true)?;
+        self.encode_bf16(cb, &bbuf, (n_embd as u64) * n_tokens as u64)?;
+        self.encode_hc_expand_n(cb, &bbuf, &rbuf, &sbuf, &obuf, n_embd, n_hc, true, n_tokens)?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the fused MoE tail command buffer failed");
         }
-        let mut rounded = vec![0.0f32; n_embd as usize];
-        let mut residual = vec![0.0f32; hc_values];
+        let mut rounded = vec![0.0f32; n_embd as usize * n_tok];
+        let mut residual = vec![0.0f32; hc_values * n_tok];
         unsafe {
             std::ptr::copy_nonoverlapping(
                 bbuf.contents() as *const f32,
@@ -3132,11 +3187,44 @@ impl V41Bridge {
         n_hc: u32,
         round: bool,
     ) -> Result<()> {
+        self.encode_hc_expand_n(cb, bbuf, rbuf, sbuf, obuf, n_embd, n_hc, round, 1)
+    }
+
+    /// The same dispatch for N tokens.
+    ///
+    /// The kernel has always taken a token axis -- it computes
+    /// `n_elem = n_embd * n_tokens` and indexes every input through
+    /// `nb_*1`/`nb_*2` per-token strides (`dsv4_hc.metal:665-690`) -- and the
+    /// host was only ever feeding it one row. Widening is THREE scalars and no
+    /// stride change, because every stride in the table is already a row pitch:
+    /// `n_tokens`, the element count that drives the grid, and the length of the
+    /// trailing BF16 round.
+    ///
+    /// What the caller must guarantee, and what no length assert can check: the
+    /// `sbuf` rows must be laid out CONTIGUOUSLY per token behind the fixed
+    /// row-0 offsets this binding uses (`n_hc*4` for `post`, `2*n_hc*4` for
+    /// `comb`). The row-0 pointer plus a per-token stride only spans if rows
+    /// 0..N sit end to end. A wrongly ordered buffer runs happily and writes
+    /// plausible floats, which is why
+    /// `tests/v41_hc_expand_token_axis.rs` compares bits rather than lengths.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_hc_expand_n(
+        &self,
+        cb: &metal::CommandBufferRef,
+        bbuf: &metal::Buffer,
+        rbuf: &metal::Buffer,
+        sbuf: &metal::Buffer,
+        obuf: &metal::Buffer,
+        n_embd: u32,
+        n_hc: u32,
+        round: bool,
+        n_tokens: u32,
+    ) -> Result<()> {
         let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
         let args = HcExpandArgs {
             n_embd: n_embd as i64,
             n_hc: n_hc as i64,
-            n_tokens: 1,
+            n_tokens: n_tokens as i64,
             nb_block0: 4,
             nb_block1: n_embd as u64 * 4,
             nb_add0: 4,
@@ -3155,8 +3243,8 @@ impl V41Bridge {
             has_add: 0,
         };
         let pso = self.pipeline("kernel_dsv4_hc_expand4")?;
-        // n_hc == 4 reduces the element count to one lane's worth.
-        let n_elem = n_embd as u64;
+        // n_hc == 4 reduces the element count to one lane's worth, per token.
+        let n_elem = n_embd as u64 * n_tokens as u64;
         let nth = n_elem.min(256).max(1);
         let n_tg = (n_elem + nth - 1) / nth;
         let max = pso.max_total_threads_per_threadgroup() as u64;
@@ -3181,7 +3269,7 @@ impl V41Bridge {
         self.counted_dispatch(enc, MTLSize::new(n_tg, 1, 1), MTLSize::new(nth, 1, 1));
         enc.end_encoding();
         if round {
-            self.encode_bf16(cb, obuf, (n_embd * n_hc) as u64)?;
+            self.encode_bf16(cb, obuf, (n_embd * n_hc * n_tokens) as u64)?;
         }
         Ok(())
     }

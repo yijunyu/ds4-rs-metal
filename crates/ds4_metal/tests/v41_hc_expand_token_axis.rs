@@ -261,3 +261,122 @@ fn the_hc_expand_widens_to_n_tokens_bit_for_bit() {
         wide.len()
     );
 }
+
+/// The CALLER, not the kernel: `round_then_expand_n` must equal N calls to
+/// `round_then_expand` — including the BF16 round, which is the stage the kernel
+/// test above does not exercise.
+///
+/// This is the gate rows 63/67 asked for, because the round is where a widening
+/// fails quietly: `encode_bf16` is handed a length, and a length left at one
+/// row would round only token 0 while the expand happily wrote all N. Every
+/// output float would still be finite and plausible, and only a bitwise
+/// comparison against the per-token path catches it.
+#[test]
+fn the_round_then_expand_caller_widens_bit_for_bit() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let n_tokens = 4usize;
+    let n_embd = N_EMBD as usize;
+    let hc = N_HC as usize;
+    let mix = mix_hc();
+
+    // Values that are NOT exactly representable in BF16, so the round is a real
+    // operation on every float and a skipped round cannot hide behind exactness.
+    let mut block = Vec::with_capacity(n_tokens * n_embd);
+    let mut residual = Vec::with_capacity(n_tokens * hc * n_embd);
+    let mut split = Vec::with_capacity(n_tokens * mix);
+    for t in 0..n_tokens {
+        for d in 0..n_embd {
+            block.push(((d * 7919 + t * 104729) % 1000) as f32 * 1.6180339e-4 + t as f32 * 0.031);
+        }
+        for h in 0..hc {
+            for d in 0..n_embd {
+                residual.push(((d * 31 + h * 17 + t) % 251) as f32 * 3.7e-4 - 0.05);
+            }
+        }
+        for _ in 0..hc {
+            split.push(0.0);
+        }
+        for h in 0..hc {
+            split.push(0.61 + 0.07 * h as f32 + 0.013 * t as f32);
+        }
+        for a in 0..hc * hc {
+            split.push(0.011 * (a as f32 + 1.0) + 0.004 * t as f32);
+        }
+    }
+    assert_eq!(split.len(), n_tokens * mix);
+
+    let (wide_block, wide_resid) = bridge
+        .round_then_expand_n(&block, &residual, &split, N_EMBD, N_HC, n_tokens as u32)
+        .expect("the widened tail did not run");
+
+    let mut narrow_block = Vec::with_capacity(wide_block.len());
+    let mut narrow_resid = Vec::with_capacity(wide_resid.len());
+    for t in 0..n_tokens {
+        let (b, r) = bridge
+            .round_then_expand(
+                &block[t * n_embd..(t + 1) * n_embd],
+                &residual[t * hc * n_embd..(t + 1) * hc * n_embd],
+                &split[t * mix..(t + 1) * mix],
+                N_EMBD,
+                N_HC,
+            )
+            .expect("the per-token tail did not run");
+        narrow_block.extend(b);
+        narrow_resid.extend(r);
+    }
+
+    assert_eq!(wide_block.len(), n_tokens * n_embd);
+    assert_eq!(wide_resid.len(), n_tokens * hc * n_embd);
+    assert_eq!(wide_block.len(), narrow_block.len());
+    assert_eq!(wide_resid.len(), narrow_resid.len());
+
+    let block_diff = bits(&wide_block)
+        .iter()
+        .zip(bits(&narrow_block).iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    let resid_diff = bits(&wide_resid)
+        .iter()
+        .zip(bits(&narrow_resid).iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    // Did the round actually change anything? If the block came back identical
+    // to its input, BF16 rounding was skipped and the comparison proves less.
+    let round_changed = bits(&wide_block[..n_embd])
+        .iter()
+        .zip(bits(&block[..n_embd]).iter())
+        .filter(|(a, b)| a != b)
+        .count();
+
+    eprintln!(
+        "round_then_expand N={n_tokens}: {} block floats, {block_diff} differ; {} residual \
+         floats, {resid_diff} differ. The round changed {round_changed} of {n_embd} floats on \
+         token 0, so it was exercised rather than skipped.",
+        wide_block.len(),
+        wide_resid.len()
+    );
+
+    assert!(
+        round_changed > 0,
+        "the BF16 round changed none of token 0's {n_embd} floats, so this comparison is not \
+         testing the round at all"
+    );
+    assert_eq!(
+        block_diff, 0,
+        "{block_diff} of {} rounded block floats differ between one {n_tokens}-token submission \
+         and {n_tokens} single-token submissions; a length left at one row would show exactly \
+         this",
+        wide_block.len()
+    );
+    assert_eq!(
+        resid_diff, 0,
+        "{resid_diff} of {} residual floats differ between the widened and per-token tails",
+        wide_resid.len()
+    );
+}
