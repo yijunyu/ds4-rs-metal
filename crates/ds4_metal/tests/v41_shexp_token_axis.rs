@@ -198,27 +198,29 @@ fn the_shared_expert_refuses_n_tokens_on_an_arm_without_a_token_axis() {
     };
     let n_embd = 256u32;
     let n_ff = 256u32;
-    // F32 weights: correct size, wrong arm.
-    let gw = vec![0u8; (n_embd as usize) * (n_ff as usize) * 4];
+    // F16 weights: correct size, and an arm that still launches one vector.
+    // F32 and BF16 are now gated, so they would NOT be refused -- using one here
+    // would make this test assert the opposite of what the code does.
+    let gw = vec![0u8; (n_embd as usize) * (n_ff as usize) * 2];
     let x = vec![0.01f32; 2 * n_embd as usize];
     let err = bridge
         .shared_expert_n(
             &gw,
-            PlainWeight::F32,
+            PlainWeight::F16,
             &gw,
-            PlainWeight::F32,
+            PlainWeight::F16,
             &gw,
-            PlainWeight::F32,
+            PlainWeight::F16,
             &x,
             n_embd,
             n_ff,
             10.0,
             2,
         )
-        .expect_err("an F32 chain accepted 2 tokens; it would have computed token 0 twice");
+        .expect_err("an F16 chain accepted 2 tokens; it would have computed token 0 twice");
     let msg = format!("{err:#}");
     assert!(
-        msg.contains("token axis") || msg.contains("K-quant"),
+        msg.contains("token axis"),
         "it refused, but not for the token-axis reason: {msg}"
     );
     eprintln!("refused as intended: {msg}");

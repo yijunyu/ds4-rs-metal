@@ -2893,6 +2893,40 @@ impl V41Bridge {
         obuf: &metal::Buffer,
         round: bool,
     ) -> Result<()> {
+        self.encode_matvec_args_n(
+            cb, args, name, nsg, nr0, smem, weight, out_dim, xbuf, obuf, round, 1,
+        )
+    }
+
+    /// The same dispatch for N vectors, where the kernel has a token axis.
+    ///
+    /// `args` must already carry `ne11 = ne1 = N`; this only moves the grid's
+    /// `y` and the trailing BF16 round's length. The two are separate on
+    /// purpose: a caller that moved the grid without the args would compute
+    /// token 0 N times, and one that moved the args without the grid would
+    /// compute one token and leave the rest of the buffer untouched. Both are
+    /// silent, so the pair is set together here and the caller passes N once.
+    ///
+    /// Gated for the F32 arm (which is also the BF16 arm, since BF16 widens on
+    /// the host and dispatches F32) in `tests/v41_f32_matvec_token_axis.rs`.
+    /// The F16 and Q8_0 arms share this entry point and are NOT gated for N > 1;
+    /// `encode_matmul_plain_n` refuses them.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_matvec_args_n(
+        &self,
+        cb: &metal::CommandBufferRef,
+        args: &MatvecArgs,
+        name: &str,
+        nsg: i16,
+        nr0: i32,
+        smem: u64,
+        weight: &[u8],
+        out_dim: u32,
+        xbuf: &metal::Buffer,
+        obuf: &metal::Buffer,
+        round: bool,
+        n_tokens: u32,
+    ) -> Result<()> {
         let pso = self.mv_pipeline(name, nsg)?;
         let width = 32 * nsg as u64;
         let max = pso.max_total_threads_per_threadgroup() as u64;
@@ -2914,10 +2948,14 @@ impl V41Bridge {
             enc.set_threadgroup_memory_length(0, smem);
         }
         let groups = (out_dim as u64 + nr0 as u64 - 1) / nr0 as u64;
-        self.counted_dispatch(enc, MTLSize::new(groups, 1, 1), MTLSize::new(32, nsg as u64, 1));
+        self.counted_dispatch(
+            enc,
+            MTLSize::new(groups, n_tokens as u64, 1),
+            MTLSize::new(32, nsg as u64, 1),
+        );
         enc.end_encoding();
         if round {
-            self.encode_bf16(cb, obuf, out_dim as u64)?;
+            self.encode_bf16(cb, obuf, out_dim as u64 * n_tokens as u64)?;
         }
         Ok(())
     }
@@ -3042,12 +3080,31 @@ impl V41Bridge {
             PlainWeight::Q6_K => self.encode_matmul_qk_n(
                 cb, weight, in_dim, out_dim, GgmlType::Q6_K, xbuf, obuf, round, n_tokens,
             ),
+            // F32 and BF16 share one kernel: BF16 widens on the host and then
+            // dispatches the F32 matvec. Both are gated for N > 1 in
+            // `tests/v41_f32_matvec_token_axis.rs`.
+            PlainWeight::F32 | PlainWeight::BF16 => {
+                let (name, nsg, nr0, smem) = plain_mv_dispatch_f32(in_dim);
+                let mut args = MatvecArgs::f32(in_dim, out_dim, nr0);
+                args.ne11 = n_tokens as i32;
+                args.ne1 = n_tokens as i32;
+                let widened;
+                let w: &[u8] = if kind == PlainWeight::BF16 {
+                    widened = self.bf16_widened(weight, in_dim, out_dim)?;
+                    &widened
+                } else {
+                    weight
+                };
+                self.encode_matvec_args_n(
+                    cb, &args, name, nsg, nr0, smem, w, out_dim, xbuf, obuf, round, n_tokens,
+                )
+            }
             other if n_tokens == 1 => {
                 self.encode_matmul_plain(cb, weight, other, in_dim, out_dim, xbuf, obuf, round)
             }
             other => bail!(
-                "{other:?} matvec: {n_tokens} token rows requested, but only the K-quant arms \
-                 have a token axis; this arm still launches one vector"
+                "{other:?} matvec: {n_tokens} token rows requested, but only the K-quant, F32 \
+                 and BF16 arms have a gated token axis; this arm still launches one vector"
             ),
         }
     }
@@ -7809,15 +7866,23 @@ impl V41Bridge {
         if x_len != n_embd as usize * n_tokens as usize {
             bail!("shared expert: {x_len} inputs for {n_tokens} tokens of n_embd {n_embd}");
         }
-        // The two arms that cannot take N yet: everything except the K-quants
-        // launches y = 1, so an N-token call on them would compute token 0 N
-        // times and return three wrong rows. Refuse rather than produce that.
-        let k_quant = |k: PlainWeight| matches!(k, PlainWeight::Q5_K | PlainWeight::Q6_K);
-        if n_tokens != 1 && !(k_quant(gate_kind) && k_quant(up_kind) && k_quant(down_kind)) {
+        // The arms that cannot take N yet: F16 and Q8_0 still launch y = 1, so
+        // an N-token call on them would compute token 0 N times and return three
+        // wrong rows. Refuse rather than produce that. The set here must match
+        // `encode_matmul_plain_n`'s gated arms exactly -- a guard that is
+        // STRICTER than the dispatch silently costs the hoist, and one that is
+        // LOOSER lets a wrong-row result through.
+        let has_axis = |k: PlainWeight| {
+            matches!(
+                k,
+                PlainWeight::Q5_K | PlainWeight::Q6_K | PlainWeight::F32 | PlainWeight::BF16
+            )
+        };
+        if n_tokens != 1 && !(has_axis(gate_kind) && has_axis(up_kind) && has_axis(down_kind)) {
             bail!(
-                "shared expert: {n_tokens} tokens needs both matvecs on a K-quant arm \
-                 (gate {gate_kind:?}, up {up_kind:?}, down {down_kind:?}); the other arms still \
-                 launch one vector"
+                "shared expert: {n_tokens} tokens needs both matvecs on an arm with a gated \
+                 token axis (K-quant, F32 or BF16); gate {gate_kind:?}, up {up_kind:?}, \
+                 down {down_kind:?} include one that still launches a single vector"
             );
         }
         let glu_pso = self.pipeline("kernel_swiglu_flat_f32")?;
