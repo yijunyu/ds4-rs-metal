@@ -8212,6 +8212,60 @@ impl V41Bridge {
     /// the compressor and indexer are F16, the router is F32 — so a caller
     /// that hardcoded one would be right for part of a layer and wrong for the
     /// rest.
+    /// `matmul_plain` for N token rows, on the arms that have a gated token axis.
+    ///
+    /// This is the entry the batched walk needs for the router: `ffn_gate_inp` is
+    /// the last dense projection it still runs once per slot, and on this export
+    /// it is BF16 (67 tensors), which widens on the host and dispatches F32.
+    ///
+    /// `x` is `N * in_dim` token-major and the result is `N * out_dim`, the same
+    /// layout the single-vector form uses for one row. Arms without a gated axis
+    /// are REFUSED rather than approximated -- see `encode_matmul_plain_n`.
+    pub fn matmul_plain_n(
+        &self,
+        weight: &[u8],
+        kind: PlainWeight,
+        in_dim: u32,
+        out_dim: u32,
+        x: &[f32],
+        n_tokens: u32,
+    ) -> Result<Vec<f32>> {
+        if n_tokens == 0 {
+            bail!("matmul_plain_n: zero tokens");
+        }
+        if x.len() != in_dim as usize * n_tokens as usize {
+            bail!(
+                "matmul_plain_n: {} inputs for {n_tokens} tokens of in_dim {in_dim}",
+                x.len()
+            );
+        }
+        let shared = MTLResourceOptions::StorageModeShared;
+        let xbuf =
+            self.counted_buffer_with_data(x.as_ptr() as *const _, (x.len() * 4) as u64, shared);
+        let out_len = out_dim as usize * n_tokens as usize;
+        let obuf = self.out_buffer((out_len * 4) as u64, shared);
+        let label = match kind {
+            PlainWeight::Q5_K => "matvec_q5_K",
+            PlainWeight::Q6_K => "matvec_q6_K",
+            PlainWeight::F32 | PlainWeight::BF16 => "matvec_f32",
+            other => bail!("matmul_plain_n: {other:?} has no gated token axis"),
+        };
+        let cb = self.command_buffer_at(label);
+        self.encode_matmul_plain_n(
+            cb, weight, kind, in_dim, out_dim, &xbuf, &obuf, false, n_tokens,
+        )?;
+        cb.commit();
+        self.wait_and_charge_gpu(&cb);
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the {label} command buffer failed");
+        }
+        let mut got = vec![0.0f32; out_len];
+        unsafe {
+            std::ptr::copy_nonoverlapping(obuf.contents() as *const f32, got.as_mut_ptr(), out_len);
+        }
+        Ok(got)
+    }
+
     pub fn matmul_plain(
         &self,
         weight: &[u8],

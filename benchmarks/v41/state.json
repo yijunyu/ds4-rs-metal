@@ -1653,6 +1653,19 @@
       "status": "primitive gated; guard realigned; not wired; no KPI movement; no timing",
       "extends": "rows 118, 123, 125, 126",
       "date": "2026-11-17"
+    },
+    {
+      "id": "the_router_hoist_is_NOT_a_call_site_swap_router_select_consumes_the_logits_inside_phase_A_where_ffn_norm_is_first_available_2026_11_17",
+      "finding": "`matmul_plain_n` now exists and is gated (row 127's F32/BF16 arm), so the router's matvec CAN be widened. Wiring it into `decode_step_batch` was attempted and REVERTED, because the hoist is not a call-site swap.\nThe obstacle: `logits_sep` is computed inside phase A's per-slot loop and is consumed immediately by `bridge.router_select` in the same iteration (v41_step.rs:2191-2240). `ffn_norm` -- the matvec's input -- is only produced by `attention_output_then_after_attention` a few lines earlier in that same iteration. So there is no point in the current structure where all N `ffn_norm` rows exist and the router has not yet been called. Hoisting the matvec alone leaves `router_select` with nothing to consume; hoisting both means deferring the router, which is a larger restructure than the shared expert's was.",
+      "why_the_shared_expert_hoist_worked_and_this_does_not": "The shared expert is consumed in phase B, after the loop, so splitting phase B into resolve-then-use was enough. The router is consumed in phase A, before the loop ends, and its output (`sel_handle`) is what phase B's `sel_handle.resolve()` reads. Deferring it would move the router's submission past the layer's single wait, which is the invariant the whole phase split exists to preserve.",
+      "what_was_kept": "`V41Bridge::matmul_plain_n` -- the public N-vector entry -- is committed and gated. It is the piece the eventual restructure needs, and it is independently useful: it is the only public way to run a plain matvec for N rows.\nThe attempted wiring was removed rather than left half-done: the build failed with `logits_wide` out of scope, which is the compiler correctly refusing a hoist that had no consumer.",
+      "the_restructure_this_needs": "Phase A would have to stop calling `router_select` and instead stash `(logits_sep, exp_bias, used, carrier)` per slot, then run one `matmul_plain_n` and N `router_select` calls after the loop but BEFORE the layer's commit-and-wait. That is feasible -- `router_select` takes a `carry::Buffers` and returns the buffer, so the carrier can be threaded -- but it moves the router's encode across the wait boundary, which is exactly the kind of change that needs its own bit-identity gate and its own row.",
+      "counts_unchanged": "batched 1304 cbs / 8800 dispatches, serial 1224 / 9920. The +80 is still shexp 40 + moe_tail 40. `matvec_f32` remains 160/160 because the router still runs per slot.",
+      "the_gate_held": "Four-slot bit identity after the revert: 1,551,360 logits at N=4, 387,840 at N=1, all equal, 4 tests 0 failed. The revert restored the exact prior behaviour, which is what the gate confirms.",
+      "what_this_does_not_say": "It does not say the router hoist is impossible or not worth doing -- it is worth 120 buffers (matvec_f32 160 -> 40), which would take the batched arm from +80 to -40. It says the wiring is a phase-A restructure with its own gate, not a call-site change, and that attempting it as a call-site change fails at compile time.",
+      "status": "public N entry landed and gated; wiring attempted, reverted; no KPI movement; no timing",
+      "extends": "rows 118, 125, 126, 127",
+      "date": "2026-11-17"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
