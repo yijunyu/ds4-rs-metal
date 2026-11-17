@@ -1629,6 +1629,18 @@
       "status": "hoist wired and gated; counts down; no KPI movement; no timing claim",
       "extends": "rows 117, 118, 121, 123, 124",
       "date": "2026-11-17"
+    },
+    {
+      "id": "the_hot_arm_the_batched_walk_still_cannot_share_is_BF16_and_it_is_67_tensors_of_router_weights_2026_11_17",
+      "finding": "Scanning every shard of the Coder export gives the real type mix, and it changes which arms matter:\n  1,043 tensors: F32 531, Q5_K 244, Q8_0 80, BF16 67, IQ1_M 60, IQ2_XXS 42, IQ2_XS 18, IQ1_S 1.\nThe two arms gated for a token axis so far (Q5_K, Q6_K) cover 244 + 0 of them. Q6_K is not used at all on this export. The arm the batched walk actually re-runs per slot for the router is BF16: 67 tensors, `blk.N.ffn_gate_inp.weight` and its siblings.",
+      "the_BF16_arm_is_measured_to_widen_BUT_NOT_YET_GATED": "`PlainWeight::BF16` does not have its own kernel: it calls `bf16_widened` on the host and then dispatches the F32 matvec through `encode_matvec_args`, which launches `MTLSize::new(groups, 1, 1)` (v41_bridge.rs:2917). So the BF16 router matvec is a one-vector launch exactly as row 118 described.\nThe F32 matvec KERNEL already carries the axis -- `kernel_mul_mv_f32_f32_4` reads `r1 = tgpig.y`, selects `src1 + r1*nb11 + ...` and writes `dst + im*ne0*ne1 + r1*ne0` (dense.metal:1276, :1322) -- but that is a reading, and by the rule this campaign now holds to, a reading is not a gate. **Not measured here, not claimed.**",
+      "what_widening_BF16_would_take": "Two values, not a kernel: `MatvecArgs::f32`'s `ne11` and `ne1` set to N, and `encode_matvec_args`'s grid y set to N -- with `nb12/nb13` already equal to `row_bytes` (they are the per-vector pitch for this layout, and the reference's own `ds4_gpu_make_f32_mv_args` scales them by `n_vec`, so the two disagree and that must be settled before the grid moves). That disagreement is the reason this row does not simply widen it.",
+      "the_measurement_that_would_settle_it": "A drive-only gate in the shape of `tests/v41_q5k_matvec_token_axis.rs`: build F32 weights, run one dispatch with y = N against N dispatches with y = 1, compare bits, with a vector-0-only control. If `nb12` is wrong the two arms will differ, which is exactly what that test reports.",
+      "what_this_does_not_say": "It does not say the BF16 arm is on the critical path for the KPI. The router matvec is one small matvec per layer (n_expert wide), and rows 109/112 already showed GPU time concentrates in routed_moe, attn_out_chain and attn_project. It says the batched walk's remaining per-slot submissions are dominated by an arm that has not been gated, so calling the fan-out 'submission-identical to serial' after rows 121/125 would be wrong.",
+      "counts_at_the_time_of_this_row": "batched 1304 cbs / 8800 dispatches against serial 1224 / 9920. The batched arm is 80 over, and rows 121/125 account for all 80 as shexp 40 + moe_tail 40.",
+      "status": "type census recorded; no code change; no KPI movement; the BF16 arm is NOT gated",
+      "extends": "rows 115, 118, 121, 123, 125",
+      "date": "2026-11-17"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
