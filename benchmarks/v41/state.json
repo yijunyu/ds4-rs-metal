@@ -1755,6 +1755,16 @@
       "status": "measured with residency controlled; row 135's absolute rate retracted; no code change to the engine; no KPI movement",
       "extends": "rows 130, 131, 132, 133, 134, 135",
       "date": "2026-11-17"
+    },
+    {
+      "id": "the_deficit_is_a_2_4x_gap_in_71_percent_of_the_bytes_but_the_arithmetic_cannot_say_which_side_owns_it_and_only_a_SERVED_census_can_2026_11_17",
+      "finding": "Row 136 measured 2.31 GB of Q5_K attention projections at ~192 GB/s in a synthetic deferred harness, while the SERVED path delivers 96 GB/s of GPU busy against 7.96 GB a token. The synthetic harness covers only **29% of the bytes**. Before building another harness for the other 71%, the arithmetic bounds what it could say:\n  total GPU busy                    82.9 ms\n  2.31 GB of Q5_K attention at 192  12.0 ms\n  remainder for the other 5.65 GB   70.9 ms  ->  80 GB/s\nSo IF the Q5_K attention really achieves 192 in situ, the other 5.65 GB moves at ~80 GB/s, i.e. 42% of it -- a 2.4x deficit concentrated in 71% of the bytes.",
+      "the_arithmetic_has_two_readings_and_it_cannot_separate_them": "The same numbers are equally consistent with the opposite story: the Q5_K attention does NOT achieve 192 in situ, and the whole 7.96 GB runs uniformly near 96. Nothing in a synthetic harness distinguishes 'Q5_K is fast and everything else is slow' from 'everything is uniformly half the synthetic rate', because the synthetic rate was measured on warm contiguous buffers while the served path reads mmap windows with expert slabs and host readbacks between stages.\n**So the next increment is not another synthetic measurement. It is a SERVED-path per-site census that reports BYTES alongside GPU time.** The bridge already accumulates `by_site_gpu_ns` per site (`BridgeCost.by_site_gpu_ns`, v41_bridge.rs:593) and the server already dumps it behind `DS4_V41_CB_CENSUS=1` (gen.rs:880). What it does NOT record is how many bytes each site streamed, so a site's GB/s cannot be computed from the census today. That column is the increment.",
+      "why_this_is_the_right_place_to_stop_and_measure": "Every synthetic harness this session built answered a question about the harness, not about the served path: row 133's harness measured latency, rows 135/136's measured a warm contiguous set at 2.1x run-to-run spread. Three harnesses, three corrections. The served path is where the 96 GB/s actually is, and its own instrument already exists and is one column short.",
+      "what_this_does_not_say": "It does not say the routed experts are the deficit. Rows 109/111 place `routed_moe` at 31.7 ms of 82.9 ms, which is 38% of GPU time for 26% of bytes -- suggestive, but the attributed time includes the slab copy and the encoders' non-matvec work, so it is not a rate. Nor does it say the Q5_K attention achieves 192 in situ; that is the assumption the arithmetic is conditional on.",
+      "status": "arithmetic bound + instrument gap named; no code change; no KPI movement",
+      "extends": "rows 109, 111, 118, 130, 131, 135, 136",
+      "date": "2026-11-17"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
