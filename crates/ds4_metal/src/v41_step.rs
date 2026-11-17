@@ -1794,6 +1794,11 @@ pub fn decode_step_batch<T: StepTap>(
             logits_sep: Vec<f32>,
         }
         let mut phase_a: Vec<SlotPhaseA> = Vec::with_capacity(n_tokens);
+        // Slots whose MoE tail was NOT chained, with their own (block,
+        // after_attn, ffn_split). Folded in ONE submission at the end of the
+        // layer; see the call to `round_then_expand_n`.
+        let mut pending_tail: Vec<(usize, Vec<f32>, Vec<f32>, Vec<f32>)> =
+            Vec::with_capacity(n_tokens);
         // The committed-but-unwaited buffers, in slot order. Waiting on the LAST
         // one is sufficient and is the whole point of the split: the queue is
         // serial, so completion of the last implies completion of the rest.
@@ -2441,20 +2446,69 @@ pub fn decode_step_batch<T: StepTap>(
             let shared = routed.shared.clone().unwrap_or(shared_sep);
             tap.see(pos, il, Stage::MoeShared, &shared)?;
             tap.see(pos, il, Stage::MoeRouted, &routed.out)?;
-            let (moe_block, next_residual) = match routed.tail.clone() {
-                Some(t) => t,
+            match routed.tail.clone() {
+                // The chained arm already produced both outputs on device.
+                Some(t) => {
+                    let (moe_block, next_residual) = t;
+                    tap.see(pos, il, Stage::MoeBlock, &moe_block)?;
+                    residuals[i] = next_residual;
+                    *pres[i] = ffn_split[..hc as usize].to_vec();
+                    tap.see(pos, il, Stage::Residual, &residuals[i])?;
+                }
+                // The tail is DEFERRED: collect this slot's inputs and fold all N
+                // in one submission after the loop. See `pending_tail`.
                 None => {
                     let block: Vec<f32> =
                         routed.out.iter().zip(&shared).map(|(a, b)| a + b).collect();
-                    bridge.round_then_expand(&block, &after_attn, &ffn_split, d, hc)?
+                    pending_tail.push((i, block, after_attn, ffn_split));
                 }
-            };
-            tap.see(pos, il, Stage::MoeBlock, &moe_block)?;
-            residuals[i] = next_residual;
-            *pres[i] = ffn_split[..hc as usize].to_vec();
-            tap.see(pos, il, Stage::Residual, &residuals[i])?;
+            }
             report.fused_attn_output = fused_attn_output;
             reports[i] = report;
+        }
+
+        // THE MoE TAIL FOR THE WHOLE LAYER, IN ONE SUBMISSION.
+        //
+        // This used to be one `round_then_expand` per slot inside the loop
+        // above, which is four command buffers a layer where four serial steps
+        // pay none -- measured as the whole of the batched walk's +320 buffers
+        // (`shexp` and `moe_tail` at 0 -> 160 each, 160 = 4 slots x 40 layers).
+        // `round_then_expand_n` takes all four rows at once, so it is one.
+        //
+        // The rows are stacked CONTIGUOUSLY in slot order: `block` is
+        // `N * d`, `after_attn` is `N * hc * d`, and `ffn_split` is `N * mix_hc`.
+        // That is what the kernel's per-token strides require, and it is why the
+        // stacking is done here rather than left to the caller of the tail.
+        if !pending_tail.is_empty() {
+            let n_pending = pending_tail.len();
+            let d_us = d as usize;
+            let mix = (2 * hc + hc * hc) as usize;
+            let mut slab_block: Vec<f32> = Vec::with_capacity(n_pending * d_us);
+            let mut slab_attn: Vec<f32> = Vec::with_capacity(n_pending * hc as usize * d_us);
+            let mut slab_split: Vec<f32> = Vec::with_capacity(n_pending * mix);
+            for (_, b, a, s) in pending_tail.iter() {
+                slab_block.extend_from_slice(b);
+                slab_attn.extend_from_slice(a);
+                slab_split.extend_from_slice(s);
+            }
+            let (out_blocks, out_resid) = bridge.round_then_expand_n(
+                &slab_block,
+                &slab_attn,
+                &slab_split,
+                d,
+                hc,
+                n_pending as u32,
+            )?;
+            // Fan the stacked outputs back out in slot order, and tap each slot
+            // at the same stages and in the same order the per-slot code did.
+            for (k, (i, _, _, ffn_split)) in pending_tail.iter().enumerate() {
+                let blk = &out_blocks[k * d_us..(k + 1) * d_us];
+                tap.see(pos, il, Stage::MoeBlock, blk)?;
+                residuals[*i] = out_resid[k * hc as usize * d_us..(k + 1) * hc as usize * d_us]
+                    .to_vec();
+                *pres[*i] = ffn_split[..hc as usize].to_vec();
+                tap.see(pos, il, Stage::Residual, &residuals[*i])?;
+            }
         }
     }
 

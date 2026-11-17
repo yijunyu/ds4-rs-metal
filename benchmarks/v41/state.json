@@ -1570,6 +1570,18 @@
       "status": "caller widened and gated; NOT wired into the batched walk; no KPI movement",
       "extends": "rows 61, 63, 67, 115, 117, 118, 119",
       "date": "2026-11-17"
+    },
+    {
+      "id": "wiring_the_widened_tail_cut_the_batched_walks_extra_buffers_320_to_200_and_the_remainder_is_named_shexp_blocked_on_the_matvec_token_axis_2026_11_17",
+      "finding": "`decode_step_batch` phase B no longer calls the one-token tail per slot. Slots whose tail did not chain push their `(block, after_attn, ffn_split)` onto `pending_tail`, and one `round_then_expand_n` folds all N at the end of the layer, stacking rows contiguously in slot order. Measured at the site level, same test, cache 48:\n  site        before   after\n  shexp        160.0   160.0   (unchanged)\n  moe_tail     160.0    40.0   <- 4 slots x 40 layers -> 1 x 40 layers\n  TOTAL delta  +320    +200\nCommand buffers for the batched arm 1544 -> 1424; the separate count-pricing test agrees at 1424 with dispatches 9694 -> 9400. So the tail widening delivered the 120 buffers it should have: `moe_tail` is now one submission a layer instead of four.",
+      "the_gate_held": "The four-slot bit-identity gate still passes after the rewiring, which is what had to be true: 4 slots x 3 positions, 1,551,360 logits, all equal; N=1 likewise 387,840. `step_batch_refuses_sessions_at_different_positions` still fires. Four tests, 0 failed.",
+      "the_remainder_is_named_and_it_is_not_the_tail": "The +200 left is `shexp` at 160, unchanged: `bridge.shared_expert` is still called once per slot inside the loop. Widening it is NOT the same edit as the tail, and row 118 says why: the shared expert's gate/up/down are `encode_matmul_plain` matvecs, and that entry point sets `ne11 = 1` and launches `MTLSize::new(groups, 1, 1)` -- the token axis does not exist in the launch. So `shexp` cannot become one submission until the plain matvec takes N vectors, the same blocker row 118 named for every dense projection.",
+      "so_the_order_of_work_is_now_forced": "1. widen the plain matvec to N vectors (`ne11 = N`, grid y = N) -- row 118's increment, which also unlocks `matvec_f32` at 160 and the head; 2. only then widen `shared_expert`, which is 160 of the remaining 200; 3. the last 40 is already the widened tail and cannot go lower without chaining it. Doing 2 before 1 would mean writing a new shared-expert kernel: more work for less.",
+      "no_timing": "The host was contended throughout this run (serial 4695 ms against the clean ~1200, per-round deltas spanning +6879 to -6218), so the wall ratio of 1.51 in this log is NOT a result and is not used. The counts are machine-speed independent and are the claim.",
+      "what_this_does_not_say": "It does not say the batched walk is now faster: the wall clock here is unusable, and even at 320 -> 200 buffers the arm remains submission-heavier than four serial steps and, per row 118, identical in weight traffic. It does not say the four-slot gap is closed, and it does not price the matvec widening.",
+      "status": "wired and gated; counts down; no KPI movement; no timing claim",
+      "extends": "rows 115, 117, 118, 119, 120",
+      "date": "2026-11-17"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
