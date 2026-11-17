@@ -232,6 +232,9 @@ pub struct V41Bridge {
     /// boundary and the process never exits with buffers outstanding.
     deferred_cbs: Mutex<Vec<metal::CommandBuffer>>,
     no_wait: std::sync::atomic::AtomicBool,
+    /// `set_no_wait` has been called, so the environment must stop overwriting
+    /// it at each token boundary. See `set_no_wait`.
+    no_wait_forced: std::sync::atomic::AtomicBool,
     /// `DS4_V41_DRAIN_SPLIT=1`: also charge `drain_ns` into `drain_pre_ns`
     /// (commit -> GPU start) and `drain_post_ns` (GPU end -> host wake). Off
     /// by default; costs two mach clock reads per command buffer when on.
@@ -1023,6 +1026,7 @@ impl V41Bridge {
             live_lmiss: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             deferred_cbs: Mutex::new(Vec::new()),
             no_wait: std::sync::atomic::AtomicBool::new(false),
+            no_wait_forced: std::sync::atomic::AtomicBool::new(false),
             drain_split: std::sync::atomic::AtomicBool::new(false),
             bf16_skip: std::sync::atomic::AtomicBool::new(false),
             live_expert: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
@@ -1370,6 +1374,25 @@ impl V41Bridge {
         }
     }
 
+    /// Set the `DS4_V41_NO_WAIT` ceiling arm at RUNTIME.
+    ///
+    /// `reset_cost` reads this from the environment, which forces the arm to a
+    /// whole process. Rows 65.6/65.7 and 130-139 paid for that: this host's
+    /// step time drifts up to 39% within one protocol, so an arm chosen at
+    /// startup and compared against a differently-started process measures the
+    /// machine. This setter exists so the ceiling and the control can be
+    /// interleaved inside ONE process lifetime, where drift is common-mode.
+    ///
+    /// `reset_cost` also stores from the environment on every token, so an arm
+    /// set here survives only until the next token boundary -- which is exactly
+    /// the granularity a caller interleaving per step wants.
+    pub fn set_no_wait(&self, on: bool) {
+        self.no_wait_forced
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.no_wait
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Start counting again.
     /// Set (or clear) the `DOUBLE_KERNEL` pattern at RUNTIME.
     ///
@@ -1449,10 +1472,16 @@ impl V41Bridge {
             std::env::var("DS4_V41_OUT_POOL_POISON").as_deref() == Ok("1"),
             Relaxed,
         );
-        self.no_wait.store(
-            std::env::var("DS4_V41_NO_WAIT").as_deref() == Ok("1"),
-            Relaxed,
-        );
+        // `set_no_wait` outranks the environment, so a caller interleaving the
+        // ceiling arm per step keeps it: without this the store below would
+        // reset the arm at every token boundary and the "ceiling" step would
+        // silently run as a control while reporting as a ceiling.
+        if !self.no_wait_forced.load(Relaxed) {
+            self.no_wait.store(
+                std::env::var("DS4_V41_NO_WAIT").as_deref() == Ok("1"),
+                Relaxed,
+            );
+        }
         self.drain_split.store(
             std::env::var("DS4_V41_DRAIN_SPLIT").as_deref() == Ok("1"),
             Relaxed,
