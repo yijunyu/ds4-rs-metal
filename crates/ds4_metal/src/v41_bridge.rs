@@ -195,6 +195,17 @@ pub struct V41Bridge {
     /// per dispatch, where taking the census lock is not affordable.
     live_site: std::sync::atomic::AtomicUsize,
     live_dispatch: [std::sync::atomic::AtomicU64; BridgeCost::SITES],
+    /// Read bytes per site, accumulated atomically for the same reason
+    /// `live_dispatch` is: the charge site holds the expert-pool lock.
+    live_read_bytes: [std::sync::atomic::AtomicU64; BridgeCost::SITES],
+    /// Read bytes, copy bytes, routed ids and misses PER LAYER. Expert shapes
+    /// are uniform within a layer, so `read/copy == ids/misses` holds there
+    /// byte-exactly; over a whole step it holds only as well as the layers'
+    /// shapes agree, which is why the gate is per layer and not global.
+    live_lread: [std::sync::atomic::AtomicU64; crate::v41_step::N_LAYER as usize],
+    live_lcopy: [std::sync::atomic::AtomicU64; crate::v41_step::N_LAYER as usize],
+    live_lids: [std::sync::atomic::AtomicU64; crate::v41_step::N_LAYER as usize],
+    live_lmiss: [std::sync::atomic::AtomicU64; crate::v41_step::N_LAYER as usize],
     /// Command buffers committed and not yet waited on, drained together at the
     /// token boundary.
     ///
@@ -573,6 +584,21 @@ pub struct BridgeCost {
     /// what a rate over this column means. It also cannot see no-copy windows
     /// being re-read by a second dispatch, only the binding.
     pub by_site_bytes: [u64; BridgeCost::SITES],
+    /// Weight bytes a site's kernels READ, which differs from `by_site_bytes`
+    /// exactly where a weight is reused.
+    ///
+    /// `by_site_bytes` is charged in `weight_buffer`, so it sees only bindings:
+    /// the routed experts skip it on a cache hit (`pool.slot_for` returns an
+    /// existing slot and the code `continue`s), so 110 misses charged 973 MB
+    /// while the kernels read all 240 slots -- 2.10 GB. Row 139 caught that and
+    /// named this column as the fix.
+    ///
+    /// This one is charged where the slot is HANDED to the kernel, once per
+    /// expert per token regardless of whether it was copied, so its total is
+    /// what the kernels actually stream. For a site whose weights are bound
+    /// once and reused, the two are equal; they differ only on reuse, which is
+    /// exactly the case worth separating.
+    pub by_site_read_bytes: [u64; BridgeCost::SITES],
     /// Bytes asked of `out_buffer`, so the output pool's footprint is a number
     /// rather than a guess, and how many of those came from the pool.
     pub out_alloc_bytes: u64,
@@ -586,6 +612,16 @@ pub struct BridgeCost {
     /// counter that fires, asserted before the clock is read.
     pub expert_hits: u64,
     pub expert_misses: u64,
+    /// Per-layer routed bytes and id counts. Expert shapes are uniform within a
+    /// layer and not across layers, so `layer_read/layer_copy ==
+    /// layer_ids/layer_miss` holds byte-exactly per layer while the same
+    /// identity on the step totals is only an average. A probe that wants to
+    /// verify the read column against the copy column has to use this, not
+    /// `by_site_read_bytes / by_site_bytes`.
+    pub layer_read: [u64; crate::v41_step::N_LAYER as usize],
+    pub layer_copy: [u64; crate::v41_step::N_LAYER as usize],
+    pub layer_ids: [u64; crate::v41_step::N_LAYER as usize],
+    pub layer_miss: [u64; crate::v41_step::N_LAYER as usize],
     /// What the output pool is HOLDING, as a snapshot when the cost is read:
     /// distinct (length, options) keys, buffers on the free lists, and their
     /// bytes.
@@ -784,7 +820,9 @@ impl BridgeCost {
         Self::HOST_SITES.contains(&label)
     }
 
-    fn slot(label: &str) -> usize {
+    /// The index of a site's row. Public so a probe can address a column by
+    /// name rather than by the position of a string in `LABELS`.
+    pub fn slot(label: &str) -> usize {
         Self::LABELS.iter().position(|l| *l == label).unwrap_or(Self::SITES - 1)
     }
 }
@@ -802,11 +840,16 @@ impl Default for BridgeCost {
             by_site_ns: [0; BridgeCost::SITES],
             by_site_gpu_ns: [0; BridgeCost::SITES],
             by_site_bytes: [0; BridgeCost::SITES],
+            by_site_read_bytes: [0; BridgeCost::SITES],
             by_site_dispatch: [0; BridgeCost::SITES],
             out_alloc_bytes: 0,
             out_recycled: 0,
             expert_hits: 0,
             expert_misses: 0,
+            layer_read: [0; crate::v41_step::N_LAYER as usize],
+            layer_copy: [0; crate::v41_step::N_LAYER as usize],
+            layer_ids: [0; crate::v41_step::N_LAYER as usize],
+            layer_miss: [0; crate::v41_step::N_LAYER as usize],
             out_pool_keys: 0,
             out_pool_buffers: 0,
             out_pool_bytes: 0,
@@ -973,6 +1016,11 @@ impl V41Bridge {
             out_poison_site: Mutex::new(None),
             live_site: std::sync::atomic::AtomicUsize::new(usize::MAX),
             live_dispatch: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
+            live_read_bytes: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
+            live_lread: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
+            live_lcopy: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
+            live_lids: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
+            live_lmiss: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             deferred_cbs: Mutex::new(Vec::new()),
             no_wait: std::sync::atomic::AtomicBool::new(false),
             drain_split: std::sync::atomic::AtomicBool::new(false),
@@ -1206,16 +1254,35 @@ impl V41Bridge {
             // bytes / (ns/1e9) / 1e9 = bytes/ns. The first cut divided by
             // (ns/1e9) only and printed 318,288,285,250 GB/s -- caught by the
             // byte probe's own output, which is why that probe prints the line.
-            let rate = if *byt > 0 && *site_gpu > 0 {
-                format!("{:5.0} GB/s", *byt as f64 / *site_gpu as f64)
+            // Two denominators, two questions. `byt` is what the site BOUND
+            // (copies); `rd` is what its kernels READ. They differ only where a
+            // weight is reused, and the rate quoted is over reads because that
+            // is what the GPU streamed. See `by_site_read_bytes`.
+            let rd = c.by_site_read_bytes[BridgeCost::slot(l)];
+            let shown = if rd > 0 { rd } else { *byt };
+            let rate = if shown > 0 && *site_gpu > 0 {
+                format!("{:5.0} GB/s", shown as f64 / *site_gpu as f64)
             } else {
                 "     --".to_string()
             };
+            // Both denominators printed where they differ, because a reused
+            // weight is invisible in the copy column and the two numbers are
+            // the hit rate apart. Equal columns print one number, not two.
+            let cols = if rd > 0 && rd != *byt {
+                format!(
+                    "{:5.2} MB read / {:5.2} MB copied ({:.0}% reused)",
+                    rd as f64 / 1e6,
+                    *byt as f64 / 1e6,
+                    100.0 * (1.0 - *byt as f64 / rd as f64),
+                )
+            } else {
+                format!("{:5.2} MB", shown as f64 / 1e6)
+            };
             s.push_str(&format!(
-                "\n  {l:<18} {:6.1} ms GPU  {:6.1} ms wall  {d:4} disp  {:5.2} MB  {rate}",
+                "\n  {l:<18} {:6.1} ms GPU  {:6.1} ms wall  {d:4} disp  {:34}  {rate}",
                 *site_gpu as f64 / 1e6,
                 *wall as f64 / 1e6,
-                *byt as f64 / 1e6
+                cols
             ));
         }
         // Host charges in their own block, ranked by host time. These submit no
@@ -1442,6 +1509,11 @@ impl V41Bridge {
             .live_dispatch
             .iter()
             .chain(self.live_expert.iter())
+            .chain(self.live_read_bytes.iter())
+            .chain(self.live_lread.iter())
+            .chain(self.live_lcopy.iter())
+            .chain(self.live_lids.iter())
+            .chain(self.live_lmiss.iter())
             .chain(self.live_kernel_dispatch.iter())
             .chain(self.live_kernel_tg.iter())
             .chain(self.live_kernel_threads.iter())
@@ -2227,8 +2299,25 @@ impl V41Bridge {
         for i in 0..BridgeCost::SITES {
             c.by_site_dispatch[i] += self.live_dispatch[i].swap(0, Relaxed);
         }
+        for i in 0..BridgeCost::SITES {
+            c.by_site_read_bytes[i] += self.live_read_bytes[i].swap(0, Relaxed);
+        }
         c.expert_misses += self.live_expert[0].swap(0, Relaxed);
         c.expert_hits += self.live_expert[1].swap(0, Relaxed);
+        // Per-layer routed bytes, for the read-column gate. Summed into a
+        // single tuple of totals then written under the cost lock, so a probe
+        // reads one consistent snapshot rather than four racing arrays.
+        for k in 0..crate::v41_step::N_LAYER as usize {
+            // `+=`, not `=`: `cost()` is not idempotent-free -- the census
+            // prints it and a probe reads it again -- and an assignment here
+            // means the SECOND drain stamps zeros over the first. That is
+            // exactly what the probe's gate caught: `routed_moe` read 2063 MB
+            // while every layer said 0.
+            c.layer_read[k] += self.live_lread[k].swap(0, Relaxed);
+            c.layer_copy[k] += self.live_lcopy[k].swap(0, Relaxed);
+            c.layer_ids[k] += self.live_lids[k].swap(0, Relaxed);
+            c.layer_miss[k] += self.live_lmiss[k].swap(0, Relaxed);
+        }
     }
 
     /// A command buffer, counted and ATTRIBUTED. Every call site goes through
@@ -10665,6 +10754,33 @@ impl V41Bridge {
                 }
                 let (slotn, hit) = pool.slot_for(e);
                 slab_ids.push(slotn as i32);
+                // Charge the READ, not the copy: this expert's bytes go to the
+                // kernel whether the slot was reused or freshly copied, so the
+                // site's read total is what it actually streamed. Relaxed and
+                // atomic for the same reason as the hit counter below -- this
+                // runs inside the expert-pool lock. See
+                // `BridgeCost::by_site_read_bytes`.
+                {
+                    let read = gate_expert_bytes + gate_expert_bytes + down_expert_bytes;
+                    if let Some((site, _)) = *self.open_site.lock().unwrap() {
+                        self.live_read_bytes[site]
+                            .fetch_add(read, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    // Per-layer read/copy totals. Expert shapes are uniform
+                    // WITHIN a layer and not across layers, so the identity the
+                    // mechanism predicts -- read/copy == ids/misses, exactly --
+                    // holds per layer; over the whole step it holds only to the
+                    // extent the layers' shapes agree. A probe checking it
+                    // globally would be checking an average and would have to
+                    // tolerate several percent; this makes the check exact.
+                    let li = layer as usize;
+                    self.live_lread[li].fetch_add(read, std::sync::atomic::Ordering::Relaxed);
+                    if !hit {
+                        self.live_lcopy[li].fetch_add(read, std::sync::atomic::Ordering::Relaxed);
+                        self.live_lmiss[li].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    self.live_lids[li].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 // Relaxed, and NOT the cost mutex: this runs inside the
                 // expert-pool lock, and taking `cost` under it would invent a
                 // second lock order for a counter.

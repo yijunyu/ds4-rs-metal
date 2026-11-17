@@ -42,5 +42,64 @@ fn the_served_census_reports_a_rate_per_site() {
     let c = runner.bridge().cost();
     let total: u64 = c.by_site_bytes.iter().sum();
     println!("  total weight bytes bound this step: {:.2} GB", total as f64 / 1e9);
+
+    // THE READ COLUMN'S GATE. Rows 138-139 turned on the fact that the copy
+    // column misses pool hits. A second column is only trustworthy if the two
+    // are related in the one way the mechanism predicts: within a layer every
+    // routed id reads its expert and only a miss copies one, so
+    //
+    //     layer_read / layer_copy  ==  layer_ids / layer_miss   (exactly)
+    //
+    // Expert shapes are uniform WITHIN a layer and not across layers, which is
+    // why this is checked per layer and not on the step totals -- the first cut
+    // checked the totals and read 2.120 against a predicted 2.182, a 2.8%
+    // residual that is shape mixing, not a defect. Per layer there is no
+    // mixing and the identity is byte-exact, so the gate can be tight enough to
+    // refute a factor-of-two error instead of having to tolerate one.
+    let slot = ds4_metal::v41_bridge::BridgeCost::slot("routed_moe");
+    println!();
+    println!("  routed_moe per-layer read/copy gate");
+    println!("  {:>5}  {:>12}  {:>12}  {:>5}  {:>5}  {:>9}  {:>9}  {:>8}",
+             "layer", "read MB", "copy MB", "ids", "miss", "read/copy", "ids/miss", "exact");
+    let mut layers = 0usize;
+    let mut worst = 0.0f64;
+    for k in 0..c.layer_read.len().min(c.layer_ids.len()) {
+        let (lr, lc) = (c.layer_read[k], c.layer_copy[k]);
+        let (li, lm) = (c.layer_ids[k], c.layer_miss[k]);
+        if lr == 0 || li == 0 {
+            continue;
+        }
+        layers += 1;
+        // A layer with no miss has no copy to compare against; it still had
+        // reads and ids, and the gate below skips it explicitly rather than
+        // dividing by zero and calling the result agreement.
+        if lc == 0 || lm == 0 {
+            println!("  {k:>5}  {:>12.2}  {:>12}  {li:>5}  {lm:>5}  all hits -- no copy to check", lr as f64 / 1e6, "0");
+            continue;
+        }
+        let ratio = lr as f64 / lc as f64;
+        let predicted = li as f64 / lm as f64;
+        let exact = (ratio - predicted).abs() <= 1e-9;
+        worst = worst.max((ratio - predicted).abs() / predicted);
+        println!("  {k:>5}  {:>12.2}  {:>12.2}  {li:>5}  {lm:>5}  {ratio:>9.4}  {predicted:>9.4}  {:>8}",
+                 lr as f64 / 1e6, lc as f64 / 1e6,
+                 if exact { "yes" } else { "NO" });
+        assert!(
+            exact,
+            "layer {k}: read/copy {ratio:.6} != ids/miss {predicted:.6} -- the read column is not \
+             charging one expert per routed id"
+        );
+    }
+    println!();
+    println!("  {layers} layers routed; worst relative deviation {:.2e}", worst);
+    assert!(layers > 0, "no layer routed any expert -- the gate proved nothing");
+
+    let rd = c.by_site_read_bytes[slot];
+    let cp = c.by_site_bytes[slot];
+    println!("  step totals: {:.2} MB read / {:.2} MB copied ({:.0}% reused)",
+             rd as f64 / 1e6, cp as f64 / 1e6,
+             if rd > 0 { 100.0 * (1.0 - cp as f64 / rd as f64) } else { 0.0 });
+    assert!(rd >= cp, "reads ({rd}) are below copies ({cp}) -- a read cannot be smaller than the copy it subsumes");
+
     assert!(total > 0, "the byte column is empty -- the funnel is not being hit");
 }
