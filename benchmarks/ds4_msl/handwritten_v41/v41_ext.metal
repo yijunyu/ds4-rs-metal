@@ -1042,3 +1042,218 @@ kernel void ds4_kernel_mul_mv_id_iq1_s_pair_swiglu_f32(
     (void)tid;
     (void)ne01;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// IQ2_XXS pair gate/up matvec, RESIDENT-SLOT bindings, fused SwiGLU + route weight.
+//
+// `Ours` counterpart of `kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32`. The
+// served routed MoE binds six experts as six (buffer, offset) pairs and indexes
+// them on `tgpig.z`, which is a different binding convention from the `_id_`
+// family -- that one hands over ONE tensor plus an id array and addresses the
+// expert as `id * nb02`. Row 160 measured the consequence: the served path runs
+// upstream's `slots6` kernels and there is no `ds4_` implementation of them, so
+// there was nothing to A/B against and no lever to move.
+//
+// The DEQUANT BODY IS THE `_id_` KERNEL'S, term for term: the same threadgroup
+// codebook load, the same four l-groups of eight weights per 32-weight sub-block,
+// the same float4 dot order, the same `* 0.25f`, the same clamp-then-SiLU. Only
+// the ADDRESSING changes -- the expert base is the bound pointer itself instead
+// of an id-scaled offset into a shared tensor -- which is what keeps the
+// byte-identity gate reachable against upstream.
+//
+// Argument order and buffer indices match what `encode_routed_moe_n` binds, and
+// match upstream's declaration order exactly, because the host sets those
+// indices: args 0, act 1, gate 2..7, up 8..13, x 14, gate_out 15, up_out 16,
+// mid 17, weights 18. `dst_gate` and `dst_up` are bound but unused here; the
+// fused kernel writes only `mid`, exactly as upstream's does.
+
+struct ds4_ext_args_mul_mv_id {
+    int32_t  nei0;
+    int32_t  nei1;
+    uint64_t nbi1;
+    int32_t  ne00;
+    int32_t  ne01;
+    int32_t  ne02;
+    uint64_t nb00;
+    uint64_t nb01;
+    uint64_t nb02;
+    int32_t  ne10;
+    int32_t  ne11;
+    int32_t  ne12;
+    int32_t  ne13;
+    uint64_t nb10;
+    uint64_t nb11;
+    uint64_t nb12;
+    int32_t  ne0;
+    int32_t  ne1;
+    uint64_t nb1;
+    int32_t  nr0;
+    int32_t  tp_rank;
+    int32_t  tp_world;
+    int32_t  tp_addend;
+    int32_t  tp_expert_base;
+};
+
+struct ds4_ext_moe_swiglu_weight_args {
+    uint32_t width;
+    uint32_t rows;
+    uint64_t gate_row_stride;
+    uint64_t up_row_stride;
+    uint64_t mid_row_stride;
+    uint64_t weight_stride;
+    uint32_t write_clamped;
+    float    clamp_value;
+};
+
+kernel void ds4_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
+        constant ds4_ext_args_mul_mv_id & args,
+        constant ds4_ext_moe_swiglu_weight_args & act,
+        device const char * src0_gate0,
+        device const char * src0_gate1,
+        device const char * src0_gate2,
+        device const char * src0_gate3,
+        device const char * src0_gate4,
+        device const char * src0_gate5,
+        device const char * src0_up0,
+        device const char * src0_up1,
+        device const char * src0_up2,
+        device const char * src0_up3,
+        device const char * src0_up4,
+        device const char * src0_up5,
+        device const float * src1,
+        device       char * dst_gate,
+        device       char * dst_up,
+        device       char * dst_mid,
+        device const float * weights,
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        uint   tiitg[[thread_index_in_threadgroup]],
+        uint   tiisg[[thread_index_in_simdgroup]],
+        uint   sgitg[[simdgroup_index_in_threadgroup]]) {
+    constexpr short NSG  = 2;
+    constexpr short NR0  = 4;
+    constexpr int   QK_K = 256;
+
+    // z carries the (token, slot) product exactly as upstream's does: the token
+    // is `z / nei0` and the slot `z % nei0`, so slot ids stay token-major.
+    const int iid1 = (int)(tgpig.z / (uint)args.nei0);
+    const int idx  = (int)(tgpig.z % (uint)args.nei0);
+
+    // The expert base is the BOUND POINTER. This switch is the only structural
+    // difference from the `_id_` kernel, which computes `id * nb02` instead.
+    device const char *gate_cur = src0_gate0;
+    device const char *up_cur   = src0_up0;
+    switch (idx) {
+    case 1: gate_cur = src0_gate1; up_cur = src0_up1; break;
+    case 2: gate_cur = src0_gate2; up_cur = src0_up2; break;
+    case 3: gate_cur = src0_gate3; up_cur = src0_up3; break;
+    case 4: gate_cur = src0_gate4; up_cur = src0_up4; break;
+    case 5: gate_cur = src0_gate5; up_cur = src0_up5; break;
+    default: break;
+    }
+
+    const int i11 = idx % args.ne11;
+    const int i12 = iid1;
+
+    threadgroup ulong svalues[256];
+    threadgroup uchar ssigns[128];
+    {
+        const int pos = (32 * (int)sgitg + (int)tiisg) * 4;
+        for (int i = 0; i < 4; ++i) svalues[pos + i] = ds4_metal_iq2xxs_grid[pos + i];
+        const int pos2 = (32 * (int)sgitg + (int)tiisg) * 2;
+        for (int i = 0; i < 2; ++i) ssigns[pos2 + i] = ds4_metal_ksigns_iq2xs[pos2 + i];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    const uint ne00 = (uint)args.ne00;
+    const uint nb   = ne00 / QK_K;
+    const uint nb32 = nb * (QK_K / 32);
+    const uint first_row = (tgpig.x * NSG + sgitg) * NR0;
+
+    device const uchar *xg0 = (device const uchar *)(gate_cur + (ulong)first_row * args.nb01);
+    device const uchar *xu0 = (device const uchar *)(up_cur   + (ulong)first_row * args.nb01);
+    device const float *y   = (device const float *)(src1 + (ulong)i11 * args.nb11 + (ulong)i12 * args.nb12);
+
+    float sumg[NR0] = {0.f, 0.f, 0.f, 0.f};
+    float sumu[NR0] = {0.f, 0.f, 0.f, 0.f};
+
+    device const float *y4 = y + 32 * tiisg;
+
+    for (uint ib32 = (uint)tiisg; ib32 < nb32; ib32 += 32) {
+        float yl[32];
+        for (short i = 0; i < 32; ++i) yl[i] = y4[i];
+
+        const uint ibl = ib32 / (QK_K / 32);
+        const uint ib  = ib32 % (QK_K / 32);
+
+        device const uchar *xgr = xg0 + (ulong)ibl * 66u;
+        device const uchar *xur = xu0 + (ulong)ibl * 66u;
+
+        for (short row = 0; row < NR0; ++row) {
+            const device ushort *qg = (const device ushort *)(xgr + 2) + 4 * ib;
+            const device ushort *qu = (const device ushort *)(xur + 2) + 4 * ib;
+            const device uchar *aux8g = (const device uchar *)qg;
+            const device uchar *aux8u = (const device uchar *)qu;
+            const uint aux32g = (uint)qg[2] | ((uint)qg[3] << 16);
+            const uint aux32u = (uint)qu[2] | ((uint)qu[3] << 16);
+            const float dg = (float)(*(const device half *)xgr) * (0.5f + (aux32g >> 28));
+            const float du = (float)(*(const device half *)xur) * (0.5f + (aux32u >> 28));
+
+            float sg = 0.f;
+            float su = 0.f;
+            for (short l = 0; l < 4; ++l) {
+                const threadgroup uchar *gridg = (const threadgroup uchar *)(svalues + aux8g[l]);
+                const threadgroup uchar *gridu = (const threadgroup uchar *)(svalues + aux8u[l]);
+                const uint signg = ssigns[(aux32g >> 7 * l) & 127];
+                const uint signu = ssigns[(aux32u >> 7 * l) & 127];
+
+                const float4 v0 = float4(yl[8*l+0], yl[8*l+1], yl[8*l+2], yl[8*l+3]);
+                const float4 v1 = float4(yl[8*l+4], yl[8*l+5], yl[8*l+6], yl[8*l+7]);
+                const float4 g0 = float4(gridg[0], gridg[1], gridg[2], gridg[3]);
+                const float4 g1 = float4(gridg[4], gridg[5], gridg[6], gridg[7]);
+                const float4 u0 = float4(gridu[0], gridu[1], gridu[2], gridu[3]);
+                const float4 u1 = float4(gridu[4], gridu[5], gridu[6], gridu[7]);
+
+                const float4 sg0 = select(float4(1.f), float4(-1.f), ((uint4(signg) >> uint4(0u,1u,2u,3u)) & 1u) != 0u);
+                const float4 sg1 = select(float4(1.f), float4(-1.f), ((uint4(signg) >> uint4(4u,5u,6u,7u)) & 1u) != 0u);
+                const float4 su0 = select(float4(1.f), float4(-1.f), ((uint4(signu) >> uint4(0u,1u,2u,3u)) & 1u) != 0u);
+                const float4 su1 = select(float4(1.f), float4(-1.f), ((uint4(signu) >> uint4(4u,5u,6u,7u)) & 1u) != 0u);
+
+                sg += dot(v0 * g0, sg0) + dot(v1 * g1, sg1);
+                su += dot(v0 * u0, su0) + dot(v1 * u1, su1);
+            }
+            sumg[row] += dg * sg;
+            sumu[row] += du * su;
+
+            xgr = xg0 + (ulong)ibl * 66u + (ulong)(row + 1) * args.nb01;
+            xur = xu0 + (ulong)ibl * 66u + (ulong)(row + 1) * args.nb01;
+        }
+        y4 += 32 * 32;
+    }
+
+    device float *dst_mid_f32 = (device float *)(dst_mid + (ulong)idx * act.mid_row_stride);
+    device const float *route_w = (device const float *)((device const char *)weights + (ulong)idx * act.weight_stride);
+    const float route_weight = route_w[0];
+    const float c = act.clamp_value;
+
+    for (short row = 0; row < NR0; ++row) {
+        if (first_row + (uint)row >= (uint)args.ne0) break;
+        const float sum_gate = simd_sum(sumg[row]);
+        const float sum_up   = simd_sum(sumu[row]);
+        if (tiisg == 0) {
+            const uint out_row = first_row + (uint)row;
+            const float gate = sum_gate * 0.25f;
+            const float up   = sum_up   * 0.25f;
+            float g = gate;
+            float u = up;
+            if (c > 1.0e-6f) {
+                g = min(g, c);
+                u = clamp(u, -c, c);
+            }
+            const float silu = g / (1.0f + exp(-g));
+            dst_mid_f32[out_row] = silu * u * route_weight;
+        }
+    }
+    (void)dst_gate;
+    (void)dst_up;
+    (void)tiitg;
+}

@@ -2880,6 +2880,52 @@ impl V41Bridge {
         Ok(KernelSource::Ours)
     }
 
+    /// `specialised_shorts`, choosing the LIBRARY by the same switch `pipeline`
+    /// uses.
+    ///
+    /// `specialised_shorts` searches only `self.lib`, so a kernel that exists
+    /// solely in the emitted library -- as the `ds4_` slots6 pair does -- was
+    /// unreachable no matter what `DS4_V41_KERNEL_<name>` said. That is why the
+    /// handoff recorded the slots6 pair as having no implementation to compare
+    /// against: the implementation question and the SELECTION question were
+    /// conflated, and only the selection one was blocking.
+    fn specialised_shorts_src(
+        &self,
+        host_name: &str,
+        shorts: &[(u64, i16)],
+        bools: &[(u64, bool)],
+    ) -> Result<ComputePipelineState> {
+        if self.source_for_available(host_name)? == KernelSource::Ours {
+            let name = ours_name(host_name);
+            let mut key = format!("ours:{name}");
+            for (i, v) in shorts { key.push_str(&format!("_s{i}={v}")); }
+            for (i, v) in bools { key.push_str(&format!("_b{i}={}", *v as u8)); }
+            let mut cache = self.pipelines.lock().unwrap();
+            if let Some(p) = cache.get(&key) { return Ok(p.clone()); }
+            let constants = metal::FunctionConstantValues::new();
+            for (idx, v) in shorts {
+                let n = *v;
+                constants.set_constant_value_at_index(
+                    &n as *const i16 as *const _, metal::MTLDataType::Short, *idx);
+            }
+            for (idx, v) in bools {
+                let b = *v;
+                constants.set_constant_value_at_index(
+                    &b as *const bool as *const _, metal::MTLDataType::Bool, *idx);
+            }
+            let lib = self.ours.as_ref().ok_or_else(|| {
+                anyhow!("no emitted V4.1 library is baked, so {name} cannot run")
+            })?;
+            let f = lib.get_function(&name, Some(constants))
+                .map_err(|e| anyhow!("{key}: no such specialised function: {e}"))?;
+            let pso = self.device.new_compute_pipeline_state_with_function(&f)
+                .map_err(|e| anyhow!("{key}: makes no pipeline: {e}"))?;
+            cache.insert(key, pso.clone());
+            return Ok(pso);
+        }
+        self.specialised_shorts(host_name, shorts, bools)
+    }
+
     /// The specialised pipeline's threadgroup ceiling, for probes.
     pub fn specialised_shorts_for_test(
         &self,
@@ -10595,7 +10641,10 @@ impl V41Bridge {
             );
         }
 
-        let pair = self.specialised_shorts(
+        // THROUGH THE SOURCE SWITCH, so `DS4_V41_KERNEL_kernel_mul_mv_slots6_...`
+        // can select our implementation. Before this the fetch went straight to
+        // the bridge library and the switch had no effect on this kernel.
+        let pair = self.specialised_shorts_src(
             "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32",
             &[(600, ROUTED_NSG as i16)],
             &[],
