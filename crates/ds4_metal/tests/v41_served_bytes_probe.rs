@@ -53,10 +53,15 @@ fn the_served_census_reports_a_rate_per_site() {
     // readbacks", which is a claim, not a gap.
     //
     // The assertion that makes that impossible to ship again is a structural
-    // one, not a magic number: the walk has N_LAYER layers and each routes once,
-    // so the count must equal the layer count exactly. If a future arm removes
-    // the readback the number drops to 0 and this fires, which is the signal to
-    // re-open row 141 rather than to loosen the bound.
+    // one, not a magic number: the walk has N_LAYER layers and each does TWO
+    // host reads -- the router's selection and the routed MoE's own results --
+    // so the count must be exactly twice the layer count.
+    //
+    // It read N_LAYER (not 2 x N_LAYER) until the MoE's read_back was charged,
+    // which is how the second population was found: `RoutedMoeBuffers::read_back`
+    // copies SIX buffers a layer (pair gate and up, sum6 mid, the projected out,
+    // the tail block and residual, the shared expert) and needs a wait to do it.
+    // Rows 141-143 all reasoned from "40 dependent waits"; there are 80.
     let layers = ds4_metal::v41_step::N_LAYER as u64;
     println!();
     println!("  readback gate");
@@ -65,8 +70,9 @@ fn the_served_census_reports_a_rate_per_site() {
     println!("    bytes copied    {:.1} KB", c.readback_bytes as f64 / 1e3);
     println!("    copy time       {:.3} ms of the step", c.readback_ns as f64 / 1e6);
     assert_eq!(
-        c.readbacks, layers,
-        "{} readbacks for {layers} layers: the walk routes once per layer, so this counter is \
+        c.readbacks, 2 * layers,
+        "{} readbacks for {layers} layers: the walk reads back both the router and the MoE \
+         once a layer, so this counter is \
          either missing a construction of RouterSelectionHandle::Ready (which is how it first \
          read 0) or the walk changed shape and row 141's premise needs re-checking",
         c.readbacks
@@ -75,15 +81,20 @@ fn the_served_census_reports_a_rate_per_site() {
     // because either one alone is a lie the other would hide: a zero-byte read
     // would mean the buffers were not read, and a copy that dominated the step
     // would mean the lever was the memcpy after all.
+    // The bound is sized for BOTH populations, which is the correction this
+    // probe exists to make. A router selection is 816 B; the routed MoE's
+    // read_back copies six buffers of ~50 KB at 4 bytes a float. So a step is
+    // ~33 KB of router plus ~12.4 MB of MoE, and the old 1 MiB ceiling was a
+    // router-only number that the MoE's entry silently violated.
     assert!(
-        c.readback_bytes > 0 && c.readback_bytes < 1 << 20,
-        "readback bytes {} are not plausible for a router selection",
+        c.readback_bytes > 1_000_000 && c.readback_bytes < 32 << 20,
+        "readback bytes {} are not plausible for a router selection plus a MoE          read_back -- the two populations are ~33 KB and ~12.4 MB a step",
         c.readback_bytes
     );
     assert!(
-        (c.readback_ns as f64 / 1e6) < 5.0,
-        "the readback copies took {:.2} ms, which is no longer a free copy -- the barrier is \
-         supposed to be the cost, not the memcpy",
+        (c.readback_ns as f64 / 1e6) < 20.0,
+        "the readback copies took {:.2} ms, which is no longer a free copy -- at 12.4 MB a step \
+         the barrier is supposed to be the cost, not the memcpy",
         c.readback_ns as f64 / 1e6
     );
 

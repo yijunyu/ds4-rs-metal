@@ -9904,6 +9904,23 @@ impl RoutedMoeBuffers {
     /// Only valid once the command buffer that produced them has completed; the caller
     /// owns that buffer, so the caller owns the wait.
     fn read_back(&self) -> RoutedMoe {
+        self.read_back_counted().0
+    }
+
+    /// `read_back`, also reporting how many bytes it copied.
+    ///
+    /// The caller charges them to the bridge's readback counter, for the same
+    /// reason `RouterBuffers::read_back_counted` exists: this struct holds no
+    /// bridge reference.
+    ///
+    /// **This readback was invisible to the counter for three rows.** Row 142
+    /// asserted `readbacks == N_LAYER` and concluded the step has 40 host
+    /// readbacks, one a layer, from the ROUTER alone. But the served walk also
+    /// calls this one every layer, and it copies SIX buffers: the pair kernel's
+    /// gate and up, the sum6 mid, the projected out, and the tail's block and
+    /// residual plus the shared expert. So the true population is larger than
+    /// the number those rows reasoned from.
+    fn read_back_counted(&self) -> (RoutedMoe, usize) {
         let read = |b: &metal::Buffer, n: usize| {
             let mut v = vec![0.0f32; n];
             unsafe {
@@ -9911,7 +9928,16 @@ impl RoutedMoeBuffers {
             }
             v
         };
-        RoutedMoe {
+        // Counted from the same lengths the copies use, so the byte figure
+        // cannot disagree with what was actually moved.
+        let act = self.act_len;
+        let od = self.out_dim as usize * self.n_tokens;
+        let mut bytes = 3 * act * 4 + od * 4;
+        if let Some((b, r, n, sh)) = self.tail.as_ref() {
+            let _ = (b, r, sh);
+            bytes += od * 4 + *n * 4 + od * 4;
+        }
+        (RoutedMoe {
             gate: read(&self.gate, self.act_len),
             up: read(&self.up, self.act_len),
             mid: read(&self.mid, self.act_len),
@@ -9924,7 +9950,7 @@ impl RoutedMoeBuffers {
                 .tail
                 .as_ref()
                 .map(|(_, _, _, sh)| read(sh, self.out_dim as usize * self.n_tokens)),
-        }
+        }, bytes)
     }
 
     /// The chained tail's two vectors and the shared expert's, for a caller that has
@@ -10590,7 +10616,10 @@ impl V41Bridge {
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the resident routed MoE command buffer failed");
         }
-        Ok(b.read_back())
+        let t0 = std::time::Instant::now();
+        let (moe, n) = b.read_back_counted();
+        self.charge_readback(n, t0.elapsed().as_nanos() as u64);
+        Ok(moe)
     }
 
     /// The routed MoE for several tokens at once, each with its OWN experts.
@@ -10630,7 +10659,10 @@ impl V41Bridge {
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the resident routed MoE command buffer failed");
         }
-        Ok(b.read_back())
+        let t0 = std::time::Instant::now();
+        let (moe, n) = b.read_back_counted();
+        self.charge_readback(n, t0.elapsed().as_nanos() as u64);
+        Ok(moe)
     }
     ///
     /// The command buffer is the caller's only because the caller is the one that knows
