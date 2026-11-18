@@ -1250,7 +1250,7 @@ impl V41Bridge {
     /// already charged to `drain_ns` at the submission, and double-charging it
     /// here would make the readback look expensive when the point is that it is
     /// not.
-    fn charge_readback(&self, bytes: usize, ns: u64) {
+    pub(crate) fn charge_readback(&self, bytes: usize, ns: u64) {
         let mut c = self.cost.lock().unwrap();
         c.readbacks += 1;
         c.readback_bytes += bytes as u64;
@@ -9865,6 +9865,19 @@ impl AttnAfterBuffers {
     /// Only valid once the command buffer that wrote them has completed. The caller owns
     /// that buffer -- this handle does not carry it -- so the caller owns the wait.
     pub fn read(&self) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+        self.read_counted().0
+    }
+
+    /// `read`, also reporting how many bytes it copied.
+    ///
+    /// The THIRD host readback population, and the third one that was invisible.
+    /// Rows 141-149 counted the router's 40; row 150 added the routed MoE's 40
+    /// and doubled the figure to 80. This one -- five vectors per layer, read by
+    /// the chained caller once per layer -- was charged to nothing at all, so
+    /// "the walk has 80 host serialisation points" was still an enumeration of
+    /// the readers someone had thought of rather than of every reader in the
+    /// code.
+    pub fn read_counted(&self) -> ((Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>), usize) {
         let read = |b: &metal::Buffer, n: usize| {
             let mut v = vec![0.0f32; n];
             unsafe {
@@ -9872,12 +9885,16 @@ impl AttnAfterBuffers {
             }
             v
         };
+        let bytes = (self.low_len + self.block_len + self.after_len + self.split_len + self.norm_len) * 4;
         (
-            read(&self.low, self.low_len),
-            read(&self.block, self.block_len),
-            read(&self.after, self.after_len),
-            read(&self.split, self.split_len),
-            read(&self.norm, self.norm_len),
+            (
+                read(&self.low, self.low_len),
+                read(&self.block, self.block_len),
+                read(&self.after, self.after_len),
+                read(&self.split, self.split_len),
+                read(&self.norm, self.norm_len),
+            ),
+            bytes,
         )
     }
 }
