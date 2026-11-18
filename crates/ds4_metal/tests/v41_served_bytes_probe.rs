@@ -229,5 +229,28 @@ fn the_served_census_reports_a_rate_per_site() {
              if rd > 0 { 100.0 * (1.0 - cp as f64 / rd as f64) } else { 0.0 });
     assert!(rd >= cp, "reads ({rd}) are below copies ({cp}) -- a read cannot be smaller than the copy it subsumes");
 
+
+    // WHICH KERNELS make up routed_moe's 440 dispatches. The site is charged by
+    // `note_dispatch` against whichever site was open, so "440 dispatches" is
+    // everything encoded between `command_buffer_at("routed_moe")` and its
+    // commit -- not just the pair/sum6 pair the geometry suggests. Printing the
+    // histogram is what tells the two apart, and a per-dispatch price built on
+    // the wrong denominator would be wrong by whatever the other kernels are.
+    let (kern, tot, _) = runner.bridge().kernel_dispatches();
+    println!();
+    println!("  routed_moe's dispatch budget: {:.1} a layer over {} layers, but the MoE \
+              encoder itself issues 2 (pair + sum6). The histogram below says who owns the rest.",
+             c.by_site_dispatch[ds4_metal::v41_bridge::BridgeCost::slot("routed_moe")]
+                 as f64 / 40.0,
+             40);
+    println!("  kernel dispatches this step (total {tot}):");
+    for (name, n) in kern.iter().take(12) {
+        println!("    {n:>6}  {name}");
+    }
+    assert_eq!(
+        kern.iter().map(|k| k.1).sum::<u64>(), tot,
+        "the kernel histogram does not sum to its own total"
+    );
+
     assert!(total > 0, "the byte column is empty -- the funnel is not being hit");
 }
