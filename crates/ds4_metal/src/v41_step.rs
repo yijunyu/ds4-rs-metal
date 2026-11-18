@@ -1191,6 +1191,8 @@ pub fn decode_step<T: StepTap>(
         // knows all five lengths, and copying them here rather than inside the bridge is
         // what lets the commit and the read sit next to each other.
         if let Some(attn_after) = attn_after.as_ref() {
+            // THE READ POINT for the third reader: drain before copying.
+            bridge.wait_deferred();
             let t0 = std::time::Instant::now();
             let ((lo, bl, aa, fs, fnm), rb) = attn_after.read_counted();
             bridge.charge_readback(rb, t0.elapsed().as_nanos() as u64);

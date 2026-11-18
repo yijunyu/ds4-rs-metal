@@ -230,11 +230,48 @@ pub struct V41Bridge {
     ///
     /// Drained in `close_cost`, so in-flight work never crosses a token
     /// boundary and the process never exits with buffers outstanding.
-    deferred_cbs: Mutex<Vec<metal::CommandBuffer>>,
+    /// Buffers committed but not yet waited on. The SITE travels with each so a
+    /// deferred wait can still be attributed to whoever opened the buffer --
+    /// without it, selective deferral would move drain out of the per-site
+    /// columns and into a total, which is the defect row 143 fixed.
+    ///
+    /// `usize::MAX` marks the `no_wait` ceiling arm, whose buffers are waited at
+    /// `close_cost` and charged nothing (row 141: that arm aborts, so its
+    /// numbers are a cost of dying, not of running).
+    deferred_cbs: Mutex<Vec<(usize, metal::CommandBuffer)>>,
     no_wait: std::sync::atomic::AtomicBool,
     /// `set_no_wait` has been called, so the environment must stop overwriting
     /// it at each token boundary. See `set_no_wait`.
     no_wait_forced: std::sync::atomic::AtomicBool,
+    /// SELECTIVE WAIT-DEFERRAL. On, a site commits and moves on; the host only
+    /// blocks where it actually reads a result back.
+    ///
+    /// This is the middle ground between the engine's present behaviour (wait at
+    /// every site, 306 waits a step) and `no_wait` (defer every wait, which
+    /// aborts). Row 151 sized it: 306 command buffers, of which 80 carry a host
+    /// readback, so 226 waits -- about 65 ms of blocking -- are not required by
+    /// anything the host goes on to read.
+    ///
+    /// It is CORRECTNESS-PRESERVING BY CONSTRUCTION in a way `no_wait` is not:
+    /// `no_wait` never waits before a read, so the read copies an unwritten
+    /// buffer. Here `wait_deferred` is called at each reader first, so the
+    /// copy sees what it would have seen. Metal guarantees that command
+    /// buffers on one queue execute in commit order, so deferring a wait does
+    /// not reorder any GPU work.
+    ///
+    /// What it is NOT: free. The upload pool's cursors are cleared only after a
+    /// wait, so deferring means the pool cannot hand a buffer back until then --
+    /// allocations grow, and the memory has to go somewhere.
+    defer_waits: std::sync::atomic::AtomicBool,
+    /// WHICH sites may defer, as a bitmask over `BridgeCost::LABELS`. Zero means
+    /// "every site" when `defer_waits` is on; a mask limits it, so a suspect
+    /// site can be excluded without turning the arm off.
+    ///
+    /// This exists because the global arm was wrong twice in a row -- first a
+    /// reader was unhooked, then twenty-five drains were inserted and it was
+    /// still wrong -- and an arm that can only be all-on or all-off gives no way
+    /// to find which site breaks it.
+    defer_mask: std::sync::atomic::AtomicU64,
     /// `DS4_V41_DRAIN_SPLIT=1`: also charge `drain_ns` into `drain_pre_ns`
     /// (commit -> GPU start) and `drain_post_ns` (GPU end -> host wake). Off
     /// by default; costs two mach clock reads per command buffer when on.
@@ -1117,6 +1154,8 @@ impl V41Bridge {
             deferred_cbs: Mutex::new(Vec::new()),
             no_wait: std::sync::atomic::AtomicBool::new(false),
             no_wait_forced: std::sync::atomic::AtomicBool::new(false),
+            defer_waits: std::sync::atomic::AtomicBool::new(false),
+            defer_mask: std::sync::atomic::AtomicU64::new(0),
             drain_split: std::sync::atomic::AtomicBool::new(false),
             bf16_skip: std::sync::atomic::AtomicBool::new(false),
             bf16_skip_forced: std::sync::atomic::AtomicBool::new(false),
@@ -1734,7 +1773,7 @@ impl V41Bridge {
         // command buffers outstanding.
         {
             let deferred = std::mem::take(&mut *self.deferred_cbs.lock().unwrap());
-            for cb in deferred.iter() {
+            for (_, cb) in deferred.iter() {
                 cb.wait_until_completed();
             }
             if !deferred.is_empty() {
@@ -2579,6 +2618,77 @@ impl V41Bridge {
     /// the same timebase as each other; a buffer that reports either as zero
     /// (nothing was encoded, or the driver declined to time it) contributes
     /// nothing rather than a bogus epoch-sized interval.
+    /// Wait on every buffer whose wait was deferred, charging each to the site
+    /// that opened it.
+    ///
+    /// The readers call this before copying a result to the host. That is what
+    /// makes selective deferral correct where `no_wait` is not: the copy happens
+    /// after the work that fills it, on the same buffer, with the same bits.
+    ///
+    /// GPU time is charged here rather than at commit, to the recorded site, so
+    /// the per-site GPU column still sums to the same total it does on the
+    /// waiting arm. **Drain is deliberately NOT charged**: on this arm the host
+    /// never sat through it, and inventing a value would let a deferred step
+    /// report the same drain as a waiting one. The absence IS the measurement.
+    pub fn wait_deferred(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let items: Vec<(usize, metal::CommandBuffer)> =
+            std::mem::take(&mut *self.deferred_cbs.lock().unwrap());
+        if items.is_empty() {
+            return;
+        }
+        let mut c = self.cost.lock().unwrap();
+        for (site, cb) in items.iter() {
+            cb.wait_until_completed();
+            // `metal::CommandBuffer` is an owned WRAPPER; the ObjC object is
+            // behind it. `wait_and_charge_gpu` can transmute its argument
+            // directly because that is already a `&CommandBufferRef` -- doing
+            // the same here aborted with "Attempt to use unknown class" and
+            // killed the process. Deref first, then take the object pointer.
+            let r: &metal::CommandBufferRef = &**cb;
+            let (s, e) = unsafe {
+                use objc::{msg_send, sel, sel_impl};
+                let p: *mut objc::runtime::Object = std::mem::transmute(r);
+                let s: f64 = msg_send![p, GPUStartTime];
+                let e: f64 = msg_send![p, GPUEndTime];
+                (s, e)
+            };
+            let gpu = if e > s && s > 0.0 { ((e - s) * 1e9) as u64 } else { 0 };
+            c.gpu_ns += gpu;
+            if *site < BridgeCost::SITES {
+                c.by_site_gpu_ns[*site] += gpu;
+            }
+        }
+        drop(c);
+        // Every deferred buffer is now complete, so the pool's cursors can go
+        // back to zero -- the same safety argument `wait_and_charge_gpu` makes,
+        // made at the point where it is true rather than at every commit.
+        self.upload_cursor.lock().unwrap().clear();
+    }
+
+    /// Turn SELECTIVE WAIT-DEFERRAL on or off at runtime.
+    ///
+    /// Off by default and off in the shipped path until a probe shows it is both
+    /// bit-identical and faster. The arms must be interleaved in one process for
+    /// the comparison to mean anything on this host.
+    pub fn set_defer_waits(&self, on: bool) {
+        self.defer_waits
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Limit deferral to the named sites. Empty means every site.
+    pub fn set_defer_sites(&self, labels: &[&str]) {
+        let mut mask = 0u64;
+        for l in labels {
+            let i = BridgeCost::slot(l);
+            if i < BridgeCost::SITES {
+                mask |= 1 << i;
+            }
+        }
+        self.defer_mask
+            .store(mask, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn wait_and_charge_gpu(&self, cb: &metal::CommandBufferRef) {
         // Entering here, the buffer has been encoded and committed, so the gap
         // since it was opened is the encode.
@@ -2599,9 +2709,30 @@ impl V41Bridge {
             .take()
             .map(|t| entered.duration_since(t).as_nanos() as u64)
             .unwrap_or(0);
+        let site_now = self
+            .open_site
+            .lock()
+            .unwrap()
+            .map(|(s, _)| s)
+            .unwrap_or(usize::MAX);
         if self.no_wait.load(std::sync::atomic::Ordering::Relaxed) {
             // The ceiling arm: retain and move on. `close_cost` drains these.
-            self.deferred_cbs.lock().unwrap().push(cb.to_owned());
+            self.deferred_cbs.lock().unwrap().push((usize::MAX, cb.to_owned()));
+        } else if self.defer_waits.load(std::sync::atomic::Ordering::Relaxed)
+            && {
+                let mask = self.defer_mask.load(std::sync::atomic::Ordering::Relaxed);
+                mask == 0
+                    || (site_now < BridgeCost::SITES && mask & (1 << site_now) != 0)
+            }
+        {
+            // SELECTIVE DEFERRAL. Hand the buffer to whoever reads first, and
+            // charge only the encode now -- the GPU window and the drain are
+            // charged when it is finally waited, by `wait_deferred`. Returning
+            // here is the whole saving: everything below this point is host
+            // blocking.
+            self.deferred_cbs.lock().unwrap().push((site_now, cb.to_owned()));
+            self.cost.lock().unwrap().encode_ns += encode;
+            return;
         } else {
             cb.wait_until_completed();
         }
@@ -2621,7 +2752,18 @@ impl V41Bridge {
         // Every input buffer this command buffer read is now free, so the
         // pool's cursors go back to zero. This is the whole safety argument for
         // reusing them, and it lives next to the wait that makes it true.
-        self.upload_cursor.lock().unwrap().clear();
+        //
+        // BUT ONLY WHEN NOTHING IS STILL OUTSTANDING. Under selective deferral
+        // another command buffer may be in flight reading buffers from this very
+        // pool; clearing the cursors here would hand those buffers to the next
+        // caller and let it overwrite them mid-read. That is not a theory: the
+        // per-site probe deferred ONE site at a time and every one of the ten
+        // produced all 129,280 logits different, while a null arm with both
+        // sides waiting agreed bit-for-bit. The pool, not the deferral, was the
+        // defect.
+        if self.deferred_cbs.lock().unwrap().is_empty() {
+            self.upload_cursor.lock().unwrap().clear();
+        }
         let gpu = if e > s && s > 0.0 { ((e - s) * 1e9) as u64 } else { 0 };
         let mut c = self.cost.lock().unwrap();
         c.gpu_ns += gpu;
@@ -2804,6 +2946,7 @@ impl V41Bridge {
         // Never return while command buffers are in flight: a Metal process cut
         // off mid-buffer has left this GPU degraded until reboot.
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the plain RMS norm command buffer failed");
         }
@@ -3005,6 +3148,7 @@ impl V41Bridge {
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the F16 matvec command buffer failed");
         }
@@ -3187,6 +3331,7 @@ impl V41Bridge {
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the grouped K-quant command buffer failed");
         }
@@ -3233,6 +3378,7 @@ impl V41Bridge {
         self.encode_matmul_qk(cb, weight, in_dim, out_dim, ty, &xbuf, &obuf, round)?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the {label} command buffer failed");
         }
@@ -3589,6 +3735,7 @@ impl V41Bridge {
         self.encode_hc_expand_n(cb, &bbuf, &rbuf, &sbuf, &obuf, n_embd, n_hc, true, n_tokens)?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the fused MoE tail command buffer failed");
         }
@@ -4345,6 +4492,7 @@ impl V41Bridge {
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the Q8_0 matvec command buffer failed");
         }
@@ -4505,6 +4653,7 @@ impl V41Bridge {
         self.encode_rms_norm_mul(cb, &mid, &nwbuf, &obuf, n_embd, eps, true)?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the fused HC sum + norm command buffer failed");
         }
@@ -5156,6 +5305,7 @@ impl V41Bridge {
         }
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the HC weighted sum command buffer failed");
         }
@@ -5327,6 +5477,7 @@ impl V41Bridge {
         }
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the weighted RMS norm command buffer failed");
         }
@@ -5878,6 +6029,7 @@ impl V41Bridge {
         )?;
         cb.commit();
         self.wait_and_charge_gpu(cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the raw-heads attention command buffer failed");
         }
@@ -6288,6 +6440,7 @@ impl V41Bridge {
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the attention output low command buffer failed");
         }
@@ -6967,6 +7120,7 @@ impl V41Bridge {
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the fused attention-output command buffer failed");
         }
@@ -7083,6 +7237,7 @@ impl V41Bridge {
         enc.end_encoding();
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the HC split command buffer failed");
         }
@@ -7542,6 +7697,7 @@ impl V41Bridge {
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the F32 matvec command buffer failed");
         }
@@ -7692,6 +7848,10 @@ impl RouterSelectionHandle {
         match self {
             RouterSelectionHandle::Ready(s) => s,
             RouterSelectionHandle::Deferred(b) => {
+                // THE READ POINT. Under selective deferral nothing has been
+                // waited on yet, so drain first: the copy below is only valid
+                // once the buffer that fills it has completed.
+                bridge.wait_deferred();
                 let t0 = std::time::Instant::now();
                 let (out, n) = b.read_back_counted();
                 bridge.charge_readback(n, t0.elapsed().as_nanos() as u64);
@@ -7805,6 +7965,14 @@ impl V41Bridge {
         // zero readbacks -- a counter that is always zero reads as "no readbacks"
         // rather than "not measured", which is the exact failure the comment on
         // `bytes_up` warns about.
+        // THE FIFTH READ POINT, and the one the first selective arm missed.
+        // This is the arm the SERVED walk takes: the router committed its own
+        // buffer, `wait_and_charge_gpu` above deferred that wait, and the copy
+        // below would then read an unwritten buffer. The first run of the
+        // selective probe aborted here with the same garbage ids as the
+        // `no_wait` ceiling (`expert 1053201004 is outside 0..192`), which is
+        // exactly what an unhooked reader looks like.
+        self.wait_deferred();
         let t0 = std::time::Instant::now();
         let (sel, n) = b.read_back_counted();
         self.charge_readback(n, t0.elapsed().as_nanos() as u64);
@@ -8202,6 +8370,7 @@ impl V41Bridge {
         }
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the SwiGLU command buffer failed");
         }
@@ -8425,6 +8594,7 @@ impl V41Bridge {
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the fused shared-expert command buffer failed");
         }
@@ -8465,6 +8635,7 @@ impl V41Bridge {
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the fused shared-expert command buffer failed");
         }
@@ -8523,6 +8694,7 @@ impl V41Bridge {
         self.encode_rms_norm_mul(cb, &mid, &nwbuf, &obuf, out_dim, eps, true)?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the fused projection + norm command buffer failed");
         }
@@ -8611,6 +8783,7 @@ impl V41Bridge {
         self.encode_hc_expand(cb, &bbuf, &rbuf, &sbuf, &obuf, n_embd, n_hc, round)?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the HC expand command buffer failed");
         }
@@ -8693,6 +8866,7 @@ impl V41Bridge {
         )?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the {label} command buffer failed");
         }
@@ -8792,6 +8966,7 @@ impl V41Bridge {
             self.encode_pool2(cb, &kvbuf, &sbuf, &pkbuf, &psbuf, width, pairs, start)?;
         cb.commit();
         self.wait_and_charge_gpu(cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the pool2 command buffer failed");
         }
@@ -9124,6 +9299,7 @@ impl V41Bridge {
         enc.end_encoding();
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the top-k command buffer failed");
         }
@@ -9225,6 +9401,7 @@ impl V41Bridge {
         let n = ids.len() * 512;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the KV gather command buffer failed");
         }
@@ -9336,6 +9513,7 @@ impl V41Bridge {
         enc.end_encoding();
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the engram add command buffer failed");
         }
@@ -9717,6 +9895,7 @@ impl V41Bridge {
         enc.end_encoding();
         cb.commit();
         self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the indexer score command buffer failed");
         }
@@ -10633,6 +10812,8 @@ impl V41Bridge {
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the resident routed MoE command buffer failed");
         }
+        // THE READ POINT: the MoE's six host copies need the buffer complete.
+        self.wait_deferred();
         let t0 = std::time::Instant::now();
         let (moe, n) = b.read_back_counted();
         self.charge_readback(n, t0.elapsed().as_nanos() as u64);
@@ -10676,6 +10857,8 @@ impl V41Bridge {
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the resident routed MoE command buffer failed");
         }
+        // THE READ POINT: the MoE's six host copies need the buffer complete.
+        self.wait_deferred();
         let t0 = std::time::Instant::now();
         let (moe, n) = b.read_back_counted();
         self.charge_readback(n, t0.elapsed().as_nanos() as u64);
