@@ -294,6 +294,17 @@ pub struct V41Bridge {
     /// populations -- and a fusion is only worth the DISPATCHES it removes.
     live_kernel: std::sync::atomic::AtomicUsize,
     live_kernel_dispatch: [std::sync::atomic::AtomicU64; Self::KERNEL_SLOTS],
+    /// Dispatches by (SITE, KERNEL). The per-kernel histogram above is global,
+    /// and the per-site dispatch count says only how many. Row 146 left the
+    /// gap between them open: `routed_moe` is charged 11 dispatches a layer
+    /// while `encode_routed_moe_n` issues 2, and the other 9 could only be
+    /// guessed at from reading the tail encoders (which gave ~5, not 9).
+    /// This is the matrix that names them instead.
+    ///
+    /// 33 sites x 64 kernel slots x 8 bytes is under 17 KB, so it is charged
+    /// unconditionally on the same path as `note_dispatch` rather than behind a
+    /// flag that would make the answer depend on a setting.
+    live_site_kernel: [[std::sync::atomic::AtomicU64; Self::KERNEL_SLOTS]; BridgeCost::SITES],
     /// Whether the currently published slot has had a dispatch charged to it.
     live_kernel_used: std::sync::atomic::AtomicBool,
     /// Times a pipeline was fetched while the PREVIOUS fetch had not yet
@@ -1097,6 +1108,9 @@ impl V41Bridge {
             live_kernel_dispatch: std::array::from_fn(|_| {
                 std::sync::atomic::AtomicU64::new(0)
             }),
+            live_site_kernel: std::array::from_fn(|_| {
+                std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0))
+            }),
             pso_slot: Mutex::new(HashMap::new()),
             kernel_slots: Mutex::new(Vec::new()),
             models: Mutex::new(Vec::new()),
@@ -1640,6 +1654,7 @@ impl V41Bridge {
             .chain(self.live_lids.iter())
             .chain(self.live_lmiss.iter())
             .chain(self.live_kernel_dispatch.iter())
+            .chain(self.live_site_kernel.iter().flat_map(|r| r.iter()))
             .chain(self.live_kernel_tg.iter())
             .chain(self.live_kernel_threads.iter())
         {
@@ -2374,6 +2389,13 @@ impl V41Bridge {
         let k = self.live_kernel.load(Relaxed);
         if k < Self::KERNEL_SLOTS {
             self.live_kernel_dispatch[k].fetch_add(1, Relaxed);
+            // `live_site` starts at usize::MAX and is only a valid index once a
+            // command buffer has been opened; the same guard the dispatch
+            // counter above uses. Without it this indexes out of bounds on a
+            // dispatch that lands before any site is open.
+            if site < BridgeCost::SITES {
+                self.live_site_kernel[site][k].fetch_add(1, Relaxed);
+            }
             self.live_kernel_used.store(true, Relaxed);
         }
     }
@@ -2389,6 +2411,27 @@ impl V41Bridge {
     pub fn kernel_dispatches(&self) -> (Vec<(String, u64)>, u64, u64) {
         let (v, total, conflicts) = self.kernel_geometry();
         (v.into_iter().map(|(n, d, _, _)| (n, d)).collect(), total, conflicts)
+    }
+
+    /// Which kernels a given SITE was charged, biggest first.
+    ///
+    /// The per-site dispatch total says how many and the global histogram says
+    /// which kernels ran, but neither says which kernels ran AT THAT SITE --
+    /// and a site that fuses several stages into one command buffer (as the
+    /// routed MoE's tail does by design) is exactly the case where the two
+    /// readings disagree. Row 146 left that open; this closes it with a count.
+    pub fn site_kernel_dispatches(&self, site_label: &str) -> Vec<(String, u64)> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let site = BridgeCost::slot(site_label);
+        let slots = self.kernel_slots.lock().unwrap();
+        let mut v: Vec<(String, u64)> = slots
+            .iter()
+            .enumerate()
+            .map(|(k, n)| (n.clone(), self.live_site_kernel[site][k].load(Relaxed)))
+            .filter(|(_, d)| *d > 0)
+            .collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        v
     }
 
     /// Per kernel: dispatches, threadgroups and threads, all summed over the

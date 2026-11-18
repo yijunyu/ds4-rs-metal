@@ -236,6 +236,27 @@ fn the_served_census_reports_a_rate_per_site() {
     // commit -- not just the pair/sum6 pair the geometry suggests. Printing the
     // histogram is what tells the two apart, and a per-dispatch price built on
     // the wrong denominator would be wrong by whatever the other kernels are.
+    // WHICH KERNELS the routed_moe site is charged. Row 146 left this open:
+    // the site takes 11 dispatches a layer against the encoder's own 2, and
+    // reading the tail encoders gave about 5, so a guess could not close it.
+    // This is the count.
+    let per_site = runner.bridge().site_kernel_dispatches("routed_moe");
+    let per_site_total: u64 = per_site.iter().map(|k| k.1).sum();
+    let site_disp = c.by_site_dispatch[ds4_metal::v41_bridge::BridgeCost::slot("routed_moe")];
+    println!();
+    println!("  routed_moe's {} dispatches, by kernel ({} distinct):", site_disp, per_site.len());
+    for (name, n) in per_site.iter() {
+        println!("    {n:>6}  {name}");
+    }
+    // The matrix must partition the site's own total, or it is describing a
+    // different population than the column it is meant to explain.
+    assert_eq!(
+        per_site_total, site_disp,
+        "the per-site kernel matrix sums to {per_site_total} but the site's dispatch column says \
+         {site_disp}: the two are counting different populations, so neither can name the other's \
+         dispatches"
+    );
+
     let (kern, tot, _) = runner.bridge().kernel_dispatches();
     println!();
     println!("  routed_moe's dispatch budget: {:.1} a layer over {} layers, but the MoE \
