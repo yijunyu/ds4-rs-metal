@@ -147,6 +147,14 @@ fn the_isolated_routed_moe_rate_decides_whether_the_excess_is_format_or_wrapper(
     let reps = 40u32; // one token's worth of layers, so the figure is comparable
     let mut gpu_ms: Vec<f64> = Vec::new();
     let mut wall_ms: Vec<f64> = Vec::new();
+    // The dispatch count is READ, never assumed. Row 145 left this open: the
+    // served site is charged 440 dispatches a step = 11 a layer, while
+    // `encode_routed_moe_n` contains exactly 2 `counted_dispatch` calls. Either
+    // the site's counter is picking up work from other encoders, or something
+    // inside the MoE path dispatches more than the source suggests. This loop
+    // answers it by measurement: `reps` calls of the SAME entry point, then the
+    // counter.
+    let mut disp_per_call: Option<f64> = None;
     for _ in 0..5 {
         bridge.reset_cost();
         let t0 = std::time::Instant::now();
@@ -161,6 +169,17 @@ fn the_isolated_routed_moe_rate_decides_whether_the_excess_is_format_or_wrapper(
         wall_ms.push(t0.elapsed().as_secs_f64() * 1e3);
         let c = bridge.cost();
         gpu_ms.push(c.gpu_ns as f64 / 1e6);
+        if disp_per_call.is_none() {
+            let site = ds4_metal::v41_bridge::BridgeCost::slot("routed_moe");
+            disp_per_call = Some(c.by_site_dispatch[site] as f64 / reps as f64);
+            eprintln!(
+                "  dispatches: {} over {reps} calls = {:.2} a call (source has 2); \
+                 command buffers {}",
+                c.by_site_dispatch[site],
+                c.by_site_dispatch[site] as f64 / reps as f64,
+                c.command_buffers
+            );
+        }
     }
     gpu_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
     wall_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -168,8 +187,11 @@ fn the_isolated_routed_moe_rate_decides_whether_the_excess_is_format_or_wrapper(
     let w_med = wall_ms[wall_ms.len() / 2];
     let total_bytes = call_bytes * reps as u64;
 
-    // The per-dispatch figures row 143's fit is stated in.
-    let disp = (reps * 2) as f64; // pair + sum6 per call
+    // The per-dispatch figures row 143's fit is stated in, from the COUNTER and
+    // not from the source's two dispatch calls -- if they disagree, the
+    // measured one is what the served site is charged and therefore what the
+    // comparison has to use.
+    let disp = (reps as f64) * disp_per_call.unwrap_or(2.0);
     let mb_per_disp = total_bytes as f64 / 1e6 / disp;
     let us_per_disp = g_med * 1e3 / disp;
 
@@ -217,6 +239,28 @@ fn the_isolated_routed_moe_rate_decides_whether_the_excess_is_format_or_wrapper(
             .expect("routed_moe_ids");
     }
     let one_call_up = bridge.cost().bytes_up;
+    // WHAT THE SERVED SITE IS CHARGED versus what this entry point dispatches.
+    // Row 145 open item: the served census puts 440 dispatches on `routed_moe`
+    // for 40 layers (11 a layer) while `encode_routed_moe_n` has 2
+    // `counted_dispatch` calls. The isolated measurement above reads 2.00 a call
+    // from the counter, so the extra 9 belong to work the SERVED walk encodes
+    // into the same buffer -- the `MoeTail`. That tail is the shared expert, the
+    // add of routed+shared, the BF16 round and the HC fold, all deliberately
+    // fused into one submission (see the comment above `encode_routed_moe_n`'s
+    // tail arm). It is not a defect and not a miscount; it is the fusion
+    // working, and it means the site's GPU time is NOT purely routed-expert
+    // time.
+    //
+    // This probe cannot measure the tail (it passes `tail: None`), so it states
+    // the arithmetic rather than implying the 94 GB/s covers the served site's
+    // whole 31.7 ms: 2 of the 11 dispatches a layer are the MoE kernels this
+    // probe measured, and the other 9 carry the shared expert and the fold.
+    eprintln!();
+    eprintln!("  NOTE: served `routed_moe` is charged 11 dispatches a layer; 2 of those are the");
+    eprintln!("  pair and sum6 this probe measures. The other 9 are charged to the same site");
+    eprintln!("  but are NOT these two kernels -- the served walk fuses a `MoeTail` (shared");
+    eprintln!("  expert, add, BF16 round, HC fold) into the same command buffer. This probe");
+    eprintln!("  passes `tail: None`, so it does not measure them and does not apportion the 9.");
     eprintln!();
     eprintln!("  one call uploads {:.2} MB through the slab path (no window is ever built:",
               one_call_up as f64 / 1e6);
