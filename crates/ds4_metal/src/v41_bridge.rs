@@ -677,6 +677,24 @@ pub struct BridgeCost {
     /// because the host spends the time asking. Charged to whichever site was
     /// open when the buffer was waited on, which is the site that opened it.
     pub by_site_gpu_ns: [u64; BridgeCost::SITES],
+    /// Drain time attributed to each site, split the same way as `gpu_ns`.
+    ///
+    /// Row 142 established that the router's readback copies 32.6 KB in 0.034 ms
+    /// and named the follow-up: how much of `drain_ns` the 40 dependent waits
+    /// actually own. That could not be answered, because drain was a single
+    /// total charged to no site -- so the router's 40 waits were invisible in
+    /// it. This is that column.
+    ///
+    /// It is charged to whichever site was OPEN when the buffer was waited on,
+    /// which is the site that opened it, exactly as `by_site_gpu_ns` is. The
+    /// sum over sites therefore equals `drain_ns` minus whatever was drained in
+    /// `close_cost` (the deferred arm's buffers, which belong to no single wait
+    /// site), and that residual is asserted rather than assumed in the probe.
+    ///
+    /// Read as a RATIO between sites, never as an absolute: the host moves this
+    /// step's wall time by 4x across runs (234 / 256 / 1056 ms observed in one
+    /// sitting), while the share each site owns is what survives that.
+    pub by_site_drain_ns: [u64; BridgeCost::SITES],
     /// Bytes uploaded into fresh buffers. Readbacks are deliberately NOT
     /// counted: they happen through raw pointer copies at a dozen shapes, and
     /// a field that was always zero would read as "no readbacks" rather than
@@ -875,6 +893,7 @@ impl Default for BridgeCost {
             by_site,
             by_site_ns: [0; BridgeCost::SITES],
             by_site_gpu_ns: [0; BridgeCost::SITES],
+            by_site_drain_ns: [0; BridgeCost::SITES],
             by_site_bytes: [0; BridgeCost::SITES],
             by_site_read_bytes: [0; BridgeCost::SITES],
             readbacks: 0,
@@ -1349,10 +1368,20 @@ impl V41Bridge {
             } else {
                 format!("{:5.2} MB", shown as f64 / 1e6)
             };
+            let drag = c.by_site_drain_ns[BridgeCost::slot(l)];
+            // Command buffers the site opened -- the denominator that turns a
+            // drain total into a per-wait cost. A site with 40 buffers and 9.5 ms
+            // is 0.24 ms a wait; a site with 2 buffers and the same total is 4.75.
+            // Without this column a large drain reads as "expensive waits" when
+            // it may be "many waits", and those have different fixes.
+            let cbs = c.by_site[BridgeCost::slot(l)].1;
+            let per_cb = if cbs > 0 { drag as f64 / cbs as f64 / 1e6 } else { 0.0 };
             s.push_str(&format!(
-                "\n  {l:<18} {:6.1} ms GPU  {:6.1} ms wall  {d:4} disp  {:34}  {rate}",
+                "\n  {l:<18} {:6.1} ms GPU  {:6.1} ms wall  {:6.1} ms drain  {cbs:4} cbs  {:5.2} ms/cb  {d:4} disp  {:34}  {rate}",
                 *site_gpu as f64 / 1e6,
                 *wall as f64 / 1e6,
+                drag as f64 / 1e6,
+                per_cb,
                 cols
             ));
         }
@@ -2509,7 +2538,15 @@ impl V41Bridge {
         // submit latency plus the completion delivery. Saturating because the
         // two clocks are different sources and a tiny negative is possible on a
         // buffer that reports almost no work.
-        c.drain_ns += blocked.saturating_sub(gpu);
+        let drain = blocked.saturating_sub(gpu);
+        c.drain_ns += drain;
+        // Same site as the GPU column, charged at the same point, so a site's
+        // drain cannot land on a different site than its GPU time did. This is
+        // the column row 142 asked for: without it the router's 40 dependent
+        // waits are folded into one total and cannot be priced.
+        if let Some((site, _)) = *self.open_site.lock().unwrap() {
+            c.by_site_drain_ns[site] += drain;
+        }
         // Only meaningful where the GPU actually reported a timed window
         // (`gpu > 0`), matching the guard that produced it. Without that, a
         // buffer with `s == 0.0` would charge the whole mach epoch to `pre`.

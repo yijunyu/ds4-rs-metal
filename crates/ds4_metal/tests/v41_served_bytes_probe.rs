@@ -90,6 +90,87 @@ fn the_served_census_reports_a_rate_per_site() {
     let total: u64 = c.by_site_bytes.iter().sum();
     println!("  total weight bytes bound this step: {:.2} GB", total as f64 / 1e9);
 
+    // THE DRAIN ATTRIBUTION'S GATE. Row 142 named the follow-up as "how much of
+    // drain_ns the 40 waits own", and this is the column that answers it. A new
+    // per-site column is worthless if it silently drops time, so it must
+    // reconcile against the total it is a partition of: sum(by_site_drain_ns)
+    // may be LESS than drain_ns (buffers drained in `close_cost` have no single
+    // wait site) but can never exceed it, and the two must be close enough that
+    // the difference is a named residual rather than a hole.
+    let by_site: u64 = c.by_site_drain_ns.iter().sum();
+    let resid = c.drain_ns.saturating_sub(by_site);
+    println!();
+    println!("  drain attribution");
+    println!("    total drain      {:.1} ms", c.drain_ns as f64 / 1e6);
+    println!("    attributed       {:.1} ms", by_site as f64 / 1e6);
+    println!("    unattributed     {:.1} ms ({:.0}%)",
+             resid as f64 / 1e6,
+             if c.drain_ns > 0 { 100.0 * resid as f64 / c.drain_ns as f64 } else { 0.0 });
+    assert!(
+        by_site <= c.drain_ns + 1_000_000,
+        "per-site drain {by_site} ns exceeds the total {} ns: the two are charged at different \
+         points and one of them double-counts", c.drain_ns
+    );
+    assert!(
+        c.drain_ns == 0 || (resid as f64 / c.drain_ns as f64) < 0.25,
+        "{:.0}% of drain is attributed to no site, so pricing a site's drain would price only \
+         the visible part", 100.0 * resid as f64 / c.drain_ns as f64
+    );
+
+    // THE PER-SUBMISSION FIT. The drain column is only useful if the per-buffer
+    // cost is a real quantity rather than noise, so the probe fits
+    // drain/cb = a + b * GPU/cb across the sites that opened buffers and reports
+    // the fit. It is PRINTED, never asserted in either direction: the point of
+    // this row is to find out whether a fixed per-submission cost exists, and a
+    // test that required one would have to be renamed if the answer were "no".
+    let mut pts: Vec<(f64, f64)> = Vec::new();
+    for i in 0..ds4_metal::v41_bridge::BridgeCost::LABELS.len() {
+        let (_, cbs) = c.by_site[i];
+        if cbs == 0 || c.by_site_drain_ns[i] == 0 {
+            continue;
+        }
+        pts.push((
+            c.by_site_gpu_ns[i] as f64 / cbs as f64 / 1e6,
+            c.by_site_drain_ns[i] as f64 / cbs as f64 / 1e6,
+        ));
+    }
+    if pts.len() >= 3 {
+        let n = pts.len() as f64;
+        let sx: f64 = pts.iter().map(|p| p.0).sum();
+        let sy: f64 = pts.iter().map(|p| p.1).sum();
+        let sxx: f64 = pts.iter().map(|p| p.0 * p.0).sum();
+        let sxy: f64 = pts.iter().map(|p| p.0 * p.1).sum();
+        let den = n * sxx - sx * sx;
+        if den.abs() > 1e-12 {
+            let slope = (n * sxy - sx * sy) / den;
+            let fixed = (sy - slope * sx) / n;
+            println!();
+            println!("  drain per command buffer across {} sites:", pts.len());
+            println!("    drain/cb = {fixed:.3} ms fixed + {slope:.3} x GPU/cb");
+            println!("    fixed part over {} cbs = {:.0} ms", c.command_buffers,
+                     fixed * c.command_buffers as f64);
+            // WHAT THIS FIT DOES NOT LICENSE, said here because it is the trap
+            // the campaign has fallen into repeatedly.
+            //
+            // A fixed per-submission intercept invites "then remove submissions
+            // and save intercept x count". That inference is CROSS-SECTIONAL
+            // and is already refuted for this engine by `chain_arm.json`: an
+            // arm that cut submissions 386 -> 226 per token (-41%) made the
+            // step 2.53x SLOWER, and a prior A/B that removed 280 of 1883
+            // command buffers moved the wall clock by 3% against a fixed-cost
+            // fit that would predict ~27%. The intercept is what a buffer costs
+            // when the engine is shaped as it is now; it is not a rebate
+            // available by deleting buffers.
+            println!("    NOT a rebate: chain_arm.json cut 386->226 cbs and the step");
+            println!("    got 2.53x SLOWER, and a 280-of-1883 A/B moved wall 3%");
+            println!("    against a ~27% prediction. Cross-sectional, not marginal.");
+            assert!(
+                fixed.is_finite() && slope.is_finite(),
+                "the per-submission fit did not converge"
+            );
+        }
+    }
+
     // THE READ COLUMN'S GATE. Rows 138-139 turned on the fact that the copy
     // column misses pool hits. A second column is only trustworthy if the two
     // are related in the one way the mechanism predicts: within a layer every
