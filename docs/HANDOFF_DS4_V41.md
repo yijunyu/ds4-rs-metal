@@ -101,6 +101,68 @@ amendment 2026-11-12), model `/Volumes/Data/coder/IQ2_XXS`.
   engram/hc emitters, and `ds4_ascend` implements DS4-Flash. See
   `docs/ASCEND_V41_GAP.md`.
 
+## Added 2026-11-18: what rows 141-159 established
+
+These were measured after the handoff above was written, mostly by working the
+live census without reading this file first -- which cost three rows re-deriving
+a lever listed under "Do not repeat". Recorded here so that does not recur.
+
+**The step's shape has not changed.** 306 command buffers, 2,447 dispatches,
+GPU busy 77 ms, encode 65-102 ms, drain 88 ms. Drain splits **exactly 50/50**:
+44.2 ms submit/queue (pre) and 44.2 ms delivery (post).
+
+**Host readbacks are 80 a step, not 40** (rows 141-143 reasoned from the router's
+40 alone). `RoutedMoeBuffers::read_back` copies SIX buffers a layer and had never
+been charged to any counter: pair gate and up, sum6 mid, projected out, tail
+block and residual, shared expert. So 40 router readbacks of 816 B and 40 MoE
+readbacks of 302 KB, 12.40 MB a step in 1.13 ms of copy. **The copy is free in
+both populations; the barrier is the cost.** A third reader
+(`AttnAfterBuffers::read`) exists and is dormant on the served chained arm.
+
+**Per-dispatch cost spans 21.6x, so a single figure is meaningless** (row 158,
+`tests/v41_dispatch_price.rs`, doubling arm with `double_bound()` asserted):
+
+| kernel | dispatches | us/dispatch |
+|---|---|---|
+| `laguna_q5_K_matvec_fast` | 242 | **88.67** (three runs: 88.67 / 88.64 / 88.91) |
+| `hc_expand4` | 47 | 12-15 |
+| `bf16_linear` | 509 | **4.10** (3.80 / 4.10 / 4.26) |
+
+Ranked by count the BF16 round is the biggest kernel in the step and costs **3%**
+of the GPU; the matvecs are under half its count and own **28%**. `DS4_V41_DOUBLE_KERNEL`
+is the instrument and it needed a `double_forced` latch -- the third field to need
+one, after `no_wait` and `bf16_skip` -- because `reset_cost` re-read the
+environment at every token and wiped the arm before a dispatch was encoded.
+
+**`routed_moe`'s "copied" column is the SHARED EXPERT, not routed copies** (row
+148). The routed path never calls `weight_buffer`, which is the only thing that
+charges `by_site_bytes`, so the 973.21 MB in that column is three Q5_K shared
+expert tensors over 40 layers, to the byte. Routed copies (948.79 MB) appear in
+no census column. The printed "53% reused" divides two unrelated populations and
+is meaningless; the real figure is 54%.
+
+**The routed MoE kernels alone run at 94 GB/s** on real IQ2_XXS (row 144/156,
+stable at two expert-cache settings) against the ~297 GB/s that the three dense
+sites reach. The format is the limit, not the wrapper. `routed_moe`'s site time
+is a blend: 2 of its 11 dispatches a layer are the MoE pair/sum6 and 9 are the
+shared expert and the fold.
+
+**Batching four tokens is slower, at every cache size it can use** (rows 155).
+1.20-1.24x at 48 slots, **1.11x at 24** -- which is its floor, because four
+tokens x six experts is 24 distinct and the cache refuses below that. Below the
+floor the batched arm silently drops to the slab path and the comparison is
+invalid. Row 153's "1.9x faster" was two runners each holding a 72-slot cache
+(41.5 GiB) on a host already holding 46 GB; retracted in row 154.
+
+**Selective wait-deferral is built and does NOT pass bit-identity** (row 152).
+`set_defer_waits(true)` with per-site masking and drains at all three readers
+completes without aborting and changes all 129,280 logits, for all eleven sites
+tried including a two-command-buffer one. Cause unidentified; `defer_waits`
+defaults false and no environment variable enables it. It is moot as a lever
+regardless: this handoff already records that removing 32 project waits measured
+160.17 vs 160.11 ms, so 226 waits are about **0.42 ms**, not the 65 ms row 151
+sized from a 0.29 ms average.
+
 ## Design documents
 
 `docs/DS4_V41_FLASH.md` (round log), `docs/V41_DATAFLOW_PLAN.md` (its central
@@ -117,3 +179,16 @@ caller-owned pair/sum6 split, routed NR0=8 (wrong output), NSG=4 or NR0=1/4 on
 the fast kernel (noise or worse), 96-vs-72 comparisons in a slow phase
 (indistinguishable), a straight port of antirez's IQ2_XXS sum6 (correct but
 11.7 % slower), and any absolute claim taken without a phase probe.
+Additions from rows 141-159 (2026-11-18):
+
+- **A per-unit average is not a marginal cost.** Row 143 divided drain by command
+  buffers (0.29 ms a wait); row 151 multiplied it by 226 and got 65 ms against a
+  recorded **0.42 ms**. Row 158 found the same substitution on dispatches -- a
+  31 us average over 4.1 us for the BF16 round and 88.7 us for the matvec. Use
+  `--ab` or the doubling arm, never a quotient of totals.
+- **Selective wait-deferral** -- built, fails bit-identity for every site tried,
+  and per-wait removal is neutral anyway.
+- **Shrinking the expert cache to make batching win** -- 24 slots is the floor for
+  four tokens and the batched walk is 1.11x slower there.
+- **A ratio measured once.** Re-run it at a second setting of a parameter that
+  should only cost memory. See `docs/V41_MEASUREMENT_DISCIPLINE.md`.
