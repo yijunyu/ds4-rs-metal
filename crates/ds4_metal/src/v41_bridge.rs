@@ -706,6 +706,24 @@ pub struct BridgeCost {
     /// step's wall time by 4x across runs (234 / 256 / 1056 ms observed in one
     /// sitting), while the share each site owns is what survives that.
     pub by_site_drain_ns: [u64; BridgeCost::SITES],
+    /// Weight bytes the SHARED EXPERT read, separately from the routed experts
+    /// it shares a command buffer with.
+    ///
+    /// Row 147 established that the `routed_moe` site's GPU time is a blend:
+    /// 2 of its 11 dispatches a layer are the IQ1_M/IQ2 routed kernels at the
+    /// ~94 GB/s row 144 measured in isolation, and the other 9 are the shared
+    /// expert (three Q5_K matvecs, three BF16 widens, a SwiGLU) plus `add2` and
+    /// `hc_expand4`. The shared expert is Q5_K, the format that reaches the
+    /// ~297 GB/s line, so the blend hides two very different rates in one
+    /// column.
+    ///
+    /// What was missing to split them was a DENOMINATOR on the shared side:
+    /// `by_site_bytes` and `by_site_read_bytes` both charge routed experts only
+    /// for this site, so dividing the tail's time by either would invent a
+    /// rate. This is charged from the three weight slices the encoder is
+    /// actually handed, times the token count, so it is the bytes the kernels
+    /// read rather than the bytes any binding happened to see.
+    pub shared_expert_bytes: u64,
     /// Bytes uploaded into fresh buffers. Readbacks are deliberately NOT
     /// counted: they happen through raw pointer copies at a dozen shapes, and
     /// a field that was always zero would read as "no readbacks" rather than
@@ -905,6 +923,7 @@ impl Default for BridgeCost {
             by_site_ns: [0; BridgeCost::SITES],
             by_site_gpu_ns: [0; BridgeCost::SITES],
             by_site_drain_ns: [0; BridgeCost::SITES],
+            shared_expert_bytes: 0,
             by_site_bytes: [0; BridgeCost::SITES],
             by_site_read_bytes: [0; BridgeCost::SITES],
             readbacks: 0,
@@ -1342,6 +1361,15 @@ impl V41Bridge {
         // one readback per layer cannot overlap encoding with execution, and a
         // token with a handful might. The copy time beside the count is what
         // separates "the memcpy is expensive" from "the wait before it is".
+        // The shared expert's own denominator. Row 147 split the routed_moe
+        // site into routed kernels + a named tail but could not RATE the tail,
+        // because neither byte column covers it. This does.
+        if c.shared_expert_bytes > 0 {
+            s.push_str(&format!(
+                "\n  shared expert: {:.2} MB read this step",
+                c.shared_expert_bytes as f64 / 1e6,
+            ));
+        }
         if c.readbacks > 0 {
             s.push_str(&format!(
                 "\n  readbacks: {} a step, {:.1} KB copied, {:.2} ms in the copy itself",
@@ -8237,6 +8265,14 @@ impl V41Bridge {
         clamp: f32,
         n_tokens: u32,
     ) -> Result<metal::Buffer> {
+        {
+            // The bytes these three kernels read, from the slices handed in --
+            // not from `weight_buffer`, which cannot see a caller. Charged per
+            // CALL times the token count because each token re-reads the whole
+            // weight.
+            let per_token = (gate_w.len() + up_w.len() + down_w.len()) as u64;
+            self.cost.lock().unwrap().shared_expert_bytes += per_token * n_tokens as u64;
+        }
         if x_len != n_embd as usize * n_tokens as usize {
             bail!("shared expert: {x_len} inputs for {n_tokens} tokens of n_embd {n_embd}");
         }

@@ -87,6 +87,28 @@ fn the_served_census_reports_a_rate_per_site() {
         c.readback_ns as f64 / 1e6
     );
 
+    // EVERY site, not the census's top six. The shared expert is charged to
+    // whichever site is open when its weights are bound, and the question is
+    // which site that is -- a site below the top-6 cut would be invisible, and
+    // "the column does not cover it" would then be indistinguishable from "it
+    // was never charged".
+    println!();
+    println!("  all sites with any dispatches or bytes:");
+    println!("  {:28} {:>6} {:>6} {:>12} {:>12}", "site", "cbs", "disp", "copied MB", "read MB");
+    for i in 0..ds4_metal::v41_bridge::BridgeCost::LABELS.len() {
+        let (label, cbs) = c.by_site[i];
+        let d = c.by_site_dispatch[i];
+        if cbs == 0 && d == 0 && c.by_site_bytes[i] == 0 && c.by_site_read_bytes[i] == 0 {
+            continue;
+        }
+        println!(
+            "  {:28} {cbs:>6} {d:>6} {:>12.2} {:>12.2}",
+            label,
+            c.by_site_bytes[i] as f64 / 1e6,
+            c.by_site_read_bytes[i] as f64 / 1e6
+        );
+    }
+
     let total: u64 = c.by_site_bytes.iter().sum();
     println!("  total weight bytes bound this step: {:.2} GB", total as f64 / 1e9);
 
@@ -224,6 +246,31 @@ fn the_served_census_reports_a_rate_per_site() {
 
     let rd = c.by_site_read_bytes[slot];
     let cp = c.by_site_bytes[slot];
+    // THE COLUMN NOBODY NAMED. `by_site_bytes` for routed_moe is charged in
+    // `weight_buffer`, and the routed path never calls it (row 145) -- so what
+    // that column has always held is the SHARED EXPERT, bound inside the same
+    // command buffer. The routed copies live only in `layer_copy`, which is
+    // charged at the slot hand-off. Printing all three settles which is which.
+    let routed_copies: u64 = c.layer_copy.iter().sum();
+    let routed_reads: u64 = c.layer_read.iter().sum();
+    println!();
+    println!("  the routed_moe byte columns, separated:");
+    println!("    routed reads (by_site_read_bytes)  {:>9.2} MB", rd as f64 / 1e6);
+    println!("    routed copies (layer_copy)         {:>9.2} MB", routed_copies as f64 / 1e6);
+    println!("    shared expert (shared_expert_bytes) {:>8.2} MB", c.shared_expert_bytes as f64 / 1e6);
+    println!("    by_site_bytes, i.e. the printed 'copied' column {:>5.2} MB", cp as f64 / 1e6);
+    assert_eq!(
+        routed_reads, rd,
+        "the internal per-layer read total disagrees with the site's read column -- they are \
+         charged at the same place and must be the same bytes"
+    );
+    assert!(
+        (cp as i64 - c.shared_expert_bytes as i64).abs() < 100_000,
+        "the site's 'copied' column ({:.2} MB) is not the shared expert's bytes ({:.2} MB): the \
+         column has some other population and this probe's reading of it is wrong",
+        cp as f64 / 1e6, c.shared_expert_bytes as f64 / 1e6
+    );
+
     println!("  step totals: {:.2} MB read / {:.2} MB copied ({:.0}% reused)",
              rd as f64 / 1e6, cp as f64 / 1e6,
              if rd > 0 { 100.0 * (1.0 - cp as f64 / rd as f64) } else { 0.0 });
