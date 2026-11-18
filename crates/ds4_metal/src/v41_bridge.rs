@@ -602,6 +602,39 @@ pub struct BridgeCost {
     /// once and reused, the two are equal; they differ only on reuse, which is
     /// exactly the case worth separating.
     pub by_site_read_bytes: [u64; BridgeCost::SITES],
+    /// HOST READBACKS: how many times the host copied a device result out of a
+    /// buffer it had to wait for first, and how many bytes each copy moved.
+    ///
+    /// This is the quantity row 141 named and could not count. It argued from
+    /// the code that the walk cannot overlap host encoding with GPU execution
+    /// because `router_select` reads its selection back every layer -- but "40 a
+    /// token, one per layer" was INFERRED from the loop structure, not counted,
+    /// and an inferred count is exactly the kind this campaign has had to
+    /// retract before (row 131's expert count was a tensor dimension, not a
+    /// read).
+    ///
+    /// It matters that the BYTES are small and the COUNT is not: a router
+    /// selection is 192 f32 probs + 6 i32 ids + 6 f32 weights = 816 B, so 40
+    /// layers a token move 32 KB -- nothing. The cost of a readback is the
+    /// WAIT that precedes it, not the copy, which is why the count is the
+    /// number to watch and a bytes-per-token figure would make the lever look
+    /// free when it is a per-layer serialisation point.
+    ///
+    /// Counted rather than timed on purpose: see `readback_ns` for why the
+    /// clock is not the instrument here.
+    pub readbacks: u64,
+    pub readback_bytes: u64,
+    /// Wall time spent inside the readback copies themselves, which is the
+    /// CHEAP half and is recorded so the two can be told apart.
+    ///
+    /// It does NOT include the wait that makes the read valid -- that lands in
+    /// `drain_ns`, and deliberately so: attributing a wait to the readback
+    /// would require knowing which command buffer's wait was for this reader,
+    /// and the walk already charges it once at the submission. What this
+    /// column answers is narrower and honest: how much of a step is spent
+    /// physically copying device results to the host, so that if it is tiny the
+    /// lever is confirmed to be the barrier and not the memcpy.
+    pub readback_ns: u64,
     /// Bytes asked of `out_buffer`, so the output pool's footprint is a number
     /// rather than a guess, and how many of those came from the pool.
     pub out_alloc_bytes: u64,
@@ -844,6 +877,9 @@ impl Default for BridgeCost {
             by_site_gpu_ns: [0; BridgeCost::SITES],
             by_site_bytes: [0; BridgeCost::SITES],
             by_site_read_bytes: [0; BridgeCost::SITES],
+            readbacks: 0,
+            readback_bytes: 0,
+            readback_ns: 0,
             by_site_dispatch: [0; BridgeCost::SITES],
             out_alloc_bytes: 0,
             out_recycled: 0,
@@ -1146,6 +1182,23 @@ impl V41Bridge {
         v
     }
 
+    /// Charge one host readback: how many bytes the host copied out of a device
+    /// buffer, and how long the copy itself took.
+    ///
+    /// One funnel for both readers (`RouterSelectionHandle::resolve` and
+    /// `AttnAfterBuffers::read`) so the count cannot drift from the code the
+    /// way `command_buffers` did when the slab copy was counted as a
+    /// submission. The `ns` is the COPY only -- the wait that made it valid is
+    /// already charged to `drain_ns` at the submission, and double-charging it
+    /// here would make the readback look expensive when the point is that it is
+    /// not.
+    fn charge_readback(&self, bytes: usize, ns: u64) {
+        let mut c = self.cost.lock().unwrap();
+        c.readbacks += 1;
+        c.readback_bytes += bytes as u64;
+        c.readback_ns += ns;
+    }
+
     pub fn cost(&self) -> BridgeCost {
         self.drain_live_counters();
         let (keys, buffers, bytes) = self.out_pool_footprint();
@@ -1250,6 +1303,20 @@ impl V41Bridge {
             },
             c.slab_bytes as f64 / (1u64 << 30) as f64,
         ));
+        // The host readbacks row 141 named but could not count. Printed always
+        // rather than behind a flag because it is one line and it is the number
+        // that says whether the host is serialised behind the GPU: a token with
+        // one readback per layer cannot overlap encoding with execution, and a
+        // token with a handful might. The copy time beside the count is what
+        // separates "the memcpy is expensive" from "the wait before it is".
+        if c.readbacks > 0 {
+            s.push_str(&format!(
+                "\n  readbacks: {} a step, {:.1} KB copied, {:.2} ms in the copy itself",
+                c.readbacks,
+                c.readback_bytes as f64 / 1e3,
+                c.readback_ns as f64 / 1e6,
+            ));
+        }
         for (l, wall, site_gpu, d, byt) in rows.iter().take(6) {
             // The rate is the column row 137 said was missing: a site's GB/s,
             // from the bytes it bound over the GPU time it was charged. "--"
@@ -6579,7 +6646,17 @@ impl V41Bridge {
                 after,
                 sp,
                 nm,
-                router_bufs.map(|b| RouterSelectionHandle::Ready(b.read_back())),
+                // The COMMITTING path reads here, so this is the readback the
+                // counted `resolve_counted` never sees -- the first version of
+                // this instrument charged only the Deferred arm and reported
+                // ZERO readbacks on a real step, which the census's own
+                // unconditional check exposed.
+                router_bufs.map(|b| {
+                    let t0 = std::time::Instant::now();
+                    let (sel, n) = b.read_back_counted();
+                    self.charge_readback(n, t0.elapsed().as_nanos() as u64);
+                    RouterSelectionHandle::Ready(sel)
+                }),
                 None,
                 None,
             ))
@@ -7381,6 +7458,16 @@ impl RouterBuffers {
     /// the wrapper so there is one place that knows how these buffers map to the host
     /// shape.
     fn read_back(&self) -> RouterSelection {
+        self.read_back_counted().0
+    }
+
+    /// `read_back`, also reporting how many bytes it copied.
+    ///
+    /// The caller charges them to the bridge's readback counter. It is split out
+    /// here rather than charged inside because `RouterBuffers` holds no bridge
+    /// reference, and threading one in would make the handle outlive-checkable
+    /// against a borrow it does not need.
+    fn read_back_counted(&self) -> (RouterSelection, usize) {
         let mut probs = vec![0.0f32; self.n_expert as usize];
         let mut selected = vec![0i32; self.n_expert_used as usize];
         let mut weights = vec![0.0f32; self.n_expert_used as usize];
@@ -7408,7 +7495,16 @@ impl RouterBuffers {
             }
             v
         });
-        RouterSelection { probs, selected, weights, logits }
+        // The bytes this copy moved, from the buffers' own lengths -- 192 f32
+        // probs plus 6 ids and 6 weights is 816 B, and hard-coding that would be
+        // wrong on an export with a different expert count.
+        let mut bytes = self.probs.length() as usize
+            + self.selected.length() as usize
+            + self.weights.length() as usize;
+        if let Some(l) = self.logits.as_ref() {
+            bytes += l.length() as usize;
+        }
+        (RouterSelection { probs, selected, weights, logits }, bytes)
     }
 
     /// Read the selection back on the DEVICE's timeline, handing the caller the buffers
@@ -7448,6 +7544,24 @@ impl RouterSelectionHandle {
         match self {
             RouterSelectionHandle::Ready(s) => s,
             RouterSelectionHandle::Deferred(b) => b.read_back(),
+        }
+    }
+
+    /// `resolve`, charging the copy to the bridge's readback counter.
+    ///
+    /// The two entries exist so an existing caller keeps working unchanged while
+    /// the walk uses the counted one; a `Ready` handle charges nothing because
+    /// nothing was copied here (the committing path already read it, and that
+    /// path goes through `read_back` directly).
+    pub fn resolve_counted(self, bridge: &V41Bridge) -> RouterSelection {
+        match self {
+            RouterSelectionHandle::Ready(s) => s,
+            RouterSelectionHandle::Deferred(b) => {
+                let t0 = std::time::Instant::now();
+                let (out, n) = b.read_back_counted();
+                bridge.charge_readback(n, t0.elapsed().as_nanos() as u64);
+                out
+            }
         }
     }
 }
@@ -7549,7 +7663,17 @@ impl V41Bridge {
         if cb.status() == metal::MTLCommandBufferStatus::Error {
             bail!("the router command buffer failed");
         }
-        Ok((RouterSelectionHandle::Ready(b.read_back()), None))
+        // The path the SERVED walk takes: the router opened and committed its own
+        // buffer, so the read happens here and never reaches `resolve_counted`.
+        // There are three constructions of this handle in the file and the first
+        // version of this instrument charged one of them, so a real step reported
+        // zero readbacks -- a counter that is always zero reads as "no readbacks"
+        // rather than "not measured", which is the exact failure the comment on
+        // `bytes_up` warns about.
+        let t0 = std::time::Instant::now();
+        let (sel, n) = b.read_back_counted();
+        self.charge_readback(n, t0.elapsed().as_nanos() as u64);
+        Ok((RouterSelectionHandle::Ready(sel), None))
     }
 
     /// Encode the router into a command buffer the CALLER owns, and hand back the device

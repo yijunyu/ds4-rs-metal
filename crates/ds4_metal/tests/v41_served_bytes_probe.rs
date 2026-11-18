@@ -40,6 +40,53 @@ fn the_served_census_reports_a_rate_per_site() {
     println!("{}", runner.bridge().census_summary("bytes-probe", ms));
     println!();
     let c = runner.bridge().cost();
+    // THE READBACK COUNT'S GATE, and it is here because this counter was WRONG
+    // TWICE before it was right.
+    //
+    // Row 141 argued from the code that the walk cannot overlap host encoding
+    // with GPU execution because the router reads its selection back every
+    // layer, and put that at "40 a token, one per layer". That was inferred from
+    // the loop, not counted. Building the counter found THREE constructions of
+    // `RouterSelectionHandle::Ready` in the bridge, and the served walk takes
+    // the one at the committing arm -- so charging only `resolve_counted`
+    // reported zero. A counter that is always zero reads as "there are no
+    // readbacks", which is a claim, not a gap.
+    //
+    // The assertion that makes that impossible to ship again is a structural
+    // one, not a magic number: the walk has N_LAYER layers and each routes once,
+    // so the count must equal the layer count exactly. If a future arm removes
+    // the readback the number drops to 0 and this fires, which is the signal to
+    // re-open row 141 rather than to loosen the bound.
+    let layers = ds4_metal::v41_step::N_LAYER as u64;
+    println!();
+    println!("  readback gate");
+    println!("    readbacks       {}", c.readbacks);
+    println!("    layers          {layers}");
+    println!("    bytes copied    {:.1} KB", c.readback_bytes as f64 / 1e3);
+    println!("    copy time       {:.3} ms of the step", c.readback_ns as f64 / 1e6);
+    assert_eq!(
+        c.readbacks, layers,
+        "{} readbacks for {layers} layers: the walk routes once per layer, so this counter is \
+         either missing a construction of RouterSelectionHandle::Ready (which is how it first \
+         read 0) or the walk changed shape and row 141's premise needs re-checking",
+        c.readbacks
+    );
+    // The copy must be VISIBLE but must not be the cost. Both halves are asserted
+    // because either one alone is a lie the other would hide: a zero-byte read
+    // would mean the buffers were not read, and a copy that dominated the step
+    // would mean the lever was the memcpy after all.
+    assert!(
+        c.readback_bytes > 0 && c.readback_bytes < 1 << 20,
+        "readback bytes {} are not plausible for a router selection",
+        c.readback_bytes
+    );
+    assert!(
+        (c.readback_ns as f64 / 1e6) < 5.0,
+        "the readback copies took {:.2} ms, which is no longer a free copy -- the barrier is \
+         supposed to be the cost, not the memcpy",
+        c.readback_ns as f64 / 1e6
+    );
+
     let total: u64 = c.by_site_bytes.iter().sum();
     println!("  total weight bytes bound this step: {:.2} GB", total as f64 / 1e9);
 

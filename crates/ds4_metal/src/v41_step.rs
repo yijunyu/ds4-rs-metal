@@ -1208,7 +1208,7 @@ pub fn decode_step<T: StepTap>(
         // This is where the chained arm gets the ids the MoE's encode needs: the expert
         // slab copies exactly these experts, so the selection must be host-readable
         // BEFORE the MoE is encoded.
-        let sel = sel_handle.resolve();
+        let sel = sel_handle.resolve_counted(bridge);
         if std::env::var("DS4_V41_SEL_DEBUG").is_ok() {
             eprintln!(
                 "ds4-seldebug: pos={pos} layer={il} chained={} selected={:?} weights={:?} route_chained={route_chained}",
@@ -2347,7 +2347,7 @@ pub fn decode_step_batch<T: StepTap>(
                     );
                 }
             }
-            let sel = sel_handle.resolve();
+            let sel = sel_handle.resolve_counted(bridge);
             if std::env::var("DS4_V41_SEL_DEBUG").is_ok() {
                 eprintln!(
                     "ds4-seldebug: pos={pos} layer={il} slot={slot} chained={} selected={:?} weights={:?} route_chained={route_chained}",
