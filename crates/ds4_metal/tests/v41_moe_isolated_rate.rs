@@ -193,6 +193,42 @@ fn the_isolated_routed_moe_rate_decides_whether_the_excess_is_format_or_wrapper(
     println!("    walk is adding it around the kernels.");
     println!();
 
+    // THE SEPARATION ROW 144 ASKED FOR, AND THE REASON IT CANNOT BE MADE THIS WAY.
+    //
+    // Row 144 left "dequant arithmetic vs mmap window bindings" open, and the
+    // obvious experiment is an A/B: bind the same expert bytes through
+    // `weight_buffer`'s NO-COPY window (mapping registered) against its COPY
+    // path (unregistered), same kernels, same bytes. Run that and both arms
+    // upload the identical 2,190 MB -- because `encode_routed_moe_n` NEVER
+    // CALLS `weight_buffer`: it has zero occurrences of it, and copies the six
+    // experts into a slab instead. So for the routed MoE there is no window to
+    // eliminate, and the A/B measures two copies.
+    //
+    // `bytes_up` is what proves that rather than leaving it as a guess: it is
+    // charged by the slab copy and by `counted_buffer_with_data`, and nothing
+    // in the routed path can avoid it. The assert below is what stops this
+    // probe from ever again reporting "no difference" between two arms that
+    // were the same arm.
+    bridge.reset_cost();
+    for _ in 0..1 {
+        bridge
+            .routed_moe_ids(quant, gate, up, down, &selected, LAYER, &x, &weights,
+                            mid_dim, out_dim, n_expert, CLAMP, None)
+            .expect("routed_moe_ids");
+    }
+    let one_call_up = bridge.cost().bytes_up;
+    eprintln!();
+    eprintln!("  one call uploads {:.2} MB through the slab path (no window is ever built:",
+              one_call_up as f64 / 1e6);
+    eprintln!("  encode_routed_moe_n has zero calls to `weight_buffer`), so the copy-vs-window");
+    eprintln!("  A/B has no window arm to run and is NOT reported as a result.");
+    eprintln!();
+    assert!(
+        one_call_up > 0,
+        "the routed MoE uploaded nothing, so `bytes_up` is not observing its binding and the \
+         slab-vs-window question has to be re-opened from scratch"
+    );
+
     // WHAT THIS ASSERTS. Not a rate in either direction -- the question is the
     // direction. What it requires is that the measurement is non-vacuous: the
     // kernels ran, read the bytes they claim, and the GPU reported a timed
