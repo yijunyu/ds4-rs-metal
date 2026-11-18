@@ -1963,6 +1963,16 @@
       "status": "batched-vs-serial swept to its structural floor; best fair ratio 1.11x slower; the below-floor comparison shown invalid rather than quoted as a win; no engine change; no KPI movement",
       "extends": "rows 13, 15, 114, 153, 154",
       "date": "2026-11-18"
+    },
+    {
+      "id": "check_one_from_the_new_discipline_applied_to_the_three_results_rows_143_to_151_rest_on_and_all_three_hold_across_a_second_cache_setting_2026_11_18",
+      "finding": "`docs/V41_MEASUREMENT_DISCIPLINE.md` was written after row 153's retraction. Its first check is: re-run any ratio at a second setting of a parameter that should only cost memory, because a ratio cancels constant factors and not load-dependent ones. This row applies it to the three published results the recent rows rest on, before any of them is quoted again.\n**Row 144's isolated MoE rate, 94 GB/s.** Re-run at `EXPERT_CACHE=0` and `48`: **94 GB/s both times**, 290.4 and 289.9 us a dispatch. Holds.\n**Row 149's BF16 ceiling, 2.3 ms of GPU.** Re-run at `EXPERT_CACHE=48` and `24`: **2.3 and 2.2 ms removed**, 551 dispatches in both arms, control GPU 77.3 and 77.2 ms. Holds.\n**Rows 143-148's per-site census.** Re-run at 48 and 24 slots: step 236.7 / 234.7 ms, GPU 77.3 / 77.2 ms, `routed_moe` 31.9 / 32.1 ms. Holds.",
+      "the_counts_are_the_part_that_holding_is_strongest_for": "The census's BYTES are identical to the byte across the two cache sizes -- 2,063.65 MB routed read and 973.21 MB shared expert in both -- and that is by design rather than luck: the read column is charged once per routed id regardless of hit, so a cache setting cannot move it. **A quantity that cannot vary under the parameter is a stronger check than one that happens to agree.** The timings moved by under 1%, which on a host whose step moves 4x is the noise floor, not agreement by coincidence.",
+      "what_this_does_not_say": "It does not re-validate row 153's replacement (row 155's 1.11x) beyond the four cache sizes already swept, nor row 143's per-dispatch fit, which is derived from the census rather than measured directly and would need its own second-setting run. It does not change any conclusion: this row adds no number to the campaign, it checks three that were already there. No engine change, no KPI movement.",
+      "why_it_is_worth_a_row": "The lesson that produced the discipline document is that a number was quoted before it was checked, and the check costs one run. Spending one run on the three numbers that everything else rests on converts 'I believe these' into 'these were re-run under a parameter that could have moved them and did not'. That is the cheapest thing this campaign has done in twenty rows.",
+      "status": "discipline check 1 applied to rows 143, 144 and 149; all three hold across a second cache setting; counts hold exactly by construction; no engine change; no KPI movement",
+      "extends": "rows 143, 144, 149, 153, 154, 155",
+      "date": "2026-11-18"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
