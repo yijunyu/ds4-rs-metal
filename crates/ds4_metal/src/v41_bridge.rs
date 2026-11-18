@@ -250,6 +250,11 @@ pub struct V41Bridge {
     /// deleting it costs one line to measure. The arm's own proof that it
     /// fired is the dispatch total, which must fall by that population.
     bf16_skip: std::sync::atomic::AtomicBool,
+    /// `set_bf16_skip` was called, so `reset_cost` must stop re-reading the
+    /// environment. Same reason as `no_wait_forced`: an arm set for one step
+    /// would otherwise be replaced at the next token boundary and the "ceiling"
+    /// would silently run as a control.
+    bf16_skip_forced: std::sync::atomic::AtomicBool,
     /// Expert-id pool misses then hits, indexed by `usize::from(hit)`.
     live_expert: [std::sync::atomic::AtomicU64; 2],
     /// `DS4_V41_DOUBLE_KERNEL=<substring>`: issue every dispatch of the
@@ -1114,6 +1119,7 @@ impl V41Bridge {
             no_wait_forced: std::sync::atomic::AtomicBool::new(false),
             drain_split: std::sync::atomic::AtomicBool::new(false),
             bf16_skip: std::sync::atomic::AtomicBool::new(false),
+            bf16_skip_forced: std::sync::atomic::AtomicBool::new(false),
             live_expert: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             live_kernel: std::sync::atomic::AtomicUsize::new(usize::MAX),
             live_kernel_used: std::sync::atomic::AtomicBool::new(true),
@@ -1524,6 +1530,25 @@ impl V41Bridge {
     /// `reset_cost` also stores from the environment on every token, so an arm
     /// set here survives only until the next token boundary -- which is exactly
     /// the granularity a caller interleaving per step wants.
+    /// Set the `DS4_V41_BF16_SKIP` ceiling arm at RUNTIME.
+    ///
+    /// The arm makes `encode_bf16` a no-op, so it changes the bits and is not a
+    /// shippable configuration -- it exists to price the CEILING of folding the
+    /// BF16 round into each producer's epilogue. `kernel_dsv41_bf16_linear` is
+    /// the single most frequent kernel in the step, so the ceiling is worth
+    /// knowing before anyone writes those fusions.
+    ///
+    /// Because it changes the bits, the probe that drives it must show the
+    /// output DIFFERS -- otherwise the arm did not fire and the "ceiling" is a
+    /// second control, which is the defect `set_no_wait` exists to make
+    /// impossible.
+    pub fn set_bf16_skip(&self, on: bool) {
+        self.bf16_skip_forced
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.bf16_skip
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn set_no_wait(&self, on: bool) {
         self.no_wait_forced
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1624,10 +1649,12 @@ impl V41Bridge {
             std::env::var("DS4_V41_DRAIN_SPLIT").as_deref() == Ok("1"),
             Relaxed,
         );
-        self.bf16_skip.store(
-            ds4_engine::env_flags::flag_enabled("DS4_V41_BF16_SKIP", false),
-            Relaxed,
-        );
+        if !self.bf16_skip_forced.load(Relaxed) {
+            self.bf16_skip.store(
+                ds4_engine::env_flags::flag_enabled("DS4_V41_BF16_SKIP", false),
+                Relaxed,
+            );
+        }
         // The pattern is read once per token rather than per dispatch, and the
         // slot it resolves to is NOT cleared: slots are stable for the life of
         // the bridge, so a kernel first seen in an earlier token stays priced.
