@@ -313,6 +313,19 @@ pub struct V41Bridge {
     /// Resolved to a SLOT when the name is first seen, so the dispatch path
     /// compares one atomic instead of taking the name mutex.
     double_pattern: Mutex<Option<String>>,
+    /// `set_double_pattern` was called, so `reset_cost` must stop re-reading the
+    /// environment.
+    ///
+    /// The THIRD field to need this latch, after `no_wait_forced` and
+    /// `bf16_skip_forced`, and the only one where the omission was found by a
+    /// probe that silently priced nothing: the doubled arm reported 0 extra
+    /// dispatches for all three kernels tried, because `reset_cost` runs at every
+    /// token boundary and `set_double_pattern(None)` -- from an unset
+    /// `DS4_V41_DOUBLE_KERNEL` -- overwrote the pattern before the step encoded
+    /// a single dispatch. An arm that never binds reports a delta of ~0, which is
+    /// indistinguishable from a genuine null result; `double_bound()` exists for
+    /// exactly this and the probe did not ask it.
+    double_forced: std::sync::atomic::AtomicBool,
     double_slot: std::sync::atomic::AtomicUsize,
     /// THREADGROUPS and THREADS per kernel slot, summed over the token.
     ///
@@ -1164,6 +1177,7 @@ impl V41Bridge {
             live_kernel_used: std::sync::atomic::AtomicBool::new(true),
             live_kernel_conflicts: std::sync::atomic::AtomicU64::new(0),
             double_pattern: Mutex::new(None),
+            double_forced: std::sync::atomic::AtomicBool::new(false),
             double_slot: std::sync::atomic::AtomicUsize::new(usize::MAX),
             live_kernel_tg: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             live_kernel_threads: std::array::from_fn(|_| {
@@ -1613,6 +1627,8 @@ impl V41Bridge {
     /// when the pattern is cleared or a "control" arm would keep doubling
     /// whatever the previous arm resolved.
     pub fn set_double_pattern(&self, pattern: Option<String>) {
+        self.double_forced
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         use std::sync::atomic::Ordering::Relaxed;
         *self.double_pattern.lock().unwrap() = pattern;
         if self.double_pattern.lock().unwrap().is_none() {
@@ -1703,11 +1719,16 @@ impl V41Bridge {
         // `kernel_bin_fuse_f32_f32_f32_s1300=0_...` -- so a control arm would
         // have silently doubled three kernels and the measured delta would
         // have been the DIFFERENCE of two treatments.
-        self.set_double_pattern(
-            std::env::var("DS4_V41_DOUBLE_KERNEL")
-                .ok()
-                .filter(|v| !v.is_empty() && v != "0"),
-        );
+        // Only from the environment when no arm has claimed the knob at runtime;
+        // otherwise a caller interleaving arms inside one process has its pattern
+        // wiped at every token boundary and prices nothing (see `double_forced`).
+        if !self.double_forced.load(Relaxed) {
+            self.set_double_pattern(
+                std::env::var("DS4_V41_DOUBLE_KERNEL")
+                    .ok()
+                    .filter(|v| !v.is_empty() && v != "0"),
+            );
+        }
         *self.out_poison_site.lock().unwrap() =
             std::env::var("DS4_V41_OUT_POOL_POISON_SITE").ok();
         // UNCONDITIONALLY, whatever the flag now says. `out_live` holds the
