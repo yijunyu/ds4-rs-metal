@@ -48,7 +48,15 @@ fn which_pair_kernel_names_resolve_and_where() {
         // build a pipeline state" -- which is not a missing kernel. The real
         // question is whether the specialised fetch succeeds.
         let raw = bridge.specialised_shorts_for_test(n, 600, 2).is_ok();
-        let ours = bridge.ours_pipeline(n).is_ok();
+        // Our slots6 pair now declares function constant 601 (rows per
+        // simdgroup), so plain `ours_pipeline` CANNOT fetch it -- reporting that
+        // as "no implementation" would be false. Ask the specialised seam with
+        // the constant the kernel actually declares.
+        let ours = if n == "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32" {
+            bridge.ours_specialised_for_test(n, &[(601, 4)]).is_ok()
+        } else {
+            bridge.ours_pipeline(n).is_ok()
+        };
         println!(
             "  {n:>46}  {:>10}  {:>10}",
             if raw { "yes" } else { "no" },

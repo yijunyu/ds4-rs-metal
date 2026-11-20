@@ -11,6 +11,12 @@
 // q5_K fast: llama.cpp's algebra -- min term hoisted to dmin*sm*sum(y) and the
 //            block scale applied after the sum, not per weight.
 
+// Index 601. 600 is the upstream NSG constant (`FC_mul_mv_nsg`); 601 is ours
+// alone, so a host that specialises an upstream kernel never has to supply a
+// constant that kernel does not declare. Read only by the slots6 pair kernel
+// below, to price its rows-per-simdgroup without a rebuild.
+constant short ds4_slots6_pair_nr0 [[function_constant(601)]];
+
 struct block_q5_K_ext {
     half d;
     half dmin;
@@ -1130,7 +1136,13 @@ kernel void ds4_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
         uint   tiisg[[thread_index_in_simdgroup]],
         uint   sgitg[[simdgroup_index_in_threadgroup]]) {
     constexpr short NSG  = 2;
-    constexpr short NR0  = 4;
+    // NR0 is a FUNCTION CONSTANT (index 601), not a constexpr, so the host can
+    // price 4 rows a simdgroup against 8 from ONE binary. The lever is the rows
+    // per THREADGROUP (NSG * NR0 = 8 or 16): the 256-entry codebook load and the
+    // barrier are paid once per threadgroup, so 16 rows halves both per row.
+    // Arrays are sized for the maximum the host allows (see set_slots6_pair_nr0).
+    const short NR0 = ds4_slots6_pair_nr0;
+    constexpr short NR0_MAX = 8;
     constexpr int   QK_K = 256;
 
     // z carries the (token, slot) product exactly as upstream's does: the token
@@ -1173,8 +1185,8 @@ kernel void ds4_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
     device const uchar *xu0 = (device const uchar *)(up_cur   + (ulong)first_row * args.nb01);
     device const float *y   = (device const float *)(src1 + (ulong)i11 * args.nb11 + (ulong)i12 * args.nb12);
 
-    float sumg[NR0] = {0.f, 0.f, 0.f, 0.f};
-    float sumu[NR0] = {0.f, 0.f, 0.f, 0.f};
+    float sumg[NR0_MAX] = {0.f};
+    float sumu[NR0_MAX] = {0.f};
 
     device const float *y4 = y + 32 * tiisg;
 

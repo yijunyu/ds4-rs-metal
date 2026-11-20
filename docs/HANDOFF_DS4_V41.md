@@ -229,3 +229,19 @@ guard the load rather than growing the table. Then the byte-identity gate
 (`crates/ds4_metal/tests/v41_slots6_pair_gate.rs`) and an interleaved arm, as
 always. Nothing here is measured; it is what the code says, and it is recorded so
 the next session does not spend a row re-deriving it.
+
+**Measured 2026-11-20: that shape loses.** `NR0` is now Metal function constant
+601 in our slots6 pair, so 4 rows a simdgroup and 8 rows are built by ONE binary
+and interleaved A/B/B/A in one process (`tests/v41_slots6_occupancy.rs`,
+`DS4_BENCH_SLOTS6_OCC=1`, `set_slots6_pair_nr0`). At a real IQ2_XXS layer of the
+Coder export the arms are byte-identical -- **0 of 13,824 mid logits and 0 of
+5,120 out values differ** -- and the GPU is **1.089x / 1.091x SLOWER** at 8 rows
+(0.4996 -> 0.5443 ms a call; wall 1.019x / 1.038x). Halving the threadgroups does
+halve the codebook loads and barriers per row, but 8 rows inside each simdgroup
+lengthen the serial chain, and that costs more than the fixed cost saves. The
+served default stays `NR0=4`, and the whole-step gate re-read 0 of 129,280
+differing at 0.991x. The one shape still untested is **(NSG=4, NR0=4)**: the same
+16 rows a threadgroup but 4 rows a simdgroup and 128 threads, so the per-thread
+chain does not lengthen. It needs the `svalues`/`ssigns` load guarded at the
+256/128 bounds -- both overrun at NSG=4 -- and a sum6 arm would need our own
+sum6, which does not exist.

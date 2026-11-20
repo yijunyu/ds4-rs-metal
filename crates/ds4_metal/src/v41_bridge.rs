@@ -292,6 +292,14 @@ pub struct V41Bridge {
     /// would otherwise be replaced at the next token boundary and the "ceiling"
     /// would silently run as a control.
     bf16_skip_forced: std::sync::atomic::AtomicBool,
+    /// Rows per simdgroup in OUR slots6 pair kernel — the `ds4_slots6_pair_nr0`
+    /// function constant (index 601). 4 is the served control; 8 doubles the rows
+    /// per threadgroup (NSG stays 2), which halves the number of threadgroups and
+    /// therefore the codebook loads and barriers per row. A runtime knob so both
+    /// geometries come from ONE binary and can be interleaved in one process; the
+    /// reference's slots6 pair bakes 4 in its source, so this is honoured only
+    /// when the pair is forced to `Ours` and that arm asserts the swap took.
+    slots6_pair_nr0: std::sync::atomic::AtomicU32,
     /// Expert-id pool misses then hits, indexed by `usize::from(hit)`.
     live_expert: [std::sync::atomic::AtomicU64; 2],
     /// `DS4_V41_DOUBLE_KERNEL=<substring>`: issue every dispatch of the
@@ -1172,6 +1180,7 @@ impl V41Bridge {
             drain_split: std::sync::atomic::AtomicBool::new(false),
             bf16_skip: std::sync::atomic::AtomicBool::new(false),
             bf16_skip_forced: std::sync::atomic::AtomicBool::new(false),
+            slots6_pair_nr0: std::sync::atomic::AtomicU32::new(4),
             live_expert: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             live_kernel: std::sync::atomic::AtomicUsize::new(usize::MAX),
             live_kernel_used: std::sync::atomic::AtomicBool::new(true),
@@ -1607,6 +1616,24 @@ impl V41Bridge {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.no_wait
             .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Rows per simdgroup in OUR slots6 pair kernel (function constant 601).
+    ///
+    /// 4 is the served control and the reference's baked value; 8 doubles the rows
+    /// per threadgroup while NSG stays 2. Values are clamped to 1..=8 because the
+    /// kernel's accumulator arrays are sized for 8 rows a simdgroup. Requesting a
+    /// value other than 4 while the reference's pair is selected is refused at the
+    /// dispatch site, since his kernel hardcodes 4 and would otherwise run control
+    /// under an experimental label.
+    pub fn set_slots6_pair_nr0(&self, n: u32) {
+        self.slots6_pair_nr0
+            .store(n.clamp(1, 8), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn slots6_pair_nr0(&self) -> u32 {
+        self.slots6_pair_nr0
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Start counting again.
@@ -2896,34 +2923,59 @@ impl V41Bridge {
         bools: &[(u64, bool)],
     ) -> Result<ComputePipelineState> {
         if self.source_for_available(host_name)? == KernelSource::Ours {
-            let name = ours_name(host_name);
-            let mut key = format!("ours:{name}");
-            for (i, v) in shorts { key.push_str(&format!("_s{i}={v}")); }
-            for (i, v) in bools { key.push_str(&format!("_b{i}={}", *v as u8)); }
-            let mut cache = self.pipelines.lock().unwrap();
-            if let Some(p) = cache.get(&key) { return Ok(p.clone()); }
-            let constants = metal::FunctionConstantValues::new();
-            for (idx, v) in shorts {
-                let n = *v;
-                constants.set_constant_value_at_index(
-                    &n as *const i16 as *const _, metal::MTLDataType::Short, *idx);
-            }
-            for (idx, v) in bools {
-                let b = *v;
-                constants.set_constant_value_at_index(
-                    &b as *const bool as *const _, metal::MTLDataType::Bool, *idx);
-            }
-            let lib = self.ours.as_ref().ok_or_else(|| {
-                anyhow!("no emitted V4.1 library is baked, so {name} cannot run")
-            })?;
-            let f = lib.get_function(&name, Some(constants))
-                .map_err(|e| anyhow!("{key}: no such specialised function: {e}"))?;
-            let pso = self.device.new_compute_pipeline_state_with_function(&f)
-                .map_err(|e| anyhow!("{key}: makes no pipeline: {e}"))?;
-            cache.insert(key, pso.clone());
-            return Ok(pso);
+            return self.ours_specialised(host_name, shorts, bools);
         }
         self.specialised_shorts(host_name, shorts, bools)
+    }
+
+    /// OUR library, specialised by function constants, without consulting the
+    /// source switch. Split out of `specialised_shorts_src` so a probe can ask
+    /// whether OUR kernel exists and builds. `ours_pipeline` cannot answer that
+    /// for a kernel that declares a function constant (it supplies none and
+    /// `get_function` therefore refuses), which is exactly the slots6 pair now.
+    fn ours_specialised(
+        &self,
+        host_name: &str,
+        shorts: &[(u64, i16)],
+        bools: &[(u64, bool)],
+    ) -> Result<ComputePipelineState> {
+        let name = ours_name(host_name);
+        let mut key = format!("ours:{name}");
+        for (i, v) in shorts { key.push_str(&format!("_s{i}={v}")); }
+        for (i, v) in bools { key.push_str(&format!("_b{i}={}", *v as u8)); }
+        let mut cache = self.pipelines.lock().unwrap();
+        if let Some(p) = cache.get(&key) { return Ok(p.clone()); }
+        let constants = metal::FunctionConstantValues::new();
+        for (idx, v) in shorts {
+            let n = *v;
+            constants.set_constant_value_at_index(
+                &n as *const i16 as *const _, metal::MTLDataType::Short, *idx);
+        }
+        for (idx, v) in bools {
+            let b = *v;
+            constants.set_constant_value_at_index(
+                &b as *const bool as *const _, metal::MTLDataType::Bool, *idx);
+        }
+        let lib = self.ours.as_ref().ok_or_else(|| {
+            anyhow!("no emitted V4.1 library is baked, so {name} cannot run")
+        })?;
+        let f = lib.get_function(&name, Some(constants))
+            .map_err(|e| anyhow!("{key}: no such specialised function: {e}"))?;
+        let pso = self.device.new_compute_pipeline_state_with_function(&f)
+            .map_err(|e| anyhow!("{key}: makes no pipeline: {e}"))?;
+        cache.insert(key, pso.clone());
+        Ok(pso)
+    }
+
+    /// Public seam for probes: specialise OUR library directly, whatever the
+    /// source switch says. Only kernels that DECLARE the supplied constants can
+    /// be fetched this way.
+    pub fn ours_specialised_for_test(
+        &self,
+        host_name: &str,
+        shorts: &[(u64, i16)],
+    ) -> Result<ComputePipelineState> {
+        self.ours_specialised(host_name, shorts, &[])
     }
 
     /// The specialised pipeline's threadgroup ceiling, for probes.
@@ -10644,11 +10696,33 @@ impl V41Bridge {
         // THROUGH THE SOURCE SWITCH, so `DS4_V41_KERNEL_kernel_mul_mv_slots6_...`
         // can select our implementation. Before this the fetch went straight to
         // the bridge library and the switch had no effect on this kernel.
-        let pair = self.specialised_shorts_src(
-            "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32",
-            &[(600, ROUTED_NSG as i16)],
-            &[],
-        )?;
+        //
+        // NR0 travels as function constant 601, which only OUR kernel declares. The
+        // reference bakes N_R0_IQ2_XXS=4 in its source, so an NR0 the caller asked for
+        // is expressible only in ours -- refuse rather than run 4 under an arm
+        // labelled 8, the control-against-control failure this campaign has hit.
+        let pair_nr0 = self.slots6_pair_nr0();
+        let pair_name = "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32";
+        let pair_src = self.source_for_available(pair_name)?;
+        if pair_src == KernelSource::Antirez && pair_nr0 != ROUTED_NR0 as u32 {
+            bail!(
+                "the reference slots6 pair hardcodes N_R0_IQ2_XXS={ROUTED_NR0}, so pair NR0 \
+                 {pair_nr0} needs our kernel; force \
+                 DS4_V41_KERNEL_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32=ours"
+            );
+        }
+        let pair = match pair_src {
+            KernelSource::Ours => {
+                self.specialised_shorts_src(
+                    pair_name,
+                    &[(600, ROUTED_NSG as i16), (601, pair_nr0 as i16)],
+                    &[],
+                )?
+            }
+            KernelSource::Antirez => {
+                self.specialised_shorts(pair_name, &[(600, ROUTED_NSG as i16)], &[])?
+            }
+        };
         let sum6 = self.specialised_shorts(
             "kernel_mul_mv_slots6_q2_K_sum6_f32",
             &[(600, ROUTED_NSG as i16)],
@@ -10704,7 +10778,7 @@ impl V41Bridge {
             1,
             used as u32,
             n_tokens,
-            ROUTED_NR0,
+            pair_nr0,
         );
         let down_args = MulMvIdArgs::routed(
             mid_dim,
@@ -10731,9 +10805,14 @@ impl V41Bridge {
             clamp_value: clamp,
         };
 
-        let rows_per_group = ROUTED_NR0 as u64 * ROUTED_NSG;
-        let gate_groups = (mid_dim as u64 + rows_per_group - 1) / rows_per_group;
-        let down_groups = (out_dim as u64 + rows_per_group - 1) / rows_per_group;
+        // The PAIR's geometry is the knob; the reference sum6's rows stay at 4.
+        // Each kernel strides by `args.nr0` and the grid is sized per kernel, so a
+        // pair threadgroup covering 16 rows over a sum6 threadgroup covering 8 is
+        // coherent: both index rows through the same row-major mid buffer.
+        let gate_rows_per_group = pair_nr0 as u64 * ROUTED_NSG;
+        let down_rows_per_group = ROUTED_NR0 as u64 * ROUTED_NSG;
+        let gate_groups = (mid_dim as u64 + gate_rows_per_group - 1) / gate_rows_per_group;
+        let down_groups = (out_dim as u64 + down_rows_per_group - 1) / down_rows_per_group;
         for (name, pso) in [("pair swiglu", &pair), ("sum6", &sum6)] {
             let max = pso.max_total_threads_per_threadgroup() as u64;
             let width = 32 * ROUTED_NSG;
