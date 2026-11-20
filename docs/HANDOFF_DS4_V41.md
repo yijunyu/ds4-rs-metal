@@ -192,3 +192,40 @@ Additions from rows 141-159 (2026-11-18):
   four tokens and the batched walk is 1.11x slower there.
 - **A ratio measured once.** Re-run it at a second setting of a parameter that
   should only cost memory. See `docs/V41_MEASUREMENT_DISCIPLINE.md`.
+
+## Added 2026-11-20: the 15 % occupancy datum has no mechanism, by arithmetic
+
+Row 161's follow-up says the hypothesis left is occupancy, and points at the
+kernel's own comment: "NSG=4/NR0=2 was ~15 % faster and produced the WRONG BYTES."
+Two things can be settled from the code without a run.
+
+**The rows per threadgroup are unchanged by that swap.** The host sizes the grid
+from `rows_per_group = ROUTED_NR0 * ROUTED_NSG` (`v41_bridge.rs:10734`), so
+(NSG=2, NR0=4) and (NSG=4, NR0=2) both cover **8 rows per threadgroup** and dispatch
+the same number of threadgroups. The codebook load and the barrier are paid once
+per *threadgroup* (`v41_ext.metal:584-590`), so the fixed cost per row is identical.
+The only thing that changes is the split inside the threadgroup -- 2 simdgroups x 4
+rows becomes 4 x 2 -- and the thread count (64 -> 128). That is a different
+experiment from "each threadgroup pays its fixed cost to cover barely 2.5 blocks",
+and it cannot deliver the saving that sentence describes.
+
+**The 15 % figure is half the work, not a speedup.** With `ROUTED_NSG = 2` still on
+the host, grid.x was sized for 8 rows per group while the kernel declared NSG=4 and
+`sgitg` never left {0,1}: `first_row = (tgpig.x*4 + {0,1})*2` covers rows 0..3 of
+each 8-row group, so rows 4..7 were never computed -- **half the output rows**.
+That is why the bytes were wrong, and it also means the run did half the work. A
+15 % step for half the rows is *worse* per row than the current kernel, so the
+number points away from the change, not toward it. It must not be quoted as a
+direction or as an order of magnitude.
+
+**What would have a mechanism** is raising `NR0 * NSG`, which is the only way to
+reduce the number of threadgroups and therefore the number of codebook loads and
+barriers per row. (NSG=2, NR0=8) or (NSG=4, NR0=4) puts 16 rows in a threadgroup.
+It needs three code changes before any measurement: the `sumg[NR0]`/`sumu[NR0]`
+arrays and their initialisers, the row loop bound, and the two threadgroup-array
+load indices, which are currently sized for NSG=2 (`svalues[256]` at
+`32*NSG*4` entries, `ssigns[128]` at `32*NSG*2`) and would overrun at NSG=4 --
+guard the load rather than growing the table. Then the byte-identity gate
+(`crates/ds4_metal/tests/v41_slots6_pair_gate.rs`) and an interleaved arm, as
+always. Nothing here is measured; it is what the code says, and it is recorded so
+the next session does not spend a row re-deriving it.
