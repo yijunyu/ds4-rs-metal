@@ -252,3 +252,18 @@ cuts the long arm's damage from 9% to under 3%, but the wide arm still loses:
 the threadgroup-level saving is real and smaller than the cost of the extra
 warp. **Occupancy is closed in every distribution at 16 rows.** The next lever
 is the dequant arithmetic itself, not the grid.
+
+**The "94 GB/s" the campaign has carried is a site blend, not a kernel rate
+(2026-11-21).** Pricing the two routed kernels individually by doubling them at
+runtime, in one process, on layer 10: **pair +0.2888 ms for 36.50 MB = 126.4
+GB/s; sum6 +0.1809 ms for 23.22 MB = 128.4 GB/s** (second run 127.1 / 130.1).
+Rotating through twelve different six-expert sets changes nothing -- 0.4969 ms
+cold against 0.5003 ms warm, 0.993x -- so that is not a cache artefact of the
+harness, and both kernels are **compute-bound on the dequant**: this machine's
+dense sites reach ~297 GB/s, so memory is not the limit. `routed_moe`'s site time
+covers 11 dispatches a layer, and row 148 established 9 of them are the shared
+expert and the fold; dividing the SITE time by the ROUTED bytes was never the
+kernels' rate. Both formats -- IQ2_XXS 66 B blocks and Q2_K 84 B blocks -- land
+at the same ~127 GB/s, so the deficit is per-weight arithmetic, not block size
+or one bad kernel. Instrument: `tests/v41_slots6_kernel_split.rs`,
+`DS4_BENCH_SLOTS6_SPLIT=1`.
