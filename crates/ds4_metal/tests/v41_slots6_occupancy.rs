@@ -1,21 +1,24 @@
-//! Does doubling the rows per threadgroup in the served `slots6` pair kernel buy
-//! anything? This is the occupancy lever the handoff identified on 2026-11-20.
+//! Does widening a `slots6` pair threadgroup buy anything? This is the occupancy
+//! lever the handoff identified on 2026-11-20, in BOTH its shapes.
 //!
 //! WHY THE GEOMETRY MATTERS, and why the old 15 % datum does not answer it. The
-//! pair is dispatched `MTLSize::new(32, ROUTED_NSG, 1)` with `ROUTED_NSG = 2`, and
-//! a threadgroup covers `NR0 * NSG` output rows. `(NSG=2, NR0=4)` and
-//! `(NSG=4, NR0=2)` both cover 8 rows, so the earlier NSG=4 trial could not have
-//! halved the per-row fixed cost even if its row map had been right — and it was
-//! not: the host kept NSG=2, so `sgitg` never left {0,1} and the run computed HALF
-//! the rows. The number to price is therefore not NSG but the product: 16 rows a
-//! threadgroup halves the threadgroup count, and the 256-entry codebook load plus
-//! the barrier are paid once per threadgroup.
+//! pair is dispatched `MTLSize::new(32, NSG, 1)`, and a threadgroup covers
+//! `NR0 * NSG` output rows. `(NSG=2, NR0=4)` and `(NSG=4, NR0=2)` both cover 8
+//! rows, so the earlier NSG=4 trial could not have halved the per-row fixed cost
+//! even if its row map had been right — and it was not: the host kept NSG=2, so
+//! `sgitg` never left {0,1} and the run computed HALF the rows. The number to
+//! price is therefore the product: 16 rows a threadgroup halves the threadgroup
+//! count, and the 256-entry codebook load plus the barrier are paid once per
+//! threadgroup. Two shapes reach 16 rows and they are not equivalent:
 //!
-//! WHY BOTH ARMS COME FROM ONE PROCESS. The kernel's NR0 is Metal function
-//! constant 601, read by `ds4_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32`, so
-//! the host can build a 4-row pipeline and an 8-row pipeline from the same binary.
-//! The arms are interleaved A/B/B/A; this campaign has measured 39 % drift inside
-//! one 3-run protocol, so two separate rounds are not evidence.
+//!   * `(NR0=8, NSG=2)` — same 64 threads, twice the serial chain per simdgroup;
+//!   * `(NR0=4, NSG=4)` — 128 threads, the chain unchanged, more warps to hide it.
+//!
+//! WHY BOTH ARMS COME FROM ONE PROCESS. NR0 and NSG are Metal function constants
+//! 601 and 600 in `ds4_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32`, so the host
+//! can build every geometry from the same binary. The arms are rotated
+//! A/B/C/C/B/A; this campaign has measured 39 % drift inside one 3-run protocol,
+//! so two separate rounds are not evidence.
 //!
 //! WHY THE REFERENCE CANNOT BE THE CONTROL. His slots6 pair bakes
 //! `N_R0_IQ2_XXS = 4` in its source; `args.nr0` does not move `first_row` there.
@@ -70,9 +73,12 @@ fn slots6_pair_occupancy_is_priced() {
         eprintln!("SKIP: no model at {}", dir.display());
         return;
     }
-    let Ok(bridge) = V41Bridge::open() else {
-        eprintln!("SKIP: no bridge/device.");
-        return;
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("SKIP: no bridge/device: {e:#}");
+            return;
+        }
     };
 
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
@@ -158,81 +164,107 @@ fn slots6_pair_occupancy_is_priced() {
         "the switch did not take: the pair would silently run his 4-row kernel"
     );
 
-    let run = |nr0: u32| -> (f64, f64, ds4_metal::v41_bridge::RoutedMoe) {
+    let run = |nr0: u32, nsg: u32| -> (f64, f64, ds4_metal::v41_bridge::RoutedMoe) {
         bridge.set_slots6_pair_nr0(nr0);
+        bridge.set_slots6_pair_nsg(nsg);
         bridge.reset_cost();
         let t0 = Instant::now();
         let r = bridge
             .routed_moe_slots6(&experts, &x, &weights, ff, d, n_expert, CLAMP)
-            .unwrap_or_else(|e| panic!("routed_moe_slots6 at nr0={nr0}: {e}"));
+            .unwrap_or_else(|e| panic!("routed_moe_slots6 at nr0={nr0} nsg={nsg}: {e}"));
         let wall = t0.elapsed().as_secs_f64() * 1e3;
         bridge.close_cost();
         let gpu = bridge.cost().gpu_ns as f64 / 1e6;
         (wall, gpu, r)
     };
 
-    // Warm both pipelines, then check the geometry changes no bit before pricing.
+    // Three geometries, all 4 rows a simdgroup except the last: the control is
+    // 8 rows a threadgroup, the WIDE arm doubles the threads (16 rows, chain
+    // unchanged), the LONG arm doubles the chain (16 rows, threads unchanged).
+    // Warm both pipelines, then check geometry changes no bit before pricing.
     for _ in 0..8 {
-        let _ = run(4);
-        let _ = run(8);
+        let _ = run(4, 2);
+        let _ = run(4, 4);
+        let _ = run(8, 2);
     }
-    let (_, _, a) = run(4);
-    let (_, _, b) = run(8);
+    let (_, _, a) = run(4, 2);
+    let (_, _, b) = run(4, 4);
+    let (_, _, c) = run(8, 2);
     let diff = |u: &[f32], v: &[f32]| -> usize {
         u.iter()
             .zip(v.iter())
             .filter(|(x, y)| x.to_bits() != y.to_bits())
             .count()
     };
-    let dmid = diff(&a.mid, &b.mid);
-    let dout = diff(&a.out, &b.out);
+    let (dmid_b, dout_b) = (diff(&a.mid, &b.mid), diff(&a.out, &b.out));
+    let (dmid_c, dout_c) = (diff(&a.mid, &c.mid), diff(&a.out, &c.out));
     println!();
     println!("  bytes read a layer: {} MB (gate+up+down, six experts)",
         (3 * used as usize * ((d as usize / 256) * 66 * ff as usize
             + (ff as usize / 256) * 84 * d as usize)) as f64 / 1e6);
-    println!("  NR0 4 vs 8: {dmid} of {} mid logits differ, {dout} of {} out differ",
+    println!("  (4,4) vs control: {dmid_b} of {} mid differ, {dout_b} of {} out differ",
         a.mid.len(), a.out.len());
-    assert_eq!(dmid, 0, "the geometry changed the mid activations");
-    assert_eq!(dout, 0, "the geometry changed the routed output");
+    println!("  (8,2) vs control: {dmid_c} of {} mid differ, {dout_c} of {} out differ",
+        a.mid.len(), a.out.len());
+    assert_eq!((dmid_b, dout_b), (0, 0), "NSG=4 changed the activations");
+    assert_eq!((dmid_c, dout_c), (0, 0), "NR0=8 changed the activations");
 
-    // Interleaved A/B/B/A: ABBA inside every round, so drift cancels in the pair.
+    // Interleaved rotation A/B/C/C/B/A per round, so drift cancels in the pair.
     let reps: usize = std::env::var("DS4_BENCH_REPS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(12);
-    let mut w4 = Vec::new();
-    let mut w8 = Vec::new();
-    let mut g4 = Vec::new();
-    let mut g8 = Vec::new();
+    let mut wa = Vec::new();
+    let mut wb = Vec::new();
+    let mut wc = Vec::new();
+    let mut ga = Vec::new();
+    let mut gb = Vec::new();
+    let mut gc = Vec::new();
     for _ in 0..reps {
-        let (w, gp, _) = run(4);
-        w4.push(w);
-        g4.push(gp);
-        let (w, gp, _) = run(8);
-        w8.push(w);
-        g8.push(gp);
-        let (w, gp, _) = run(8);
-        w8.push(w);
-        g8.push(gp);
-        let (w, gp, _) = run(4);
-        w4.push(w);
-        g4.push(gp);
+        // 0 = control, 1 = wide, 2 = long. Twice each, mirrored.
+        for (nr0, nsg, arm) in [
+            (4u32, 2u32, 0usize),
+            (4, 4, 1),
+            (8, 2, 2),
+            (8, 2, 2),
+            (4, 4, 1),
+            (4, 2, 0),
+        ] {
+            let (wv, gv, _) = run(nr0, nsg);
+            match arm {
+                0 => {
+                    wa.push(wv);
+                    ga.push(gv);
+                }
+                1 => {
+                    wb.push(wv);
+                    gb.push(gv);
+                }
+                _ => {
+                    wc.push(wv);
+                    gc.push(gv);
+                }
+            }
+        }
     }
-    let (m4, m8, p4, p8) = (
-        median(&mut w4),
-        median(&mut w8),
-        median(&mut g4),
-        median(&mut g8),
+    let (ma, mb, mc, pa, pb, pc) = (
+        median(&mut wa),
+        median(&mut wb),
+        median(&mut wc),
+        median(&mut ga),
+        median(&mut gb),
+        median(&mut gc),
     );
     println!();
-    println!("  {:>4}  {:>10}  {:>10}  {:>9}", "NR0", "wall ms", "GPU ms", "ratio");
-    println!("  {:>4}  {:>10}  {:>10}  {:>9}", "----", "----------", "----------", "--------");
-    println!("  {:>4}  {m4:>10.4}  {p4:>10.4}  {:>9}", 4, "control");
-    println!("  {:>4}  {m8:>10.4}  {p8:>10.4}  {:>8.3}x", 8, m8 / m4);
+    println!("  {:>8}  {:>10}  {:>10}  {:>9}", "NR0,NSG", "wall ms", "GPU ms", "ratio");
+    println!("  {:>8}  {:>10}  {:>10}  {:>9}", "-------", "----------", "----------", "--------");
+    println!("  {:>8}  {ma:>10.4}  {pa:>10.4}  {:>9}", "4,2", "control");
+    println!("  {:>8}  {mb:>10.4}  {pb:>10.4}  {:>8.3}x", "4,4", mb / ma);
+    println!("  {:>8}  {mc:>10.4}  {pc:>10.4}  {:>8.3}x", "8,2", mc / ma);
     println!();
-    println!("  wall ratio {:.3}x, GPU ratio {:.3}x (8 rows a simdgroup over 4)",
-        m8 / m4, p8 / p4);
-    println!("  Both arms run OUR pair with the reference sum6; the sum6 is common");
-    println!("  mode, so the delta is the pair's rows-per-threadgroup.");
+    println!("  GPU ratio (4,4) {:.3}x, (8,2) {:.3}x; wall {:.3}x and {:.3}x",
+        pb / pa, pc / pa, mb / ma, mc / ma);
+    println!("  Both arms are OUR pair with the reference sum6; the sum6 is common");
+    println!("  mode, so the deltas are the pair's rows-per-threadgroup shape.");
     println!();
 }

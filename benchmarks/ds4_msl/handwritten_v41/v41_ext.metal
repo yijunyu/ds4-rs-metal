@@ -16,6 +16,10 @@
 // constant that kernel does not declare. Read only by the slots6 pair kernel
 // below, to price its rows-per-simdgroup without a rebuild.
 constant short ds4_slots6_pair_nr0 [[function_constant(601)]];
+// Index 600, the same index the upstream kernels use for NSG, declared here so
+// OUR slots6 pair reads its threadgroup height from the host too. 600 and 601 are
+// both needed because the lever is the PRODUCT: rows per threadgroup is NSG*NR0.
+constant short ds4_slots6_pair_nsg [[function_constant(600)]];
 
 struct block_q5_K_ext {
     half d;
@@ -1135,7 +1139,7 @@ kernel void ds4_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
         uint   tiitg[[thread_index_in_threadgroup]],
         uint   tiisg[[thread_index_in_simdgroup]],
         uint   sgitg[[simdgroup_index_in_threadgroup]]) {
-    constexpr short NSG  = 2;
+    const short NSG  = ds4_slots6_pair_nsg;
     // NR0 is a FUNCTION CONSTANT (index 601), not a constexpr, so the host can
     // price 4 rows a simdgroup against 8 from ONE binary. The lever is the rows
     // per THREADGROUP (NSG * NR0 = 8 or 16): the 256-entry codebook load and the
@@ -1169,10 +1173,19 @@ kernel void ds4_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
     threadgroup ulong svalues[256];
     threadgroup uchar ssigns[128];
     {
+        // BOUNDED LOADS. The tables are 256 entries and 128 bytes; at NSG=2 the
+        // 64 threads cover them exactly, but a wider threadgroup would write past
+        // both arrays. Guard rather than grow the table: the first 64 threads
+        // already load every entry. The BARRIER stays unconditional -- every
+        // thread must reach it.
         const int pos = (32 * (int)sgitg + (int)tiisg) * 4;
-        for (int i = 0; i < 4; ++i) svalues[pos + i] = ds4_metal_iq2xxs_grid[pos + i];
+        if (pos < 256) {
+            for (int i = 0; i < 4; ++i) svalues[pos + i] = ds4_metal_iq2xxs_grid[pos + i];
+        }
         const int pos2 = (32 * (int)sgitg + (int)tiisg) * 2;
-        for (int i = 0; i < 2; ++i) ssigns[pos2 + i] = ds4_metal_ksigns_iq2xs[pos2 + i];
+        if (pos2 < 128) {
+            for (int i = 0; i < 2; ++i) ssigns[pos2 + i] = ds4_metal_ksigns_iq2xs[pos2 + i];
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 

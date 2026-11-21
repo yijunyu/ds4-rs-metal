@@ -300,6 +300,13 @@ pub struct V41Bridge {
     /// reference's slots6 pair bakes 4 in its source, so this is honoured only
     /// when the pair is forced to `Ours` and that arm asserts the swap took.
     slots6_pair_nr0: std::sync::atomic::AtomicU32,
+    /// Threadgroup HEIGHT for OUR slots6 pair — the `ds4_slots6_pair_nsg`
+    /// function constant (index 600, the same index the upstream kernels use for
+    /// NSG). The lever is the product with `slots6_pair_nr0`: rows per threadgroup
+    /// is NSG*NR0. Default 2 is the served geometry; 4 is the untested shape that
+    /// doubles the threads while keeping 4 rows a simdgroup. Our kernel's codebook
+    /// loads are bounded so a wider threadgroup cannot overrun the tables.
+    slots6_pair_nsg: std::sync::atomic::AtomicU32,
     /// Expert-id pool misses then hits, indexed by `usize::from(hit)`.
     live_expert: [std::sync::atomic::AtomicU64; 2],
     /// `DS4_V41_DOUBLE_KERNEL=<substring>`: issue every dispatch of the
@@ -1181,6 +1188,7 @@ impl V41Bridge {
             bf16_skip: std::sync::atomic::AtomicBool::new(false),
             bf16_skip_forced: std::sync::atomic::AtomicBool::new(false),
             slots6_pair_nr0: std::sync::atomic::AtomicU32::new(4),
+            slots6_pair_nsg: std::sync::atomic::AtomicU32::new(2),
             live_expert: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             live_kernel: std::sync::atomic::AtomicUsize::new(usize::MAX),
             live_kernel_used: std::sync::atomic::AtomicBool::new(true),
@@ -1633,6 +1641,24 @@ impl V41Bridge {
 
     pub fn slots6_pair_nr0(&self) -> u32 {
         self.slots6_pair_nr0
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Threadgroup height for OUR slots6 pair (function constant 600).
+    ///
+    /// The lever is `NSG * NR0` rows a threadgroup, so this pairs with
+    /// `set_slots6_pair_nr0`. Clamped to 1..=8; our kernel's codebook loads are
+    /// bounded at 256 entries / 128 signs, so a wider group cannot overrun them.
+    /// The reference's slots6 pair has the same unguarded load and bakes
+    /// `N_R0_IQ2_XXS`, so its arms stay at NSG=2 and the dispatch site refuses
+    /// anything else when it is selected.
+    pub fn set_slots6_pair_nsg(&self, n: u32) {
+        self.slots6_pair_nsg
+            .store(n.clamp(1, 8), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn slots6_pair_nsg(&self) -> u32 {
+        self.slots6_pair_nsg
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -10702,12 +10728,20 @@ impl V41Bridge {
         // is expressible only in ours -- refuse rather than run 4 under an arm
         // labelled 8, the control-against-control failure this campaign has hit.
         let pair_nr0 = self.slots6_pair_nr0();
+        let pair_nsg = self.slots6_pair_nsg();
         let pair_name = "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32";
         let pair_src = self.source_for_available(pair_name)?;
-        if pair_src == KernelSource::Antirez && pair_nr0 != ROUTED_NR0 as u32 {
+        // His slots6 pair bakes N_R0_IQ2_XXS=4 and its codebook load is
+        // unguarded, so neither a different NR0 nor a wider threadgroup is
+        // expressible there. Refuse rather than run the control under an
+        // experimental label.
+        if pair_src == KernelSource::Antirez
+            && (pair_nr0 != ROUTED_NR0 as u32 || pair_nsg != ROUTED_NSG as u32)
+        {
             bail!(
-                "the reference slots6 pair hardcodes N_R0_IQ2_XXS={ROUTED_NR0}, so pair NR0 \
-                 {pair_nr0} needs our kernel; force \
+                "the reference slots6 pair hardcodes N_R0_IQ2_XXS={ROUTED_NR0} and has an \
+                 unguarded codebook load, so NR0 {pair_nr0} / NSG {pair_nsg} needs our \
+                 kernel; force \
                  DS4_V41_KERNEL_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32=ours"
             );
         }
@@ -10715,7 +10749,7 @@ impl V41Bridge {
             KernelSource::Ours => {
                 self.specialised_shorts_src(
                     pair_name,
-                    &[(600, ROUTED_NSG as i16), (601, pair_nr0 as i16)],
+                    &[(600, pair_nsg as i16), (601, pair_nr0 as i16)],
                     &[],
                 )?
             }
@@ -10805,17 +10839,19 @@ impl V41Bridge {
             clamp_value: clamp,
         };
 
-        // The PAIR's geometry is the knob; the reference sum6's rows stay at 4.
-        // Each kernel strides by `args.nr0` and the grid is sized per kernel, so a
-        // pair threadgroup covering 16 rows over a sum6 threadgroup covering 8 is
-        // coherent: both index rows through the same row-major mid buffer.
-        let gate_rows_per_group = pair_nr0 as u64 * ROUTED_NSG;
+        // The PAIR's geometry is the knob; the reference sum6's rows stay at 4,
+        // NSG 2. Each kernel strides by `args.nr0` and its grid is sized per
+        // kernel, so a pair threadgroup covering 16 rows over a sum6 threadgroup
+        // covering 8 is coherent: both index rows through the same row-major mid.
+        let gate_rows_per_group = pair_nr0 as u64 * pair_nsg as u64;
         let down_rows_per_group = ROUTED_NR0 as u64 * ROUTED_NSG;
         let gate_groups = (mid_dim as u64 + gate_rows_per_group - 1) / gate_rows_per_group;
         let down_groups = (out_dim as u64 + down_rows_per_group - 1) / down_rows_per_group;
-        for (name, pso) in [("pair swiglu", &pair), ("sum6", &sum6)] {
+        for (name, pso, width) in [
+            ("pair swiglu", &pair, 32 * pair_nsg as u64),
+            ("sum6", &sum6, 32 * ROUTED_NSG),
+        ] {
             let max = pso.max_total_threads_per_threadgroup() as u64;
-            let width = 32 * ROUTED_NSG;
             if width > max {
                 bail!("the {name} pipeline caps at {max} threads and his host sends {width}");
             }
@@ -10848,9 +10884,9 @@ impl V41Bridge {
             // pair carries the token on `z`: `iid1 = tgpig.z / nei0` is the token
             // and `idx = tgpig.z % nei0` the expert slot, so z is the two
             // together, token-major.
-            self.counted_dispatch(enc, 
+            self.counted_dispatch(enc,
                 MTLSize::new(gate_groups, 1, used as u64 * n_tokens as u64),
-                MTLSize::new(32, ROUTED_NSG, 1),
+                MTLSize::new(32, pair_nsg as u64, 1),
             );
             enc.end_encoding();
         }

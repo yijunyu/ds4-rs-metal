@@ -2045,6 +2045,15 @@
       "status": "16 rows a threadgroup measured byte-identical and 1.09x SLOWER on the slots6 pair; the occupancy shape with a mechanism is closed; instrument kept (function constant 601, default 4, unchanged served path); no KPI movement",
       "extends": "rows 161, 162",
       "date": "2026-11-20"
+    },
+    {
+      "id": "BOTH_16_row_shapes_are_byte_identical_and_SLOWER_wide_4_4_1_027x_long_8_2_1_093x_so_16_rows_a_threadgroup_is_closed_in_every_distribution_2026_11_21",
+      "finding": "Row 163 priced `(NR0=8, NSG=2)` -- 16 rows a threadgroup with the serial chain doubled -- and found it 1.089x/1.091x SLOWER, leaving `(NR0=4, NSG=4)` untested: the same 16 rows, but the per-simdgroup chain stays at 4 rows and the threadgroup doubles to 128 threads. NSG is now function constant 600 in our slots6 pair as well, and the codebook loads are bounded at 256 entries / 128 signs, so a wider threadgroup cannot overrun the tables. The same instrument now runs a ROTATION A/B/C/C/B/A of all three geometries in one process, `set_slots6_pair_nsg` added. At a real IQ2_XXS layer: **0 of 13,824 mid and 0 of 5,120 out differ in both arms**. GPU: control 0.5022 ms, wide `(4,4)` 0.5168 ms = **1.029x**, long `(8,2)` 0.5506 ms = **1.096x**; on a second run at 20 rounds, 1.026x and 1.091x, with wall 0.997x and 1.012x.",
+      "what_the_wide_arm_separates": "The long arm's damage was attributed to the serial chain: 8 rows accumulate inside one simdgroup against 4. The wide arm removes that -- 4 rows a simdgroup, the chain identical to the control -- while still halving the threadgroup count, and it STILL loses, by ~2.7% on the GPU. So the chain explains most of the long arm's 9% (9.3 -> 2.7), and the remaining 2.7% is the threadgroup-level saving being real but outweighed by 128 threads' worth of scheduling. The fixed cost per row is genuinely small at this geometry, which is what the kernel comment's '2.5 blocks per thread' arithmetic predicted and why the old 15% datum could never have been a fixed-cost saving.",
+      "what_this_does_not_say": "It does not price the pair alone: the call includes the reference sum6 fixed at 8 rows, so both arms are diluted equally and the deltas are the pair's. It does not try 32 rows a threadgroup; at 16 rows every distribution is already a loss, so a larger step is not motivated. It does not touch the sum6 or the dequant arithmetic, which remain the only places the format's 94 GB/s against 297 GB/s could be attacked. And it moves no KPI: the served default stays `NR0=4 / NSG=2`, and the whole-step gate still reads 0 of 129,280 differing at 0.991x.",
+      "status": "occupancy CLOSED by measurement: 16 rows a threadgroup is byte-identical and slower in BOTH distributions (1.027x wide, 1.093x long); instrument kept (600 and 601, defaults 2 and 4); served path unchanged; no KPI movement",
+      "extends": "rows 161, 162, 163",
+      "date": "2026-11-21"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

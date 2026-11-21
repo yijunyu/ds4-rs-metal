@@ -240,8 +240,15 @@ Coder export the arms are byte-identical -- **0 of 13,824 mid logits and 0 of
 halve the codebook loads and barriers per row, but 8 rows inside each simdgroup
 lengthen the serial chain, and that costs more than the fixed cost saves. The
 served default stays `NR0=4`, and the whole-step gate re-read 0 of 129,280
-differing at 0.991x. The one shape still untested is **(NSG=4, NR0=4)**: the same
-16 rows a threadgroup but 4 rows a simdgroup and 128 threads, so the per-thread
-chain does not lengthen. It needs the `svalues`/`ssigns` load guarded at the
-256/128 bounds -- both overrun at NSG=4 -- and a sum6 arm would need our own
-sum6, which does not exist.
+differing at 0.991x. The one shape this left untested was `(NSG=4, NR0=4)`.
+
+**Both 16-row shapes measured 2026-11-21, and both lose.** NSG is now function
+constant 600 too, the loads are bounded at 256/128, and the same instrument runs
+a rotation of all three geometries in one process (`set_slots6_pair_nsg`). Byte
+identity holds in both arms (0 of 13,824 mid, 0 of 5,120 out). GPU: control
+0.5022 ms, `(4,4)` **1.029x / 1.026x SLOWER**, `(8,2)` **1.096x / 1.091x
+SLOWER**; wall 0.997-1.019x and 1.012-1.041x. Removing the serial-chain penalty
+cuts the long arm's damage from 9% to under 3%, but the wide arm still loses:
+the threadgroup-level saving is real and smaller than the cost of the extra
+warp. **Occupancy is closed in every distribution at 16 rows.** The next lever
+is the dequant arithmetic itself, not the grid.
