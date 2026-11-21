@@ -24,6 +24,10 @@ constant short ds4_slots6_pair_nsg [[function_constant(600)]];
 // GARBAGE, so a test can price the load path against the full kernel. 0 is the
 // served path. The same trick the q5_K family used for the same question.
 constant bool ds4_slots6_pair_loadonly [[function_constant(602)]];
+// Index 603. OUR slots6 pair only: 1 keeps the codebook gathers and the sign
+// selects but replaces the four float4 dots with plain adds, so a test can price
+// the DOT work separately from the gather/select work. GARBAGE output; timed only.
+constant bool ds4_slots6_pair_nodot [[function_constant(603)]];
 
 struct block_q5_K_ext {
     half d;
@@ -1258,8 +1262,21 @@ kernel void ds4_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
                 const float4 su0 = select(float4(1.f), float4(-1.f), ((uint4(signu) >> uint4(0u,1u,2u,3u)) & 1u) != 0u);
                 const float4 su1 = select(float4(1.f), float4(-1.f), ((uint4(signu) >> uint4(4u,5u,6u,7u)) & 1u) != 0u);
 
-                sg += dot(v0 * g0, sg0) + dot(v1 * g1, sg1);
-                su += dot(v0 * u0, su0) + dot(v1 * u1, su1);
+                if (ds4_slots6_pair_nodot) {
+                    // NO-DOT DIAGNOSTIC (603). Consume ONE lane of each gathered
+                    // float4 with an add. The first version summed all four lanes
+                    // and measured SLOWER than the full kernel (0.359 vs 0.281 ms):
+                    // 32 scalar adds per l are not cheaper than the four dots they
+                    // replaced, so that arm removed nothing. One add per vector
+                    // keeps the 8-byte loads live; the compiler may narrow the
+                    // four-lane sign select to the consumed lane, which is the
+                    // caveat on what this arm prices.
+                    sg += g0.x + g1.x + sg0.x + sg1.x;
+                    su += u0.x + u1.x + su0.x + su1.x;
+                } else {
+                    sg += dot(v0 * g0, sg0) + dot(v1 * g1, sg1);
+                    su += dot(v0 * u0, su0) + dot(v1 * u1, su1);
+                }
             }
             }
             sumg[row] += dg * sg;

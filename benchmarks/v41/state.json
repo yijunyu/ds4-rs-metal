@@ -2073,6 +2073,16 @@
       "status": "pair is 53.0% dequant arithmetic with a 265.9 GB/s load path; CRSI round 1 prospective, prediction realised; instrument kept (function constant 602, default false); no KPI movement",
       "extends": "rows 163, 164, 165",
       "date": "2026-11-21"
+    },
+    {
+      "id": "the_pair_arithmetic_is_94_6_percent_the_four_dots_and_a_dot_is_already_minimal_so_bit_identity_closes_the_arithmetic_lever_2026_11_21",
+      "finding": "Row 166 put the pair's arithmetic at 53.0% without saying which part. A second diagnostic mode (function constant 603) keeps the codebook gathers and sign selects and replaces the four float4 dots with minimal lane consumption; the three modes are priced by doubling each at the served geometry. Layer 10, six experts: **full 0.2946 ms, no-dot 0.1445 ms, load-only 0.1359 ms**. Arithmetic 0.1587 ms = **dots 0.1501 (94.6%) + gather/select 0.0086 (5.4%)**. CRSI round 2's prediction (`no-dot <= 0.21 ms`) was realised.",
+      "the_first_no_dot_version_was_not_a_removal": "It summed all four lanes of every gathered float4 and consumed every sign lane with adds -- 32 scalar adds per l -- and measured **SLOWER than the full kernel (0.359 vs 0.281 ms)**. Replacing dots with comparable arithmetic removes nothing; the arm only becomes a dot removal when each float4 is consumed by one add. That version is recorded because it is the same class of error the campaign keeps meeting: a test that changes the instruction mix and reports the change as a saving.",
+      "what_it_means": "The pair's arithmetic is the four `dot(v*g, sign)` reductions, and a dot over a float4 is already 4 multiplies + 3 adds. Any rewrite that changes the ORDER or the TYPE of that accumulation changes the bits, and the campaign's gate is byte-identity. So the 53% is required work, not a lever: with the occupancy shapes closed (rows 163/164), the pair at a 265.9 GB/s load path (row 166) and its arithmetic itemised here, the pair has no remaining lever under the gate except the byte format, which is fixed by the model. The campaign's 3.4x to llama.cpp does not come from this kernel's arithmetic.",
+      "what_this_does_not_say": "It prices the PAIR only; the sum6 (Q2_K down) is still unsplit and could differ. The no-dot arm consumes ONE lane of each four-lane sign select, so the 5.4% gather/select figure is a LOWER bound -- the compiler may narrow the selects to that lane and 0.0086 ms then understates them; the dots figure is robust because removing them recovered 95% of the gap to the load path. It is one layer through a direct bridge call, not the served walk, and it moves no KPI.",
+      "status": "pair arithmetic is 94.6% dots; the dot is already minimal and bit-identity closes the arithmetic lever; second instrument kept (603, default false); no KPI movement",
+      "extends": "rows 163, 164, 165, 166",
+      "date": "2026-11-21"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

@@ -278,3 +278,13 @@ per-weight dequant. Removing all of it would save 0.155 ms a layer. The Q5_K
 family measured the same shape at ~60% / ~255 GB/s, so this is the cost of 2-bit
 block dequant, not an IQ2_XXS quirk. The sum6 is still unsplit. Instrument:
 `tests/v41_slots6_loadonly.rs`, `DS4_BENCH_SLOTS6_LOADONLY=1`.
+
+**That arithmetic is 94.6% the four dots, and a dot is already minimal
+(2026-11-21).** A no-dot mode (constant 603) keeps the gathers and sign selects
+and replaces the dots with minimal consumption: **full 0.2946, no-dot 0.1445,
+load-only 0.1359 ms**; arithmetic 0.1587 = dots 0.1501 (94.6%) + gather/select
+0.0086 (5.4%). A float4 dot is 4 multiplies + 3 adds; changing their order or
+type changes the bits, and byte identity is the gate. **So the pair has no
+remaining lever under the gate except the byte format, which is the model's.**
+The first no-dot version summed all four lanes and measured SLOWER than the full
+kernel (0.359 vs 0.281) -- replacing dots with comparable adds removes nothing.

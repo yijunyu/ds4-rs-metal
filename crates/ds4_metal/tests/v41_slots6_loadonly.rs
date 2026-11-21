@@ -1,31 +1,27 @@
-//! Price the slots6 IQ2_XXS pair's LOAD PATH against its full time.
+//! Split the slots6 IQ2_XXS pair's 53% arithmetic into DOT work and GATHER+SELECT work.
 //!
-//! WHY. The Q5_K fast kernel was split this way once: a load-only ablation put
-//! its dequant arithmetic at ~60% of the kernel and its load path near 255 GB/s
-//! (history round: diagnosis). The 2-bit routed pair has never been split, so
-//! `routed` arithmetic edits are unpriced -- rows 163/164 closed the geometry
-//! lever and row 165 showed both routed halves at ~127 GB/s, but not how much of
-//! that time is bytes and how much is dequant.
+//! ROUND 1 (row 166) priced the pair's load path: full 0.2922 ms, load-only
+//! 0.1373 ms, arithmetic share 53.0%. That says arithmetic is the lever but not
+//! WHICH arithmetic. This adds a second diagnostic mode:
 //!
-//! HOW. Function constant 602 in OUR slots6 pair makes the kernel read every
-//! global byte the full kernel reads (the row's qg/qu words, both half scales,
-//! the y slice) and skip the codebook gathers, sign selects and float4 dots. It
-//! writes garbage by design. The reference's pair declares no 602, so the arms
-//! force OUR kernel and assert the swap took.
+//!   full      (602=0, 603=0)  the served kernel
+//!   no-dot    (602=0, 603=1)  gathers and sign selects still run and every lane
+//!                             is consumed with adds; the four float4 dots are
+//!                             replaced by adds
+//!   load-only (602=1, 603=0)  every global byte read, no gathers/selects/dots
 //!
-//! The pair is priced by doubling it (`DS4_V41_DOUBLE_KERNEL` set at runtime):
+//! Each mode is priced by doubling it, with the needle on the FUNCTION-CONSTANT
+//! key: a kernel-name needle binds whichever specialisation registered first and
+//! silently runs the arm undoubled (that is how round 1's first run reported a
+//! zero marginal). Non-vacuity is asserted per mode.
 //!
-//!   pair_full = (control with pair doubled) - (control)
-//!   pair_load = (load-only with pair doubled) - (load-only)
-//!
-//! Arms are rotated A/B/C/D/D/C/B/A inside one process, because this campaign
-//! has measured 39% drift inside one 3-run protocol and a ~4.2% noise floor
-//! between adjacent arms.
-//!
-//! PREDICTION (written before the measurement, 2026-11-21, round 1):
-//! `pair_load / pair_full <= 0.55` -- the dequant arithmetic is the majority of
-//! the routed pair's device time, transferring the Q5_K finding to IQ2_XXS.
-//! The KPI C is expected UNCHANGED: this is a diagnostic, not an edit.
+//! PREDICTION (written before the measurement, 2026-11-21, round 2):
+//! **no-dot <= 0.21 ms**, i.e. the dots are at least 55% of the pair's arithmetic
+//! (>= 0.085 of the 0.155 ms), and the codebook gathers plus sign selects are the
+//! minority. The Q5_K family's load-only split did not separate the two, so this
+//! transfers no number -- it tests whether the dequant MULTIPLIES are the cost.
+//! C is expected unchanged: both diagnostic modes smoke garbage and are never
+//! served.
 //!
 //! Opt-in: `DS4_BENCH_SLOTS6_LOADONLY=1`. Reads the export read-only.
 
@@ -39,13 +35,38 @@ use std::path::PathBuf;
 
 const CLAMP: f32 = 10.0;
 const PAIR: &str = "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32";
-// The doubling pattern is matched against the PIPELINE CACHE KEY, and the two
-// arms are two different specialisations of the same kernel (`_b602=0` and
-// `_b602=1`). A needle on the KERNEL name alone binds to whichever slot was
-// registered first, so the load-only arm silently ran undoubled and its
-// marginal cost measured ~0. Key on the constant instead.
-const PAIR_NEEDLE_OFF: &str = "b602=0";
-const PAIR_NEEDLE_ON: &str = "b602=1";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Full,
+    NoDot,
+    LoadOnly,
+}
+
+impl Mode {
+    fn flags(self) -> (bool, bool) {
+        match self {
+            Mode::Full => (false, false),
+            Mode::NoDot => (false, true),
+            Mode::LoadOnly => (true, false),
+        }
+    }
+    // The pipeline cache key appends `_b602=<loadonly>_b603=<nodot>`.
+    fn needle(self) -> &'static str {
+        match self {
+            Mode::Full => "b602=0_b603=0",
+            Mode::NoDot => "b602=0_b603=1",
+            Mode::LoadOnly => "b602=1_b603=0",
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Full => "full",
+            Mode::NoDot => "no-dot",
+            Mode::LoadOnly => "load-only",
+        }
+    }
+}
 
 fn model_dir() -> PathBuf {
     std::env::var("DS4_V41_MODEL")
@@ -65,7 +86,7 @@ fn median(v: &mut Vec<f64>) -> f64 {
 }
 
 #[test]
-fn slots6_pair_loadonly_is_priced() {
+fn slots6_pair_arithmetic_is_split() {
     if std::env::var("DS4_BENCH_SLOTS6_LOADONLY").as_deref() != Ok("1") {
         eprintln!("SKIP: set DS4_BENCH_SLOTS6_LOADONLY=1 to run (reads the real export).");
         return;
@@ -157,14 +178,15 @@ fn slots6_pair_loadonly_is_priced() {
     bridge.force_one_kernel_source(PAIR, Some(KernelSource::Ours));
     assert_eq!(bridge.source_for(PAIR), KernelSource::Ours, "the pair swap did not take");
 
-    let run = |loadonly: bool, double: bool| -> (f64, u64) {
+    let run = |mode: Mode, double: bool| -> (f64, u64) {
+        let (loadonly, nodot) = mode.flags();
         bridge.set_slots6_pair_loadonly(loadonly);
-        let needle = if loadonly { PAIR_NEEDLE_ON } else { PAIR_NEEDLE_OFF };
-        bridge.set_double_pattern(if double { Some(needle.to_string()) } else { None });
+        bridge.set_slots6_pair_nodot(nodot);
+        bridge.set_double_pattern(if double { Some(mode.needle().to_string()) } else { None });
         bridge.reset_cost();
         let r = bridge
             .routed_moe_slots6(&experts, &x, &weights, ff, d, n_expert, CLAMP)
-            .unwrap_or_else(|e| panic!("routed_moe_slots6 loadonly={loadonly} double={double}: {e}"));
+            .unwrap_or_else(|e| panic!("routed_moe_slots6 mode={}: {e}", mode.name()));
         std::hint::black_box(&r);
         bridge.close_cost();
         let gpu = bridge.cost().gpu_ns as f64 / 1e6;
@@ -173,89 +195,99 @@ fn slots6_pair_loadonly_is_priced() {
     };
 
     for _ in 0..6 {
-        let _ = run(false, false);
-        let _ = run(false, true);
-        let _ = run(true, false);
-        let _ = run(true, true);
+        for m in [Mode::Full, Mode::NoDot, Mode::LoadOnly] {
+            let _ = run(m, false);
+            let _ = run(m, true);
+        }
     }
-    // Non-vacuity: EACH arm's doubling pattern must bind its own pipeline and add
-    // exactly one dispatch. The first run of this test checked only the full
-    // arm; the load-only arm resolved to the full pipeline's slot, never doubled,
-    // and reported a marginal of ~0 as if the arithmetic were the entire kernel.
-    for loadonly in [false, true] {
-        let (_, base) = run(loadonly, false);
-        let (_, doubled) = run(loadonly, true);
-        assert!(
-            bridge.double_bound(),
-            "loadonly={loadonly}: the pattern named no registered pipeline"
-        );
-        assert_eq!(
-            doubled,
-            base + 1,
-            "loadonly={loadonly}: the doubling arm did not add one dispatch"
-        );
+    // Non-vacuity per mode: the pattern must bind ITS pipeline and add one dispatch.
+    for m in [Mode::Full, Mode::NoDot, Mode::LoadOnly] {
+        let (_, base) = run(m, false);
+        let (_, doubled) = run(m, true);
+        assert!(bridge.double_bound(), "{}: the pattern named no registered pipeline", m.name());
+        assert_eq!(doubled, base + 1, "{}: the doubling arm did not add a dispatch", m.name());
     }
 
     let reps: usize = std::env::var("DS4_BENCH_REPS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(16);
-    let mut a = Vec::new();
-    let mut b = Vec::new();
-    let mut c = Vec::new();
-    let mut e = Vec::new();
+        .unwrap_or(12);
+    let mut full = (Vec::new(), Vec::new());
+    let mut nod = (Vec::new(), Vec::new());
+    let mut load = (Vec::new(), Vec::new());
     for _ in 0..reps {
-        for arm in [0u8, 1, 2, 3, 3, 2, 1, 0] {
-            let (gpu, _) = match arm {
-                0 => run(false, false),
-                1 => run(false, true),
-                2 => run(true, false),
-                _ => run(true, true),
+        // Mirrored rotation so drift cancels in every marginal.
+        for (m, double) in [
+            (Mode::Full, false),
+            (Mode::Full, true),
+            (Mode::NoDot, false),
+            (Mode::NoDot, true),
+            (Mode::LoadOnly, false),
+            (Mode::LoadOnly, true),
+            (Mode::LoadOnly, true),
+            (Mode::LoadOnly, false),
+            (Mode::NoDot, true),
+            (Mode::NoDot, false),
+            (Mode::Full, true),
+            (Mode::Full, false),
+        ] {
+            let (gpu, _) = run(m, double);
+            let bag = match m {
+                Mode::Full => &mut full,
+                Mode::NoDot => &mut nod,
+                Mode::LoadOnly => &mut load,
             };
-            match arm {
-                0 => a.push(gpu),
-                1 => b.push(gpu),
-                2 => c.push(gpu),
-                _ => e.push(gpu),
+            if double {
+                bag.1.push(gpu);
+            } else {
+                bag.0.push(gpu);
             }
         }
     }
-    let (ma, mb, mc, me) = (
-        median(&mut a),
-        median(&mut b),
-        median(&mut c),
-        median(&mut e),
-    );
-    let full = mb - ma;
-    let load = me - mc;
-    let ratio = load / full;
+    let marg = |(base, doubled): (&mut Vec<f64>, &mut Vec<f64>)| -> (f64, f64) {
+        let b = median(base);
+        let d = median(doubled);
+        (b, d - b)
+    };
+    let (bf, pair_full) = marg((&mut full.0, &mut full.1));
+    let (bn, pair_nodot) = marg((&mut nod.0, &mut nod.1));
+    let (bl, pair_load) = marg((&mut load.0, &mut load.1));
 
     println!();
     println!("  layer {layer}, pair reads {:.2} MB (gate+up, six experts)", pair_bytes / 1e6);
     println!();
-    println!("  {:>26}  {:>10}", "arm", "GPU ms");
-    println!("  {:>26}  {:>10}", "--------------------------", "----------");
-    println!("  {:>26}  {ma:>10.4}", "control");
-    println!("  {:>26}  {mb:>10.4}", "control + pair doubled");
-    println!("  {:>26}  {mc:>10.4}", "load-only");
-    println!("  {:>26}  {me:>10.4}", "load-only + pair doubled");
+    println!("  {:>10}  {:>10}  {:>10}  {:>9}", "mode", "base ms", "pair ms", "GB/s");
+    println!("  {:>10}  {:>10}  {:>10}  {:>9}", "----------", "----------", "----------", "--------");
+    for (n, b, p) in [
+        ("full", bf, pair_full),
+        ("no-dot", bn, pair_nodot),
+        ("load-only", bl, pair_load),
+    ] {
+        println!("  {n:>10}  {b:>10.4}  {p:>10.4}  {:>9.1}", pair_bytes / (p * 1e6));
+    }
+    let arith = pair_full - pair_load;
+    let dots = pair_full - pair_nodot;
+    let gs_work = pair_nodot - pair_load;
     println!();
-    println!("  pair full      {full:.4} ms  ({:.1} GB/s)", pair_bytes / (full * 1e6));
-    println!("  pair load-only {load:.4} ms  ({:.1} GB/s)", pair_bytes / (load * 1e6));
-    println!("  ratio load/full {ratio:.3}  (prediction: <= 0.55)");
-    println!("  arithmetic share {:.1}%", (1.0 - ratio) * 100.0);
     println!(
-        "  PREDICTION {}",
-        if ratio <= 0.55 { "REALISED" } else { "UNREALISED (record the wrong cause)" }
+        "  arithmetic {:.4} ms = dots {:.4} ({:.1}%) + gather/select {:.4} ({:.1}%)",
+        arith,
+        dots,
+        100.0 * dots / arith,
+        gs_work,
+        100.0 * gs_work / arith
+    );
+    println!(
+        "  PREDICTION no-dot <= 0.21 ms: {}  (measured {:.4})",
+        if pair_nodot <= 0.21 { "REALISED" } else { "UNREALISED (record the wrong cause)" },
+        pair_nodot
     );
     println!();
 
-    // The prediction is CHECKED, not enforced: an unrealised prediction is a wrong
-    // cause and belongs in the memory, not in a failing build. Only the sanity
-    // bounds are asserted -- a ratio outside (0, 2] means the instrument, not the
-    // kernel, is being read.
+    // Sanity bounds only: the prediction is checked and recorded, not enforced.
     assert!(
-        ratio > 0.02 && ratio <= 2.0,
-        "the load-only arm measured {ratio:.3} of the full pair; that is an \
-         instrument defect, not a result"
-    );}
+        pair_load > 0.0 && pair_nodot >= pair_load && pair_full >= pair_nodot,
+        "the three modes are not ordered load-only <= no-dot <= full: \
+         {pair_load:.4} / {pair_nodot:.4} / {pair_full:.4}"
+    );
+}

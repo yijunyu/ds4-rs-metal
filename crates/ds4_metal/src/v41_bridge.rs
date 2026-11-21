@@ -312,6 +312,10 @@ pub struct V41Bridge {
     /// and writes garbage, so a test can price the load path against the full
     /// kernel. Never served; default false.
     slots6_pair_loadonly: std::sync::atomic::AtomicBool,
+    /// OUR slots6 pair, no-dot diagnostic (Metal function constant 603): keeps the
+    /// codebook gathers and sign selects, replaces the four float4 dots with adds.
+    /// GARBAGE output; timed only. Default false.
+    slots6_pair_nodot: std::sync::atomic::AtomicBool,
     /// Expert-id pool misses then hits, indexed by `usize::from(hit)`.
     live_expert: [std::sync::atomic::AtomicU64; 2],
     /// `DS4_V41_DOUBLE_KERNEL=<substring>`: issue every dispatch of the
@@ -1195,6 +1199,7 @@ impl V41Bridge {
             slots6_pair_nr0: std::sync::atomic::AtomicU32::new(4),
             slots6_pair_nsg: std::sync::atomic::AtomicU32::new(2),
             slots6_pair_loadonly: std::sync::atomic::AtomicBool::new(false),
+            slots6_pair_nodot: std::sync::atomic::AtomicBool::new(false),
             live_expert: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             live_kernel: std::sync::atomic::AtomicUsize::new(usize::MAX),
             live_kernel_used: std::sync::atomic::AtomicBool::new(true),
@@ -1682,6 +1687,17 @@ impl V41Bridge {
 
     pub fn slots6_pair_loadonly(&self) -> bool {
         self.slots6_pair_loadonly
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// No-dot diagnostic for OUR slots6 pair (function constant 603).
+    pub fn set_slots6_pair_nodot(&self, on: bool) {
+        self.slots6_pair_nodot
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn slots6_pair_nodot(&self) -> bool {
+        self.slots6_pair_nodot
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -10753,6 +10769,7 @@ impl V41Bridge {
         let pair_nr0 = self.slots6_pair_nr0();
         let pair_nsg = self.slots6_pair_nsg();
         let pair_loadonly = self.slots6_pair_loadonly();
+        let pair_nodot = self.slots6_pair_nodot();
         let pair_name = "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32";
         let pair_src = self.source_for_available(pair_name)?;
         // His slots6 pair bakes N_R0_IQ2_XXS=4, its codebook load is unguarded,
@@ -10762,13 +10779,14 @@ impl V41Bridge {
         if pair_src == KernelSource::Antirez
             && (pair_nr0 != ROUTED_NR0 as u32
                 || pair_nsg != ROUTED_NSG as u32
-                || pair_loadonly)
+                || pair_loadonly
+                || pair_nodot)
         {
             bail!(
                 "the reference slots6 pair hardcodes N_R0_IQ2_XXS={ROUTED_NR0}, has an \
-                 unguarded codebook load and declares no load-only constant, so NR0 \
-                 {pair_nr0} / NSG {pair_nsg} / loadonly {pair_loadonly} needs our kernel; \
-                 force \
+                 unguarded codebook load and declares no diagnostic constant, so NR0 \
+                 {pair_nr0} / NSG {pair_nsg} / loadonly {pair_loadonly} / nodot \
+                 {pair_nodot} needs our kernel; force \
                  DS4_V41_KERNEL_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32=ours"
             );
         }
@@ -10777,7 +10795,7 @@ impl V41Bridge {
                 self.specialised_shorts_src(
                     pair_name,
                     &[(600, pair_nsg as i16), (601, pair_nr0 as i16)],
-                    &[(602, pair_loadonly)],
+                    &[(602, pair_loadonly), (603, pair_nodot)],
                 )?
             }
             KernelSource::Antirez => {
