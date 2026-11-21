@@ -267,3 +267,14 @@ kernels' rate. Both formats -- IQ2_XXS 66 B blocks and Q2_K 84 B blocks -- land
 at the same ~127 GB/s, so the deficit is per-weight arithmetic, not block size
 or one bad kernel. Instrument: `tests/v41_slots6_kernel_split.rs`,
 `DS4_BENCH_SLOTS6_SPLIT=1`.
+
+**The pair is 53% dequant arithmetic, and its load path already runs at 266 GB/s
+(2026-11-21).** A load-only arm of our slots6 pair (function constant 602) reads
+every global byte the full kernel reads and skips the codebook gathers, sign
+selects and dots. Priced by doubling: **pair full 0.2922 ms (124.9 GB/s),
+load-only 0.1373 ms (265.9 GB/s), arithmetic share 53.0%**. Against the ~297 GB/s
+the dense sites reach, the bytes are nearly free; the whole remaining deficit is
+per-weight dequant. Removing all of it would save 0.155 ms a layer. The Q5_K
+family measured the same shape at ~60% / ~255 GB/s, so this is the cost of 2-bit
+block dequant, not an IQ2_XXS quirk. The sum6 is still unsplit. Instrument:
+`tests/v41_slots6_loadonly.rs`, `DS4_BENCH_SLOTS6_LOADONLY=1`.

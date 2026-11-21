@@ -2064,6 +2064,15 @@
       "status": "pair 126-127 GB/s, sum6 128-130 GB/s, cold/warm 0.99x; the 94 GB/s premise corrected as a site blend; both routed halves dequant-bound and equal; new opt-in instrument; no KPI movement",
       "extends": "rows 144, 148, 156, 161, 163, 164",
       "date": "2026-11-21"
+    },
+    {
+      "id": "the_routed_pair_is_53_percent_dequant_arithmetic_and_its_load_path_already_runs_at_266_GBs_so_only_the_arithmetic_is_left_2026_11_21",
+      "finding": "Row 165 showed both routed halves at ~127 GB/s and called them compute-bound; it could not say how much of that time is bytes. A load-only arm of OUR slots6 pair (Metal function constant 602) now answers it. The kernel reads every GLOBAL byte the full kernel reads -- the row's qg/qu words, both half scales, the y slice in registers -- and skips the four l-groups: codebook gathers, sign selects and float4 dots. Output is garbage; the arm is timed, never compared. Priced by doubling the pair at runtime, with a needle on the function-constant key because a kernel-name needle binds whichever specialisation was registered first (the first version of this test did exactly that and the load-only arm silently ran undoubled, reporting a 0 marginal). Layer 10 of the Coder export, six experts, interleaved A/B/C/D/D/C/B/A: **pair full 0.2922 ms (124.9 GB/s), pair load-only 0.1373 ms (265.9 GB/s), ratio 0.470, arithmetic share 53.0%**. CRSI round 1's prediction was `load/full <= 0.55`; it was realised.",
+      "what_it_means": "The load path already runs at 265.9 GB/s, against the ~297 GB/s the three dense sites reach, so the bytes are nearly free and the deficit is entirely the per-weight dequant. That gives arithmetic edits a target and a ceiling: removing ALL the arithmetic would save 53% of the pair, 0.155 ms a layer. The Q5_K family measured the same shape once at ~60% arithmetic and a ~255 GB/s load path, so this is not an IQ2_XXS quirk -- it is what 2-bit block dequant costs on this machine.",
+      "what_this_does_not_say": "It prices the PAIR only; the sum6 (Q2_K down) is still unsplit, and with the pair at 53% arithmetic the sum6 is the next place to look. It is one layer of one export through a direct bridge call, not the served 40-layer walk. It does not move C: the face is a diagnostic, the served path stays loadonly=false, and no KPI was re-sampled. And it does not say which arithmetic: the gathers, the sign selects and the four dots are priced together, not separately.",
+      "status": "pair is 53.0% dequant arithmetic with a 265.9 GB/s load path; CRSI round 1 prospective, prediction realised; instrument kept (function constant 602, default false); no KPI movement",
+      "extends": "rows 163, 164, 165",
+      "date": "2026-11-21"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

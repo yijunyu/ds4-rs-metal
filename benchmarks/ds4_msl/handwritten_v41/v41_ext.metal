@@ -20,6 +20,10 @@ constant short ds4_slots6_pair_nr0 [[function_constant(601)]];
 // OUR slots6 pair reads its threadgroup height from the host too. 600 and 601 are
 // both needed because the lever is the PRODUCT: rows per threadgroup is NSG*NR0.
 constant short ds4_slots6_pair_nsg [[function_constant(600)]];
+// Index 602. OUR slots6 pair only: 1 skips the dequant arithmetic and returns
+// GARBAGE, so a test can price the load path against the full kernel. 0 is the
+// served path. The same trick the q5_K family used for the same question.
+constant bool ds4_slots6_pair_loadonly [[function_constant(602)]];
 
 struct block_q5_K_ext {
     half d;
@@ -1225,6 +1229,17 @@ kernel void ds4_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
 
             float sg = 0.f;
             float su = 0.f;
+            if (ds4_slots6_pair_loadonly) {
+                // LOAD-ONLY DIAGNOSTIC. Every GLOBAL byte the full kernel reads is
+                // still read: this row's qg/qu words, both half scales, and the y
+                // slice (in registers). They are folded into sg/su so the compiler
+                // cannot delete the loads. The four l-groups -- codebook gathers,
+                // sign selects and float4 dots -- are skipped. Output is GARBAGE by
+                // design; this arm is timed, never compared.
+                sg = (float)((uint)aux8g[0] + (uint)aux8u[0] + (aux32g & 0xffu));
+                su = (float)((uint)aux8g[3] + (uint)aux8u[3] + (aux32u & 0xffu));
+                sg += yl[0] + yl[31];
+            } else {
             for (short l = 0; l < 4; ++l) {
                 const threadgroup uchar *gridg = (const threadgroup uchar *)(svalues + aux8g[l]);
                 const threadgroup uchar *gridu = (const threadgroup uchar *)(svalues + aux8u[l]);
@@ -1245,6 +1260,7 @@ kernel void ds4_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
 
                 sg += dot(v0 * g0, sg0) + dot(v1 * g1, sg1);
                 su += dot(v0 * u0, su0) + dot(v1 * u1, su1);
+            }
             }
             sumg[row] += dg * sg;
             sumu[row] += du * su;

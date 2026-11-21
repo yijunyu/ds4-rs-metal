@@ -307,6 +307,11 @@ pub struct V41Bridge {
     /// doubles the threads while keeping 4 rows a simdgroup. Our kernel's codebook
     /// loads are bounded so a wider threadgroup cannot overrun the tables.
     slots6_pair_nsg: std::sync::atomic::AtomicU32,
+    /// OUR slots6 pair, load-only diagnostic (Metal function constant 602). On,
+    /// the kernel reads the same global bytes but skips the dequant arithmetic
+    /// and writes garbage, so a test can price the load path against the full
+    /// kernel. Never served; default false.
+    slots6_pair_loadonly: std::sync::atomic::AtomicBool,
     /// Expert-id pool misses then hits, indexed by `usize::from(hit)`.
     live_expert: [std::sync::atomic::AtomicU64; 2],
     /// `DS4_V41_DOUBLE_KERNEL=<substring>`: issue every dispatch of the
@@ -1189,6 +1194,7 @@ impl V41Bridge {
             bf16_skip_forced: std::sync::atomic::AtomicBool::new(false),
             slots6_pair_nr0: std::sync::atomic::AtomicU32::new(4),
             slots6_pair_nsg: std::sync::atomic::AtomicU32::new(2),
+            slots6_pair_loadonly: std::sync::atomic::AtomicBool::new(false),
             live_expert: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             live_kernel: std::sync::atomic::AtomicUsize::new(usize::MAX),
             live_kernel_used: std::sync::atomic::AtomicBool::new(true),
@@ -1659,6 +1665,23 @@ impl V41Bridge {
 
     pub fn slots6_pair_nsg(&self) -> u32 {
         self.slots6_pair_nsg
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Load-only diagnostic for OUR slots6 pair (function constant 602).
+    ///
+    /// On, the kernel still reads every global byte the full kernel reads but
+    /// skips the codebook gathers, sign selects and float4 dots, and writes
+    /// garbage. It exists to price the load path against the full kernel; it is
+    /// never a served configuration. The reference's slots6 pair does not
+    /// declare 602, so the dispatch site refuses this arm on his kernel.
+    pub fn set_slots6_pair_loadonly(&self, on: bool) {
+        self.slots6_pair_loadonly
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn slots6_pair_loadonly(&self) -> bool {
+        self.slots6_pair_loadonly
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -10729,19 +10752,23 @@ impl V41Bridge {
         // labelled 8, the control-against-control failure this campaign has hit.
         let pair_nr0 = self.slots6_pair_nr0();
         let pair_nsg = self.slots6_pair_nsg();
+        let pair_loadonly = self.slots6_pair_loadonly();
         let pair_name = "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32";
         let pair_src = self.source_for_available(pair_name)?;
-        // His slots6 pair bakes N_R0_IQ2_XXS=4 and its codebook load is
-        // unguarded, so neither a different NR0 nor a wider threadgroup is
+        // His slots6 pair bakes N_R0_IQ2_XXS=4, its codebook load is unguarded,
+        // and it declares no load-only constant, so none of these arms is
         // expressible there. Refuse rather than run the control under an
         // experimental label.
         if pair_src == KernelSource::Antirez
-            && (pair_nr0 != ROUTED_NR0 as u32 || pair_nsg != ROUTED_NSG as u32)
+            && (pair_nr0 != ROUTED_NR0 as u32
+                || pair_nsg != ROUTED_NSG as u32
+                || pair_loadonly)
         {
             bail!(
-                "the reference slots6 pair hardcodes N_R0_IQ2_XXS={ROUTED_NR0} and has an \
-                 unguarded codebook load, so NR0 {pair_nr0} / NSG {pair_nsg} needs our \
-                 kernel; force \
+                "the reference slots6 pair hardcodes N_R0_IQ2_XXS={ROUTED_NR0}, has an \
+                 unguarded codebook load and declares no load-only constant, so NR0 \
+                 {pair_nr0} / NSG {pair_nsg} / loadonly {pair_loadonly} needs our kernel; \
+                 force \
                  DS4_V41_KERNEL_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32=ours"
             );
         }
@@ -10750,7 +10777,7 @@ impl V41Bridge {
                 self.specialised_shorts_src(
                     pair_name,
                     &[(600, pair_nsg as i16), (601, pair_nr0 as i16)],
-                    &[],
+                    &[(602, pair_loadonly)],
                 )?
             }
             KernelSource::Antirez => {
