@@ -462,8 +462,14 @@ on GPU timestamps, eight windows a buffer: the served q5_K fast matvec reads
 271.6 at 8192x5120, i.e. **0.93-1.20x a dense f32 matvec** on the same bytes. The
 sum6's cold load path reaches 437-442 and DRAM ~800, so the frame (rows per
 simdgroup/threadgroup, threads in flight) is the limit. NSG/NR0 on the fast
-kernel is on the do-not-repeat list from noisier instruments; re-pricing it here
-is the owner's call.
+kernel is on the do-not-repeat list from noisier instruments.
+
+**Re-priced in row 192 and CONFIRMED.** A verbatim clone with NSG/nr0 as
+constants 607/608, nine geometries, cold and GPU-timed, two runs agreeing to 1%:
+every geometry is bit-identical to the served kernel, and the served (2,2) is
+the fastest. One row a simdgroup loses 31-44%, and 16 rows a threadgroup lose 15-26%.
+(4,2) is within +/-3% of the clone's (2,2), with the sign changing by shape. The
+top site's grid is closed; what remains is the kernel's per-thread structure.
 
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte

@@ -296,6 +296,132 @@ kernel void ds4_laguna_q5_K_matvec_fast_f32(
     (void)tid_unused;
 }
 
+// TEST-ONLY GEOMETRY CLONE of ds4_laguna_q5_K_matvec_fast_f32 (row 192). The
+// body is the served kernel's, copied verbatim; only NSG (simdgroups a
+// threadgroup, constant 607) and nr0 (rows a simdgroup, constant 608, <= 8) are
+// read from the host. A row's arithmetic does not depend on either -- each row is
+// still one simdgroup's lane partials over blocks i = ix, ix+4, ..., then one
+// simd_sum -- so every geometry is meant to give the served kernel's bits. Never
+// served; the served kernel above is untouched.
+constant short ds4_q5k_fast_nsg [[function_constant(607)]];
+constant short ds4_q5k_fast_nr0 [[function_constant(608)]];
+kernel void ds4_laguna_q5_K_matvec_fast_geom_f32(
+    device const  char* p0 [[ buffer(0) ]],
+    device const  float* p1 [[ buffer(1) ]],
+    device  float* p2 [[ buffer(2) ]],
+    constant uint&  in_dim       [[ buffer(3) ]],
+    constant uint&  out_dim      [[ buffer(4) ]],
+    constant uint&  n_tokens     [[ buffer(5) ]],
+    constant ulong& row_bytes    [[ buffer(6) ]],
+    constant uint&  rank         [[ buffer(7) ]],
+    uint3 tgpig    [[ threadgroup_position_in_grid ]],
+    uint tid_unused [[ thread_index_in_threadgroup ]],
+    uint tiisg     [[ thread_index_in_simdgroup ]],
+    uint sgitg     [[ simdgroup_index_in_threadgroup ]]
+)
+{
+    const short NSG = ds4_q5k_fast_nsg;
+    const short nr0 = ds4_q5k_fast_nr0;
+    constexpr int   QK_K = 256;
+    const int nb = (int)(in_dim / QK_K);
+    const int first_row = (int)((tgpig.x * NSG + sgitg) * nr0);
+    if (first_row >= (int)out_dim || tgpig.y >= n_tokens) return;
+
+    device const block_q5_K_ext * x =
+        (device const block_q5_K_ext *)(p0 + (uint64_t)first_row * row_bytes);
+    // Grouped layout: row0 / rank selects the input slice the row reads.
+    const uint group = (uint)first_row / rank;
+    device const float * yy = p1 + ((uint64_t)tgpig.y * (uint64_t)(out_dim / rank) + group) * in_dim;
+
+    float sumf[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    float yl[16], yh[16];
+
+    constexpr uint16_t kmask1 = 0x3f3f;
+    constexpr uint16_t kmask2 = 0x0f0f;
+    constexpr uint16_t kmask3 = 0xc0c0;
+
+    const short tid = (short)(tiisg/4);
+    const short ix  = (short)(tiisg%4);
+    const short iq  = (short)(tid/4);
+    const short ir  = (short)(tid%4);
+
+    const short l0 = (short)(8*ir);
+    const short q_offset = (short)(32*iq + l0);
+    const short y_offset = (short)(64*iq + l0);
+
+    const uint8_t hm1 = (uint8_t)(1u << (2*iq));
+    const uint8_t hm2 = (uint8_t)(hm1 << 1);
+    const uint8_t hm3 = (uint8_t)(hm1 << 4);
+    const uint8_t hm4 = (uint8_t)(hm2 << 4);
+
+    uint16_t sc16[4];
+    thread const uint8_t * sc8 = (thread const uint8_t *)sc16;
+
+    device const float * y1 = yy + ix*QK_K + y_offset;
+
+    for (int i = ix; i < nb; i += 4) {
+        device const uint8_t * q1 = x[i].qs + q_offset;
+        device const uint8_t * qh = x[i].qh + l0;
+        device const half * dh = &x[i].d;
+        device const uint16_t * a = (device const uint16_t *)x[i].scales + iq;
+
+        device const float * y2 = y1 + 128;
+        float4 sumy = {0.f, 0.f, 0.f, 0.f};
+        for (short l = 0; l < 8; ++l) {
+            yl[l+0] = y1[l+ 0]; sumy[0] += yl[l+0];
+            yl[l+8] = y1[l+32]; sumy[1] += yl[l+8];
+            yh[l+0] = y2[l+ 0]; sumy[2] += yh[l+0];
+            yh[l+8] = y2[l+32]; sumy[3] += yh[l+8];
+        }
+
+        for (short row = 0; row < nr0; ++row) {
+            device const uint8_t * q2 = q1 + 64;
+
+            sc16[0] = a[0] & kmask1;
+            sc16[1] = a[2] & kmask1;
+            sc16[2] = (uint16_t)(((a[4] >> 0) & kmask2) | ((a[0] & kmask3) >> 2));
+            sc16[3] = (uint16_t)(((a[4] >> 4) & kmask2) | ((a[2] & kmask3) >> 2));
+
+            float4 acc1 = {0.f, 0.f, 0.f, 0.f};
+            float4 acc2 = {0.f, 0.f, 0.f, 0.f};
+            for (short l = 0; l < 8; ++l) {
+                uint8_t h = qh[l];
+                acc1[0] += yl[l+0] * (q1[l] & 0x0F);
+                acc1[1] += yl[l+8] * (q1[l] & 0xF0);
+                acc1[2] += yh[l+0] * (q2[l] & 0x0F);
+                acc1[3] += yh[l+8] * (q2[l] & 0xF0);
+                acc2[0] += (h & hm1) ? yl[l+0] : 0.f;
+                acc2[1] += (h & hm2) ? yl[l+8] : 0.f;
+                acc2[2] += (h & hm3) ? yh[l+0] : 0.f;
+                acc2[3] += (h & hm4) ? yh[l+8] : 0.f;
+            }
+
+            sumf[row] += dh[0] * (sc8[0] * (acc1[0]      + 16.f*acc2[0]) +
+                                  sc8[1] * (acc1[1]/16.f + 16.f*acc2[1]) +
+                                  sc8[4] * (acc1[2]      + 16.f*acc2[2]) +
+                                  sc8[5] * (acc1[3]/16.f + 16.f*acc2[3])) -
+                         dh[1] * (sumy[0] * sc8[2] + sumy[1] * sc8[3] +
+                                  sumy[2] * sc8[6] + sumy[3] * sc8[7]);
+
+            q1 += row_bytes;
+            qh += row_bytes;
+            dh += row_bytes/2;
+            a  += row_bytes/2;
+        }
+
+        y1 += 4 * QK_K;
+    }
+
+    device float * dst_f32 = p2 + (uint64_t)tgpig.y * out_dim;
+    for (short row = 0; row < nr0 && first_row + row < (int)out_dim; ++row) {
+        const float tot = simd_sum(sumf[row]);
+        if (tiisg == 0u) {
+            dst_f32[first_row + row] = tot;
+        }
+    }
+    (void)tid_unused;
+}
+
 kernel void ds4_laguna_q5_K_matvec_fast_r_f32(
     device const  char* p0 [[ buffer(0) ]],
     device const  float* p1 [[ buffer(1) ]],

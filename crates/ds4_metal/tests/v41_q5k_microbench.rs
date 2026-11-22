@@ -1428,6 +1428,135 @@ fn the_q5k_matvec_is_priced_cold_against_a_dense_reader() {
     }
 }
 
+/// The fast q5_K kernel's GEOMETRY re-priced, cold, on GPU timestamps.
+///
+/// Row 191 found the top site at ~272-276 GB/s against 437-442 for the sum6's
+/// cold load path, and put the limit on the matvec frame. NSG=4 and NR0=1/4 on
+/// the fast kernel are on the do-not-repeat list as "noise or worse", from served
+/// rounds and wall clocks that rows 186/190 show cannot resolve a 1.5x clock
+/// swing. A verbatim clone (`ds4_laguna_q5_K_matvec_fast_geom_f32`, constants
+/// 607/608) runs every geometry; each is compared bit for bit with the SERVED
+/// kernel and timed against it in the same run.
+///
+/// Prediction, written before the first run (CRSI round 31): every geometry is
+/// bit-identical to the served kernel, and at least one with NSG*nr0 >= 8 is
+/// >= 10% faster than (2,2) at both served shapes.
+#[test]
+fn the_q5k_fast_geometry_is_priced_cold() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let block: usize = std::env::var("DS4_BENCH_REPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(6);
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    const WINDOWS: u64 = 8;
+    // (nsg, nr0); None is the served kernel itself.
+    let geoms: [Option<(i16, i16)>; 10] = [
+        None, Some((2, 2)), Some((2, 1)), Some((2, 4)), Some((4, 1)), Some((4, 2)),
+        Some((1, 4)), Some((4, 4)), Some((8, 1)), Some((2, 8)),
+    ];
+    let psos: Vec<metal::ComputePipelineState> = geoms
+        .iter()
+        .map(|g| match g {
+            None => bridge.ours_pipeline("laguna_q5_K_matvec_fast_f32").expect("served q5_K"),
+            Some((nsg, nr0)) => bridge
+                .ours_specialised_for_test(
+                    "laguna_q5_K_matvec_fast_geom_f32",
+                    &[(607, *nsg), (608, *nr0)],
+                )
+                .expect("geometry clone"),
+        })
+        .collect();
+    for (in_dim, out_dim) in [(4096u32, 8192u32), (8192, 5120)] {
+        let row_bytes = (in_dim as u64 / 256) * 176;
+        let bytes = row_bytes * out_dim as u64;
+        // Pseudo-random blocks with a sane d / dmin, so the arithmetic is real.
+        let mut w = vec![0u8; (bytes * WINDOWS) as usize];
+        let mut s: u64 = 0x9E3779B97F4A7C15;
+        for b in w.iter_mut() {
+            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+            *b = (s >> 24) as u8;
+        }
+        for blk in w.chunks_mut(176) {
+            blk[0..2].copy_from_slice(&0x211fu16.to_le_bytes()); // d    ~ 0.0101
+            blk[2..4].copy_from_slice(&0x1c00u16.to_le_bytes()); // dmin ~ 0.0039
+        }
+        let wbuf = dev.new_buffer_with_data(
+            w.as_ptr() as *const _, w.len() as u64, MTLResourceOptions::StorageModeShared,
+        );
+        let x: Vec<f32> = (0..in_dim).map(|i| ((i * 37 % 101) as f32 - 50.0) * 0.01).collect();
+        let xbuf = dev.new_buffer_with_data(
+            x.as_ptr() as *const _, (x.len() * 4) as u64, MTLResourceOptions::StorageModeShared,
+        );
+        let obuf = dev.new_buffer(out_dim as u64 * 4, MTLResourceOptions::StorageModeShared);
+        let run = |gi: usize| -> (f64, Vec<u32>) {
+            let (nsg, nr0) = geoms[gi].unwrap_or((2, 2));
+            let cb = queue.new_command_buffer();
+            for k in 0..WINDOWS {
+                let enc = cb.new_compute_command_encoder();
+                enc.set_compute_pipeline_state(&psos[gi]);
+                enc.set_buffer(0, Some(&wbuf), k * bytes);
+                enc.set_buffer(1, Some(&xbuf), 0);
+                enc.set_buffer(2, Some(&obuf), 0);
+                for (i, v) in [in_dim, out_dim, 1u32].iter().enumerate() {
+                    enc.set_bytes((3 + i) as u64, 4, v as *const u32 as *const _);
+                }
+                enc.set_bytes(6, 8, &row_bytes as *const u64 as *const _);
+                enc.set_bytes(7, 4, &out_dim as *const u32 as *const _);
+                let rows = (nsg * nr0) as u64;
+                let groups = (out_dim as u64 + rows - 1) / rows;
+                enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(32 * nsg as u64, 1, 1));
+                enc.end_encoding();
+            }
+            cb.commit();
+            cb.wait_until_completed();
+            let (s, e) = unsafe {
+                use objc::{msg_send, sel, sel_impl};
+                let p: *mut objc::runtime::Object = std::mem::transmute(cb);
+                let s: f64 = msg_send![p, GPUStartTime];
+                let e: f64 = msg_send![p, GPUEndTime];
+                (s, e)
+            };
+            let o = unsafe { std::slice::from_raw_parts(obuf.contents() as *const u32, out_dim as usize) }.to_vec();
+            ((e - s) / WINDOWS as f64, o)
+        };
+        let (_, served) = run(0);
+        let mut t: Vec<Vec<f64>> = vec![Vec::new(); geoms.len()];
+        let order: Vec<usize> = (0..geoms.len()).chain((0..geoms.len()).rev()).collect();
+        let mut differ = vec![0usize; geoms.len()];
+        for &gi in &order {
+            let (_, o) = run(gi);
+            differ[gi] = differ[gi].max(o.iter().zip(&served).filter(|(a, b)| a != b).count());
+            for _ in 0..block {
+                t[gi].push(run(gi).0);
+            }
+        }
+        let base = med(&mut t[0].clone());
+        for gi in 0..geoms.len() {
+            let m = med(&mut t[gi]);
+            let label = match geoms[gi] {
+                None => "served ".to_string(),
+                Some((a, b)) => format!("({a},{b})   "),
+            };
+            eprintln!(
+                "q5_K {in_dim}x{out_dim} {label}: {:.4} ms  {:.1} GB/s  vs served {:.3}  differ {}/{}",
+                m * 1e3, bytes as f64 / m / 1e9, m / base, differ[gi], out_dim
+            );
+        }
+    }
+}
+
 fn sum6_share_sweep(shapes: &[(u32, u64)], rotate: bool) {
     use ds4_metal::v41_bridge::{KernelSource, MulMvIdArgs};
     let bridge = match V41Bridge::open() {

@@ -2310,6 +2310,16 @@
       "status": "top-site q5_K matvec 272-276 GB/s cold, at or above a dense reader; the frame, not the format, is the limit; no KPI movement",
       "extends": "rows 158, 172, 181, 187",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_q5_K_fast_kernel_geometry_is_closed_served_2_2_is_fastest_every_geometry_bit_identical_2026_11_22",
+      "finding": "`the_q5k_fast_geometry_is_priced_cold` runs a verbatim clone of the served fast kernel (`ds4_laguna_q5_K_matvec_fast_geom_f32`, NSG and nr0 read from constants 607/608) at nine geometries. Each is compared bit for bit with the SERVED kernel and timed against it in one run: cold (eight windows a buffer), GPU timestamps, pseudo-random q5_K blocks. Two runs agree to 1%. **Every geometry is bit-identical, 0 of 8192 and 0 of 5120.** Time relative to served, at 4096x8192 / 8192x5120: clone(2,2) 1.054-1.057 / 1.061-1.063; (4,2) 1.079-1.080 / 1.031-1.035; (2,4) 1.150-1.161 / 1.162-1.165; (4,4) 1.150-1.160 / 1.253-1.256; (1,4) 1.176-1.178 / 1.191-1.196; (2,1) 1.31 / 1.44; (4,1) 1.32-1.33 / 1.44; (8,1) 1.33 / 1.43-1.44; (2,8) 1.39 / 1.41.",
+      "what_it_settles": "The served (NSG 2, nr0 2) is the fastest geometry at both served shapes. One row a simdgroup loses 31-44%, and 16 rows a threadgroup lose 15-26%. The only rival, (4,2), is within -2.8% / +2.2% of the clone's own (2,2), with the sign changing by shape. The do-not-repeat entry ('NSG=4 or NR0=1/4 on the fast kernel: noise or worse') is CONFIRMED on an instrument that resolves 1%: it was not noise, it was worse. With row 191, the frame lever on the top site is closed by geometry. What is left of 'the frame' is the kernel's per-thread structure, not its grid.",
+      "instrument_note": "Reading NSG and nr0 from function constants, with a fixed sumf[8], costs the clone 5.4-6.3% against the constexpr served kernel at the same (2,2). So geometries are compared to the clone's (2,2), not to served, and a constant-specialised kernel is not free.",
+      "the_prediction": "CRSI round 31, written before the run: every geometry bit-identical (REALISED, 0 differ everywhere). At least one with NSG*nr0 >= 8 is >= 10% faster than (2,2) at both shapes (MISSED: the best, (4,2), is 2.8% faster at one shape and 2.2% slower at the other). 1 of 2.",
+      "status": "q5_K fast-kernel geometry closed: (2,2) fastest, all bit-identical; do-not-repeat confirmed; no KPI movement",
+      "extends": "rows 158, 163, 164, 191",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
