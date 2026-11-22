@@ -2179,6 +2179,16 @@
       "status": "block count excluded as a tiling lever; the rate rises with work per dispatch, so the floor is per-dispatch overhead; the access pattern's cheap form is gone; thirteenth round, prediction unrealised by direction; no KPI movement",
       "extends": "rows 172, 173, 174, 177",
       "date": "2026-11-22"
+    },
+    {
+      "id": "round_14_CONCLUDED_NOTHING_the_two_kernel_comparison_measured_two_readbacks_2026_11_22",
+      "finding": "To price the per-lane stride WITHIN a q5_K block -- the last surviving form of the access-pattern hypothesis after rows 172-174 and 178 -- the q5_K matvec was compared against the dense f32 matvec at matched bytes (8192 q5_K rows = 5632 B a row against 1408 f32 columns = 5632 B a row, out_dim 8192 both). Both arms came out at about **30 GB/s: q5_K 28.9, f32 30.4, ratio 0.951**.",
+      "why_that_is_not_a_result": "`matmul_plain` allocates the output, commits, WAITS and copies the result back on every call, so each arm measured a readback rather than a load pattern -- the same defect rows 141-159 found in every host-side figure, and the same one round 9 fixed for the single kernel it could reach. The f32 arm failing to reproduce the dense sites' ~297 GB/s is the same fact stated the other way. The ratio therefore compares two readbacks and says nothing about the stride.",
+      "what_was_done_about_it": "The variant was REMOVED from the suite rather than left printing a ratio nobody can interpret -- the standing rule this campaign has applied since round 11's failure. The lesson is recorded in the file's comments: answering it needs the hoisted submission plus an encoder-level call per kernel, which `encode_matvec_args_n` already exposes privately, and that is the next arm rather than this one.",
+      "what_it_does_not_say": "It concludes NOTHING about the per-lane stride, the access pattern, or where the gap to the dense sites lives. Rows 172-178 stand (arithmetic, the wait, cache and the block count are excluded); this row adds only that the cheapest remaining test of the pattern cannot be made through the public matvec entry point.",
+      "status": "INCONCLUSIVE by design: the comparison measured two readbacks, the variant was removed, and no claim about the stride is made; 3 of 14 prospective predictions now inconclusive; no KPI movement",
+      "extends": "rows 173, 174, 178",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

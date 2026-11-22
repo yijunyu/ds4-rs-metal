@@ -16,7 +16,7 @@
 //! much as its GPU column.
 #![cfg(target_os = "macos")]
 
-use ds4_metal::v41_bridge::V41Bridge;
+use ds4_metal::v41_bridge::{PlainWeight, V41Bridge};
 use metal::{MTLResourceOptions, MTLSize};
 use std::time::Instant;
 
@@ -582,6 +582,16 @@ fn the_q5k_block_count_is_priced_on_the_hoisted_path() {
         measured[0].2
     );
 }
+
+// CRSI round 14 tried to price the q5_K access PATTERN against a contiguous
+// reader at matched bytes, using the two existing kernels through
+// `matmul_plain`. It could not answer the question: `matmul_plain` allocates,
+// waits and reads the result back on every call, so BOTH arms came out at about
+// 30 GB/s (q5_K 28.9, f32 30.4) and their ratio, 0.951, is a comparison of two
+// readbacks rather than of two load patterns. The variant was REMOVED rather
+// than left in the suite printing a ratio nobody can interpret. Answering it
+// needs the hoisted submission plus an encoder-level call for each kernel, which
+// `encode_matvec_args_n` already exposes privately; that is the next arm.
 
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
