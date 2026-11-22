@@ -1,0 +1,325 @@
+diff --git a/benchmarks/ds4_msl/handwritten_v41/v41_ext.metal b/benchmarks/ds4_msl/handwritten_v41/v41_ext.metal
+index 2018119..18d3fe6 100644
+--- a/benchmarks/ds4_msl/handwritten_v41/v41_ext.metal
++++ b/benchmarks/ds4_msl/handwritten_v41/v41_ext.metal
+@@ -305,6 +305,12 @@ kernel void ds4_laguna_q5_K_matvec_fast_f32(
+ // served; the served kernel above is untouched.
+ constant short ds4_q5k_fast_nsg [[function_constant(607)]];
+ constant short ds4_q5k_fast_nr0 [[function_constant(608)]];
++// Index 609. The geometry clone only: 1 reads every byte and skips the dequant
++// arithmetic (row 193). GARBAGE output; timed only.
++constant bool ds4_q5k_fast_loadonly [[function_constant(609)]];
++// Index 610. The geometry clone only: 1 fetches each row's q1/q2/qh 8-byte runs
++// as one uint2 each instead of byte by byte (row 194). Meant to be bit-identical.
++constant bool ds4_q5k_fast_vecload [[function_constant(610)]];
+ kernel void ds4_laguna_q5_K_matvec_fast_geom_f32(
+     device const  char* p0 [[ buffer(0) ]],
+     device const  float* p1 [[ buffer(1) ]],
+@@ -382,8 +388,44 @@ kernel void ds4_laguna_q5_K_matvec_fast_geom_f32(
+             sc16[2] = (uint16_t)(((a[4] >> 0) & kmask2) | ((a[0] & kmask3) >> 2));
+             sc16[3] = (uint16_t)(((a[4] >> 4) & kmask2) | ((a[2] & kmask3) >> 2));
+ 
++            if (ds4_q5k_fast_loadonly) {
++                // LOAD-ONLY DIAGNOSTIC (609): every global byte the full row reads
++                // -- q1[0..8], q2[0..8], qh[0..8], the three scale words, d, dmin --
++                // and the activations through sumy, folded with integer adds so
++                // nothing is dropped. GARBAGE output; timed only.
++                uint s = (uint)a[0] + (uint)a[2] + (uint)a[4];
++                for (short l = 0; l < 8; ++l) s += (uint)q1[l] + (uint)q2[l] + (uint)qh[l];
++                sumf[row] += (float)s + (float)dh[0] + (float)dh[1] +
++                             (sumy[0] + sumy[1] + sumy[2] + sumy[3]);
++                q1 += row_bytes;
++                qh += row_bytes;
++                dh += row_bytes/2;
++                a  += row_bytes/2;
++                continue;
++            }
+             float4 acc1 = {0.f, 0.f, 0.f, 0.f};
+             float4 acc2 = {0.f, 0.f, 0.f, 0.f};
++            if (ds4_q5k_fast_vecload) {
++                // VECTOR LOADS (610): the same 8 bytes of q1, q2 and qh, fetched as
++                // one uint2 each (all three are 8-byte aligned: qh at block offset
++                // 16 + 8*ir, qs at 48 + 32*iq + 8*ir, 176-byte blocks), then the SAME
++                // loop on the SAME byte values. Meant to be bit-identical.
++                uint8_t q1v[8], q2v[8], qhv[8];
++                *(thread uint2 *)q1v = *(device const uint2 *)q1;
++                *(thread uint2 *)q2v = *(device const uint2 *)q2;
++                *(thread uint2 *)qhv = *(device const uint2 *)qh;
++                for (short l = 0; l < 8; ++l) {
++                    uint8_t h = qhv[l];
++                    acc1[0] += yl[l+0] * (q1v[l] & 0x0F);
++                    acc1[1] += yl[l+8] * (q1v[l] & 0xF0);
++                    acc1[2] += yh[l+0] * (q2v[l] & 0x0F);
++                    acc1[3] += yh[l+8] * (q2v[l] & 0xF0);
++                    acc2[0] += (h & hm1) ? yl[l+0] : 0.f;
++                    acc2[1] += (h & hm2) ? yl[l+8] : 0.f;
++                    acc2[2] += (h & hm3) ? yh[l+0] : 0.f;
++                    acc2[3] += (h & hm4) ? yh[l+8] : 0.f;
++                }
++            } else
+             for (short l = 0; l < 8; ++l) {
+                 uint8_t h = qh[l];
+                 acc1[0] += yl[l+0] * (q1[l] & 0x0F);
+diff --git a/crates/ds4_metal/src/v41_bridge.rs b/crates/ds4_metal/src/v41_bridge.rs
+index 4a8d4ca..14d922e 100644
+--- a/crates/ds4_metal/src/v41_bridge.rs
++++ b/crates/ds4_metal/src/v41_bridge.rs
+@@ -3092,6 +3092,17 @@ impl V41Bridge {
+         self.ours_specialised(host_name, shorts, &[])
+     }
+ 
++    /// The same seam with bool constants too, for probes that need a diagnostic
++    /// mode (e.g. the q5_K geometry clone's load-only constant 609).
++    pub fn ours_specialised_for_test_bools(
++        &self,
++        host_name: &str,
++        shorts: &[(u64, i16)],
++        bools: &[(u64, bool)],
++    ) -> Result<ComputePipelineState> {
++        self.ours_specialised(host_name, shorts, bools)
++    }
++
+     /// The specialised pipeline's threadgroup ceiling, for probes.
+     pub fn specialised_shorts_for_test(
+         &self,
+diff --git a/crates/ds4_metal/tests/v41_q5k_microbench.rs b/crates/ds4_metal/tests/v41_q5k_microbench.rs
+index 1e7e1ac..609c55e 100644
+--- a/crates/ds4_metal/tests/v41_q5k_microbench.rs
++++ b/crates/ds4_metal/tests/v41_q5k_microbench.rs
+@@ -1471,9 +1471,10 @@ fn the_q5k_fast_geometry_is_priced_cold() {
+         .map(|g| match g {
+             None => bridge.ours_pipeline("laguna_q5_K_matvec_fast_f32").expect("served q5_K"),
+             Some((nsg, nr0)) => bridge
+-                .ours_specialised_for_test(
++                .ours_specialised_for_test_bools(
+                     "laguna_q5_K_matvec_fast_geom_f32",
+                     &[(607, *nsg), (608, *nr0)],
++                    &[(609, false), (610, false)],
+                 )
+                 .expect("geometry clone"),
+         })
+@@ -1557,6 +1558,224 @@ fn the_q5k_fast_geometry_is_priced_cold() {
+     }
+ }
+ 
++/// The FAST q5_K kernel's load / arithmetic split, cold, on GPU timestamps.
++///
++/// Row 172's 24% arithmetic share was the NAIVE kernel's (`laguna_q5_K_matvec_f32`
++/// against its load-only twin), on a wall clock and one re-read buffer. The served
++/// fast kernel was never split. The geometry clone at (2,2) gains a load-only
++/// mode (constant 609); both arms run cold, A/B/B/A, in one run.
++///
++/// Prediction, written before the first run (CRSI round 32): load-only time is
++/// >= 70% of the full time at both served shapes -- the fast kernel is load-bound
++/// as row 172 said the naive one was -- so its load-only arm reads <= ~390 GB/s.
++#[test]
++fn the_q5k_fast_load_split_is_priced_cold() {
++    let bridge = match V41Bridge::open() {
++        Ok(b) => b,
++        Err(e) => {
++            eprintln!("no Metal bridge here: {e}");
++            return;
++        }
++    };
++    let block: usize = std::env::var("DS4_BENCH_REPS")
++        .ok()
++        .and_then(|s| s.parse().ok())
++        .unwrap_or(8);
++    let med = |v: &mut Vec<f64>| {
++        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
++        v[v.len() / 2]
++    };
++    let dev = bridge.device();
++    let queue = dev.new_command_queue();
++    const WINDOWS: u64 = 8;
++    let psos: Vec<metal::ComputePipelineState> = [false, true]
++        .iter()
++        .map(|lo| {
++            bridge
++                .ours_specialised_for_test_bools(
++                    "laguna_q5_K_matvec_fast_geom_f32",
++                    &[(607, 2), (608, 2)],
++                    &[(609, *lo), (610, false)],
++                )
++                .expect("geometry clone")
++        })
++        .collect();
++    for (in_dim, out_dim) in [(4096u32, 8192u32), (8192, 5120)] {
++        let row_bytes = (in_dim as u64 / 256) * 176;
++        let bytes = row_bytes * out_dim as u64;
++        let mut w = vec![0u8; (bytes * WINDOWS) as usize];
++        let mut s: u64 = 0x9E3779B97F4A7C15;
++        for b in w.iter_mut() {
++            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
++            *b = (s >> 24) as u8;
++        }
++        for blk in w.chunks_mut(176) {
++            blk[0..2].copy_from_slice(&0x211fu16.to_le_bytes());
++            blk[2..4].copy_from_slice(&0x1c00u16.to_le_bytes());
++        }
++        let wbuf = dev.new_buffer_with_data(
++            w.as_ptr() as *const _, w.len() as u64, MTLResourceOptions::StorageModeShared,
++        );
++        let x: Vec<f32> = (0..in_dim).map(|i| ((i * 37 % 101) as f32 - 50.0) * 0.01).collect();
++        let xbuf = dev.new_buffer_with_data(
++            x.as_ptr() as *const _, (x.len() * 4) as u64, MTLResourceOptions::StorageModeShared,
++        );
++        let obuf = dev.new_buffer(out_dim as u64 * 4, MTLResourceOptions::StorageModeShared);
++        let run = |a: usize| -> f64 {
++            let cb = queue.new_command_buffer();
++            for k in 0..WINDOWS {
++                let enc = cb.new_compute_command_encoder();
++                enc.set_compute_pipeline_state(&psos[a]);
++                enc.set_buffer(0, Some(&wbuf), k * bytes);
++                enc.set_buffer(1, Some(&xbuf), 0);
++                enc.set_buffer(2, Some(&obuf), 0);
++                for (i, v) in [in_dim, out_dim, 1u32].iter().enumerate() {
++                    enc.set_bytes((3 + i) as u64, 4, v as *const u32 as *const _);
++                }
++                enc.set_bytes(6, 8, &row_bytes as *const u64 as *const _);
++                enc.set_bytes(7, 4, &out_dim as *const u32 as *const _);
++                let groups = (out_dim as u64 + 3) / 4;
++                enc.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(64, 1, 1));
++                enc.end_encoding();
++            }
++            cb.commit();
++            cb.wait_until_completed();
++            let (s, e) = unsafe {
++                use objc::{msg_send, sel, sel_impl};
++                let p: *mut objc::runtime::Object = std::mem::transmute(cb);
++                let s: f64 = msg_send![p, GPUStartTime];
++                let e: f64 = msg_send![p, GPUEndTime];
++                (s, e)
++            };
++            (e - s) / WINDOWS as f64
++        };
++        let mut t: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
++        for a in [0usize, 1, 1, 0] {
++            let _ = run(a);
++            for _ in 0..block {
++                t[a].push(run(a));
++            }
++        }
++        let (f, l) = (med(&mut t[0]), med(&mut t[1]));
++        eprintln!(
++            "q5_K fast {in_dim}x{out_dim}: full {:.4} ms {:.1} GB/s  load-only {:.4} ms {:.1} GB/s  load/full {:.3}  arithmetic {:.1}%",
++            f * 1e3, bytes as f64 / f / 1e9, l * 1e3, bytes as f64 / l / 1e9, l / f, (1.0 - l / f) * 100.0
++        );
++    }
++}
++
++/// The fast q5_K kernel with its byte runs fetched as uint2, cold, GPU-timed.
++///
++/// Row 193's load-only ablation read SLOWER than the full kernel, so it bounds
++/// nothing -- but it points at the byte loads. Constant 610 keeps the arithmetic
++/// on the same byte values and changes only how they reach registers. Arms: the
++/// clone at (2,2) with 610 off and on, A/B/B/A, plus the SERVED kernel as the
++/// bit reference.
++///
++/// Prediction, written before the first run (CRSI round 33): bit-identical to the
++/// served kernel, and >= 10% faster than 610 off at both served shapes.
++#[test]
++fn the_q5k_fast_vector_loads_are_priced_cold() {
++    let bridge = match V41Bridge::open() {
++        Ok(b) => b,
++        Err(e) => {
++            eprintln!("no Metal bridge here: {e}");
++            return;
++        }
++    };
++    let block: usize = std::env::var("DS4_BENCH_REPS")
++        .ok()
++        .and_then(|s| s.parse().ok())
++        .unwrap_or(8);
++    let med = |v: &mut Vec<f64>| {
++        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
++        v[v.len() / 2]
++    };
++    let dev = bridge.device();
++    let queue = dev.new_command_queue();
++    const WINDOWS: u64 = 8;
++    let mut psos: Vec<metal::ComputePipelineState> = [false, true]
++        .iter()
++        .map(|v| {
++            bridge
++                .ours_specialised_for_test_bools(
++                    "laguna_q5_K_matvec_fast_geom_f32",
++                    &[(607, 2), (608, 2)],
++                    &[(609, false), (610, *v)],
++                )
++                .expect("geometry clone")
++        })
++        .collect();
++    psos.push(bridge.ours_pipeline("laguna_q5_K_matvec_fast_f32").expect("served"));
++    for (in_dim, out_dim) in [(4096u32, 8192u32), (8192, 5120)] {
++        let row_bytes = (in_dim as u64 / 256) * 176;
++        let bytes = row_bytes * out_dim as u64;
++        let mut w = vec![0u8; (bytes * WINDOWS) as usize];
++        let mut s: u64 = 0x9E3779B97F4A7C15;
++        for b in w.iter_mut() {
++            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
++            *b = (s >> 24) as u8;
++        }
++        for blk in w.chunks_mut(176) {
++            blk[0..2].copy_from_slice(&0x211fu16.to_le_bytes());
++            blk[2..4].copy_from_slice(&0x1c00u16.to_le_bytes());
++        }
++        let wbuf = dev.new_buffer_with_data(
++            w.as_ptr() as *const _, w.len() as u64, MTLResourceOptions::StorageModeShared,
++        );
++        let x: Vec<f32> = (0..in_dim).map(|i| ((i * 37 % 101) as f32 - 50.0) * 0.01).collect();
++        let xbuf = dev.new_buffer_with_data(
++            x.as_ptr() as *const _, (x.len() * 4) as u64, MTLResourceOptions::StorageModeShared,
++        );
++        let obuf = dev.new_buffer(out_dim as u64 * 4, MTLResourceOptions::StorageModeShared);
++        let run = |a: usize| -> (f64, Vec<u32>) {
++            let cb = queue.new_command_buffer();
++            for k in 0..WINDOWS {
++                let enc = cb.new_compute_command_encoder();
++                enc.set_compute_pipeline_state(&psos[a]);
++                enc.set_buffer(0, Some(&wbuf), k * bytes);
++                enc.set_buffer(1, Some(&xbuf), 0);
++                enc.set_buffer(2, Some(&obuf), 0);
++                for (i, v) in [in_dim, out_dim, 1u32].iter().enumerate() {
++                    enc.set_bytes((3 + i) as u64, 4, v as *const u32 as *const _);
++                }
++                enc.set_bytes(6, 8, &row_bytes as *const u64 as *const _);
++                enc.set_bytes(7, 4, &out_dim as *const u32 as *const _);
++                enc.dispatch_thread_groups(MTLSize::new((out_dim as u64 + 3) / 4, 1, 1), MTLSize::new(64, 1, 1));
++                enc.end_encoding();
++            }
++            cb.commit();
++            cb.wait_until_completed();
++            let (s, e) = unsafe {
++                use objc::{msg_send, sel, sel_impl};
++                let p: *mut objc::runtime::Object = std::mem::transmute(cb);
++                let s: f64 = msg_send![p, GPUStartTime];
++                let e: f64 = msg_send![p, GPUEndTime];
++                (s, e)
++            };
++            let o = unsafe { std::slice::from_raw_parts(obuf.contents() as *const u32, out_dim as usize) }.to_vec();
++            ((e - s) / WINDOWS as f64, o)
++        };
++        let (_, served) = run(2);
++        let (_, vec_out) = run(1);
++        let (_, off_out) = run(0);
++        let dv = vec_out.iter().zip(&served).filter(|(a, b)| a != b).count();
++        let d0 = off_out.iter().zip(&served).filter(|(a, b)| a != b).count();
++        let mut t: Vec<Vec<f64>> = vec![Vec::new(); 3];
++        for a in [2usize, 0, 1, 1, 0, 2] {
++            let _ = run(a);
++            for _ in 0..block {
++                t[a].push(run(a).0);
++            }
++        }
++        let (ts, t0, t1) = (med(&mut t[2]), med(&mut t[0]), med(&mut t[1]));
++        eprintln!(
++            "q5_K {in_dim}x{out_dim}: served {:.4}  610-off {:.4}  610-on {:.4} ms  on/off {:.3}  on/served {:.3}  differ on {dv} off {d0} of {out_dim}",
++            ts * 1e3, t0 * 1e3, t1 * 1e3, t1 / t0, t1 / ts
++        );
++    }
++}
++
+ fn sum6_share_sweep(shapes: &[(u32, u64)], rotate: bool) {
+     use ds4_metal::v41_bridge::{KernelSource, MulMvIdArgs};
+     let bridge = match V41Bridge::open() {

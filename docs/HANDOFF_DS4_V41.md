@@ -193,6 +193,9 @@ Additions from rows 141-159 (2026-11-18):
 - **Moving where a term is computed, expecting the same bits** (row 189): fast-math
   contraction makes the expression's shape part of the result. The sum6 tail
   rebalance changed 84 of 5120 lanes and lost 15-32%.
+- **Assuming dead code is inert under fast-math** (row 194): a function-constant
+  branch that never runs moved 4531 of 8192 q5_K output bits.
+- **uint2 type-punned byte loads in the fast q5_K kernel** (row 194): 1.3-1.9x slower.
 - **A ratio measured once.** Re-run it at a second setting of a parameter that
   should only cost memory. See `docs/V41_MEASUREMENT_DISCIPLINE.md`.
 
@@ -470,6 +473,15 @@ every geometry is bit-identical to the served kernel, and the served (2,2) is
 the fastest. One row a simdgroup loses 31-44%, and 16 rows a threadgroup lose 15-26%.
 (4,2) is within +/-3% of the clone's (2,2), with the sign changing by shape. The
 top site's grid is closed; what remains is the kernel's per-thread structure.
+
+**The fast q5_K kernel's per-thread loads: two rejections (rows 193-194).** A
+load-only mode (609) read 1.20-1.33x SLOWER than the full kernel, so it bounds
+nothing. Fetching the 8-byte q1/q2/qh runs as uint2 into thread arrays (610) is
+1.3-1.9x slower. Worse for the gate: with 610 OFF, i.e. a branch the function
+constant removes, the clone differed from the served kernel in 4531 of 8192
+lanes at every geometry. Under fast-math, byte identity depends on the whole
+function's text. Gate every edit on the real bits, even one that "cannot" reach
+the arithmetic. Diffs: `benchmarks/v41/rejected/row193_194_q5k_loadonly_vecload.patch`.
 
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte

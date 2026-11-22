@@ -2320,6 +2320,25 @@
       "status": "q5_K fast-kernel geometry closed: (2,2) fastest, all bit-identical; do-not-repeat confirmed; no KPI movement",
       "extends": "rows 158, 163, 164, 191",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_fast_q5_K_load_only_ablation_is_invalid_it_reads_SLOWER_than_the_full_kernel_2026_11_22",
+      "finding": "Row 172's 24% arithmetic share was the NAIVE kernel's. The served FAST kernel was split for the first time with a load-only mode on the geometry clone (constant 609), which reads every q1/q2/qh byte, the scale words, d and dmin and the activations, and folds them with integer adds. Cold, GPU-timed, three runs: **load-only is 1.195-1.196x the full kernel at 4096x8192 and 1.314-1.334x at 8192x5120** -- slower than the work it is meant to bound from below.",
+      "what_it_settles": "Nothing about the fast kernel's split: an ablation that costs more than the full kernel is not a lower bound. Row 167 recorded the same failure for the pair's first no-dot arm. 24 scalar byte loads with integer adds are dearer than the full kernel's vectorised form of the same loads, which points at HOW the bytes are fetched -- the hypothesis row 194 tested.",
+      "the_prediction_that_missed": "CRSI round 32, written before the run: load-only >= 70% of full, i.e. <= ~390 GB/s. The number is 120-133%, so the instrument failed rather than the cause. Recorded as an instrument defect, not as a share.",
+      "status": "INVALID ablation; the fast q5_K kernel's load/arithmetic split is still unmeasured; reverted",
+      "extends": "rows 167, 172, 192",
+      "date": "2026-11-22"
+    },
+    {
+      "id": "uint2_byte_loads_in_the_fast_q5_K_kernel_are_REJECTED_and_a_DEAD_branch_moved_4531_of_8192_bits_2026_11_22",
+      "finding": "Constant 610 on the geometry clone fetched each row's 8-byte q1/q2/qh runs as one uint2 each into thread arrays, then ran the same loop on the same byte values. Cold, GPU-timed, three runs: **610 on is 1.767-1.772x slower than off at 4096x8192, and 1.297-1.896x at 8192x5120.** Second finding: with 610 OFF, the clone's output no longer matched the served kernel -- **4531 of 8192 and 3213 of 5120 differ, at every one of the nine geometries.** Before the edit and after reverting it the same clone gives 0. The 609 edit, a `continue`-guarded block ahead of the loop, had moved no bits. The 610 edit wrapped the loop in `if (constant) {...} else for (...)`.",
+      "what_it_settles": "Type-punning a uint2 into a uchar[8] thread array is a large loss, most likely a stack round-trip. More important: under Metal's default fast-math, a branch that a function constant removes at specialisation still changes the rounding of the code it surrounds. Which code survives is decided after the backend has already reshaped the expression. So byte identity is a property of the whole function's text, not of the arithmetic a reader can see. Any bit-identical rewrite of a served kernel must be gated on the real bits every time, even when the change 'cannot' reach the arithmetic.",
+      "the_prediction_that_missed": "CRSI round 33, written before the run: bit-identical and >= 10% faster. Both missed: 30-90% slower, and the bits moved even in the arm that never ran the new code. 0 of 2.",
+      "disposition": "Both edits reverted, and the clone is back to 0 of 8192 / 0 of 5120 at every geometry. The diffs are kept at benchmarks/v41/rejected/row193_194_q5k_loadonly_vecload.patch.",
+      "status": "REJECTED (1.3-1.9x slower); a dead function-constant branch changes fast-math rounding; no KPI movement",
+      "extends": "rows 189, 192, 193",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
