@@ -901,6 +901,33 @@ fn the_dense_reader_is_priced_at_the_routed_pairs_size() {
     );
 }
 
+// CRSI round 19 tried to sweep the pair's load-only arm over 46 / 92 / 184 MB the
+// way row 17 swept the dense reader, to check whether row 182's 33% lead holds at
+// other sizes. It could not: the only entry point that runs the pair is
+// `routed_moe_slots6`, which allocates the output buffers, commits, WAITS and
+// copies SIX of them back per call -- host work proportional to out_dim -- so the
+// sweep read 9.3 / 5.8 / 5.4 GB/s, falling with size as the readback grew. That
+// is a host measurement, not the kernel's. The variant was REMOVED.
+//
+// Answering it needs an encoder-level seam for the slots6 pair, the same kind
+// `encode_plain_matvec_for_test` gave the plain matvecs in round 15.
+
+// CRSI round 20 built `encode_slots6_pair_for_test` -- the seam round 19 lacked --
+// and still could not sweep the pair's load path. Two attempts, both ~20 GB/s and
+// both for host reasons rather than kernel ones:
+//
+//   1. StorageModePrivate buffers that were never written: the kernel faulted
+//      every page in during the dispatch (the 0.78 GB/s vs 7.3-7.9 failure this
+//      campaign already recorded for GPU-side faults).
+//   2. Touched StorageModeShared buffers: the TEST then writes 207 MB of weights
+//      before the first dispatch, at a host cost comparable to the measurement.
+//
+// The seam itself is correct and is kept -- it is the missing instrument for any
+// future pair measurement. What is missing is a way to make 200+ MB resident
+// without the host paying for it per arm, which is what the served path gets from
+// a registered no-copy mapping over the model file. A test harness would need the
+// same, or a small measured slice of a real export.
+
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
     let bridge = match V41Bridge::open() {

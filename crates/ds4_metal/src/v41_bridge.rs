@@ -10812,6 +10812,90 @@ impl V41Bridge {
     /// produces wrong output for tokens 2..n rather than a crash, which is why
     /// the extents are written out here rather than derived from a common value.
     #[allow(clippy::too_many_arguments)]
+    /// Encode ONE slots6 pair dispatch into an OPEN command buffer.
+    ///
+    /// `routed_moe_slots6` allocates, commits, WAITS and copies SIX buffers back
+    /// per call, so every sweep through it measures host work -- round 19 read
+    /// 9.3 / 5.8 / 5.4 GB/s FALLING with size for exactly that reason. This is
+    /// the same dispatch with the wait hoisted to the caller, which is what
+    /// round 15's `encode_plain_matvec_for_test` did for the plain matvecs.
+    ///
+    /// The caller owns every buffer: six experts as (gate, up) pairs, the
+    /// activation, the three outputs and the route weights. `pair_nsg` and
+    /// `pair_nr0` come from the same setters the served path reads, so an arm
+    /// and a control differ only in what the caller asks for.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_slots6_pair_for_test(
+        &self,
+        cb: &metal::CommandBufferRef,
+        gate_args: &MulMvIdArgs,
+        act: &MoeSwigluWeightArgs,
+        gate_slots: &[(metal::Buffer, u64)],
+        up_slots: &[(metal::Buffer, u64)],
+        xbuf: &metal::Buffer,
+        gbuf: &metal::Buffer,
+        ubuf: &metal::Buffer,
+        mbuf: &metal::Buffer,
+        wbuf: &metal::Buffer,
+        gate_groups: u64,
+        used: u64,
+    ) -> Result<()> {
+        if gate_slots.len() < 6 || up_slots.len() < 6 {
+            bail!(
+                "encode_slots6_pair_for_test: {} gate / {} up slots, want 6 of each",
+                gate_slots.len(),
+                up_slots.len()
+            );
+        }
+        let pair_nr0 = self.slots6_pair_nr0();
+        let pair_nsg = self.slots6_pair_nsg();
+        let pair_loadonly = self.slots6_pair_loadonly();
+        let pair_nodot = self.slots6_pair_nodot();
+        let pair_name = "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32";
+        if self.source_for_available(pair_name)? != KernelSource::Ours {
+            bail!("encode_slots6_pair_for_test: the pair must be forced to Ours");
+        }
+        let pair = self.ours_specialised(
+            pair_name,
+            &[(600, pair_nsg as i16), (601, pair_nr0 as i16)],
+            &[(602, pair_loadonly), (603, pair_nodot)],
+        )?;
+        let enc = cb.new_compute_command_encoder();
+        self.set_pipeline(enc, &pair);
+        enc.set_bytes(
+            0,
+            std::mem::size_of::<MulMvIdArgs>() as u64,
+            gate_args as *const MulMvIdArgs as *const _,
+        );
+        enc.set_bytes(
+            1,
+            std::mem::size_of::<MoeSwigluWeightArgs>() as u64,
+            act as *const MoeSwigluWeightArgs as *const _,
+        );
+        // GATE and UP are SEPARATE tensors and the pair reads BOTH: binding one
+        // buffer to both would halve the bytes under test. Indices match the
+        // served encoder: args 0, act 1, gate 2..7, up 8..13.
+        for (i, slot) in gate_slots.iter().take(6).enumerate() {
+            enc.set_buffer(2 + i as u64, Some(&slot.0), slot.1);
+        }
+        for (i, slot) in up_slots.iter().take(6).enumerate() {
+            enc.set_buffer(8 + i as u64, Some(&slot.0), slot.1);
+        }
+        enc.set_buffer(14, Some(xbuf), 0);
+        enc.set_buffer(15, Some(gbuf), 0);
+        enc.set_buffer(16, Some(ubuf), 0);
+        enc.set_buffer(17, Some(mbuf), 0);
+        enc.set_buffer(18, Some(wbuf), 0);
+        enc.set_threadgroup_memory_length(0, ROUTED_GATE_SMEM);
+        self.counted_dispatch(
+            enc,
+            MTLSize::new(gate_groups, 1, used),
+            MTLSize::new(32, pair_nsg as u64, 1),
+        );
+        enc.end_encoding();
+        Ok(())
+    }
+
     pub fn routed_moe_slots6_batch(
         &self,
         experts: &[RoutedExpert],
