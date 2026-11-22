@@ -2268,6 +2268,17 @@
       "status": "served sum6 share 66.5-66.8% cold, 70.2-70.7% hot; SLC is not the explanation; no KPI movement",
       "extends": "rows 169, 171, 186",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_served_sum6_pays_for_12_blocks_a_row_while_carrying_9_lane_imbalance_2026_11_22",
+      "finding": "The sum6 splits a row's Q2_K blocks over four lane groups (`ib = ix; ib < nb; ib += 4`). The served mid 2304 is 9 blocks, so the groups carry 3/2/2/2 and the longest sets the time. Cold, out 5120, full-arm time per dispatch, five runs. The GPU ran in two clock states, and only runs whose three points share one state are compared. Slow state (runs 1, 5): **2048 / 2304 / 3072 = 0.1167-0.1170 / 0.1606-0.1608 / 0.1680-0.1716 ms**. Fast state (runs 2, 3): 0.0760-0.1168 / 0.0934-0.1147 / 0.0999-0.1213. Within a state, t(2304)/t(3072) = **0.94-0.96** and t(2304)/t(2048) = **1.23-1.38**, for 1.125x the bytes.",
+      "what_it_settles": "The served shape costs nearly what 12 blocks a row cost: the ninth block is a whole extra serial step for one lane group while three idle. If it were balanced, the served sum6 would run near t(2048) x 9/8, i.e. ~0.131 ms against ~0.161 in the slow state: **~19% of the kernel, ~1.2 ms a step** over 40 layers (~1% of a 136 ms step).",
+      "a_bit_identical_route": "Each row's block contribution is computed independently and only then added to that lane's accumulator. So block 8's contribution for the four rows can be computed by the three idle groups (rows split 2/1/1) and shuffled to the ix=0 lanes, which add it in the same place in the same order. The values and the order of every addition are unchanged, so the bytes should be. Not built; it is the next round's candidate, gated on the sum6 identity test.",
+      "the_prediction": "CRSI round 26, written before the run: t(2304) within 10% of t(3072) (REALISED: 4-6%), and 1.4-1.5x t(2048) (magnitude missed: 1.23-1.38). 1 of 2.",
+      "instrument_note": "Runs of ~1 ms command buffers land in one of two GPU clock states (2304 read 0.093 and 0.161 ms on the same binary). Compare only points from one run, and only when all of them are in the same state. The cold served-shape share of row 187 (66.5-66.8%) came from runs all in the slow state.",
+      "status": "lane imbalance worth ~19% of the served sum6 (~1% of a step), bit-identical route identified, not built; no KPI movement",
+      "extends": "rows 171, 187",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

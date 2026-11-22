@@ -1195,6 +1195,21 @@ fn the_sum6_arithmetic_share_is_priced_cold_at_the_served_shape() {
     sum6_share_sweep(&[(2304, 5120), (4608, 5120)], true);
 }
 
+/// Lane balance along K at the served out_dim, cold.
+///
+/// Each thread walks `ib = ix; ib < nb; ib += 4`, so a row's Q2_K blocks are
+/// split over four lane groups. The served mid 2304 is 9 blocks: 3/2/2/2, and the
+/// longest group sets the time. 2048 (8 = 2/2/2/2) and 3072 (12 = 3/3/3/3)
+/// bracket it.
+///
+/// Prediction, written before the first run (CRSI round 26): the full arm's time
+/// at 2304 is within 10% of 3072's and 1.4-1.5x 2048's -- i.e. the served shape
+/// pays for 12 blocks a row while carrying 9.
+#[test]
+fn the_sum6_lane_balance_is_priced_cold() {
+    sum6_share_sweep(&[(2048, 5120), (2304, 5120), (3072, 5120)], true);
+}
+
 fn sum6_share_sweep(shapes: &[(u32, u64)], rotate: bool) {
     use ds4_metal::v41_bridge::{KernelSource, MulMvIdArgs};
     let bridge = match V41Bridge::open() {
@@ -1294,9 +1309,10 @@ fn sum6_share_sweep(shapes: &[(u32, u64)], rotate: bool) {
         let bytes = (dn * used as u64) as f64 * 4.0;
         let share = 1.0 - tl / tf;
         eprintln!(
-            "sum6 {} mid {mid_dim:>5} out {od:>6}: {} MB  full {:.1} GB/s  load-only {:.1} GB/s  arithmetic {:.1}%",
+            "sum6 {} mid {mid_dim:>5} out {od:>6}: {} MB  full {:.4} ms {:.1} GB/s  load-only {:.1} GB/s  arithmetic {:.1}%",
             if rotate { "cold" } else { "hot " },
             dn * used as u64 / 1_000_000,
+            tf * 1e3 / 4.0,
             bytes / tf / 1e9,
             bytes / tl / 1e9,
             share * 100.0

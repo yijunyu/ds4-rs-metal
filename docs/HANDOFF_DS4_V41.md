@@ -434,6 +434,15 @@ served share is **66.5-66.8%** over five runs, so the cache explained 4 points a
 the sum6 at served size is two-thirds arithmetic. Only the 330 MB end of row 185
 (~40%) holds. Predictions: round 24 1 of 2, round 25 0 of 2.
 
+**The served sum6 pays for 12 blocks a row while carrying 9 (row 188).** Its
+lanes split a row's blocks four ways, and mid 2304 is 9 blocks (3/2/2/2). Cold,
+in one GPU clock state, t(2304) is 0.94-0.96x t(3072) and 1.23-1.38x t(2048).
+Balanced, it would save ~19% of the kernel, ~1.2 ms a step. A bit-identical route
+exists: the three idle groups compute block 8's per-row contributions (rows
+2/1/1) and shuffle them to the ix=0 lanes, which add them where they always did.
+Not built. Watch the clock: ~1 ms buffers land in two GPU clock states, so
+compare points within one run, in one state.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat
