@@ -2123,6 +2123,16 @@
       "status": "sum6 fold is 21-24% of its arithmetic, stable at four settings after the whole-run ABBA fix; seventh prospective prediction realised; no KPI movement",
       "extends": "rows 166, 167, 169",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_top_sites_dequant_is_24_percent_not_60_and_that_closes_kernel_parity_as_MEASURED_2026_11_22",
+      "finding": "The handoff has carried 'the dequant arithmetic is ~60% of the kernel' for the q5_K matvec since the diagnosis round, and `kernel parity on the top sites` -- the campaign's largest named family, `laguna_q5_K_matvec_fast` at 242 dispatches a step -- has never had an attempt against it. The existing load-only ablation re-run at both microbench shapes, three runs: **4096x8192 arithmetic share 25.5% / 23.9% / 24.5%** (0.525 -> 0.391, 0.510 -> 0.388, 0.485 -> 0.366 ms), and **4096x1024 2.5% / 6.0% / 2.6%**.",
+      "the_60_percent_was_an_artefact": "That figure came from `0.525 ms real` against `0.389 ms per command buffer` -- a QUOTIENT OF TOTALS, which rows 143 and 151 established is not a marginal cost on this host. The same substitution produced row 151's 65 ms from a 0.29 ms average. Re-measured as a paired ablation, the share is 24%, not 60%.",
+      "what_it_closes": "At the production shape the top-site matvec is ~75% LOADS, so an arithmetic attack there has at most ~25% of one kernel's time to win -- and that kernel is 28% of the GPU by row 158's price table, so the arithmetic ceiling for the whole step is a few percent. `kernel parity on the top sites` therefore closes as MEASURED: the top site is load-bound, the parity gap is the bytes, and the bytes are the format.",
+      "what_this_does_not_say": "It does not say the top site cannot be improved: 75% loads at 45 GB/s against the ~297 GB/s the dense sites reach means the LOAD PATH is where its deficit lives, and the load path was not what was measured. It does not touch the routed MoE, whose halves are separately priced in rows 166-171. And it moves no KPI.",
+      "status": "top-site arithmetic is 24%, not 60%; the 60% was a quotient of totals; kernel parity closes as measured and the remaining deficit is the load path; eighth prospective prediction realised; no KPI movement",
+      "extends": "rows 143, 151, 158, 166, 167, 169, 171",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

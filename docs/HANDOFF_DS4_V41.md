@@ -336,6 +336,15 @@ fold: the fold is **21-24% of the arithmetic**, so the multiply-accumulates are
 the pair's dots (94.6%) and the sum6's MACs (~77%) -- and only ~22% of the
 sum6's arithmetic is even a candidate.
 
+**The top site's "~60% dequant arithmetic" was 24% (2026-11-22, row 172).** The
+q5_K matvec load-only ablation, re-run three times at both microbench shapes:
+4096x8192 share **25.5 / 23.9 / 24.5%**, 4096x1024 **2.5 / 6.0 / 2.6%**. The
+60% came from a quotient of totals (0.525 ms real against 0.389 ms per command
+buffer), the substitution rows 143/151 already outlaw. So the top site is ~75%
+loads at 45 GB/s against the dense sites' ~297, and **`kernel parity on the top
+sites` closes as measured**: the deficit is the load path and the format, not
+arithmetic.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat
