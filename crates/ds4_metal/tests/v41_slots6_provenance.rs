@@ -276,6 +276,80 @@ fn the_served_routed_moe_provenance_is_asserted() {
         "{diff} out values differ by more than last-bit rounding between the provenance arms:          the two libraries compute different answers here, so 'ours is served' would change the          output and must not be wired"
     );
 
+    // ── The OTHER 9 of the routed site's 11 dispatches (row 148) ────────────
+    // `routed_moe`'s site time covers 11 dispatches a layer: 2 are the slots6
+    // pair+sum6 (priced in rows 165-171) and NINE are the shared expert and the
+    // fold, which have never been priced separately. The shared expert is three
+    // plain matvecs (gate, up, down) over the SAME x for every token.
+    //
+    // PREDICTION (predictions/round12.md, written before this run): the shared
+    // expert's per-call GPU time is bounded below by its bytes over the rate the
+    // dense sites reach, and its measured rate is within 25% of the routed
+    // kernels' ~128 GB/s -- it is the same class of Q6_K/Q5_K reader, so no
+    // surprise is expected. If it comes back much SLOWER, the site's cost is not
+    // the routed experts at all and row 148's split needs re-reading.
+    let shared_ids: Vec<i32> = vec![0, 1, 2];
+    let _ = shared_ids;
+    // The shared expert reads a dense (non-routed) tensor; the export stores it as
+    // `ffn_gate_shexp` / `ffn_up_shexp` / `ffn_down_shexp` on each layer.
+    let mut shared = None;
+    for role in ["ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp"] {
+        let name = format!("blk.{layer}.{role}.weight");
+        if g.shard_and_offset(&name).is_ok() {
+            shared = Some(());
+            break;
+        }
+    }
+    if shared.is_some() {
+        // EXACT LENGTHS. `shard_and_offset` returns the whole shard plus an
+        // offset; slicing to the end of the shard hands the bridge 1.2 GB where
+        // it expects the tensor and it refuses. Q6_K is 210 bytes per 256
+        // weights, so a row is (n/256)*210.
+        let q6k_row = |n: u32| (n as usize / 256) * 210;
+        let sp = |role: &str, rows: u32, cols: u32| -> &[u8] {
+            let name = format!("blk.{layer}.{role}.weight");
+            let (bytes, offset) = g.shard_and_offset(&name).expect("shared tensor");
+            let len = q6k_row(cols) * rows as usize;
+            &bytes[offset..offset + len]
+        };
+        let (gw, uw, dw) = (
+            sp("ffn_gate_shexp", ff, d),
+            sp("ffn_up_shexp", ff, d),
+            sp("ffn_down_shexp", d, ff),
+        );
+        let bytes = gw.len() + uw.len() + dw.len();
+        let med2 = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        };
+        let mut g = Vec::new();
+        for _ in 0..6 {
+            bridge.reset_cost();
+            let r = bridge
+                .shared_expert_n(
+                    gw,
+                    ds4_metal::v41_bridge::PlainWeight::Q6_K,
+                    uw,
+                    ds4_metal::v41_bridge::PlainWeight::Q6_K,
+                    dw,
+                    ds4_metal::v41_bridge::PlainWeight::Q6_K,
+                    &x, d, ff, CLAMP, 1,
+                )
+                .expect("shared_expert_n");
+            std::hint::black_box(&r);
+            bridge.close_cost();
+            g.push(bridge.cost().gpu_ns as f64 / 1e6);
+        }
+        let ms = med2(&mut g);
+        println!(
+            "  shared expert: {:.2} MB read, {ms:.4} ms GPU, {:.1} GB/s",
+            bytes as f64 / 1e6,
+            bytes as f64 / (ms * 1e6)
+        );
+    } else {
+        println!("  shared expert: no ffn_*_shexp tensors on layer {layer} (recipe differs)");
+    }
+
     // With both halves ours and byte-identical to his, the provenance question
     // is answered without a fallback anywhere in the served routed MoE.
     bridge.force_one_kernel_source(PAIR, Some(KernelSource::Ours));

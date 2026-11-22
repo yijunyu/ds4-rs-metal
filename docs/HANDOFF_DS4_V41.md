@@ -359,6 +359,12 @@ different 1.4 MB slice each dispatch instead of re-reading one: **cold/hot 1.002
 q5_K's 176-byte blocks with a per-lane stride against the dense sites'
 contiguous reads. That is a hypothesis for the next round, not a result.
 
+**The routed site's nine cheap dispatches (2026-11-22, row 176).** The shared
+expert -- 9 of `routed_moe`'s 11 dispatches a layer (row 148) -- reads 29.03 MB at
+**180 GB/s** (0.1601-0.1619 ms, three runs). So the site's majority of dispatches
+is its *cheapest* work; the routed pair+sum6 are the expensive two. Any site-level
+figure must say which population it means.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat

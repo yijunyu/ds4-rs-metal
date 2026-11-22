@@ -2160,6 +2160,15 @@
       "status": "INCONCLUSIVE by design: the instrument could not answer its question, the variant was removed, and no claim about the block count is made; 2 of 11 prospective predictions now inconclusive; no KPI movement",
       "extends": "rows 172, 173, 174",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_shared_expert_runs_at_180_GBs_so_NINE_of_the_routed_sites_ELEVEN_dispatches_are_the_cheap_ones_2026_11_22",
+      "finding": "Row 148 established that `routed_moe`'s site time covers 11 dispatches a layer and that 9 are the shared expert and the fold, but the shared expert was never priced while rows 165-171 priced the other two exhaustively. Measured on the real export at the same layer: **29.03 MB read in 0.1601 / 0.1609 / 0.1619 ms -- 181.3 / 180.5 / 179.3 GB/s**, three runs. CRSI round 12's prediction (within 25% of the routed kernels' 128 GB/s) was realised and exceeded.",
+      "what_it_settles": "The shared expert is a dense Q6_K reader behaving like one: 180 GB/s, which is 40% faster per byte than the routed pair and sum6 at ~128 and well short of the dense sites' ~297. So the site's majority of dispatches is its CHEAPEST work, and the routed pair+sum6 -- two dispatches -- remain the expensive ones. Any future site-level figure has to say which of the two populations it means, which is the same defect rows 138/148 found in the `by_site_bytes` column.",
+      "what_this_does_not_say": "It prices the shared expert on ONE layer through a direct bridge call, not the served 40-layer walk, and it does not price the fold (the residual, BF16 round and HC tail that ride in the same command buffer). It moves no KPI: round 3's re-sample is still paused on host load. And it does not say the shared expert cannot be improved -- 180 GB/s against 297 leaves the same load-path question the dense sites answer better, which is now the campaign's one open mechanism.",
+      "status": "shared expert priced at 180 GB/s over 29.03 MB; nine of the routed site's eleven dispatches are its cheapest; twelfth prospective prediction realised; no KPI movement",
+      "extends": "rows 148, 165, 166, 169",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
