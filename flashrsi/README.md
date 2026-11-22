@@ -20,7 +20,12 @@ pane reads.
 
 ## One round
 
+Start with the surface check. It reports whether another loop already owns a
+file this round would touch, and it is the difference between a PR that merges
+and a PR that has to be rebased against a lane that landed first.
+
 ```sh
+python3 scripts/check_loop_surfaces.py            # exit 0 = clear to start
 cargo build --release -p ds4_server --features metal
 python3 bench/v41_slots.py --dry-run --json      # C4 (new, ~4 prefills)
 python3 bench/v41_coder_round.py --dry-run       # C (3 x 128, 1 warm-up)
@@ -37,6 +42,17 @@ python3 bench/v41_block.py        # goal / KPI / progress / gate / four-slot / n
 
 Negative results go in `benchmarks/v41/state.json` and `docs/DS4_V41_FLASH.md`;
 instrument defects go in the feedback queue, never in the KPI.
+
+## Landing a round
+
+A round publishes as a PR. Rebase on `origin/main` first and re-run the KPI
+reader on the rebased base: a number measured on a stale base does not publish,
+because the base may have moved the ceiling it was measured against. Do not
+hand-merge a generated artifact; regenerate it. See
+[`docs/FLASHRRSI-LOOP-TANDEM.md`](../docs/FLASHRRSI-LOOP-TANDEM.md) for the
+charter, the lease, and the forked-copy rule, and
+[`docs/CHANGE-MANAGEMENT.md`](../docs/CHANGE-MANAGEMENT.md) for the repository
+rules.
 
 ## Frozen
 

@@ -21,6 +21,27 @@ STATE = ROOT / "benchmarks/v41/state.json"
 CAMPAIGN = ROOT / "flashrsi" / "campaign.json"
 
 
+def live_state_path() -> Path:
+    """Where this campaign's LIVE state lives on THIS host.
+
+    `next_action`, `interrupt` and `pause_*` describe the machine the round ran
+    on -- a process holding 70.6 GB, a window that was slow at 17:41. Committed,
+    they are one host's fact read as another's. The path comes from the charter
+    (`flashrsi/loops.json`, field `state`) so a host can point it anywhere; the
+    default is under `$HOME/.local/state`.
+    """
+    import os
+
+    try:
+        loops = json.loads((ROOT / "flashrsi" / "loops.json").read_text())["loops"]
+    except (OSError, KeyError, json.JSONDecodeError):
+        loops = []
+    for c in loops:
+        if c.get("campaign") == "v41-flash-decode" and c.get("state"):
+            return Path(os.path.expanduser(c["state"]))
+    return Path(os.path.expanduser("~/.local/state/flashrsi/v41-flash-decode.json"))
+
+
 def feedback_open() -> tuple[int, int] | None:
     """(open, filed) from the feedback ledger, or None when it cannot be read.
 
@@ -103,7 +124,7 @@ def main() -> int:
     mechanisms = campaign.get("open_mechanisms") or []
     loop = {}
     try:
-        loop = json.loads((ROOT / "flashrsi/STATE.json").read_text()).get("loop") or {}
+        loop = json.loads(live_state_path().read_text()).get("loop") or {}
     except (OSError, json.JSONDecodeError):
         pass
     next_action = loop.get("next_action") or (mechanisms[0] if mechanisms else "none")

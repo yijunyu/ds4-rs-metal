@@ -261,16 +261,36 @@ fn our_slots6_sum6_matches_upstream() {
         assert!(bridge.double_bound(), "nofold={nofold}: pattern bound nothing");
         assert_eq!(d0, b0 + 1, "nofold={nofold}: the doubling added no dispatch");
     }
-    let (mut fa, mut fb, mut fc, mut fe) = (vec![], vec![], vec![], vec![]);
-    for _ in 0..reps {
-        for arm in [0u8, 1, 2, 3, 3, 2, 1, 0] {
-            let (g, _) = match arm {
-                0 => run3(false, false),
-                1 => run3(false, true),
-                2 => run3(true, false),
-                _ => run3(true, true),
-            };
-            match arm { 0 => fa.push(g), 1 => fb.push(g), 2 => fc.push(g), _ => fe.push(g) }
+    // WHOLE-RUN ARMS, not an interleaved rotation. Round 6 rotated the two
+    // fold arms through one 8-slot cycle and the ratio read 0.836 and 0.249 on
+    // the same edit: the nofold body is short enough that the pipeline state, not
+    // the arithmetic, was deciding the number. Here each arm owns the process for
+    // its whole run, and the arms alternate A/B/B/A in BLOCKS so a drift across
+    // the run lands on both equally.
+    let block = reps.max(4);
+    let mut fa = Vec::new();
+    let mut fb = Vec::new();
+    let mut fc = Vec::new();
+    let mut fe = Vec::new();
+    let mut push = |arm: u8, g: f64| match arm {
+        0 => fa.push(g),
+        1 => fb.push(g),
+        2 => fc.push(g),
+        _ => fe.push(g),
+    };
+    for round in 0..2 {
+        // full(nofold off) then nofold on, then the reverse: ABBA in blocks.
+        let order: [u8; 4] = if round == 0 { [0, 1, 2, 3] } else { [3, 2, 1, 0] };
+        for arm in order {
+            for _ in 0..block {
+                let (g, _) = match arm {
+                    0 => run3(false, false),
+                    1 => run3(false, true),
+                    2 => run3(true, false),
+                    _ => run3(true, true),
+                };
+                push(arm, g);
+            }
         }
     }
     let medn = |v: &mut Vec<f64>| {

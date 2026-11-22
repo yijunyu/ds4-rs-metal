@@ -1,82 +1,12 @@
 {
   "campaign_id": "v41-flash-decode",
-  "goal": "Raise served warm decode of DeepSeek-V4.1-Flash on the six-shard GSQ-RCO Coder IQ2_XXS export from 6.031 tok/s to the recorded llama.cpp 24.8 tok/s, byte-identical, 256K context, and measure the four-slot concurrency the objective requires. 24.8's per-request vs aggregate semantics is unresolved (F2) and both readings are kept visible; no progress is credited against 24.8 until the like-for-like reader has run.",
-  "interrupt": null,
   "kpis": {
     "C": "6.492/6.20 MET",
     "C4": "6.946/17.5",
     "G": "1/1",
     "P": "218700ms"
   },
-  "kpis_note": "C as recorded 6.492/6.20 MET, but 6.20 is an ARTIFACT: reference is 23.40-23.75 PER-REQUEST (65.3, 3/3 identical), so the real single-stream gap is ~3.3x. C4 6.946/17.5 is architectural. Kernel rewrite impossible on two regimes (65.1 cold, 65.4 warm).",
-  "loop": {
-    "condition": "Byte-identical output is a gate, not a tiebreak. Any wall-clock claim must come from an interleaved arm inside ONE process lifetime; the host drifts 39% within a single 3-run protocol, so a sequential A-then-B wall comparison is not evidence and must not be recorded as a result. Dispatch counts rank work, never cost.",
-    "iteration": 69.0,
-    "next_action": "The step is SERIALIZED, not host-bound: GPU busy only 42% of 195.0 ms. Measured split (129 warm census rows, cache 72): GPU 82.5 / host slab 8.3 / encode 34.7 / drain 61.0 = 186.5 of 195.0 ms. Two ceilings, both BELOW the 40.32 ms target: kernels-free = 104.0 ms = 9.62 tok/s, host+sync-free = 82.5 ms = 12.12 tok/s. So 24.8 needs a GPU cut AND serialize work together; neither alone can ever reach it. NEXT ARM: batch command-buffer submission at a coarser boundary (per attention stage, not per dispatch) with pool cursors made safe for it, keeping the logits guard ACTIVE. That is the only measured candidate for the 61.0 ms drain. DO NOT use DS4_V41_NO_WAIT=1 to price this -- it is a readback detector, not a lever (v41_decode_step_runs.rs:152). DO NOT quote bf16_widen as a host cost (cold-log artifact; absent from every warm host block). DO NOT size arms around the IQ1_S kernels -- the served model has no IQ1_S tensors. encode is not per-cb (r=-0.335) and not per-dispatch (r=0.047); it is not yet explained.",
-    "next_action_superseded": [
-      {
-        "at_iteration": 64,
-        "text": "RESTORE the studio-coder service unless the owner directs otherwise (it is production infrastructure). Then take NO further wall-clock measurements on this host: the base drifts 39% within one run. Continue the re-scoped occupancy objective on COUNT-based evidence only -- dispatch and threadgroup geometry are machine-speed independent and produced all of rounds 65.6/65.8/65.9. Attn_out_chain kernel identity is still unmapped (emitted-name list truncated at 24). Owner decision pending on whether 5.228 tok/s replaces 7.331 as the banked baseline.",
-        "reason": "all three asks completed in rounds 66.0, 66.1 and 66.4; the string was being printed verbatim as the block's 'next:' line, telling every reader to restart finished work"
-      },
-      {
-        "at_iteration": 66.7,
-        "text": "Price the dispatchable kernels named by the round-66.4 map, one interleaved arm at a time. The three items the previous text still asked for are DONE and must not be redone: the studio-coder service is running (round 66.0), the 7.331 baseline was replaced by 5.228 (round 66.1), and the kernel identity is no longer unmapped (round 66.4: 38 families / 2498 dispatches, sum exact). Also settled: attn_out_chain / routed_moe / moe_slab / attn_project are host-side span labels and match ZERO dispatchable pipelines, so they can never be interleave arms. Next concrete arm: DS4_V41_INTERLEAVE_AB=laguna_q5_K_matvec_fast_r_f32 (242 dispatches, the largest named matvec). Confirm the arm bound before reading any delta -- an arm that matches nothing reports as ~0.00 ms, which is indistinguishable from a real null result.",
-        "reason": "superseded by the round-66.7 result: its 'next concrete arm' (laguna) was already priced null in 66.5, and the arm it named as largest (bf16_linear) has now also priced null. The dispatch-count ranking it acted on is not a cost ranking."
-      },
-      {
-        "at_iteration": 66.8,
-        "text": "STOP pricing single families by doubling; two arms have now priced null and they bracket the census. Round 66.5 doubled laguna_q5_K_matvec_fast_r_f32 (242 disp, ~151k thr/disp) -> median -0.10 ms. Round 66.7 doubled kernel_dsv41_bf16_linear (551 disp -- the LARGEST family, 22.1% -- ~2.0k thr/disp) -> median +5.02 ms with one run of three of opposite sign, on a ~210 ms step. Both bound (control n=64 / doubled n=64), so both are real nulls, not phantom unbound zeros. Across a 2.3x dispatch range and a 75x threads-per-dispatch range, doubling any single family is invisible: no single named family owns a material share of the step. This independently reconfirms round 59's conclusion (see next_action_superseded and round_59_next_action): rank by TIME, not dispatch count. Dispatch count is work; only the cost census carries ms. NEXT CONCRETE STEP: read the ds4-census served-path cost ranking (DS4_V41_CB_CENSUS=1, top 6 by by_site_gpu_ns) to find which site actually owns the ~191 ms, then attack total WORK across many dispatches rather than duplicating one family. NOTE: attn_out_chain / routed_moe / attn_project are host-side span labels that match ZERO dispatchable pipelines -- they can be priced as spans but can NEVER be interleave arms. Do not re-file that as an open question; it is settled.",
-        "reason": "superseded by the round-66.8 served-path census: its 'NEXT CONCRETE STEP' (read the ds4-census ranking) was executed and produced 9 rows, so the instruction is done, not pending. The census confirms its reasoning (rank by time, not dispatch count) but changes the target: host elimination alone caps at ~11.9 tok/s because GPU busy is a flat ~84 ms, so the next arm must cut GPU work at routed_moe/attn_out_chain/attn_project, not read another ranking."
-      },
-      {
-        "iteration": 66.8,
-        "superseded_by": 66.9,
-        "why": "its site medians rested on 9 cold census rows (step 277-4758 ms). A 385-row steady-state census now exists. The conclusion held; two figures and all dispatch counts did not.",
-        "text": "CUT GPU TIME; host plumbing is no longer the binding constraint. Nine served-path ds4-census rows (DS4_V41_CB_CENSUS=1) give per-site medians over 9 tokens: routed_moe 32.20 ms GPU / 51.20 wall / 560 disp; attn_out_chain 31.40 / 49.40 / 1399; attn_project 16.10 / 30.40 / 761; matvec_q6_K 2.40 / 1.50 / 5; indexer_score 1.10 / 7.80 / 56. The top three are 79.70 ms of a flat 84.2 ms GPU busy = 94.8% of GPU across 2720 of 2846 dispatches, so GPU accounting is complete and there is no fourth site to find. GPU busy is 84.2-85.4 ms on EVERY token while the step swings 251.4 -> 7242.1 ms; the whole ~20x swing is host-side and tracks the expert-cache hit rate (100% -> 251-292 ms; 45-60% -> 5505-7242 ms). Hot step ~277 ms = 84 GPU + 14 encode + 44 drain + ~135 other host. CONSEQUENCE: deleting ALL host time caps the Coder at ~84 ms/step = ~11.9 tok/s, so 24.8 tok/s needs a further ~3x cut in GPU kernel work at those three sites. NEXT CONCRETE ARM: hold the expert cache at 100% hit (cold state inflates wall ~20x and will swamp any kernel delta) and reduce GPU work at routed_moe and attn_out_chain together, because they are 63.6 ms of the 84 and separately-attacked families have twice priced null. DO NOT price another single family by doubling: laguna_q5_K (242 disp) -0.10 ms and bf16_linear (551 disp, the largest, 22.1%) +5.02 ms bracket the dispatch ranking and both are null. DO NOT re-file attn_out_chain / routed_moe / attn_project as interleave arms: they are host-side span labels matching ZERO dispatchable pipelines; price them as spans only. This is settled. DO NOT quote 73.1 / 66.6 / 36.7 ms as warm site costs: those are TEST-PATH numbers, the served path measures 31.40 / 32.20 / 16.10. Fix docs/DS4_V41_FLASH.md @1475-1479 and @1481+, the gen.rs GEOM comment, coder_kpi.gpu_floor (102.0 ms) and coder_kpi.census_after_mirrors (106.5 ms / 73.11 / 66.57 / 55.06 / 36.67 / 9.32) to the served figures before quoting site ms again."
-      },
-      {
-        "iteration": 66.9,
-        "superseded_by": 67.0,
-        "why": "66.9 named the joint routed_moe+attn_out_chain GPU cut as the next arm. That is still open, but 66.9 could not size it because the census was not yet splitting host sites, so its 'host 109.2 ms' was really encode+drain. The measured split now says a GPU-only cut has a hard 12.12 tok/s ceiling, so the arm must be paired with serialize work or it cannot reach 24.8.",
-        "text": "CUT GPU TIME AT routed_moe + attn_out_chain + attn_project; the host ceiling is ~12 tok/s and is NOT the binding constraint for 24.8. Re-measured at 385 steady-state census rows (3 x 128-token runs, expert cache 100% hit, /tmp/ds4-coder-round.log): routed_moe 31.7 ms GPU / 54.6 wall / 440 disp; attn_out_chain 29.2 / 64.4 / 1156; attn_project 16.9 / 37.1 / 760; indexer_score 1.3 / 11.7 / 56; indexer_topk 0.7 / 5.5 / 13. Top three = 77.8 ms of a flat 82.9 ms GPU = 93.8%, over 2356 of 2425 dispatches, so GPU accounting is complete and there is no fourth site to find. Host-elimination ceiling = 1000/82.9 ms = 12.06 tok/s; 24.8 tok/s needs ~3x less GPU kernel work. USE THE 385-ROW FIGURES, NOT THE ROUND-66.8 ONES: attn_out_chain is 29.2 ms not 31.4, attn_project 16.9 not 16.1, and the dispatch counts are 440/1156/760 not 560/1399/761 -- those came from cold contaminated rows. Baseline is re-measured and valid: bench/v41_coder_round.py --runs 3 gives steps [192.05, 195.93, 188.61] ms, median 192.05 = 5.207 tok/s, 3/3 byte-identical. NEXT CONCRETE ARM: the 100%-hit requirement is now easy to hold (the frozen protocol ran three consecutive 128-token runs at full hit), so price a joint routed_moe+attn_out_chain reduction rather than another single family. DO NOT price another single family by doubling: laguna_q5_K (242 disp) -0.10 ms and bf16_linear (551 disp, the largest at 22.1%) +5.02 ms both came back null, and the arm-internal spread was ~20x the effect -- the instrument's noise floor exceeds the effects it was asked to resolve. DO NOT re-file attn_out_chain / routed_moe / attn_project as interleave arms: they are host-side span labels matching ZERO dispatchable pipelines. Settled. DO NOT quote 73.1 / 66.6 / 36.7 ms as warm site costs: those are TEST-PATH numbers."
-      }
-    ],
-    "status": "running",
-    "last_round": {
-      "date": "2026-11-15",
-      "round": 69.0,
-      "headline_1_the_drain_split_is_instrumented_and_it_reconciles": "pre+post = drain to 0.100 ms on all 129 tokens (123/129 exact to 0.05 ms). Two independent clocks agreeing that closely is the evidence that the split is real.",
-      "headline_2_pre_dominates_72_to_28": "commit->GPUStartTime (submit latency, queue wait, residency) is 72.2% of drain; GPUEndTime->host wake (completion delivery) is 28.8%. pre > post in 128/129 tokens.",
-      "headline_3_the_controlled_case_settles_it": "the run spans healthy and 13x-degraded periods. post is 22.3 / 23.8 / 22.7 ms across first/middle/last thirds -- flat to 1.5 ms -- while pre swings 25.3 -> 582.7 ms. Completion delivery is insensitive to the contention; submit/queue wait is the whole of it. A shared-event fix (MTLSharedEvent) addresses the half that does not move.",
-      "headline_4_a_stale_binary_almost_became_a_false_code_failure": "the first attempt printed no split because target/release/ds4-server predated the change -- building -p ds4_metal never relinks it. Caught by comparing mtimes and confirmed by `strings ... | grep DS4_V41_DRAIN_SPLIT`.",
-      "headline_5_the_timebase_assumption_was_verified_not_assumed": "examples/timebase_check.rs: 25/25 samples put the GPU window inside [pre_bracket, post_bracket]; a wrong timebase gives ~1e9 s offsets.",
-      "gate_status": "HELD at 1/1 byte-identity; run correctly REJECTed (452.59 ms vs stored 191.27) so the ledger was NOT overwritten",
-      "kpi_unchanged": "5.228 tok/s / 191.27 ms (ledger 5228/24800 = 21.1%)",
-      "arms_measured": 1,
-      "calibrations_recorded": 3,
-      "new_defect_found": "bench/v41_coder_round.py pins DS4_V41_SLAB_PREAD=0 unconditionally at :53 and :112, so the served KPI has always measured the memcpy slab path while the decode-step test path measures the pread path (bridge default is pread ON). moe_slab is 14.1-17.9 ms HOST/token, so this is not cosmetic. Not changed: it would restate the frozen baseline. Needs an interleaved A/B.",
-      "corrections": [
-        "out_pool_footprint() was never an 8/512 outlier -- that existed only in an earlier note; nothing to fix",
-        "the pread default mismatch is real and is now recorded rather than silently patched"
-      ]
-    }
-  },
   "repo": "/Users/yijun/ds4-rs-metal",
-  "status": "running",
-  "subgoals": [
-    {
-      "id": "four-slot-baseline",
-      "kpi": "C4",
-      "text": "bench/v41_slots.py committed and run: four concurrent 1019-token streaming requests, greedy, 128 tokens, ctx 262144. Reports per-slot step median, decode-only aggregate, end-to-end serving rate, and whether all four slots emitted identical bytes. Reference on the same protocol: 17.5 tok/s end-to-end, 9.27 tok/s per slot."
-    },
-    {
-      "id": "kernel-rewrite",
-      "kpi": "C",
-      "text": "Hand-written attention-output and routed-MoE kernels as one designed row mapping + dequant, not an NR0 knob. Gate every change on identical text and a median below 165.81 ms."
-    }
-  ],
-  "updated": "2026-11-14T10:10:00Z",
   "geometry_census_2026_11_12": {
     "source": "/tmp/ds4-v41-bench.log (DS4_V41_KERNEL_GEOM=1, served path, tok1)",
     "dispatches": 2480,
