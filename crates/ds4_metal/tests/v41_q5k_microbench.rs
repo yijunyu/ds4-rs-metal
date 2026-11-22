@@ -204,6 +204,139 @@ fn the_grouped_q5_k_matvec_matches_the_eight_dispatches() {
 /// load-only variant reads the same bytes and does almost no math; a large gap
 /// means the next move is a cheaper dot (quantised activations), not a load
 /// rewrite.
+/// THE HARNESS'S OWN WAIT, priced against the kernel it is measuring.
+///
+/// `price()` opens a command buffer per dispatch, commits it, and BLOCKS. Every
+/// GB/s figure this file prints is therefore routed through a per-dispatch
+/// submit-and-wait that production does not pay: production batches dispatches
+/// into one buffer. The diagnosis round priced an EMPTY command buffer's
+/// commit+wait at 0.024 ms, which over 40 dispatches is ~1 ms of a ~20 ms shape.
+///
+/// This times the same work with the wait HOISTED -- commit every dispatch,
+/// wait once at the end -- so the difference is the harness, not the kernel.
+#[test]
+fn the_microbench_wait_is_priced_against_the_kernel() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let (in_dim, out_dim, n) = (4096u64, 8192u64, 40usize);
+    let rb = row_bytes(in_dim);
+    let dev = bridge.device();
+    let w = dev.new_buffer(out_dim * rb, MTLResourceOptions::StorageModeShared);
+    let y = dev.new_buffer(in_dim * 4, MTLResourceOptions::StorageModeShared);
+    let o = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+    let bytes = out_dim * rb;
+
+    let run = |hoist: bool| -> f64 {
+        // Warm once, then time.
+        for _ in 0..2 {
+            let pso = bridge.ours_pipeline("laguna_q5_K_matvec_f32").expect("pso");
+            let queue = dev.new_command_queue();
+            let grid = MTLSize::new(out_dim / (NSG * NR0), 1, 1);
+            let tg = MTLSize::new(NSG * 32, 1, 1);
+            let mut cbs = Vec::new();
+            for _ in 0..n {
+                let cb = queue.new_command_buffer();
+                {
+                    let enc = cb.new_compute_command_encoder();
+                    enc.set_compute_pipeline_state(&pso);
+                    enc.set_buffer(0, Some(&w), 0);
+                    enc.set_buffer(1, Some(&y), 0);
+                    enc.set_buffer(2, Some(&o), 0);
+                    enc.set_bytes(3, 4, &(in_dim as u32) as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &(out_dim as u32) as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+                    enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+                    enc.dispatch_thread_groups(grid, tg);
+                    enc.end_encoding();
+                }
+                cb.commit();
+                if hoist {
+                    cbs.push(cb);
+                } else {
+                    cb.wait_until_completed();
+                }
+            }
+            for cb in &cbs {
+                cb.wait_until_completed();
+            }
+        }
+        let pso = bridge.ours_pipeline("laguna_q5_K_matvec_f32").expect("pso");
+        let queue = dev.new_command_queue();
+        let grid = MTLSize::new(out_dim / (NSG * NR0), 1, 1);
+        let tg = MTLSize::new(NSG * 32, 1, 1);
+        let t0 = Instant::now();
+        let mut cbs = Vec::new();
+        for _ in 0..n {
+            let cb = queue.new_command_buffer();
+            {
+                let enc = cb.new_compute_command_encoder();
+                enc.set_compute_pipeline_state(&pso);
+                enc.set_buffer(0, Some(&w), 0);
+                enc.set_buffer(1, Some(&y), 0);
+                enc.set_buffer(2, Some(&o), 0);
+                enc.set_bytes(3, 4, &(in_dim as u32) as *const u32 as *const _);
+                enc.set_bytes(4, 4, &(out_dim as u32) as *const u32 as *const _);
+                enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+                enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+                enc.dispatch_thread_groups(grid, tg);
+                enc.end_encoding();
+            }
+            cb.commit();
+            if hoist {
+                cbs.push(cb);
+            } else {
+                cb.wait_until_completed();
+            }
+        }
+        for cb in &cbs {
+            cb.wait_until_completed();
+        }
+        t0.elapsed().as_secs_f64()
+    };
+
+    let mut per = Vec::new();
+    let mut hoisted = Vec::new();
+    for k in 0..4 {
+        if k % 2 == 0 {
+            per.push(run(false));
+            hoisted.push(run(true));
+        } else {
+            hoisted.push(run(true));
+            per.push(run(false));
+        }
+    }
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let (p, h) = (med(&mut per), med(&mut hoisted));
+    eprintln!(
+        "4096x8192 n={n}: wait-per-dispatch {:.1} GB/s ({:.4} ms/dispatch) | hoisted {:.1} GB/s ({:.4} ms/dispatch) | harness share {:.1}%",
+        bytes as f64 * n as f64 / p / 1e9,
+        p * 1e3 / n as f64,
+        bytes as f64 * n as f64 / h / 1e9,
+        h * 1e3 / n as f64,
+        100.0 * (p - h) / p
+    );
+    // MEASURED 2026-11-22: hoisting the wait nearly DOUBLES the rate (48 -> 90 GB/s,
+    // harness share 46-52% over three runs). So this file's GB/s figures are
+    // LATENCY per dispatch, not throughput, and every top-site number quoted from
+    // it is a serialized figure. The served path batches, so throughput is the
+    // relevant one there. This asserts the measured state so a future edit that
+    // silently re-serializes the harness is visible.
+    assert!(
+        (p - h) / p > 0.20,
+        "the per-dispatch wait no longer dominates ({:.1}%): either the harness changed or the \
+         machine did, and the GB/s figures in this file mean something different than they did",
+        100.0 * (p - h) / p
+    );
+}
+
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
     let bridge = match V41Bridge::open() {

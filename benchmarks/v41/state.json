@@ -2133,6 +2133,15 @@
       "status": "top-site arithmetic is 24%, not 60%; the 60% was a quotient of totals; kernel parity closes as measured and the remaining deficit is the load path; eighth prospective prediction realised; no KPI movement",
       "extends": "rows 143, 151, 158, 166, 167, 169, 171",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_q5K_microbench_prints_LATENCY_not_THROUGHPUT_its_own_wait_is_48_percent_of_every_figure_2026_11_22",
+      "finding": "`price()` in `v41_q5k_microbench.rs` opens a command buffer per dispatch, commits it, and calls `wait_until_completed()` -- so every GB/s figure the file prints is routed through a per-dispatch submit-and-wait that the served path does not pay. Timing the same 40 dispatches with the wait HOISTED (commit each, wait once) against one wait per dispatch, five runs at 4096x8192: **46.3-48.4 GB/s serialized (0.476-0.503 ms/dispatch) against 86.7-98.4 GB/s hoisted (0.234-0.267 ms/dispatch) -- the wait is 46-52% of every figure.**",
+      "what_it_costs_the_campaign": "Row 172's arithmetic share (24% not 60%) is a RATIO of two figures measured through the SAME wait, so the wait largely cancels there and that result stands. What does NOT stand is reading 45 GB/s as the kernel's throughput: the kernel reaches ~90 GB/s when submission overlaps, and the served path batches, so the served top site is roughly twice as fast as this file has been saying. The prediction for this round estimated the wait at ~5% from the diagnosis round's 0.024 ms empty-buffer figure; the real wait per 0.5 ms dispatch is ~0.24 ms. The estimate was an order of magnitude low because an EMPTY buffer's wait is not a LOADED one's.",
+      "what_it_does_not_say": "It does not say the served path actually reaches 90 GB/s -- the hoisted arm is a microbench construct, not the engine's submission pattern, and the engine's own drain is separately measured (rows 141-159, ~44 ms pre + 44 ms post a step). It does not reopen row 172's share. And it does not explain where the load path loses the remaining ~200 GB/s against the dense sites; that is still open and is now measurable WITHOUT the harness's wait in the way.",
+      "status": "the q5K microbench's per-dispatch wait is 46-52% of every figure it prints; absolute GB/s there are latency, not throughput; row 172's ratio stands; ninth prospective prediction realised in direction and missed 10x in magnitude; no KPI movement",
+      "extends": "rows 151, 172",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

@@ -345,6 +345,13 @@ loads at 45 GB/s against the dense sites' ~297, and **`kernel parity on the top
 sites` closes as measured**: the deficit is the load path and the format, not
 arithmetic.
 
+**The q5_K microbench prints LATENCY, not throughput (2026-11-22, row 173).** Its
+`price()` blocks per dispatch; hoisting that wait raises 4096x8192 from
+**46-48 GB/s to 87-98 GB/s** over five runs, so the wait is **46-52% of every
+figure the file prints**. Row 172's 24% arithmetic share is a ratio through the
+same wait and stands; the absolute 45 GB/s does not -- the served path batches,
+so the kernel is ~2x faster in production than that file has been saying.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat
