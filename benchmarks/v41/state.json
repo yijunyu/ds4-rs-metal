@@ -2290,6 +2290,16 @@
       "status": "REJECTED: fails the identity gate (84/5120) and loses 15-32%; no KPI movement",
       "extends": "rows 168, 188",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_gpu_clock_state_is_not_set_by_our_submission_pattern_slow_is_the_norm_2026_11_22",
+      "finding": "Rows 186-189 saw served-shape sum6 dispatches land at ~0.093-0.113 or ~0.158 ms. `the_gpu_clock_state_is_priced_against_idle_gaps` asks whether this process controls that. IDLE GAPS: a 4-buffer burst, then a host sleep of 0/1/2/5/10/20/50 ms, then the timed buffer, 12 per gap and interleaved, two runs. Medians **0.1583-0.1624 ms at every gap**, slow-state counts 8-12 of 12 with no trend in the gap. SUSTAINED LOAD: back-to-back buffers for 2 s. Run 1: **0.1583-0.1602 ms in every 50-buffer window, 1194 of 1194 slow**. Run 2: slow for 1.35 s, then **0.112-0.113 ms for ~0.25 s**, then 0.134 ms, with no change in what the process was doing.",
+      "what_it_settles": "The fast state is not reached by keeping the GPU busy, and the slow one is not caused by idling it. On this box the ~0.158 ms state is the NORM (~85-100% of samples), and faster episodes come and go on their own on a 0.1-1 s scale. So it is not a lever the decode's submission pattern can pull. The cause is external to this process and was not identified. Candidates: SoC power sharing with CPU load (a rustc at 99.5% CPU was running), another GPU client (one ioreg sample read Device Utilization 87%, the other nine 0%), thermal.",
+      "consequence_for_every_rate_on_this_box": "Any GPU time here can move 1.4-1.7x with no local cause, within a run as well as between runs. A paired A/B inside one run, within one window, is the only comparison that survives, and rows 186-189 were read that way. An absolute rate needs its clock state stated.",
+      "the_predictions_that_missed": "CRSI round 28: back-to-back is fast, gaps >= 5 ms are slow (missed -- no gap dependence). Round 29: sustained load ramps to the fast state within 200 ms and holds (missed -- 2 s without a ramp, and one unprompted episode). 0 of 2 twice.",
+      "status": "GPU clock state is externally driven; not a decode lever; instrument caveat for every rate on this box; no KPI movement",
+      "extends": "rows 186, 188, 189",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

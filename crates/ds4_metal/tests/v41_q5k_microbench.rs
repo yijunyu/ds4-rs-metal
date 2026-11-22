@@ -1210,6 +1210,129 @@ fn the_sum6_lane_balance_is_priced_cold() {
     sum6_share_sweep(&[(2048, 5120), (2304, 5120), (3072, 5120)], true);
 }
 
+/// Does an idle gap before a submission put the GPU in its slow clock state?
+///
+/// Rows 186-188 saw ~1 ms command buffers land in two states (served-shape sum6
+/// 0.093 vs 0.161 ms a dispatch, 1.73x) -- about the M1 Ultra GPU's high/low
+/// frequency ratio. The served step idles the GPU between ~300 waited command
+/// buffers. Here one command buffer of eight cold served-shape sum6 dispatches
+/// follows a host sleep of 0 .. 50 ms, many times per gap, gaps interleaved.
+///
+/// Prediction, written before the first run (CRSI round 28): back-to-back (0 ms)
+/// reads the fast state, ~0.09-0.10 ms a dispatch; gaps >= 5 ms read the slow
+/// state, ~0.16 ms; the switch lies between 1 and 20 ms.
+#[test]
+fn the_gpu_clock_state_is_priced_against_idle_gaps() {
+    use ds4_metal::v41_bridge::{KernelSource, MulMvIdArgs};
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let (mid_dim, od, used, sets) = (2304u32, 5120u64, 6usize, 8usize);
+    let reps: usize = std::env::var("DS4_BENCH_REPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(12);
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    bridge.force_one_kernel_source("kernel_mul_mv_slots6_q2_K_sum6_f32", Some(KernelSource::Ours));
+    bridge.set_slots6_sum6_loadonly(false);
+    let down_row = (mid_dim as u64 / 256) * 84;
+    let dn = down_row * od;
+    let mapping = vec![0x2bu8; dn as usize * used * sets];
+    unsafe { bridge.register_test_mapping(&mapping) };
+    let slot_sets: Vec<Vec<metal::Buffer>> = (0..sets)
+        .map(|k| {
+            (0..used)
+                .map(|i| {
+                    let start = (k * used + i) * dn as usize;
+                    bridge.registered_window(&mapping[start..start + dn as usize])
+                })
+                .collect()
+        })
+        .collect();
+    let mid = vec![0.01f32; mid_dim as usize * used];
+    let midbuf = dev.new_buffer_with_data(
+        mid.as_ptr() as *const _, (mid.len() * 4) as u64,
+        MTLResourceOptions::StorageModeShared,
+    );
+    let outbuf = dev.new_buffer(od * 4, MTLResourceOptions::StorageModePrivate);
+    let down_args = MulMvIdArgs::routed(
+        mid_dim, od as u32, 128, down_row, dn, used as u32, used as u32, 1, 4,
+    );
+    let groups = (od + 8 - 1) / 8;
+    let run = || -> f64 {
+        let cb = queue.new_command_buffer();
+        for j in 0..8 {
+            bridge
+                .encode_slots6_sum6_for_test(cb, &down_args, &slot_sets[j % sets], &midbuf, &outbuf, groups, 1)
+                .expect("encode sum6");
+        }
+        cb.commit();
+        cb.wait_until_completed();
+        let (s, e) = unsafe {
+            use objc::{msg_send, sel, sel_impl};
+            let p: *mut objc::runtime::Object = std::mem::transmute(cb);
+            let s: f64 = msg_send![p, GPUStartTime];
+            let e: f64 = msg_send![p, GPUEndTime];
+            (s, e)
+        };
+        (e - s) / 8.0 * 1e3
+    };
+    let gaps_ms = [0u64, 1, 2, 5, 10, 20, 50];
+    let mut by_gap: Vec<Vec<f64>> = vec![Vec::new(); gaps_ms.len()];
+    for _ in 0..3 {
+        let _ = run();
+    }
+    for r in 0..reps {
+        // Rotate the starting gap so no gap always follows the same predecessor.
+        for k in 0..gaps_ms.len() {
+            let g = (k + r) % gaps_ms.len();
+            // A gap is measured as: settle in the fast state with a burst, then
+            // idle for the gap, then the timed buffer.
+            for _ in 0..4 {
+                let _ = run();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(gaps_ms[g]));
+            by_gap[g].push(run());
+        }
+    }
+    for (g, v) in gaps_ms.iter().zip(by_gap.iter_mut()) {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let slow = v.iter().filter(|t| **t > 0.13).count();
+        eprintln!(
+            "gap {g:>3} ms: min {:.4}  median {:.4}  max {:.4} ms/dispatch  slow-state {slow}/{}",
+            v[0], v[v.len() / 2], v[v.len() - 1], v.len()
+        );
+    }
+    // SUSTAINED LOAD (CRSI round 29). Prediction, written before the first run:
+    // back-to-back buffers ramp the GPU into the fast state (~0.093 ms) within
+    // <= 200 ms of continuous load, and it stays there.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let t0 = Instant::now();
+    let mut series: Vec<(f64, f64)> = Vec::new();
+    while t0.elapsed().as_secs_f64() < 2.0 {
+        let t = run();
+        series.push((t0.elapsed().as_secs_f64() * 1e3, t));
+    }
+    let mut w = 0;
+    while w < series.len() {
+        let end = (w + 50).min(series.len());
+        let mut v: Vec<f64> = series[w..end].iter().map(|x| x.1).collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let slow = v.iter().filter(|t| **t > 0.13).count();
+        eprintln!(
+            "sustained {:>7.1}-{:>7.1} ms: median {:.4} ms/dispatch  slow-state {slow}/{}",
+            series[w].0, series[end - 1].0, v[v.len() / 2], v.len()
+        );
+        w = end;
+    }
+    std::hint::black_box(&mapping);
+}
+
 fn sum6_share_sweep(shapes: &[(u32, u64)], rotate: bool) {
     use ds4_metal::v41_bridge::{KernelSource, MulMvIdArgs};
     let bridge = match V41Bridge::open() {

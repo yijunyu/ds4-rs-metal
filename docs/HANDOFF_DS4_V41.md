@@ -449,6 +449,13 @@ the one-expression body can under fast-math) and it is 15-32% SLOWER. Patch kept
 at `benchmarks/v41/rejected/row189_sum6_tail_balance.patch`. Watch the clock: ~1 ms buffers land in two GPU clock states, so
 compare points within one run, in one state.
 
+**The GPU clock state is not ours to set (row 190).** Served-shape dispatches
+read ~0.158 ms (the norm, 85-100% of samples) or ~0.093-0.113 ms. Idle gaps of
+0-50 ms before a buffer change nothing; 2 s of back-to-back load never ramps;
+a fast episode appeared once, unprompted, for ~0.25 s. So it is not a decode
+lever, and every GPU time on this box can move 1.4-1.7x with no local cause --
+compare only within one run and one window.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat
