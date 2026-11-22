@@ -190,6 +190,9 @@ Additions from rows 141-159 (2026-11-18):
   and per-wait removal is neutral anyway.
 - **Shrinking the expert cache to make batching win** -- 24 slots is the floor for
   four tokens and the batched walk is 1.11x slower there.
+- **Moving where a term is computed, expecting the same bits** (row 189): fast-math
+  contraction makes the expression's shape part of the result. The sum6 tail
+  rebalance changed 84 of 5120 lanes and lost 15-32%.
 - **A ratio measured once.** Re-run it at a second setting of a parameter that
   should only cost memory. See `docs/V41_MEASUREMENT_DISCIPLINE.md`.
 
@@ -440,7 +443,10 @@ in one GPU clock state, t(2304) is 0.94-0.96x t(3072) and 1.23-1.38x t(2048).
 Balanced, it would save ~19% of the kernel, ~1.2 ms a step. A bit-identical route
 exists: the three idle groups compute block 8's per-row contributions (rows
 2/1/1) and shuffle them to the ix=0 lanes, which add them where they always did.
-Not built. Watch the clock: ~1 ms buffers land in two GPU clock states, so
+**Built and REJECTED in row 189**: 84 of 5120 lanes differ from upstream (a
+term computed then shuffled cannot be contracted into the accumulator the way
+the one-expression body can under fast-math) and it is 15-32% SLOWER. Patch kept
+at `benchmarks/v41/rejected/row189_sum6_tail_balance.patch`. Watch the clock: ~1 ms buffers land in two GPU clock states, so
 compare points within one run, in one state.
 
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a

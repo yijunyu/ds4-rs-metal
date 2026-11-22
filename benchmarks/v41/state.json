@@ -2279,6 +2279,17 @@
       "status": "lane imbalance worth ~19% of the served sum6 (~1% of a step), bit-identical route identified, not built; no KPI movement",
       "extends": "rows 171, 187",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_sum6_tail_rebalance_is_REJECTED_84_lanes_differ_and_it_is_15_to_32_percent_slower_2026_11_22",
+      "finding": "Row 188's route was built as function constant 606: with nb % 4 == 1, the three idle lane groups compute the tail block's per-row term (rows 2/1/1) and simd_shuffle it to the ix=0 lanes, which add it where they always did. Gate, real layer (n_ff_exp 2304 = 9 blocks): **84 of 5120 out values differ from upstream, max |d| 3.1e-2, the same 84 in all four reps** -- while the unbalanced kernel stays 0 of 5120. Price, cold, eight dispatches on GPU timestamps, three runs: **on/off 1.148 / 1.324 / 1.286 at mid 2304** (SLOWER); at 2048, where the tail path never runs, 1.005 / 0.898 / 0.770 -- clock-state noise, both arms the same code path.",
+      "why_the_bits_moved": "The values of the moved terms were meant to be identical, and the addition order unchanged. They are not: the unbalanced body writes `sumf[row] += dall*(...) - dmin*(...)` in one expression, which Metal's default fast-math is free to contract into the accumulator; the tail computes the term first and adds a shuffled value, which cannot be contracted. Same source text, a different rounding. Byte identity through a rewrite of where a term is computed is therefore not guaranteed by reading the source.",
+      "why_it_is_slower": "Not measured; the obvious candidates are a second 32-float yl array live in the same kernel (register pressure, fewer simdgroups resident) and the lane divergence on `ix != 0` plus four shuffles per expert, paid six times a dispatch.",
+      "the_prediction_that_missed": "CRSI round 27, written before the run: 10-20% faster at 2304 and bit-identical. Both missed: 15-32% slower, 84 lanes differ. 0 of 2.",
+      "disposition": "Reverted. The diff is kept at benchmarks/v41/rejected/row189_sum6_tail_balance.patch. Row 188's imbalance stands as measured; a fix that keeps the bytes would have to change the unbalanced body's own expression shape too, which upstream owns.",
+      "status": "REJECTED: fails the identity gate (84/5120) and loses 15-32%; no KPI movement",
+      "extends": "rows 168, 188",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

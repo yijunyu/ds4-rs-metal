@@ -1,0 +1,321 @@
+diff --git a/benchmarks/ds4_msl/handwritten_v41/v41_ext.metal b/benchmarks/ds4_msl/handwritten_v41/v41_ext.metal
+index 63eab30..ffa6ce5 100644
+--- a/benchmarks/ds4_msl/handwritten_v41/v41_ext.metal
++++ b/benchmarks/ds4_msl/handwritten_v41/v41_ext.metal
+@@ -35,6 +35,13 @@ constant bool ds4_slots6_sum6_loadonly [[function_constant(604)]];
+ // load, and replaces the SCALE FOLD with a bare sum of the two accumulators, so a
+ // test can price the scalar tail against the vector body. GARBAGE; timed only.
+ constant bool ds4_slots6_sum6_nofold [[function_constant(605)]];
++// Index 606. OUR slots6 sum6 only: 1 rebalances the TAIL block when a row has
++// nb % 4 == 1 Q2_K blocks (the served mid 2304 is 9). Without it the ix=0 lane
++// group walks one more block than the other three, which sit idle (row 188).
++// With it the three idle groups compute that block's per-row term (rows 2/1/1)
++// and shuffle it to the ix=0 lanes, which add it in the same place, in the same
++// order. Intended bit-identical; the sum6 identity gate decides.
++constant bool ds4_slots6_sum6_balance [[function_constant(606)]];
+ 
+ struct block_q5_K_ext {
+     half d;
+@@ -1404,7 +1411,11 @@ kernel void ds4_kernel_mul_mv_slots6_q2_K_sum6_f32(
+         device const float *y = (device const float *)(token_src1 + (ulong)expert_slot * args.nb11);
+         device const float *y4 = y + ix * QK_K + 128 * iq + 8 * ir;
+ 
+-        for (int ib = ix; ib < nb; ib += 4) {
++        const bool bal = ds4_slots6_sum6_balance && !ds4_slots6_sum6_loadonly &&
++                         !ds4_slots6_sum6_nofold && (nb % 4 == 1);
++        const int nb_main = bal ? nb - 1 : nb;
++
++        for (int ib = ix; ib < nb_main; ib += 4) {
+             float yl[32];
+             float4 sumy = {0.f, 0.f, 0.f, 0.f};
+             for (short i = 0; i < 8; ++i) {
+@@ -1474,6 +1485,62 @@ kernel void ds4_kernel_mul_mv_slots6_q2_K_sum6_f32(
+ 
+             y4 += 4 * QK_K;
+         }
++
++        if (bal) {
++            // The tail block ib = nb-1 belongs to ix=0 in the unbalanced walk.
++            // Its per-row term is computed here by the lane with the SAME `it`
++            // in group ix = owner(row) -- same iq, ir, is, so the same yl, sumy,
++            // sc, qs and dh -- and shuffled to lane (0, it).
++            const int ib = nb - 1;
++            float tail[NR0] = {0.f, 0.f, 0.f, 0.f};
++            if (ix != 0) {
++                device const float *yt = y + ib * QK_K + 128 * iq + 8 * ir;
++                float yl[32];
++                float4 sumy = {0.f, 0.f, 0.f, 0.f};
++                for (short i = 0; i < 8; ++i) {
++                    yl[i +  0] = yt[i +  0]; sumy[0] += yl[i +  0];
++                    yl[i +  8] = yt[i + 32]; sumy[1] += yl[i +  8];
++                    yl[i + 16] = yt[i + 64]; sumy[2] += yl[i + 16];
++                    yl[i + 24] = yt[i + 96]; sumy[3] += yl[i + 24];
++                }
++                device const uchar  *sc = (device const uchar  *)x[ib].scales + 8 * iq + is;
++                device const ushort *qs = (device const ushort *)x[ib].qs + 16 * iq + 4 * ir;
++                device const half   *dh = &x[ib].d;
++                for (short row = 0; row < NR0; ++row) {
++                    const short owner = row < 2 ? 1 : row;
++                    if (owner == ix && first_row + row < args.ne0) {
++                        float4 acc1 = {0.f, 0.f, 0.f, 0.f};
++                        float4 acc2 = {0.f, 0.f, 0.f, 0.f};
++                        for (int i = 0; i < 8; i += 2) {
++                            acc1[0] += yl[i +  0] * (qs[i / 2] & 0x0003);
++                            acc2[0] += yl[i +  1] * (qs[i / 2] & 0x0300);
++                            acc1[1] += yl[i +  8] * (qs[i / 2] & 0x000c);
++                            acc2[1] += yl[i +  9] * (qs[i / 2] & 0x0c00);
++                            acc1[2] += yl[i + 16] * (qs[i / 2] & 0x0030);
++                            acc2[2] += yl[i + 17] * (qs[i / 2] & 0x3000);
++                            acc1[3] += yl[i + 24] * (qs[i / 2] & 0x00c0);
++                            acc2[3] += yl[i + 25] * (qs[i / 2] & 0xc000);
++                        }
++                        const float dall = (float)dh[0];
++                        const float dmin = (float)dh[1] * 1.f / 16.f;
++                        tail[row] = dall * ((acc1[0] + 1.f / 256.f * acc2[0]) * (sc[0] & 0xF) * 1.f /  1.f +
++                                            (acc1[1] + 1.f / 256.f * acc2[1]) * (sc[2] & 0xF) * 1.f /  4.f +
++                                            (acc1[2] + 1.f / 256.f * acc2[2]) * (sc[4] & 0xF) * 1.f / 16.f +
++                                            (acc1[3] + 1.f / 256.f * acc2[3]) * (sc[6] & 0xF) * 1.f / 64.f) -
++                                    dmin * (sumy[0] * (sc[0] & 0xF0) + sumy[1] * (sc[2] & 0xF0) +
++                                            sumy[2] * (sc[4] & 0xF0) + sumy[3] * (sc[6] & 0xF0));
++                    }
++                    qs += args.nb01 / 2;
++                    sc += args.nb01;
++                    dh += args.nb01 / 2;
++                }
++            }
++            for (short row = 0; row < NR0; ++row) {
++                const short owner = row < 2 ? 1 : row;
++                const float v = simd_shuffle(tail[row], (ushort)(owner * 8 + it));
++                if (ix == 0 && first_row + row < args.ne0) sumf[row] += v;
++            }
++        }
+     }
+ 
+     device float *dst_f32 = (device float *)(dst + (ulong)token * args.nb1);
+diff --git a/crates/ds4_metal/src/v41_bridge.rs b/crates/ds4_metal/src/v41_bridge.rs
+index 4a8d4ca..5179ec3 100644
+--- a/crates/ds4_metal/src/v41_bridge.rs
++++ b/crates/ds4_metal/src/v41_bridge.rs
+@@ -320,6 +320,9 @@ pub struct V41Bridge {
+     slots6_sum6_loadonly: std::sync::atomic::AtomicBool,
+     /// OUR slots6 sum6, no-fold diagnostic (Metal function constant 605).
+     slots6_sum6_nofold: std::sync::atomic::AtomicBool,
++    /// OUR slots6 sum6, tail-block rebalance (Metal function constant 606).
++    /// Default false; gated on the sum6 identity test before it may serve.
++    slots6_sum6_balance: std::sync::atomic::AtomicBool,
+     /// Expert-id pool misses then hits, indexed by `usize::from(hit)`.
+     live_expert: [std::sync::atomic::AtomicU64; 2],
+     /// `DS4_V41_DOUBLE_KERNEL=<substring>`: issue every dispatch of the
+@@ -1206,6 +1209,7 @@ impl V41Bridge {
+             slots6_pair_nodot: std::sync::atomic::AtomicBool::new(false),
+             slots6_sum6_loadonly: std::sync::atomic::AtomicBool::new(false),
+             slots6_sum6_nofold: std::sync::atomic::AtomicBool::new(false),
++            slots6_sum6_balance: std::sync::atomic::AtomicBool::new(false),
+             live_expert: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
+             live_kernel: std::sync::atomic::AtomicUsize::new(usize::MAX),
+             live_kernel_used: std::sync::atomic::AtomicBool::new(true),
+@@ -1729,6 +1733,17 @@ impl V41Bridge {
+             .load(std::sync::atomic::Ordering::Relaxed)
+     }
+ 
++    /// Tail-block rebalance for OUR slots6 sum6 (function constant 606, row 188).
++    pub fn set_slots6_sum6_balance(&self, on: bool) {
++        self.slots6_sum6_balance
++            .store(on, std::sync::atomic::Ordering::Relaxed);
++    }
++
++    pub fn slots6_sum6_balance(&self) -> bool {
++        self.slots6_sum6_balance
++            .load(std::sync::atomic::Ordering::Relaxed)
++    }
++
+     /// Start counting again.
+     /// Set (or clear) the `DOUBLE_KERNEL` pattern at RUNTIME.
+     ///
+@@ -10860,7 +10875,11 @@ impl V41Bridge {
+         let sum6 = self.ours_specialised(
+             sum6_name,
+             &[(600, ROUTED_NSG as i16)],
+-            &[(604, self.slots6_sum6_loadonly())],
++            &[
++                (604, self.slots6_sum6_loadonly()),
++                (605, false),
++                (606, self.slots6_sum6_balance()),
++            ],
+         )?;
+         let enc = cb.new_compute_command_encoder();
+         self.set_pipeline(enc, &sum6);
+@@ -11097,7 +11116,11 @@ impl V41Bridge {
+                 self.specialised_shorts_src(
+                     sum6_name,
+                     &[(600, ROUTED_NSG as i16)],
+-                    &[(604, sum6_loadonly), (605, sum6_nofold)],
++                    &[
++                        (604, sum6_loadonly),
++                        (605, sum6_nofold),
++                        (606, self.slots6_sum6_balance()),
++                    ],
+                 )?
+             }
+             KernelSource::Antirez => {
+diff --git a/crates/ds4_metal/tests/v41_q5k_microbench.rs b/crates/ds4_metal/tests/v41_q5k_microbench.rs
+index 117e079..49af29f 100644
+--- a/crates/ds4_metal/tests/v41_q5k_microbench.rs
++++ b/crates/ds4_metal/tests/v41_q5k_microbench.rs
+@@ -1210,6 +1210,112 @@ fn the_sum6_lane_balance_is_priced_cold() {
+     sum6_share_sweep(&[(2048, 5120), (2304, 5120), (3072, 5120)], true);
+ }
+ 
++/// The 606 rebalance priced against the unbalanced kernel, cold, at the served
++/// shape and at 2048 (nb % 4 == 0, where 606 must change nothing).
++///
++/// Prediction, written before the first run (CRSI round 27): at 2304 the
++/// balanced full arm is 10-20% faster within one clock state (row 188 bounds the
++/// saving at ~19%, and the shuffle costs some of it); at 2048 the two arms are
++/// within 2%.
++#[test]
++fn the_sum6_balance_is_priced_cold() {
++    sum6_balance_ab(&[(2048, 5120), (2304, 5120)]);
++}
++
++fn sum6_balance_ab(shapes: &[(u32, u64)]) {
++    use ds4_metal::v41_bridge::{KernelSource, MulMvIdArgs};
++    let bridge = match V41Bridge::open() {
++        Ok(b) => b,
++        Err(e) => {
++            eprintln!("no Metal bridge here: {e}");
++            return;
++        }
++    };
++    let used = 6usize;
++    let sets = 8usize;
++    let block: usize = std::env::var("DS4_BENCH_REPS")
++        .ok()
++        .and_then(|s| s.parse().ok())
++        .unwrap_or(8);
++    let med = |v: &mut Vec<f64>| {
++        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
++        v[v.len() / 2]
++    };
++    let dev = bridge.device();
++    let queue = dev.new_command_queue();
++    bridge.force_one_kernel_source("kernel_mul_mv_slots6_q2_K_sum6_f32", Some(KernelSource::Ours));
++    bridge.set_slots6_sum6_loadonly(false);
++    let largest = shapes
++        .iter()
++        .map(|&(m, o)| (m as usize / 256) * 84 * o as usize * used * sets)
++        .max()
++        .unwrap();
++    let mapping = vec![0x2bu8; largest];
++    unsafe { bridge.register_test_mapping(&mapping) };
++    for &(mid_dim, od) in shapes {
++        let down_row = (mid_dim as u64 / 256) * 84;
++        let mid = vec![0.01f32; mid_dim as usize * used];
++        let dn = down_row * od;
++        let slot_sets: Vec<Vec<metal::Buffer>> = (0..sets)
++            .map(|k| {
++                (0..used)
++                    .map(|i| {
++                        let start = (k * used + i) * dn as usize;
++                        bridge.registered_window(&mapping[start..start + dn as usize])
++                    })
++                    .collect()
++            })
++            .collect();
++        let midbuf = dev.new_buffer_with_data(
++            mid.as_ptr() as *const _, (mid.len() * 4) as u64,
++            MTLResourceOptions::StorageModeShared,
++        );
++        let outbuf = dev.new_buffer(od * 4, MTLResourceOptions::StorageModeShared);
++        let down_args = MulMvIdArgs::routed(
++            mid_dim, od as u32, 128, down_row, dn, used as u32, used as u32, 1, 4,
++        );
++        let groups = (od + 8 - 1) / 8;
++        let run = |bal: bool| -> (f64, Vec<u32>) {
++            bridge.set_slots6_sum6_balance(bal);
++            let cb = queue.new_command_buffer();
++            for j in 0..8 {
++                bridge
++                    .encode_slots6_sum6_for_test(cb, &down_args, &slot_sets[j % sets], &midbuf, &outbuf, groups, 1)
++                    .expect("encode sum6");
++            }
++            cb.commit();
++            cb.wait_until_completed();
++            let (s, e) = unsafe {
++                use objc::{msg_send, sel, sel_impl};
++                let p: *mut objc::runtime::Object = std::mem::transmute(cb);
++                let s: f64 = msg_send![p, GPUStartTime];
++                let e: f64 = msg_send![p, GPUEndTime];
++                (s, e)
++            };
++            let o = unsafe { std::slice::from_raw_parts(outbuf.contents() as *const u32, od as usize) }.to_vec();
++            ((e - s) / 8.0, o)
++        };
++        let (_, ref_off) = run(false);
++        let (_, ref_on) = run(true);
++        let differ = ref_off.iter().zip(&ref_on).filter(|(a, b)| a != b).count();
++        let (mut off, mut on) = (Vec::new(), Vec::new());
++        for arm in [false, true, true, false] {
++            let _ = run(arm);
++            for _ in 0..block {
++                let (t, _) = run(arm);
++                if arm { on.push(t) } else { off.push(t) }
++            }
++        }
++        let (a, b) = (med(&mut off), med(&mut on));
++        eprintln!(
++            "sum6 balance mid {mid_dim:>5}: off {:.4} ms  on {:.4} ms  on/off {:.3}  ({differ} of {od} synthetic outputs differ)",
++            a * 1e3, b * 1e3, b / a
++        );
++    }
++    bridge.set_slots6_sum6_balance(false);
++    std::hint::black_box(&mapping);
++}
++
+ fn sum6_share_sweep(shapes: &[(u32, u64)], rotate: bool) {
+     use ds4_metal::v41_bridge::{KernelSource, MulMvIdArgs};
+     let bridge = match V41Bridge::open() {
+diff --git a/crates/ds4_metal/tests/v41_slots6_sum6_gate.rs b/crates/ds4_metal/tests/v41_slots6_sum6_gate.rs
+index 75f59e5..8c47e60 100644
+--- a/crates/ds4_metal/tests/v41_slots6_sum6_gate.rs
++++ b/crates/ds4_metal/tests/v41_slots6_sum6_gate.rs
+@@ -168,6 +168,39 @@ fn our_slots6_sum6_matches_upstream() {
+     }
+     let _ = (his_ms, ours_ms);
+ 
++    // ── CRSI round 27: the tail-block rebalance (constant 606) ──────────────
++    // Row 188: at mid = n_ff_exp the sum6 walks nb % 4 == 1 blocks a row and
++    // three lane groups idle through the last one. The rebalance moves that
++    // block's per-row terms onto them. It is meant to change no bit; this is
++    // where that is decided, against upstream, on the real layer.
++    println!("  balance (606): n_ff_exp {ff} = {} Q2_K blocks a row (nb % 4 = {})", ff / 256, (ff / 256) % 4);
++    bridge.set_slots6_sum6_balance(true);
++    let mut bal_worst = 0usize;
++    for k in 0..4 {
++        let (h, o) = if k % 2 == 0 {
++            (run(KernelSource::Antirez), run(KernelSource::Ours))
++        } else {
++            let o = run(KernelSource::Ours);
++            (run(KernelSource::Antirez), o)
++        };
++        let diff = h
++            .out
++            .iter()
++            .zip(o.out.iter())
++            .filter(|(a, b)| a.to_bits() != b.to_bits())
++            .count();
++        let worst_abs = h
++            .out
++            .iter()
++            .zip(o.out.iter())
++            .map(|(a, b)| (a - b).abs())
++            .fold(0f32, f32::max);
++        println!("  balance rep {k}: {diff} of {} differ (max |d| {worst_abs:.3e})", h.out.len());
++        bal_worst = bal_worst.max(diff);
++    }
++    bridge.set_slots6_sum6_balance(false);
++    assert_eq!(bal_worst, 0, "the 606 rebalance changed {bal_worst} output bits");
++
+     // ── CRSI round 4: the sum6's LOAD-ONLY split ────────────────────────────
+     // Prediction, written before this measurement (predictions/round4.md):
+     // sum6 load-only / full <= 0.60.
