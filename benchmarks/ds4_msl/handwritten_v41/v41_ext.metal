@@ -31,6 +31,10 @@ constant bool ds4_slots6_pair_nodot [[function_constant(603)]];
 // Index 604. OUR slots6 sum6 only: 1 reads every global byte and skips the eight
 // multiply-accumulate pairs and the dmin fold. GARBAGE output; timed only.
 constant bool ds4_slots6_sum6_loadonly [[function_constant(604)]];
+// Index 605. OUR slots6 sum6 only: 1 keeps all 32 masked multiply-adds and every
+// load, and replaces the SCALE FOLD with a bare sum of the two accumulators, so a
+// test can price the scalar tail against the vector body. GARBAGE; timed only.
+constant bool ds4_slots6_sum6_nofold [[function_constant(605)]];
 
 struct block_q5_K_ext {
     half d;
@@ -1439,6 +1443,18 @@ kernel void ds4_kernel_mul_mv_slots6_q2_K_sum6_f32(
                         acc2[2] += yl[i + 17] * (qs[i / 2] & 0x3000);
                         acc1[3] += yl[i + 24] * (qs[i / 2] & 0x00c0);
                         acc2[3] += yl[i + 25] * (qs[i / 2] & 0xc000);
+                    }
+                    if (ds4_slots6_sum6_nofold) {
+                        // NO-FOLD DIAGNOSTIC (605). All 32 masked multiply-adds ran
+                        // and both accumulators are consumed; the scale fold --
+                        // four nibbles, four high nibbles, both half reads and the
+                        // dmin term -- is replaced by a bare sum. GARBAGE output.
+                        sumf[row] += acc1[0] + acc1[1] + acc1[2] + acc1[3]
+                                   + acc2[0] + acc2[1] + acc2[2] + acc2[3];
+                        qs += args.nb01 / 2;
+                        sc += args.nb01;
+                        dh += args.nb01 / 2;
+                        continue;
                     }
                     const float dall = (float)dh[0];
                     const float dmin = (float)dh[1] * 1.f / 16.f;

@@ -233,6 +233,71 @@ fn our_slots6_sum6_matches_upstream() {
     );
     println!();
     assert!(ratio > 0.02 && ratio <= 2.0, "instrument defect: ratio {ratio:.3}");
+
+    // ── CRSI round 6: the fold vs the 32 multiply-adds ──────────────────────
+    // Prediction (predictions/round6.md, corrected): fold / arithmetic <= 0.25.
+    let run3 = |nofold: bool, double: bool| -> (f64, u64) {
+        bridge.set_slots6_sum6_loadonly(false);
+        bridge.set_slots6_sum6_nofold(nofold);
+        let needle = if nofold { "b605=1" } else { "b605=0" };
+        bridge.set_double_pattern(if double { Some(needle.to_string()) } else { None });
+        bridge.reset_cost();
+        let r = bridge
+            .routed_moe_slots6(&experts, &x, &weights, ff, d, n_expert, CLAMP)
+            .unwrap_or_else(|e| panic!("routed_moe_slots6 nofold={nofold}: {e}"));
+        std::hint::black_box(&r);
+        bridge.close_cost();
+        (bridge.cost().gpu_ns as f64 / 1e6, bridge.cost().by_site_dispatch.iter().sum())
+    };
+    for _ in 0..6 {
+        let _ = run3(false, false);
+        let _ = run3(false, true);
+        let _ = run3(true, false);
+        let _ = run3(true, true);
+    }
+    for nofold in [false, true] {
+        let (_, b0) = run3(nofold, false);
+        let (_, d0) = run3(nofold, true);
+        assert!(bridge.double_bound(), "nofold={nofold}: pattern bound nothing");
+        assert_eq!(d0, b0 + 1, "nofold={nofold}: the doubling added no dispatch");
+    }
+    let (mut fa, mut fb, mut fc, mut fe) = (vec![], vec![], vec![], vec![]);
+    for _ in 0..reps {
+        for arm in [0u8, 1, 2, 3, 3, 2, 1, 0] {
+            let (g, _) = match arm {
+                0 => run3(false, false),
+                1 => run3(false, true),
+                2 => run3(true, false),
+                _ => run3(true, true),
+            };
+            match arm { 0 => fa.push(g), 1 => fb.push(g), 2 => fc.push(g), _ => fe.push(g) }
+        }
+    }
+    let medn = |v: &mut Vec<f64>| {
+        v.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        v[v.len() / 2]
+    };
+    let (mfa, mfb, mfc, mfe) = (medn(&mut fa), medn(&mut fb), medn(&mut fc), medn(&mut fe));
+    let sum6_full2 = mfb - mfa;
+    let sum6_nofold = mfe - mfc;
+    let fold = sum6_full2 - sum6_nofold;
+    let arith = sum6_full2 - load;
+    let fold_share = fold / arith;
+    println!();
+    println!("  sum6 full (605=0)  {sum6_full2:.4} ms");
+    println!("  sum6 nofold(605=1) {sum6_nofold:.4} ms  -> fold {fold:.4} ms = {:.1}% of the arithmetic",
+        100.0 * fold_share);
+    println!(
+        "  PREDICTION fold/arithmetic <= 0.25: {}  (measured {:.3})",
+        if fold_share <= 0.25 { "REALISED" } else { "UNREALISED (record the wrong cause)" },
+        fold_share
+    );
+    println!();
+    assert!(
+        fold_share > -0.5 && fold_share <= 1.5,
+        "instrument defect: fold share {fold_share:.3}"
+    );
+
     // WHERE does it differ? Row-mapping defects show as whole rows; arithmetic
     // defects show as scattered lanes. Printed before the assertion so the
     // failure carries the artefact, not just a count.

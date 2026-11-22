@@ -318,6 +318,8 @@ pub struct V41Bridge {
     slots6_pair_nodot: std::sync::atomic::AtomicBool,
     /// OUR slots6 sum6, load-only diagnostic (Metal function constant 604).
     slots6_sum6_loadonly: std::sync::atomic::AtomicBool,
+    /// OUR slots6 sum6, no-fold diagnostic (Metal function constant 605).
+    slots6_sum6_nofold: std::sync::atomic::AtomicBool,
     /// Expert-id pool misses then hits, indexed by `usize::from(hit)`.
     live_expert: [std::sync::atomic::AtomicU64; 2],
     /// `DS4_V41_DOUBLE_KERNEL=<substring>`: issue every dispatch of the
@@ -1203,6 +1205,7 @@ impl V41Bridge {
             slots6_pair_loadonly: std::sync::atomic::AtomicBool::new(false),
             slots6_pair_nodot: std::sync::atomic::AtomicBool::new(false),
             slots6_sum6_loadonly: std::sync::atomic::AtomicBool::new(false),
+            slots6_sum6_nofold: std::sync::atomic::AtomicBool::new(false),
             live_expert: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             live_kernel: std::sync::atomic::AtomicUsize::new(usize::MAX),
             live_kernel_used: std::sync::atomic::AtomicBool::new(true),
@@ -1712,6 +1715,17 @@ impl V41Bridge {
 
     pub fn slots6_sum6_loadonly(&self) -> bool {
         self.slots6_sum6_loadonly
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// No-fold diagnostic for OUR slots6 sum6 (function constant 605).
+    pub fn set_slots6_sum6_nofold(&self, on: bool) {
+        self.slots6_sum6_nofold
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn slots6_sum6_nofold(&self) -> bool {
+        self.slots6_sum6_nofold
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -10832,11 +10846,14 @@ impl V41Bridge {
         self.note(sum6_name, sum6_src);
         let sum6_loadonly = self.slots6_sum6_loadonly();
         let sum6 = match sum6_src {
-            KernelSource::Ours => self.specialised_shorts_src(
-                sum6_name,
-                &[(600, ROUTED_NSG as i16)],
-                &[(604, sum6_loadonly)],
-            )?,
+            KernelSource::Ours => {
+                let sum6_nofold = self.slots6_sum6_nofold();
+                self.specialised_shorts_src(
+                    sum6_name,
+                    &[(600, ROUTED_NSG as i16)],
+                    &[(604, sum6_loadonly), (605, sum6_nofold)],
+                )?
+            }
             KernelSource::Antirez => {
                 self.specialised_shorts(sum6_name, &[(600, ROUTED_NSG as i16)], &[])?
             }
