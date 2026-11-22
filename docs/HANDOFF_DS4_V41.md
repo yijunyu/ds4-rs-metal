@@ -288,3 +288,13 @@ type changes the bits, and byte identity is the gate. **So the pair has no
 remaining lever under the gate except the byte format, which is the model's.**
 The first no-dot version summed all four lanes and measured SLOWER than the full
 kernel (0.359 vs 0.281) -- replacing dots with comparable adds removes nothing.
+
+**Both served routed kernels are now ours and at parity (2026-11-22).** The
+slots6 `q2_K` **sum6** is written as upstream's body term for term with the
+expert base from the bound pointer: **bit-identical, 0 of 5120 out values**, and
+**floor 0.1812 ms his against 0.1805 ours** (128 GB/s, unchanged). The first
+draft differed in 189 of 5120 lanes because `nb11`/`nb12`/`nb1` are BYTE strides
+being added to a `float *` -- the offset scaled by 4, and experts 1..5 read the
+wrong address. Keep a `char *` base, as upstream does. Both halves are now
+editable; the sum6's own load/arithmetic split is the next measurement.
+Gate: `tests/v41_slots6_sum6_gate.rs`, `DS4_BENCH_SLOTS6_SUM6=1`.

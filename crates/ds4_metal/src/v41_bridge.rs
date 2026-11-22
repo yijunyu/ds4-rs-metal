@@ -10802,11 +10802,23 @@ impl V41Bridge {
                 self.specialised_shorts(pair_name, &[(600, ROUTED_NSG as i16)], &[])?
             }
         };
-        let sum6 = self.specialised_shorts(
-            "kernel_mul_mv_slots6_q2_K_sum6_f32",
-            &[(600, ROUTED_NSG as i16)],
-            &[],
-        )?;
+        // The SUM6 half now has an `Ours` implementation too
+        // (`ds4_kernel_mul_mv_slots6_q2_K_sum6_f32`). It declares function
+        // constant 600, so it is fetched through the specialised seam exactly as
+        // the pair is -- `ours_pipeline` cannot build a kernel that declares a
+        // function constant.
+        let sum6_name = "kernel_mul_mv_slots6_q2_K_sum6_f32";
+        let sum6_src = self.source_for_available(sum6_name)?;
+        let sum6 = match sum6_src {
+            KernelSource::Ours => self.specialised_shorts_src(
+                sum6_name,
+                &[(600, ROUTED_NSG as i16)],
+                &[],
+            )?,
+            KernelSource::Antirez => {
+                self.specialised_shorts(sum6_name, &[(600, ROUTED_NSG as i16)], &[])?
+            }
+        };
 
         let shared = MTLResourceOptions::StorageModeShared;
         // One binding a block, through the no-copy window when the model is

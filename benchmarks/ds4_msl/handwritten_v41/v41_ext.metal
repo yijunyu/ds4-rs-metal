@@ -1315,3 +1315,138 @@ kernel void ds4_kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32(
     (void)dst_up;
     (void)tiitg;
 }
+
+// ---------------------------------------------------------------------------
+// slots6 Q2_K sum6 — the `Ours` counterpart of
+// `kernel_mul_mv_slots6_q2_K_sum6_f32`. Row 160 established that the served
+// routed MoE runs upstream's slots6 pair AND sum6 with no `ds4_` implementation
+// of either; row 161 wrote the pair half, and this is the other half.
+//
+// The dequant body is upstream's, term for term: the same `sc`/`qs`/`dh` byte
+// addressing off `nb01`, the same two `float4` accumulators, the same
+// `1/256`, `1/4`, `1/16`, `1/64` fold and the `dmin` subtraction with
+// `sumy`. Only the ADDRESSING of the expert changes: the base is the bound
+// pointer for slot `expert_slot`, not `src0N` picked by a switch — the two are
+// the same thing written differently, and keeping the arithmetic byte-equal is
+// what lets the identity gate be reachable.
+//
+// There is NO threadgroup memory: the Q2_K sum needs no codebook, which is why
+// the host binds none for it.
+// The Q2_K block, declared here because `block_q2_K` is upstream's and this
+// file compiles in the same library as it. Field order and strides are the
+// layout `gguf.rs` sizes at 84 bytes: scales[16] | qs[64] | d | dmin.
+struct block_q2_K_ext {
+    uchar scales[256/16];
+    uchar qs[256/4];
+    half d;
+    half dmin;
+};
+
+kernel void ds4_kernel_mul_mv_slots6_q2_K_sum6_f32(
+        constant ds4_ext_args_mul_mv_id & args,
+        device const char * src00,
+        device const char * src01,
+        device const char * src02,
+        device const char * src03,
+        device const char * src04,
+        device const char * src05,
+        device const float * src1,
+        device       char * dst,
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        uint   tiisg[[thread_index_in_simdgroup]],
+        uint   sgitg[[simdgroup_index_in_threadgroup]]) {
+    constexpr int   QK_K = 256;
+    constexpr short NR0  = 4;
+    const short NSG = ds4_slots6_pair_nsg;
+
+    const int nb = (int)args.ne00 / QK_K;
+    const int first_row = ((int)tgpig.x * NSG + (int)sgitg) * NR0;
+    const uint token = tgpig.y;
+    // BYTE ARITHMETIC, not float arithmetic. `nb11`, `nb12` and `nb1` are byte
+    // strides, so adding them to a `float *` scales the offset by 4. The first
+    // version declared the activations as `device const float *` and did exactly
+    // that: experts 1..5 then read from four times the intended offset and 189
+    // of 5120 output lanes differed from upstream by 8-40x. Upstream keeps a
+    // `char *` base for this reason.
+    device const char *token_src1 = (device const char *)src1 + (ulong)token * args.nb12;
+
+    float sumf[NR0] = {0.f, 0.f, 0.f, 0.f};
+
+    const short ix = (short)tiisg / 8;
+    const short it = (short)tiisg % 8;
+    const short iq = it / 4;
+    const short ir = it % 4;
+    const short is = (8 * ir) / 16;
+
+    // A SWITCH, not a local array of device pointers. The first draft held the
+    // six bases in `device const char *slots[6]` indexed by the loop variable;
+    // that was NOT the defect that produced 189 differing lanes (a byte-offset
+    // bug below was), but the switch is what upstream does and it costs nothing.
+    for (int expert_slot = 0; expert_slot < 6; ++expert_slot) {
+        device const char *src0_cur = src00;
+        switch (expert_slot) {
+        case 1: src0_cur = src01; break;
+        case 2: src0_cur = src02; break;
+        case 3: src0_cur = src03; break;
+        case 4: src0_cur = src04; break;
+        case 5: src0_cur = src05; break;
+        default: break;
+        }
+        device const block_q2_K_ext *x =
+            (device const block_q2_K_ext *)(src0_cur + (ulong)first_row * args.nb01);
+        device const float *y = (device const float *)(token_src1 + (ulong)expert_slot * args.nb11);
+        device const float *y4 = y + ix * QK_K + 128 * iq + 8 * ir;
+
+        for (int ib = ix; ib < nb; ib += 4) {
+            float yl[32];
+            float4 sumy = {0.f, 0.f, 0.f, 0.f};
+            for (short i = 0; i < 8; ++i) {
+                yl[i +  0] = y4[i +  0]; sumy[0] += yl[i +  0];
+                yl[i +  8] = y4[i + 32]; sumy[1] += yl[i +  8];
+                yl[i + 16] = y4[i + 64]; sumy[2] += yl[i + 16];
+                yl[i + 24] = y4[i + 96]; sumy[3] += yl[i + 24];
+            }
+
+            device const uchar  *sc = (device const uchar  *)x[ib].scales + 8 * iq + is;
+            device const ushort *qs = (device const ushort *)x[ib].qs + 16 * iq + 4 * ir;
+            device const half   *dh = &x[ib].d;
+
+            for (short row = 0; row < NR0; ++row) {
+                if (first_row + row < args.ne0) {
+                    float4 acc1 = {0.f, 0.f, 0.f, 0.f};
+                    float4 acc2 = {0.f, 0.f, 0.f, 0.f};
+                    for (int i = 0; i < 8; i += 2) {
+                        acc1[0] += yl[i +  0] * (qs[i / 2] & 0x0003);
+                        acc2[0] += yl[i +  1] * (qs[i / 2] & 0x0300);
+                        acc1[1] += yl[i +  8] * (qs[i / 2] & 0x000c);
+                        acc2[1] += yl[i +  9] * (qs[i / 2] & 0x0c00);
+                        acc1[2] += yl[i + 16] * (qs[i / 2] & 0x0030);
+                        acc2[2] += yl[i + 17] * (qs[i / 2] & 0x3000);
+                        acc1[3] += yl[i + 24] * (qs[i / 2] & 0x00c0);
+                        acc2[3] += yl[i + 25] * (qs[i / 2] & 0xc000);
+                    }
+                    const float dall = (float)dh[0];
+                    const float dmin = (float)dh[1] * 1.f / 16.f;
+                    sumf[row] += dall * ((acc1[0] + 1.f / 256.f * acc2[0]) * (sc[0] & 0xF) * 1.f /  1.f +
+                                         (acc1[1] + 1.f / 256.f * acc2[1]) * (sc[2] & 0xF) * 1.f /  4.f +
+                                         (acc1[2] + 1.f / 256.f * acc2[2]) * (sc[4] & 0xF) * 1.f / 16.f +
+                                         (acc1[3] + 1.f / 256.f * acc2[3]) * (sc[6] & 0xF) * 1.f / 64.f) -
+                                 dmin * (sumy[0] * (sc[0] & 0xF0) + sumy[1] * (sc[2] & 0xF0) +
+                                         sumy[2] * (sc[4] & 0xF0) + sumy[3] * (sc[6] & 0xF0));
+                }
+
+                qs += args.nb01 / 2;
+                sc += args.nb01;
+                dh += args.nb01 / 2;
+            }
+
+            y4 += 4 * QK_K;
+        }
+    }
+
+    device float *dst_f32 = (device float *)(dst + (ulong)token * args.nb1);
+    for (short row = 0; row < NR0 && first_row + row < (int)args.ne0; ++row) {
+        const float sum_all = simd_sum(sumf[row]);
+        if (tiisg == 0) dst_f32[first_row + row] = sum_all;
+    }
+}

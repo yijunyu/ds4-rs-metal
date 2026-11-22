@@ -36,7 +36,6 @@ fn which_pair_kernel_names_resolve_and_where() {
         "kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32",
         "ds4_kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32",
         "kernel_mul_mv_slots6_q2_K_sum6_f32",
-        "ds4_kernel_mul_mv_slots6_q2_K_sum6_f32",
     ];
 
     println!();
@@ -47,15 +46,29 @@ fn which_pair_kernel_names_resolve_and_where() {
         // `pipeline()` lookup fails for BOTH libraries with "cannot be used to
         // build a pipeline state" -- which is not a missing kernel. The real
         // question is whether the specialised fetch succeeds.
+        // The `ds4_...sum6` entry point declares function constant 600 and no
+        // plain pipeline can be built from it -- Metal ABORTS the process rather
+        // than returning an error, so it is skipped here and asked through the
+        // specialised seam in the `ours` column instead.
         let raw = bridge.specialised_shorts_for_test(n, 600, 2).is_ok();
         // Our slots6 pair now declares function constant 601 (rows per
         // simdgroup), so plain `ours_pipeline` CANNOT fetch it -- reporting that
         // as "no implementation" would be false. Ask the specialised seam with
         // the constant the kernel actually declares.
-        let ours = if n == "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32" {
-            bridge.ours_specialised_for_test(n, &[(600, 2), (601, 4)]).is_ok()
-        } else {
-            bridge.ours_pipeline(n).is_ok()
+        // Both slots6 halves now declare function constants (600 for NSG, and
+        // 601/602/603 on the pair), so plain `ours_pipeline` cannot fetch either;
+        // ask the specialised seam with what each declares.
+        let ours = match n {
+            "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32" => {
+                bridge.ours_specialised_for_test(n, &[(600, 2), (601, 4)]).is_ok()
+            }
+            // The HOST name, not the `ds4_` name: `ours_pipeline` maps host ->
+            // `ds4_` internally, and for a kernel that declares a function
+            // constant Metal ABORTS the process rather than returning an error.
+            "kernel_mul_mv_slots6_q2_K_sum6_f32" => {
+                bridge.ours_specialised_for_test(n, &[(600, 2)]).is_ok()
+            }
+            _ => bridge.ours_pipeline(n).is_ok(),
         };
         println!(
             "  {n:>46}  {:>10}  {:>10}",

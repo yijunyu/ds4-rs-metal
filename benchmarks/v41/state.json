@@ -2083,6 +2083,16 @@
       "status": "pair arithmetic is 94.6% dots; the dot is already minimal and bit-identity closes the arithmetic lever; second instrument kept (603, default false); no KPI movement",
       "extends": "rows 163, 164, 165, 166",
       "date": "2026-11-21"
+    },
+    {
+      "id": "the_slots6_sum6_half_is_now_OURS_bit_identical_and_at_parity_so_both_served_routed_kernels_are_priced_2026_11_22",
+      "finding": "Row 160 found the served routed MoE runs upstream's `slots6` pair AND sum6 with no `ds4_` implementation of either; row 161 wrote the pair. `ds4_kernel_mul_mv_slots6_q2_K_sum6_f32` is now written: upstream's body term for term -- the same `sc`/`qs`/`dh` byte addressing off `nb01`, the same two `float4` accumulators, the same 1/256, 1/4, 1/16, 1/64 fold, the same `dmin` subtraction with `sumy` -- with the expert base taken from the bound pointer for `expert_slot` rather than `src0N` chosen by a switch, which is the same thing written differently. **Bit-identical: 0 of 5120 output values differ**, four alternating reps. **At parity: sum6 doubled 0.1812 ms (128.2 GB/s) for his against 0.1805 ms (128.7 GB/s) for ours**, control 0.4963 against 0.4971 ms.",
+      "the_defect_that_produced_189_differing_lanes_first": "The first draft kept a `device const char *slots[6]` array and indexed it by the loop variable. That was NOT the cause -- replacing it with upstream's switch changed nothing. The cause was **byte strides added to a `float *`**: `nb11`, `nb12` and `nb1` are byte offsets, so `src1 + token * nb12` on a `float*` base scaled the offset by 4, and experts 1..5 read from four times the intended address. The differing lanes were 189 of 5120 in one output row, 3.1e-1 to 2.1e4 relative error, which reads like a damaged codebook rather than a pointer bug. Fix: keep a `char *` base exactly as upstream does. Recorded because the first hypothesis was clean, plausible, and wrong.",
+      "what_it_now_means": "Both served routed kernels have an ours implementation, both are bit-identical to upstream, and both are at parity. Nothing in the routed MoE is now un-editable. The pricing stands where rows 164-167 put it: the pair is 53% dequant arithmetic of which 94.6% is the four dots, the dots are already minimal, and the sum6 -- now measurable in our own code -- is the last half whose arithmetic has not been split.",
+      "what_this_does_not_say": "It does not move C: the port is wired but at parity, so the served path is unchanged in cost, and no KPI was re-sampled (round 3 was paused on host load). It does not split the sum6's load path from its arithmetic; that is the same 602/603 treatment the pair received and is now possible because the kernel is ours. And it does not claim the sum6 was previously slow: rows 165 measured it at 128-130 GB/s, which this reproduces.",
+      "status": "slots6 sum6 written, wired through the source switch, bit-identical (0/5120) and at parity; both served routed kernels now ours; no KPI movement",
+      "extends": "rows 160, 161, 164, 165, 166, 167",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
