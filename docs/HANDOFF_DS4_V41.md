@@ -305,3 +305,32 @@ GB/s) -- 72.1% arithmetic**; at 20 rounds 0.245 / 75.5% at 520.4 GB/s. The pair
 by contrast is 53.0% arithmetic with a 265.9 GB/s load path. So the *smaller*
 routed half (23.22 MB against 36.50) spends nearly three quarters of its time in
 the Q2_K 32-bit unpack, and per byte it is the more arithmetic-bound of the two.
+
+## Added 2026-11-22 (rows 163-170): the routed MoE is priced end to end
+
+Both served routed kernels now have an ours implementation, are wired through the
+source switch, and are **priced**:
+
+| finding | number | row |
+|---|---|---|
+| 16 rows a threadgroup, both shapes | bit-identical, **1.03x / 1.09x SLOWER** | 163, 164 |
+| pair rate (was quoted as 94 GB/s) | **126 GB/s**, a site blend was being read as a kernel rate | 165 |
+| pair arithmetic share | **53.0%**, load path 265.9 GB/s | 166 |
+| of that arithmetic, the dots | **94.6%** -- a float4 dot is already minimal, bit identity closes it | 167 |
+| slots6 sum6 written | **0 of 5,120** out values differ; 0.1812 his against 0.1805 ours | 168 |
+| sum6 arithmetic share | **72-75%**, load path 458-520 GB/s -- denser than the pair | 169 |
+| served provenance | recorded and asserted both ways; 74 last-bit lanes localised to the pair | 170 |
+
+**What is closed, and what is left.** Closed under the byte-identity gate: the
+grid (both 16-row shapes), the pair's arithmetic (94.6% dots, minimal), and the
+sum6's arithmetic share (measured, not yet attacked). Left: the sum6's inner
+loop has never had a rewrite attempted, and the Q2_K unpack is now the denser
+target at 72-75% arithmetic against the pair's 53%. The KPI is still
+unmeasurable on this box (round 3: prefill 1109.7 s and 978.35 s against a 150 s
+bar, with the reference engine resident at 70.6 GB).
+
+**Two instrument lessons worth carrying.** A `device` pointer array indexed by a
+loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
+strides added to a `float *` were (row 168). And agreement closures must treat
+NaN-in-both as agreement: the first one reported 4,931 of 5,120 lanes as failing
+while the worst real error was 1.5e-5 (row 170).

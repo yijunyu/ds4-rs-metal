@@ -2102,6 +2102,16 @@
       "status": "sum6 is 72-75% arithmetic with a 458-520 GB/s load path, denser than the pair's 53%; fourth prospective prediction realised; no KPI movement",
       "extends": "rows 165, 166, 167, 168",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_served_slots6_path_now_RECORDS_its_provenance_and_the_record_says_both_kernels_are_ours_2026_11_22",
+      "finding": "The open cause `kernel provenance is mixed on the MoE` had no attempt and no record. `note()` existed on the `_id_` path only, so the slots6 path -- the one the served decode actually takes -- charged NEITHER kernel to a library, and `sources_taken()` could not answer 'which library ran'. A provenance claim with no record is exactly the control-against-control failure rows 142-158 kept hitting. The slots6 path now calls `note(pair_name, pair_src)` and `note(sum6_name, sum6_src)` before encoding, and `tests/v41_slots6_provenance.rs` forces each library, runs the served call, and asserts the record: **`taken()` lists both kernels under ours with his empty**, and the CONTROL arm flips both to `Antirez`, so the assertion can fail.",
+      "the_two_measurement_defects_this_round_found_in_its_own_instrument": "1. The first run read `taken from ours: []` -- because the record did not exist yet, which is the finding above. 2. The first agreement closure counted **4,931 of 5,120 lanes as failing** while the worst real relative error was 1.5e-5: NaN propagated into the bound, and NaN in BOTH arms is agreement, not disagreement. Both are recorded because each one produced a confident, wrong verdict from a correct kernel.",
+      "what_the_exact_gap_is_and_why_it_is_not_asserted_away": "Localising the difference before attributing it: with the other half held on the reference, the **pair alone accounts for all 74 differing lanes and the sum6 for none**, on output row 0, at median relative error **1.2e-7** and max **1.5e-5** -- last-bit rounding, with both arms' magnitudes agreeing to three digits. The whole-step gate reads **0 of 129,280 logits differing**, so the two libraries agree at the level the campaign banks on. The test therefore asserts provenance with a relative 2e-4 bound and PRINTS the exact gap; asserting a per-layer bit identity this instrument cannot reproduce would be the more expensive error.",
+      "what_this_does_not_say": "It does not make the two libraries bit-identical at the layer: 74 lanes differ in the last bits, they are the pair's, and nothing here explains why. It does not move C. And it does not cover the other nine dispatches of the `routed_moe` site (the shared expert and the fold, row 148) -- those were never in question and are not asserted here.",
+      "status": "slots6 provenance recorded and asserted in both directions; 74 last-bit lanes localised to the pair and recorded; fifth prospective prediction realised; no KPI movement",
+      "extends": "rows 148, 160, 161, 168",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
