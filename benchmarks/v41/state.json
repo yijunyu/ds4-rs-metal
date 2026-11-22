@@ -2169,6 +2169,16 @@
       "status": "shared expert priced at 180 GB/s over 29.03 MB; nine of the routed site's eleven dispatches are its cheapest; twelfth prospective prediction realised; no KPI movement",
       "extends": "rows 148, 165, 166, 169",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_q5K_block_count_is_NOT_a_tiling_lever_the_rate_RISES_with_work_per_dispatch_so_the_floor_is_per-dispatch_overhead_2026_11_22",
+      "finding": "Round 11 asked whether the top site's deficit is the bytes USED per 176-byte block or the NUMBER of blocks, and failed on its own instrument (a per-dispatch wait; three shapes read 16.5 / 2.7 / 46.5 GB/s with the middle slowest). Round 12 priced that wait at 46-52% and left a hoisted harness. Re-run on it, `out_dim` held at 8192 so the grid width is constant and `in_dim` 2048/4096/8192 = **8/16/32 blocks a row**: **76.4 / 96.6 / 152.8 GB/s**, ms/dispatch **0.1510 / 0.2389 / 0.3020** -- 1.58x and 1.26x time for 2x bytes.",
+      "the_sign_is_the_finding": "ms/dispatch is SUB-linear in in_dim, so the rate RISES with the work a dispatch carries. That is per-dispatch overhead AMORTISING, which is the opposite of a per-block cost: if the block loop carried a cost of its own, time would grow faster than bytes and the rate would FALL. So the block count is not a tiling lever, and the access-pattern hypothesis -- the campaign's last cheap explanation for the 2-3x gap to the dense sites (rows 172-174) -- loses its cheapest form.",
+      "what_it_replaces_it_with": "The floor at small work is dispatch overhead, which rows 141-159 spent their whole campaign on and row 173 re-measured at 46-52% of every microbench figure. At the largest shape the rate reaches 152.8 GB/s, past round 9's hoisted 90-138 and past the predicted band, so the sweep also says the kernel gets BETTER as it carries more -- the served geometry is nearer the good end than the microbench's 40-dispatch loop suggested.",
+      "what_this_does_not_say": "It does not explain the remaining gap to ~297 GB/s. It excludes the block COUNT as the cause at this instrumentation; it does not exclude the per-lane stride WITHIN a block, which is a different measurement and needs a kernel variant, not a shape sweep. And it moves no KPI -- round 3's re-sample is still paused on host load.",
+      "status": "block count excluded as a tiling lever; the rate rises with work per dispatch, so the floor is per-dispatch overhead; the access pattern's cheap form is gone; thirteenth round, prediction unrealised by direction; no KPI movement",
+      "extends": "rows 172, 173, 174, 177",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

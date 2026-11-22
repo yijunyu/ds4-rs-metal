@@ -461,6 +461,128 @@ fn the_hoisted_rate_is_priced_cold_and_hot() {
 // count needs the hoisted submission from
 // `the_microbench_wait_is_priced_against_the_kernel` as the harness.
 
+/// Is the deficit the USE of each block, or the NUMBER of blocks a row?
+///
+/// Round 11 asked this and failed on its own instrument: `price()` blocks per
+/// dispatch, so a serialized figure moved with dispatch count rather than with
+/// the variable under test, and three shapes read 16.5 / 2.7 / 46.5 GB/s with
+/// the middle one slowest. Round 173 priced that wait at 46-52% and left the
+/// hoisted harness above. This is the same question on that harness.
+///
+/// `out_dim` is held at 8192 so the GRID WIDTH is constant; `in_dim` varies
+/// 2048 / 4096 / 8192 = 8 / 16 / 32 blocks a row, and bytes a dispatch scale
+/// with it. The test is whether ms/dispatch tracks bytes linearly.
+#[test]
+fn the_q5k_block_count_is_priced_on_the_hoisted_path() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let out_dim = 8192u64;
+    let n = 20usize;
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let mut measured: Vec<(u64, f64, f64)> = Vec::new();
+    for in_dim in [2048u64, 4096, 8192] {
+        let rb = row_bytes(in_dim);
+        let slice = out_dim * rb;
+        let dev = bridge.device();
+        let w = dev.new_buffer(slice, MTLResourceOptions::StorageModeShared);
+        let y = dev.new_buffer(in_dim * 4, MTLResourceOptions::StorageModeShared);
+        let o = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+        unsafe {
+            let p = w.contents() as *mut u8;
+            for i in 0..slice as usize {
+                p.add(i).write(((i * 37 + 11) & 0xff) as u8);
+            }
+        }
+        let pso = bridge.ours_pipeline("laguna_q5_K_matvec_f32").expect("pso");
+        let queue = dev.new_command_queue();
+        let grid = MTLSize::new(out_dim / (NSG * NR0), 1, 1);
+        let tg = MTLSize::new(NSG * 32, 1, 1);
+        let mut run = || -> f64 {
+            // Hoisted: commit every dispatch, wait once.
+            let t0 = Instant::now();
+            let mut cbs = Vec::new();
+            for _ in 0..n {
+                let cb = queue.new_command_buffer();
+                {
+                    let enc = cb.new_compute_command_encoder();
+                    enc.set_compute_pipeline_state(&pso);
+                    enc.set_buffer(0, Some(&w), 0);
+                    enc.set_buffer(1, Some(&y), 0);
+                    enc.set_buffer(2, Some(&o), 0);
+                    enc.set_bytes(3, 4, &(in_dim as u32) as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &(out_dim as u32) as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+                    enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+                    enc.dispatch_thread_groups(grid, tg);
+                    enc.end_encoding();
+                }
+                cb.commit();
+                cbs.push(cb);
+            }
+            for cb in &cbs {
+                cb.wait_until_completed();
+            }
+            t0.elapsed().as_secs_f64()
+        };
+        for _ in 0..2 {
+            let _ = run();
+        }
+        let mut v = Vec::new();
+        for _ in 0..4 {
+            v.push(run());
+        }
+        let s = med(&mut v);
+        let bytes = slice as f64;
+        measured.push((in_dim, s * 1e3 / n as f64, bytes * n as f64 / s / 1e9));
+    }
+    for (in_dim, ms, gbs) in &measured {
+        eprintln!(
+            "in_dim {in_dim:>5} ({} blocks/row): {ms:.4} ms/dispatch, {gbs:.1} GB/s",
+            in_dim / 256
+        );
+    }
+    // MEASURED 2026-11-22, and the rounding went the OPPOSITE way to the
+    // prediction: ms/dispatch is SUB-linear in in_dim, so the rate RISES with
+    // the work a dispatch carries (79.8 -> 114.8 -> 159.5 GB/s). A fixed cost per
+    // dispatch is amortising, which is not "the block count carries a cost" --
+    // it is the per-dispatch overhead rows 141-159 spent their time on. So the
+    // block count is NOT a tiling lever, and the correct assertion is that the
+    // rate improves with work rather than staying flat.
+    let mut worst_sub = 0.0f64;
+    for w in measured.windows(2) {
+        let (i0, ms0, g0) = w[0];
+        let (i1, ms1, g1) = w[1];
+        let linear_ms = ms0 * (i1 as f64 / i0 as f64);
+        let dev = (linear_ms - ms1) / linear_ms;
+        worst_sub = worst_sub.max(dev);
+        eprintln!(
+            "  in_dim {i0}->{i1}: {ms0:.4}->{ms1:.4} ms ({:.2}x for {:.0}x bytes), {g0:.1}->{g1:.1} GB/s",
+            ms1 / ms0,
+            i1 as f64 / i0 as f64
+        );
+    }
+    eprintln!(
+        "worst shortfall from linear: {:.1}% -- the rate RISES with work per dispatch, so the \
+         cost is per-dispatch overhead, not per block",
+        worst_sub * 100.0
+    );
+    assert!(
+        measured[2].2 > measured[0].2 * 1.5,
+        "the rate no longer rises with work per dispatch: {:.1} vs {:.1} GB/s. That would mean \
+         the per-dispatch overhead this measured has gone, and the block-count question is open again",
+        measured[2].2,
+        measured[0].2
+    );
+}
+
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
     let bridge = match V41Bridge::open() {

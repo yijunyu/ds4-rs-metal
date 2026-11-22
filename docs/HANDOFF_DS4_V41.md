@@ -365,6 +365,14 @@ expert -- 9 of `routed_moe`'s 11 dispatches a layer (row 148) -- reads 29.03 MB 
 is its *cheapest* work; the routed pair+sum6 are the expensive two. Any site-level
 figure must say which population it means.
 
+**The block count is not a tiling lever (2026-11-22, row 178).** On the hoisted
+harness, `out_dim` held and `in_dim` 2048/4096/8192 (8/16/32 blocks a row):
+**76.4 / 96.6 / 152.8 GB/s**, time 1.58x and 1.26x for 2x bytes. Sub-linear, so
+the RATE RISES with work per dispatch -- per-dispatch overhead amortising, the
+opposite of a per-block cost. The access-pattern hypothesis loses its cheapest
+form; what is left of it is the per-lane stride WITHIN a block, which needs a
+kernel variant rather than a shape sweep.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat
