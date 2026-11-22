@@ -928,6 +928,124 @@ fn the_dense_reader_is_priced_at_the_routed_pairs_size() {
 // a registered no-copy mapping over the model file. A test harness would need the
 // same, or a small measured slice of a real export.
 
+/// Round 20's blocker, solved: sweep the pair's load path over resident pages.
+///
+/// Round 20 built the encoder seam and still read ~20 GB/s, because a test cannot
+/// make 200+ MB resident without the host paying for it -- private buffers fault
+/// inside the kernel, shared ones are written by the host per arm. The served
+/// path never has this problem: it registers the mmapped model file and carves
+/// no-copy windows. This registers an anonymous mapping and does the same.
+#[test]
+fn the_pair_load_path_is_priced_over_registered_pages() {
+    use ds4_metal::v41_bridge::{KernelSource, MoeSwigluWeightArgs, MulMvIdArgs};
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let (in_dim, n_embd, used) = (8192u32, 5120u64, 6usize);
+    let gate_row = (in_dim as u64 / 256) * 66;
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    let x = vec![0.01f32; in_dim as usize];
+    let weights = vec![1.0f32 / 6.0; 6];
+    bridge.force_one_kernel_source(
+        "kernel_mul_mv_slots6_iq2_xxs_pair_swiglu_f32",
+        Some(KernelSource::Ours),
+    );
+    bridge.set_slots6_pair_loadonly(true);
+    // ONE mapping for every size and every slot: filling it once is the whole
+    // point, and every byte the kernel reads was written exactly once, here.
+    let largest = gate_row as usize * 32768 * 2 * used;
+    let mut mapping = vec![0x2bu8; largest];
+    unsafe { bridge.register_test_mapping(&mapping) };
+    assert_eq!(bridge.registered_mappings(), 1, "the mapping did not register");
+    let mut out: Vec<(u64, f64)> = Vec::new();
+    for out_dim in [8192u64, 16384, 32768] {
+        let gu = gate_row * out_dim;
+        // Twelve disjoint windows: six gate, six up.
+        let mut g = Vec::new();
+        let mut u = Vec::new();
+        for i in 0..used {
+            let start = (i as u64 * gu) as usize;
+            g.push(bridge.registered_window(&mapping[start..start + gu as usize]));
+        }
+        for i in 0..used {
+            let start = ((used + i) as u64 * gu) as usize;
+            u.push(bridge.registered_window(&mapping[start..start + gu as usize]));
+        }
+        let g: Vec<metal::Buffer> = g.into_iter().take(used).collect();
+        let u: Vec<metal::Buffer> = u.into_iter().take(used).collect();
+        assert_eq!((g.len(), u.len()), (used, used));
+        let xbuf = dev.new_buffer_with_data(
+            x.as_ptr() as *const _, (x.len() * 4) as u64, MTLResourceOptions::StorageModeShared,
+        );
+        let gbuf = dev.new_buffer(out_dim * 4 * used as u64, MTLResourceOptions::StorageModePrivate);
+        let ubuf = dev.new_buffer(out_dim * 4 * used as u64, MTLResourceOptions::StorageModePrivate);
+        let mbuf = dev.new_buffer(out_dim * 4 * used as u64, MTLResourceOptions::StorageModePrivate);
+        let wbuf = dev.new_buffer_with_data(
+            weights.as_ptr() as *const _, (weights.len() * 4) as u64,
+            MTLResourceOptions::StorageModeShared,
+        );
+        let gate_args = MulMvIdArgs::routed(
+            in_dim, out_dim as u32, 128, gate_row, gu, 1, used as u32, 1, 4,
+        );
+        let act = MoeSwigluWeightArgs {
+            width: out_dim as u32,
+            rows: used as u32,
+            gate_row_stride: out_dim * 4,
+            up_row_stride: out_dim * 4,
+            mid_row_stride: out_dim * 4,
+            weight_stride: 4,
+            write_clamped: 0,
+            clamp_value: 10.0,
+        };
+        let groups = (out_dim + 8 - 1) / 8;
+        let run = || -> f64 {
+            let t0 = Instant::now();
+            let mut cbs = Vec::new();
+            for _ in 0..4 {
+                let cb = queue.new_command_buffer();
+                bridge
+                    .encode_slots6_pair_for_test(
+                        &cb, &gate_args, &act, &g, &u, &xbuf, &gbuf, &ubuf, &mbuf, &wbuf,
+                        groups, used as u64,
+                    )
+                    .expect("encode");
+                cb.commit();
+                cbs.push(cb);
+            }
+            for cb in &cbs {
+                cb.wait_until_completed();
+            }
+            t0.elapsed().as_secs_f64()
+        };
+        let _ = run();
+        let mut v = Vec::new();
+        for _ in 0..4 {
+            v.push(run());
+        }
+        let s = med(&mut v);
+        let bytes = 2 * gu * used as u64;
+        // `s` is the time for FOUR dispatches, each reading `bytes`, so the rate is
+        // 4*bytes/s. The first version divided by 4 and under-reported by 16x.
+        let per = bytes as f64 * 4.0 / s / 1e9;
+        eprintln!("pair load-only out_dim {out_dim:>6}: {} MB, {per:.1} GB/s", bytes / 1_000_000);
+        out.push((out_dim, per));
+    }
+    bridge.set_slots6_pair_loadonly(false);
+    std::hint::black_box(&mut mapping);
+    let (a, b) = (out[0].1, out[2].1);
+    eprintln!("  pair load path {a:.1} -> {b:.1} GB/s ({:.2}x)", b / a);
+    assert!(b > 100.0, "the pair read only {b:.1} GB/s -- the registered window was not taken");
+}
+
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
     let bridge = match V41Bridge::open() {

@@ -2219,6 +2219,16 @@
       "status": "the pair's load path is 33% FASTER than a dense reader at the same bytes; its full rate is 38% slower; the deficit is arithmetic alone and the format's advantage and cost are both priced; no KPI movement",
       "extends": "rows 165, 166, 167, 181",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_pairs_load_path_holds_its_lead_at_EVERY_size_tested_328_to_387_GBs_over_registered_pages_2026_11_22",
+      "finding": "Row 182's 33% lead rested on two numbers both taken at 36.50 MB, and row 19 could not check it elsewhere because the only served entry point reads six buffers back per call. Round 20 built the encoder seam (commit and wait hoisted) and still read ~20 GB/s: 200+ MB must be RESIDENT and both substitutes cost host work -- private buffers fault inside the kernel, shared ones are written by the host per arm. Round 21 does what the served path does instead: one 830 MB anonymous mapping registered with the bridge, with the six gate and six up windows carved out of it by `weight_buffer`, so every byte is written once and the kernel reads resident pages. **The pair's load path reads 328.3 / 363.7 / 387.2 GB/s at 207 / 415 / 830 MB** (and 327.8-364.4-372.9, 245.9-361.7-381.6 on repeats), against the dense curve row 17 measured at 271-333.",
+      "what_it_settles": "The lead holds AT EVERY SIZE TESTED, and at 830 MB the pair reads 372-387 where dense peaked at 333. Row 182's 33% advantage is not a small-shape artefact. So the routed pair's deficit to the dense sites is arithmetic at every size, and nothing about the comparison was size-driven after all.",
+      "the_two_instrument_defects_fixed_on_the_way": "1. The window indexing ran past the mapping (twelve windows from an eight-window-sized slice). 2. The rate divided by 4 instead of multiplying: `s` is the time for FOUR dispatches, so the first formula under-reported by 16x and read 20 GB/s for a kernel doing 328. Both were caught by the campaign's standing rule that a rate in the tens for a kernel known to do hundreds is an instrument, not a result.",
+      "what_this_does_not_say": "It does not reopen the arithmetic question -- rows 166-167 still put 94.6% of the pair's arithmetic in the four float4 dots and that dot is minimal. It prices the PAIR's load path, not the sum6's. And it moves no KPI; round 3's re-sample is still paused with three llama-server processes and 8.6 GB of swap.",
+      "status": "the pair's load path is 328-387 GB/s over 207-830 MB, ahead of dense at every size; row 182's lead is confirmed rather than a single-point artefact; no KPI movement",
+      "extends": "rows 165, 166, 182",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

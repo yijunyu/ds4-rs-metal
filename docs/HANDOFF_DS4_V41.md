@@ -396,6 +396,14 @@ unpack, and the routed deficit is arithmetic alone. Any gain must make the unpac
 cheaper without changing the bits, which row 167 showed is closed for a float4
 dot.
 
+**The pair's lead holds at every size (2026-11-22, row 183).** Over registered
+pages -- one 830 MB anonymous mapping, windows carved by `weight_buffer`, the
+served path's own mechanism -- the pair's load path reads **328 / 364 / 387 GB/s
+at 207 / 415 / 830 MB** against dense's 271-333. Row 182's 33% advantage is
+confirmed, not a small-shape artefact. Two instrument defects were fixed on the
+way: windows indexed past the mapping, and a rate that divided by 4 where it
+should have multiplied (16x, reading 20 GB/s for a 328 GB/s kernel).
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat

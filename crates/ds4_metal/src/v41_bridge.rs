@@ -2171,6 +2171,27 @@ impl V41Bridge {
     }
 
     /// How many mappings are registered, for a caller checking it took.
+    /// Register a heap mapping and return a no-copy window over `[off, off+len)`.
+    ///
+    /// The served path registers the mmapped model file so `weight_buffer` can
+    /// carve windows out of it without the host writing a byte. A TEST cannot use
+    /// a model file, and round 20 showed both substitutes fail: private buffers
+    /// fault inside the kernel, shared ones are paid for by the host per arm.
+    /// This makes the third option available -- an anonymous mapping, registered
+    /// exactly as a model shard is, from which windows are carved.
+    ///
+    /// # Safety
+    /// `mapping` must outlive every buffer handed out, which the caller enforces
+    /// by keeping the `Vec<u8>` alive for the test's duration.
+    pub unsafe fn register_test_mapping(&self, mapping: &[u8]) {
+        self.register_mapping(mapping);
+    }
+
+    /// A buffer for a slice of a REGISTERED mapping: no copy, no per-call upload.
+    pub fn registered_window(&self, w: &[u8]) -> metal::Buffer {
+        self.weight_buffer(w).0
+    }
+
     pub fn registered_mappings(&self) -> usize {
         self.models.lock().unwrap().len()
     }
@@ -10830,8 +10851,8 @@ impl V41Bridge {
         cb: &metal::CommandBufferRef,
         gate_args: &MulMvIdArgs,
         act: &MoeSwigluWeightArgs,
-        gate_slots: &[(metal::Buffer, u64)],
-        up_slots: &[(metal::Buffer, u64)],
+        gate_slots: &[metal::Buffer],
+        up_slots: &[metal::Buffer],
         xbuf: &metal::Buffer,
         gbuf: &metal::Buffer,
         ubuf: &metal::Buffer,
@@ -10875,11 +10896,11 @@ impl V41Bridge {
         // GATE and UP are SEPARATE tensors and the pair reads BOTH: binding one
         // buffer to both would halve the bytes under test. Indices match the
         // served encoder: args 0, act 1, gate 2..7, up 8..13.
-        for (i, slot) in gate_slots.iter().take(6).enumerate() {
-            enc.set_buffer(2 + i as u64, Some(&slot.0), slot.1);
+        for (i, b) in gate_slots.iter().take(6).enumerate() {
+            enc.set_buffer(2 + i as u64, Some(b), 0);
         }
-        for (i, slot) in up_slots.iter().take(6).enumerate() {
-            enc.set_buffer(8 + i as u64, Some(&slot.0), slot.1);
+        for (i, b) in up_slots.iter().take(6).enumerate() {
+            enc.set_buffer(8 + i as u64, Some(b), 0);
         }
         enc.set_buffer(14, Some(xbuf), 0);
         enc.set_buffer(15, Some(gbuf), 0);
