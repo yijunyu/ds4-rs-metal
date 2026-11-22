@@ -167,6 +167,72 @@ fn our_slots6_sum6_matches_upstream() {
         println!("  {k:>4}  {diff:>9}  {:>9}  {:>9}  {:>6}", "-", "-", h.out.len());
     }
     let _ = (his_ms, ours_ms);
+
+    // ── CRSI round 4: the sum6's LOAD-ONLY split ────────────────────────────
+    // Prediction, written before this measurement (predictions/round4.md):
+    // sum6 load-only / full <= 0.60.
+    bridge.force_one_kernel_source(PAIR, Some(KernelSource::Antirez));
+    bridge.force_one_kernel_source(SUM6, Some(KernelSource::Ours));
+    assert_eq!(bridge.source_for(SUM6), KernelSource::Ours, "the sum6 swap did not take");
+
+    let run2 = |loadonly: bool, double: bool| -> (f64, u64) {
+        bridge.set_slots6_sum6_loadonly(loadonly);
+        let needle = if loadonly { "b604=1" } else { "b604=0" };
+        bridge.set_double_pattern(if double { Some(needle.to_string()) } else { None });
+        bridge.reset_cost();
+        let r = bridge
+            .routed_moe_slots6(&experts, &x, &weights, ff, d, n_expert, CLAMP)
+            .unwrap_or_else(|e| panic!("routed_moe_slots6 loadonly={loadonly}: {e}"));
+        std::hint::black_box(&r);
+        bridge.close_cost();
+        (
+            bridge.cost().gpu_ns as f64 / 1e6,
+            bridge.cost().by_site_dispatch.iter().sum(),
+        )
+    };
+    for _ in 0..6 {
+        let _ = run2(false, false);
+        let _ = run2(false, true);
+        let _ = run2(true, false);
+        let _ = run2(true, true);
+    }
+    for loadonly in [false, true] {
+        let (_, b) = run2(loadonly, false);
+        let (_, d2) = run2(loadonly, true);
+        assert!(bridge.double_bound(), "loadonly={loadonly}: pattern bound nothing");
+        assert_eq!(d2, b + 1, "loadonly={loadonly}: the doubling added no dispatch");
+    }
+    let reps: usize = std::env::var("DS4_BENCH_REPS")
+        .ok().and_then(|v| v.parse().ok()).unwrap_or(12);
+    let (mut a, mut b, mut c, mut e) = (vec![], vec![], vec![], vec![]);
+    for _ in 0..reps {
+        for arm in [0u8, 1, 2, 3, 3, 2, 1, 0] {
+            let (gpu, _) = match arm {
+                0 => run2(false, false),
+                1 => run2(false, true),
+                2 => run2(true, false),
+                _ => run2(true, true),
+            };
+            match arm { 0 => a.push(gpu), 1 => b.push(gpu), 2 => c.push(gpu), _ => e.push(gpu) }
+        }
+    }
+    let med = |v: &mut Vec<f64>| { v.sort_by(|x, y| x.partial_cmp(y).unwrap()); v[v.len()/2] };
+    let (ma, mb, mc, me) = (med(&mut a), med(&mut b), med(&mut c), med(&mut e));
+    let full = mb - ma;
+    let load = me - mc;
+    let ratio = load / full;
+    let sum6_bytes: f64 = (0..used as usize).map(|i| experts[i].down.len() as f64).sum();
+    println!();
+    println!("  sum6 full      {full:.4} ms  ({:.1} GB/s)", sum6_bytes / (full * 1e6));
+    println!("  sum6 load-only {load:.4} ms  ({:.1} GB/s)", sum6_bytes / (load * 1e6));
+    println!("  ratio load/full {ratio:.3}  (prediction: <= 0.60; pair was 0.470)");
+    println!("  arithmetic share {:.1}%", (1.0 - ratio) * 100.0);
+    println!(
+        "  PREDICTION {}",
+        if ratio <= 0.60 { "REALISED" } else { "UNREALISED (record the wrong cause)" }
+    );
+    println!();
+    assert!(ratio > 0.02 && ratio <= 2.0, "instrument defect: ratio {ratio:.3}");
     // WHERE does it differ? Row-mapping defects show as whole rows; arithmetic
     // defects show as scattered lanes. Printed before the assertion so the
     // failure carries the artefact, not just a count.

@@ -28,6 +28,9 @@ constant bool ds4_slots6_pair_loadonly [[function_constant(602)]];
 // selects but replaces the four float4 dots with plain adds, so a test can price
 // the DOT work separately from the gather/select work. GARBAGE output; timed only.
 constant bool ds4_slots6_pair_nodot [[function_constant(603)]];
+// Index 604. OUR slots6 sum6 only: 1 reads every global byte and skips the eight
+// multiply-accumulate pairs and the dmin fold. GARBAGE output; timed only.
+constant bool ds4_slots6_sum6_loadonly [[function_constant(604)]];
 
 struct block_q5_K_ext {
     half d;
@@ -1413,6 +1416,18 @@ kernel void ds4_kernel_mul_mv_slots6_q2_K_sum6_f32(
 
             for (short row = 0; row < NR0; ++row) {
                 if (first_row + row < args.ne0) {
+                    if (ds4_slots6_sum6_loadonly) {
+                        // LOAD-ONLY DIAGNOSTIC (constant 604). Every global byte
+                        // the full kernel reads is still read -- this row's
+                        // scales, its qs words, and dh -- and each is folded into
+                        // the accumulator with adds so the compiler cannot drop
+                        // the loads. The eight multiply-accumulate pairs and the
+                        // `dmin` fold are skipped. Output is GARBAGE by design;
+                        // this arm is timed, never compared.
+                        sumf[row] += (float)((sc[0] & 0xF) + (sc[6] & 0xF0))
+                                   + (float)(qs[0] & 0x0003) + (float)(qs[7] & 0xc000)
+                                   + (float)dh[0] + (float)dh[1];
+                    } else {
                     float4 acc1 = {0.f, 0.f, 0.f, 0.f};
                     float4 acc2 = {0.f, 0.f, 0.f, 0.f};
                     for (int i = 0; i < 8; i += 2) {
@@ -1433,6 +1448,7 @@ kernel void ds4_kernel_mul_mv_slots6_q2_K_sum6_f32(
                                          (acc1[3] + 1.f / 256.f * acc2[3]) * (sc[6] & 0xF) * 1.f / 64.f) -
                                  dmin * (sumy[0] * (sc[0] & 0xF0) + sumy[1] * (sc[2] & 0xF0) +
                                          sumy[2] * (sc[4] & 0xF0) + sumy[3] * (sc[6] & 0xF0));
+                    }
                 }
 
                 qs += args.nb01 / 2;

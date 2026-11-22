@@ -298,3 +298,10 @@ being added to a `float *` -- the offset scaled by 4, and experts 1..5 read the
 wrong address. Keep a `char *` base, as upstream does. Both halves are now
 editable; the sum6's own load/arithmetic split is the next measurement.
 Gate: `tests/v41_slots6_sum6_gate.rs`, `DS4_BENCH_SLOTS6_SUM6=1`.
+
+**The sum6 is the denser arithmetic target (2026-11-22).** Splitting it the same
+way (constant 604): **full 0.1813 ms (128.1 GB/s), load-only 0.0507 ms (458.4
+GB/s) -- 72.1% arithmetic**; at 20 rounds 0.245 / 75.5% at 520.4 GB/s. The pair
+by contrast is 53.0% arithmetic with a 265.9 GB/s load path. So the *smaller*
+routed half (23.22 MB against 36.50) spends nearly three quarters of its time in
+the Q2_K 32-bit unpack, and per byte it is the more arithmetic-bound of the two.

@@ -2093,6 +2093,15 @@
       "status": "slots6 sum6 written, wired through the source switch, bit-identical (0/5120) and at parity; both served routed kernels now ours; no KPI movement",
       "extends": "rows 160, 161, 164, 165, 166, 167",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_sum6_is_72_to_75_percent_arithmetic_against_the_pairs_53_so_the_SMALLER_routed_half_holds_the_bigger_arithmetic_share_2026_11_22",
+      "finding": "Row 168 made the slots6 sum6 ours, which finally allowed the split rows 166-167 gave the pair. Function constant 604 reads every global byte the full sum6 reads -- this row's `scales`, its `qs` words, and both halves of `dh` -- and skips the eight multiply-accumulate pairs and the `dmin` fold; priced by doubling at the runtime function-constant key, arms rotated. **sum6 full 0.1813 ms (128.1 GB/s), load-only 0.0507 ms (458.4 GB/s), ratio 0.279, arithmetic 72.1%**; a second run at 20 rounds read **0.245 / 75.5% at 520.4 GB/s**. CRSI round 4's prediction (`load/full <= 0.60`) was realised.",
+      "what_it_inverts": "The pair is the bigger kernel by bytes (36.50 MB against 23.22) and was assumed to hold the arithmetic prize: it is 53.0% arithmetic with a 265.9 GB/s load path. The sum6, a third smaller, is **72-75% arithmetic with a 458-520 GB/s load path** -- it moves its bytes almost twice as fast and spends nearly three quarters of its time in the 32-bit unpack-and-multiply. So per byte the sum6 is the more arithmetic-bound half, and the Q2_K unpack is a denser target than the IQ2_XXS codebook lookup.",
+      "what_this_does_not_say": "It does not say the sum6 can be made faster. The same byte-identity gate applies, and the Q2_K inner loop is already the minimal unpack the format allows -- the campaign has not tried to rewrite it, and rows 166-167 record that the pair's equivalent is closed. It does not price the sum6 alone end-to-end: the call includes the pair at a fixed source, so the deltas are the sum6's. And it moves no KPI; round 3's KPI re-sample remains paused on host load.",
+      "status": "sum6 is 72-75% arithmetic with a 458-520 GB/s load path, denser than the pair's 53%; fourth prospective prediction realised; no KPI movement",
+      "extends": "rows 165, 166, 167, 168",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
