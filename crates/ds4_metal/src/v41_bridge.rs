@@ -3291,6 +3291,75 @@ impl V41Bridge {
     /// function specialised on a constant cannot build a pipeline without it,
     /// and Metal raises an Objective-C assertion rather than returning an error,
     /// taking the whole test binary with it.
+    /// Encode ONE plain matvec into an OPEN command buffer and return nothing.
+    ///
+    /// `matmul_plain` is allocate-commit-WAIT-copy on every call, so a test that
+    /// compares two kernels through it measures two readbacks: round 14's q5_K
+    /// against f32 came out 28.9 against 30.4 GB/s for exactly that reason. This
+    /// is the same encode with the wait hoisted to the caller, so an arm can hold
+    /// its own pipeline for a whole run.
+    ///
+    /// The caller owns the buffers and the command buffer; this returns the grid
+    /// it used so the caller can assert the geometry it thinks it measured.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_plain_matvec_for_test(
+        &self,
+        cb: &metal::CommandBufferRef,
+        weight: &[u8],
+        kind: PlainWeight,
+        in_dim: u32,
+        out_dim: u32,
+        xbuf: &metal::Buffer,
+        obuf: &metal::Buffer,
+        prebuilt_weight: Option<(&metal::Buffer, u64)>,
+    ) -> Result<(u64, i16, i32)> {
+        let (name, nsg, nr0, smem): (&str, i16, i32, u64) = match kind {
+            PlainWeight::F32 => plain_mv_dispatch_f32(in_dim),
+            PlainWeight::Q5_K => ("laguna_q5_K_matvec_f32", 2, 2, 0),
+            other => bail!("encode_plain_matvec_for_test: {other:?} is not wired"),
+        };
+        let pso = self.mv_pipeline(name, nsg)?;
+        // A PREBUILT weight buffer skips `weight_buffer`, which COPIES the whole
+        // slice for an unregistered one -- 46 MB a call in a test, which measured
+        // 8x SLOWER than the waiting arm and nearly hid the effect under test.
+        let (wbuf, w_off) = match prebuilt_weight {
+            Some((b, o)) => (b.clone(), o),
+            None => self.weight_buffer(weight),
+        };
+        // The K-quant arms build their args inside `encode_matmul_qk`, so the
+        // only constructor reachable here is the f32 one; Q5_K is refused below
+        // until that arm is lifted out. This keeps the seam honest rather than
+        // silently encoding an f32 arg struct for a k-quant kernel.
+        let args = match kind {
+            PlainWeight::F32 => MatvecArgs::f32(in_dim, out_dim, nr0),
+            other => bail!(
+                "encode_plain_matvec_for_test: {other:?} needs the K-quant arg builder, which \
+                 lives inside encode_matmul_qk; lift it before wiring this arm"
+            ),
+        };
+        let enc = cb.new_compute_command_encoder();
+        self.set_pipeline(enc, &pso);
+        enc.set_bytes(
+            0,
+            std::mem::size_of::<MatvecArgs>() as u64,
+            &args as *const MatvecArgs as *const _,
+        );
+        enc.set_buffer(1, Some(&wbuf), w_off);
+        enc.set_buffer(2, Some(xbuf), 0);
+        enc.set_buffer(3, Some(obuf), 0);
+        if smem > 0 {
+            enc.set_threadgroup_memory_length(0, smem);
+        }
+        let groups = (out_dim as u64 + nr0 as u64 - 1) / nr0 as u64;
+        self.counted_dispatch(
+            enc,
+            MTLSize::new(groups, 1, 1),
+            MTLSize::new(32, nsg as u64, 1),
+        );
+        enc.end_encoding();
+        Ok((groups, nsg, nr0))
+    }
+
     pub fn mv_pipeline_for_test(&self, name: &str, nsg: i16) -> Result<ComputePipelineState> {
         self.mv_pipeline(name, nsg)
     }

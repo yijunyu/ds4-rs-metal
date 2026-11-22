@@ -2189,6 +2189,16 @@
       "status": "INCONCLUSIVE by design: the comparison measured two readbacks, the variant was removed, and no claim about the stride is made; 3 of 14 prospective predictions now inconclusive; no KPI movement",
       "extends": "rows 173, 174, 178",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_microbenchs_30_GBs_ceiling_was_TWO_defects_the_readback_AND_a_per-call_weight_copy_and_removing_both_gives_279_8_GBs_2026_11_22",
+      "finding": "Round 14 concluded that its q5_K-versus-f32 comparison (28.9 against 30.4 GB/s) measured two readbacks rather than two load patterns, and removed the variant. That diagnosis is now **measured**: the same f32 kernel on the same 46,137,344 bytes a dispatch runs at **30.4 GB/s through `matmul_plain` and 279.8 GB/s hoisted -- 9.22x** -- and 279.8 reproduces the dense sites' ~297 inside this harness.",
+      "the_second_defect_the_diagnosis_missed": "The first hoisted attempt measured **2.3 GB/s, 8x SLOWER than the arm it was meant to expose**. `weight_buffer` COPIES the whole slice into a new device buffer on every call when the slice is not inside a registered mapping, and a test's 46 MB Vec is not -- so the hoisted arm paid a 46 MB host copy per dispatch while the waiting arm paid the same copy plus a wait. The seam now takes an optional prebuilt weight buffer. So round 14's diagnosis was right about the readback and incomplete about the copy, and 'the harness is the ceiling' needed two fixes, not one.",
+      "what_it_establishes": "The dense sites' ~297 GB/s IS reproducible in this microbench, and the q5_K-versus-f32 comparison round 14 could not make is now possible with the seam in place: both arms can be encoded with the wait hoisted and a prebuilt weight. So the per-lane stride question is open and answerable rather than blocked.",
+      "what_this_does_not_say": "It does not answer the stride question -- that is the next round. It does not change any served number: `matmul_plain` is unchanged and the seam is a test-only entry point. And it does not move the KPI; round 3's re-sample is still paused on host load.",
+      "status": "the 30 GB/s ceiling is the readback PLUS a per-call 46 MB weight copy; removing both gives 279.8 GB/s, reproducing the dense figure in-harness; the stride comparison is now possible; no KPI movement",
+      "extends": "rows 172, 173, 174, 178, 179",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

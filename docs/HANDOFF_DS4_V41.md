@@ -373,6 +373,14 @@ opposite of a per-block cost. The access-pattern hypothesis loses its cheapest
 form; what is left of it is the per-lane stride WITHIN a block, which needs a
 kernel variant rather than a shape sweep.
 
+**The microbench's 30 GB/s ceiling was two defects (2026-11-22, row 180).** The
+same f32 kernel on the same bytes runs at **30.4 GB/s through `matmul_plain` and
+279.8 hoisted -- 9.22x** -- and 279.8 reproduces the dense sites' ~297. The first
+hoisted attempt read **2.3 GB/s** because `weight_buffer` copies the whole 46 MB
+slice into a new device buffer for an unregistered weight, once per call. So
+"the harness is the ceiling" needed two fixes, and the seam now takes a prebuilt
+weight. The q5_K-versus-f32 stride comparison is possible from here.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat

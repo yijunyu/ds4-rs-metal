@@ -593,6 +593,80 @@ fn the_q5k_block_count_is_priced_on_the_hoisted_path() {
 // needs the hoisted submission plus an encoder-level call for each kernel, which
 // `encode_matvec_args_n` already exposes privately; that is the next arm.
 
+/// Round 14's diagnosis, checked: does the READBACK alone explain 30 GB/s?
+///
+/// Round 14 compared q5_K against f32 through `matmul_plain` and got 28.9 and
+/// 30.4 GB/s -- both arms pinned near 30, which it read as two readbacks rather
+/// than two load patterns. This prices the f32 arm alone twice: through
+/// `matmul_plain` (allocate + commit + WAIT + copy per call) and through the
+/// encoder seam with the wait hoisted. If the diagnosis is right the second arm
+/// is several times faster on the same bytes.
+#[test]
+fn the_readback_explains_the_30_gbs_ceiling() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let (in_dim, out_dim, n) = (1408u32, 8192u64, 8usize);
+    let bytes = in_dim as u64 * 4 * out_dim;
+    let w = vec![0x2bu8; bytes as usize];
+    let x = vec![0.01f32; in_dim as usize];
+    let dev = bridge.device();
+    let xbuf = dev.new_buffer_with_data(
+        x.as_ptr() as *const _, (x.len() * 4) as u64, MTLResourceOptions::StorageModeShared,
+    );
+    let obuf = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+    // The weight goes into ONE device buffer up front. Without this the hoisted
+    // arm pays `weight_buffer`'s per-call host COPY for an unregistered slice --
+    // 46 MB a call -- and measures 8x slower than the arm it is meant to expose.
+    let wbuf = dev.new_buffer_with_data(
+        w.as_ptr() as *const _, w.len() as u64, MTLResourceOptions::StorageModeShared,
+    );
+    let queue = dev.new_command_queue();
+
+    // Arm A: the public entry point, which waits and copies back per call.
+    for _ in 0..2 { let _ = bridge.matmul_plain(&w, PlainWeight::F32, in_dim, out_dim as u32, &x); }
+    let t0 = Instant::now();
+    for _ in 0..n {
+        let r = bridge.matmul_plain(&w, PlainWeight::F32, in_dim, out_dim as u32, &x).expect("plain");
+        std::hint::black_box(&r);
+    }
+    let a = t0.elapsed().as_secs_f64();
+
+    // Arm B: the same dispatch with the wait hoisted.
+    let run_hoisted = || -> f64 {
+        let t0 = Instant::now();
+        let mut cbs = Vec::new();
+        for _ in 0..n {
+            let cb = queue.new_command_buffer();
+            bridge
+                .encode_plain_matvec_for_test(
+                    &cb, &w, PlainWeight::F32, in_dim, out_dim as u32, &xbuf, &obuf,
+                    Some((&wbuf, 0)),
+                )
+                .expect("encode");
+            cb.commit();
+            cbs.push(cb);
+        }
+        for cb in &cbs { cb.wait_until_completed(); }
+        t0.elapsed().as_secs_f64()
+    };
+    let _ = run_hoisted();
+    let b = run_hoisted();
+
+    let ga = bytes as f64 * n as f64 / a / 1e9;
+    let gb = bytes as f64 * n as f64 / b / 1e9;
+    eprintln!("f32 {} B/dispatch: matmul_plain {ga:.1} GB/s, hoisted {gb:.1} GB/s, {:.2}x", bytes, gb / ga);
+    assert!(
+        gb > ga * 2.0,
+        "the hoisted arm reached only {gb:.1} GB/s against {ga:.1}: the readback does NOT explain the \
+         30 GB/s ceiling, so round 14's diagnosis is wrong and something else pins both arms"
+    );
+}
+
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
     let bridge = match V41Bridge::open() {
