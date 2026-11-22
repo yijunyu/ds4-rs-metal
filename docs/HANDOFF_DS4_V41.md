@@ -163,6 +163,19 @@ regardless: this handoff already records that removing 32 project waits measured
 160.17 vs 160.11 ms, so 226 waits are about **0.42 ms**, not the 65 ms row 151
 sized from a 0.29 ms average.
 
+## Gate relaxed by the owner (2026-11-22)
+
+The campaign gate is now **"the served output text is byte-identical"**, not
+"every kernel bit matches upstream". A kernel rewrite may change rounding if the
+served text does not move. Instrument: `bench/v41_text_gate.py KEY=VALUE`
+compares base against the override in two served runs. The default is a SCREEN
+(the first 600 chars of the fixture, 64 tokens); `--full` is the pinned 1019-token,
+128-token protocol, which a candidate must also pass before it serves or banks a
+KPI. First run: `DS4_V41_FUSED_ROPE=0` -> IDENTICAL (sha 230c790882620eb3), 24
+minutes on the busy box (two server loads and prefills). That run is a positive
+control only: no override has yet been shown to make the screen report DIFFERS,
+so its sensitivity is unproven.
+
 ## Design documents
 
 `docs/DS4_V41_FLASH.md` (round log), `docs/V41_DATAFLOW_PLAN.md` (its central
