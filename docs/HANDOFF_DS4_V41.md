@@ -456,6 +456,15 @@ a fast episode appeared once, unprompted, for ~0.25 s. So it is not a decode
 lever, and every GPU time on this box can move 1.4-1.7x with no local cause --
 compare only within one run and one window.
 
+**The top site is limited by the matvec frame, not by q5_K (row 191).** Cold,
+on GPU timestamps, eight windows a buffer: the served q5_K fast matvec reads
+**275.5-276.2 GB/s at 4096x8192** (0.0836 ms -- the served census's 88.67 us) and
+271.6 at 8192x5120, i.e. **0.93-1.20x a dense f32 matvec** on the same bytes. The
+sum6's cold load path reaches 437-442 and DRAM ~800, so the frame (rows per
+simdgroup/threadgroup, threads in flight) is the limit. NSG/NR0 on the fast
+kernel is on the do-not-repeat list from noisier instruments; re-pricing it here
+is the owner's call.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat

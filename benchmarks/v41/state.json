@@ -2300,6 +2300,16 @@
       "status": "GPU clock state is externally driven; not a decode lever; instrument caveat for every rate on this box; no KPI movement",
       "extends": "rows 186, 188, 189",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_top_site_q5_K_matvec_reads_272_to_276_GBs_cold_at_or_above_a_dense_reader_the_frame_is_the_limit_2026_11_22",
+      "finding": "`the_q5k_matvec_is_priced_cold_against_a_dense_reader` times the served `laguna_q5_K_matvec_fast_f32` against the dense f32 matvec at matched bytes. Each of eight dispatches per command buffer reads its own window (184-230 MB a buffer, past the 96 MB SLC). Arms run A/B/B/A in one run, timed on GPU timestamps, three runs. **4096x8192 (23.1 MB): q5_K 275.5 / 275.8 / 276.2 GB/s (0.0836 ms), f32 229.2-229.3, q5_K/f32 1.20.** **8192x5120 (28.8 MB): q5_K 271.6 / 271.6 GB/s and 398.1 in one fast-clock run, f32 289.4-290.7 (416.9 fast), ratio 0.934-0.955.**",
+      "what_it_settles": "Row 181's 'the q5_K pattern is free' survives the better instrument: cold and GPU-timed, q5_K reads 0.93-1.20x a dense f32 reader in the same matvec frame. 0.0836 ms for 23 MB also matches the served census's 88.67 us a dispatch (row 158), so the served top site runs at its microbench rate, with nothing lost to the serving path. Both matvecs sit at ~270-290 GB/s in the slow clock state. The sum6's cold load path reads 437-442 GB/s at a similar size (row 187), and DRAM is ~800. What limits the top site is the matvec FRAME -- rows per simdgroup and per threadgroup, threads in flight -- not the q5_K format, its addressing or its arithmetic.",
+      "the_prediction": "CRSI round 30, written before the run: q5_K/f32 >= 0.90 at both shapes (REALISED: 1.20, 0.93-0.96). Both <= 300 GB/s (REALISED in the slow clock state, 272-290; one fast-clock run read 398-417). 2 of 2 in the slow state.",
+      "what_this_does_not_say": "The do-not-repeat list rejects NSG=4 and NR0=1/4 on the fast kernel as 'noise or worse'. That was measured on served rounds and wall clocks that rows 186/190 now show cannot resolve a 1.5x clock swing. Re-pricing the frame on this instrument would be a re-measurement, not a repeat, but it is the owner's call. Synthetic bytes (0x2b). No KPI movement.",
+      "status": "top-site q5_K matvec 272-276 GB/s cold, at or above a dense reader; the frame, not the format, is the limit; no KPI movement",
+      "extends": "rows 158, 172, 181, 187",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

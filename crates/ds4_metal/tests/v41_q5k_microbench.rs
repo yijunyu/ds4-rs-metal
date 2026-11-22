@@ -1333,6 +1333,101 @@ fn the_gpu_clock_state_is_priced_against_idle_gaps() {
     std::hint::black_box(&mapping);
 }
 
+/// The served q5_K matvec against a dense f32 reader, COLD and on GPU timestamps.
+///
+/// Row 181 put q5_K at 0.974x a dense f32 reader at matched bytes, but on the
+/// wall-clock harness rows 186/190 showed cannot be trusted, and re-reading one
+/// buffer (so the 96 MB SLC was in play). Here each of the eight dispatches in
+/// a command buffer reads its own window of one large buffer, at the two served
+/// attention-output shapes, the arms run A/B/B/A in whole blocks inside one run,
+/// and the time is GPUEndTime - GPUStartTime.
+///
+/// Prediction, written before the first run (CRSI round 30): q5_K / f32 >= 0.90
+/// at both shapes (row 181 holds), and both read <= 300 GB/s -- well under the
+/// 437-442 GB/s the sum6's cold load path reaches at a similar size (row 187),
+/// so what limits the top site is the matvec frame, not the q5_K format.
+#[test]
+fn the_q5k_matvec_is_priced_cold_against_a_dense_reader() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let block: usize = std::env::var("DS4_BENCH_REPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8);
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    const WINDOWS: u64 = 8;
+    for (q_in, out_dim) in [(4096u32, 8192u64), (8192, 5120)] {
+        let f_in = q_in * 176 / 1024;
+        let arms = [("q5_K", q_in, PlainWeight::Q5_K), ("f32 ", f_in, PlainWeight::F32)];
+        let mut state = Vec::new();
+        for &(name, in_dim, kind) in &arms {
+            let bytes: u64 = match kind {
+                PlainWeight::F32 => in_dim as u64 * 4 * out_dim,
+                _ => (in_dim as u64 / 256) * 176 * out_dim,
+            };
+            let w = vec![0x2bu8; (bytes * WINDOWS) as usize];
+            let wbuf = dev.new_buffer_with_data(
+                w.as_ptr() as *const _, w.len() as u64, MTLResourceOptions::StorageModeShared,
+            );
+            let x = vec![0.01f32; in_dim as usize];
+            let xbuf = dev.new_buffer_with_data(
+                x.as_ptr() as *const _, (x.len() * 4) as u64, MTLResourceOptions::StorageModeShared,
+            );
+            let obuf = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+            state.push((name, in_dim, kind, bytes, w, wbuf, xbuf, obuf));
+        }
+        let run = |a: usize| -> f64 {
+            let (_, in_dim, kind, bytes, ref w, ref wbuf, ref xbuf, ref obuf) = state[a];
+            let cb = queue.new_command_buffer();
+            for k in 0..WINDOWS {
+                bridge
+                    .encode_plain_matvec_for_test(
+                        cb, &w[..bytes as usize], kind, in_dim, out_dim as u32, xbuf, obuf,
+                        Some((wbuf, k * bytes)),
+                    )
+                    .expect("encode");
+            }
+            cb.commit();
+            cb.wait_until_completed();
+            let (s, e) = unsafe {
+                use objc::{msg_send, sel, sel_impl};
+                let p: *mut objc::runtime::Object = std::mem::transmute(cb);
+                let s: f64 = msg_send![p, GPUStartTime];
+                let e: f64 = msg_send![p, GPUEndTime];
+                (s, e)
+            };
+            (e - s) / WINDOWS as f64
+        };
+        let mut t: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        for a in [0usize, 1, 1, 0] {
+            let _ = run(a);
+            for _ in 0..block {
+                t[a].push(run(a));
+            }
+        }
+        let mut gbs = [0f64; 2];
+        for a in 0..2 {
+            let s = med(&mut t[a]);
+            gbs[a] = state[a].3 as f64 / s / 1e9;
+            eprintln!(
+                "cold {} in {:>5} out {out_dim:>5}: {:.1} MB  {:.4} ms/dispatch  {:.1} GB/s",
+                state[a].0, state[a].1, state[a].3 as f64 / 1e6, s * 1e3, gbs[a]
+            );
+        }
+        eprintln!("  q5_K / f32 at {q_in}x{out_dim}: {:.3}", gbs[0] / gbs[1]);
+    }
+}
+
 fn sum6_share_sweep(shapes: &[(u32, u64)], rotate: bool) {
     use ds4_metal::v41_bridge::{KernelSource, MulMvIdArgs};
     let bridge = match V41Bridge::open() {
