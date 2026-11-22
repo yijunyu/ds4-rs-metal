@@ -450,6 +450,17 @@ fn the_hoisted_rate_is_priced_cold_and_hot() {
     );
 }
 
+// CRSI round 11 tried to separate "bytes used per 176-byte block" from "blocks
+// a row" by holding out_dim fixed across in_dim = 2048/4096/8192. It produced
+// 16.5, 2.7 and 46.5 GB/s for 8, 16 and 32 blocks -- a 17x spread with the
+// MIDDLE shape slowest, which no monotone mechanism explains -- because `price()`
+// still waits per dispatch (row 173) and the serialized figure then moves with
+// dispatch count rather than with the variable under test. The variant was
+// REMOVED rather than left in the suite: an instrument that cannot answer its
+// question should not print a number that looks like one. Re-testing the block
+// count needs the hoisted submission from
+// `the_microbench_wait_is_priced_against_the_kernel` as the harness.
+
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
     let bridge = match V41Bridge::open() {

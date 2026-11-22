@@ -2151,6 +2151,15 @@
       "status": "cold and hot rates are indistinguishable (1.00-1.02), so the microbench is not cache-flattered; the top-site gap is real and now points at the block stride; tenth prospective prediction realised; no KPI movement",
       "extends": "rows 166, 172, 173",
       "date": "2026-11-22"
+    },
+    {
+      "id": "a_round_that_CONCLUDED_NOTHING_the_block_count_question_cannot_be_answered_by_this_instrument_2026_11_22",
+      "finding": "Round 11 asked whether the top site's deficit is the bytes USED per 176-byte q5_K block or the NUMBER of blocks a row, holding out_dim at 8192 across in_dim 2048 / 4096 / 8192 (8 / 16 / 32 blocks a row, same grid width). The instrument produced **16.5 / 2.7 / 46.5 GB/s -- a 17x spread in which the MIDDLE shape is the slowest**, a shape no monotone mechanism explains.",
+      "why_it_failed_and_what_was_done": "`price()` still blocks once per dispatch (row 173), so a serialized figure moves with the number of dispatches rather than with the variable under test -- and these three shapes dispatch the same count but different bytes, which is exactly the confound. The variant was REMOVED from the suite rather than left in: an instrument that cannot answer its question should not print a number that looks like one. The lesson is added to the file's comments, and re-testing the block count needs the hoisted submission that `the_microbench_wait_is_priced_against_the_kernel` already builds.",
+      "what_it_does_not_say": "It concludes NOTHING about the block count, the access pattern, or where the gap to the dense sites lives. Rows 172-174 stand (arithmetic, wait and cache are excluded); this round adds only that the next attempt at the pattern must use the hoisted harness, and it records a failed instrument the way the campaign records failed edits.",
+      "status": "INCONCLUSIVE by design: the instrument could not answer its question, the variant was removed, and no claim about the block count is made; 2 of 11 prospective predictions now inconclusive; no KPI movement",
+      "extends": "rows 172, 173, 174",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
