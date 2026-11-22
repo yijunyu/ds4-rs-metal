@@ -2339,6 +2339,16 @@
       "status": "REJECTED (1.3-1.9x slower); a dead function-constant branch changes fast-math rounding; no KPI movement",
       "extends": "rows 189, 192, 193",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_served_text_gate_reports_a_difference_but_the_64_token_screen_passes_the_BF16_SKIP_arm_2026_11_22",
+      "finding": "Sensitivity checks of bench/v41_text_gate.py (the relaxed-gate instrument), on m1u with :8017's llama-server resident (step 1.17-1.42 s a token). (1) **Instrument control: `DS4_V41_MAX_TOKENS=63` -> DIFFERS, exit 1**, base sha 230c790882620eb3 vs 111347540be2cfea, first at char 272 (the 64th token is missing). The comparison and the report path work. (2) **`DS4_V41_BF16_SKIP=1` -> IDENTICAL on the 600-char / 64-token screen, exit 0, sha 230c790882620eb3.** This arm fires on the served path (`V41DecodeSession::step` calls `reset_cost`, which re-reads the flag every token; row 149 measured it removing 551 dispatches a step and changing the logits). It deletes every `ds41_bf16` round in the graph, and still the 64 greedy tokens are byte-identical. (3) **`--full` with BF16_SKIP: ERROR, exit 2, after 39.9 min.** The 1019-token prefill took 1188.7 s, against the bench's 1200 s HTTP timeout, so the full protocol does not complete on this box while :8017 is resident.",
+      "what_it_settles": "The text gate can say DIFFERS. But the short screen is NOT sensitive to rounding-scale perturbations: removing the reference graph's whole BF16 rounding programme does not change 64 greedy tokens. So, under the relaxed gate, a rounding-changing kernel rewrite is likely to pass the screen. The screen is a filter for gross errors, not evidence of numerical equivalence, and --full stays mandatory before banking. Whether --full (128 tokens after a 1019-token prompt) catches BF16_SKIP is UNMEASURED: it needs either :8017 stopped (per-session approval) or a longer HTTP timeout in bench/v41_served_bench.py.",
+      "the_prediction_that_missed": "Written before the run: BF16_SKIP DIFFERS within 64 tokens. Not realised: it is IDENTICAL.",
+      "disposition": "No code change. Next: raise the served bench's HTTP timeout, or run --full when the box is quiet, before relying on --full as the bank gate.",
+      "status": "MEASURED; gate instrument verified (DIFFERS detected); the screen is insensitive to the BF16 arm; --full sensitivity unmeasured (timeout)",
+      "extends": "row 149 (BF16 ceiling), commit 52fcfa4 (text gate)",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

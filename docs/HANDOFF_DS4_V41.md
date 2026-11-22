@@ -176,6 +176,12 @@ minutes on the busy box (two server loads and prefills). That run is a positive
 control only: no override has yet been shown to make the screen report DIFFERS,
 so its sensitivity is unproven.
 
+### Text-gate sensitivity (row 195, 2026-11-22)
+
+- `bench/v41_text_gate.py DS4_V41_MAX_TOKENS=63` reports DIFFERS (exit 1). The instrument works.
+- `DS4_V41_BF16_SKIP=1` (deletes every bf16 round; logits change, row 149) is IDENTICAL on the 64-token screen. The screen does not detect rounding-scale changes. Treat a screen pass as "no gross error" only; `--full` is still required before banking.
+- `--full` cannot finish on m1u while :8017 is resident: the 1019-token prefill took 1188.7 s against the bench's 1200 s HTTP timeout. Raise the timeout in `bench/v41_served_bench.py` or run it on a quiet box.
+
 ## Design documents
 
 `docs/DS4_V41_FLASH.md` (round log), `docs/V41_DATAFLOW_PLAN.md` (its central
