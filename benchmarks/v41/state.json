@@ -2209,6 +2209,16 @@
       "status": "the access pattern costs 2.6% -- q5_K 205.6 against f32 211.0 GB/s at matched bytes; the addressing hypothesis is dead in every form a shape sweep can test; no KPI movement",
       "extends": "rows 172, 173, 174, 178, 180",
       "date": "2026-11-22"
+    },
+    {
+      "id": "at_its_OWN_size_the_routed_pairs_LOAD_PATH_beats_a_dense_reader_by_33_percent_so_its_deficit_is_arithmetic_alone_2026_11_22",
+      "finding": "Round 17 established that a dense reader's own rate rises with the bytes a dispatch carries (211 GB/s at 46 MB, 271-333 at 92-184), which means every routed-versus-dense figure in this campaign compared different sizes. Setting the dense f32 reader at the PAIR's own scale -- 5632 B a row, 36.50 MB a dispatch -- gives **201.2 / 199.9 / 199.5 GB/s** across three runs. The pair is **124.9 GB/s full (row 165) and 265.9 load-only (row 166)**.",
+      "what_the_three_numbers_say_together": "The pair's LOAD PATH (265.9) is **33% faster** than a plain dense reader of the same bytes (200), and its FULL rate (124.9) is 38% slower. Both at once is the whole story: 2 bits a weight is cheaper to READ than 32 bits and dearer to UNPACK. So the routed pair has no per-byte deficit at all -- what it has is the 53% arithmetic rows 166-167 measured, which is the price of the format's advantage.",
+      "what_it_closes": "The 'byte format' explanation that rows 172-181 left standing now survives in its only testable form: the format BUYS load bandwidth and COSTS unpack work, and the routed kernels come out behind on net only because the unpack is 53% of them. Any real gain therefore has to make the unpack cheaper without changing the bits, which is the constraint row 167 found (a float4 dot is already minimal).",
+      "what_this_does_not_say": "It does not say the routed MoE can reach the dense sites' figures -- a 2-bit kernel that reads faster and unpacks slower cannot be judged against a 32-bit kernel's rate alone. It does not price the sum6 at its own size (rows 169/171 measured it at 72-75% arithmetic, likely the same structure). And it moves no KPI: round 3's re-sample is still paused on host load, now with three llama-server processes and 8.6 GB of swap.",
+      "status": "the pair's load path is 33% FASTER than a dense reader at the same bytes; its full rate is 38% slower; the deficit is arithmetic alone and the format's advantage and cost are both priced; no KPI movement",
+      "extends": "rows 165, 166, 167, 181",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

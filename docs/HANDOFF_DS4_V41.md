@@ -388,6 +388,14 @@ ratio 0.974**. So the addressing costs 2.6%, and with rows 172 (arithmetic 24%),
 a shape sweep can test is excluded. The dense comparison is also shape-dependent:
 f32 reads 211 here, not the ~297 the campaign has quoted.
 
+**At its own size the pair's load path BEATS a dense reader (2026-11-22, row
+182).** A dense f32 reader at the pair's 36.50 MB a dispatch reads **199-201
+GB/s**; the pair is **124.9 full and 265.9 load-only**. So 2 bits buys **33% more
+load bandwidth** and costs **38% on the full rate** -- cheaper to read, dearer to
+unpack, and the routed deficit is arithmetic alone. Any gain must make the unpack
+cheaper without changing the bits, which row 167 showed is closed for a float4
+dot.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat

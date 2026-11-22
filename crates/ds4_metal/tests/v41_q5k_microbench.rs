@@ -750,6 +750,157 @@ fn the_q5k_pattern_is_priced_on_the_hoisted_path() {
     );
 }
 
+/// Is 205-211 GB/s a kernel ceiling, or a floor set by too little work per
+/// dispatch?
+///
+/// Row 181 put q5_K at 205.6 and a dense f32 reader at 211.0 on the same bytes --
+/// both well under the ~297 GB/s the campaign has quoted for the dense sites.
+/// This scales the SAME f32 reader over out_dim 8192/16384/32768 at a fixed
+/// in_dim, so bytes a dispatch go 46 / 92 / 184 MB with the kernel, the layout
+/// and the addressing unchanged.
+#[test]
+fn the_reader_rate_is_priced_against_the_work_a_dispatch_carries() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let in_dim = 1408u32;
+    let n = 8usize;
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    let x = vec![0.01f32; in_dim as usize];
+    let xbuf = dev.new_buffer_with_data(
+        x.as_ptr() as *const _, (x.len() * 4) as u64, MTLResourceOptions::StorageModeShared,
+    );
+    let mut out: Vec<(u64, f64, f64)> = Vec::new();
+    for out_dim in [8192u64, 16384, 32768] {
+        let bytes = in_dim as u64 * 4 * out_dim;
+        let w = vec![0x2bu8; bytes as usize];
+        let wbuf = dev.new_buffer_with_data(
+            w.as_ptr() as *const _, w.len() as u64, MTLResourceOptions::StorageModeShared,
+        );
+        let obuf = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+        let run = || -> f64 {
+            let t0 = Instant::now();
+            let mut cbs = Vec::new();
+            for _ in 0..n {
+                let cb = queue.new_command_buffer();
+                bridge
+                    .encode_plain_matvec_for_test(
+                        &cb, &w, PlainWeight::F32, in_dim, out_dim as u32, &xbuf, &obuf,
+                        Some((&wbuf, 0)),
+                    )
+                    .expect("encode");
+                cb.commit();
+                cbs.push(cb);
+            }
+            for cb in &cbs {
+                cb.wait_until_completed();
+            }
+            t0.elapsed().as_secs_f64()
+        };
+        let _ = run();
+        let mut v = Vec::new();
+        for _ in 0..4 {
+            v.push(run());
+        }
+        let s = med(&mut v);
+        let gbs = bytes as f64 * n as f64 / s / 1e9;
+        eprintln!("out_dim {out_dim:>6}: {} MB/dispatch, {gbs:.1} GB/s", bytes / 1_000_000);
+        out.push((out_dim, bytes as f64, gbs));
+    }
+    let (g_first, g_last) = (out[0].2, out[2].2);
+    eprintln!(
+        "  rate at 46 MB {g_first:.1} -> at 184 MB {g_last:.1} GB/s ({:.2}x)",
+        g_last / g_first
+    );
+    assert!(
+        g_last > g_first * 1.15,
+        "the rate is flat across a 4x working-set range ({g_first:.1} -> {g_last:.1} GB/s), so the \
+         figure is a property of this machine's single-dispatch matvec and not of the workload size"
+    );
+}
+
+/// Is the routed pair slow PER BYTE, or was it always compared at the wrong
+/// size?
+///
+/// Rows 178/181 and round 17 established that a dense reader's own rate depends
+/// on how many bytes a dispatch carries (211 GB/s at 46 MB, 271-333 at 92-184),
+/// and every routed-versus-dense figure in the campaign was taken at a different
+/// size. This runs the dense f32 reader at the PAIR's size -- 36.0 MB a
+/// dispatch, 5632 B a row -- so the comparison is like-for-like at last.
+#[test]
+fn the_dense_reader_is_priced_at_the_routed_pairs_size() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let in_dim = 1408u32;
+    let out_dim = 6480u64; // 6480 * 5632 B = 36.50 MB, the pair's reading
+    let n = 8usize;
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let bytes = in_dim as u64 * 4 * out_dim;
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    let w = vec![0x2bu8; bytes as usize];
+    let x = vec![0.01f32; in_dim as usize];
+    let wbuf = dev.new_buffer_with_data(
+        w.as_ptr() as *const _, w.len() as u64, MTLResourceOptions::StorageModeShared,
+    );
+    let xbuf = dev.new_buffer_with_data(
+        x.as_ptr() as *const _, (x.len() * 4) as u64, MTLResourceOptions::StorageModeShared,
+    );
+    let obuf = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+    let run = || -> f64 {
+        let t0 = Instant::now();
+        let mut cbs = Vec::new();
+        for _ in 0..n {
+            let cb = queue.new_command_buffer();
+            bridge
+                .encode_plain_matvec_for_test(
+                    &cb, &w, PlainWeight::F32, in_dim, out_dim as u32, &xbuf, &obuf,
+                    Some((&wbuf, 0)),
+                )
+                .expect("encode");
+            cb.commit();
+            cbs.push(cb);
+        }
+        for cb in &cbs {
+            cb.wait_until_completed();
+        }
+        t0.elapsed().as_secs_f64()
+    };
+    let _ = run();
+    let mut v = Vec::new();
+    for _ in 0..6 {
+        v.push(run());
+    }
+    let s = med(&mut v);
+    let gbs = bytes as f64 * n as f64 / s / 1e9;
+    eprintln!(
+        "f32 at {} MB/dispatch (the pair's size): {gbs:.1} GB/s; the pair is 124.9 full / 265.9 load-only",
+        bytes / 1_000_000
+    );
+    assert!(
+        gbs > 150.0,
+        "the dense reader reached only {gbs:.1} GB/s at the pair's size, so the comparison is \
+         dominated by the small shape on both sides and settles nothing"
+    );
+}
+
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
     let bridge = match V41Bridge::open() {
