@@ -2199,6 +2199,16 @@
       "status": "the 30 GB/s ceiling is the readback PLUS a per-call 46 MB weight copy; removing both gives 279.8 GB/s, reproducing the dense figure in-harness; the stride comparison is now possible; no KPI movement",
       "extends": "rows 172, 173, 174, 178, 179",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_access_pattern_is_DEAD_q5K_reaches_205_6_GBs_against_an_f32_readers_211_on_the_same_bytes_2026_11_22",
+      "finding": "The last surviving explanation for the top site's gap to the dense sites -- that a q5_K lane's per-lane stride inside a 176-byte block costs something a contiguous reader does not pay -- is now measured on a harness that can see it. With both arms hoisted and the weight prebuilt (row 180's two fixes), at matched bytes (5632 B a row, out_dim 8192): **q5_K 205.6 GB/s, f32 211.0 GB/s, ratio 0.974**.",
+      "what_it_closes": "The access pattern is 2.6% and is NOT the residual cost. Together with rows 172 (arithmetic 24%), 173 (the harness's wait), 174 (cache) and 178 (block count), every form of the addressing hypothesis available to a shape sweep is excluded. The top site's deficit to the dense sites is not its addressing.",
+      "the_secondary_finding": "f32 fell short of 250 GB/s here too -- 211 at this shape -- so part of the ~297 GB/s the campaign has quoted as 'the dense sites' figure' is shape-dependent, and comparing across shapes is the error rows 166-171 kept warning about. The like-for-like number is 205.6 against 211.0: two kernels reading the same bytes land within 3%.",
+      "what_this_does_not_say": "It does not say the top site has no lever. It says the lever is not the addressing, so what remains is either the byte FORMAT (2-4 bits per weight against 32) or a cost outside any kernel the campaign has priced. It moves no KPI; round 3's re-sample is still paused on host load.",
+      "status": "the access pattern costs 2.6% -- q5_K 205.6 against f32 211.0 GB/s at matched bytes; the addressing hypothesis is dead in every form a shape sweep can test; no KPI movement",
+      "extends": "rows 172, 173, 174, 178, 180",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

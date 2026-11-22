@@ -667,6 +667,89 @@ fn the_readback_explains_the_30_gbs_ceiling() {
     );
 }
 
+/// Round 14's actual question, on the harness round 15 fixed: does the q5_K
+/// access PATTERN cost anything against a contiguous reader of the same bytes?
+///
+/// Both arms now run hoisted with a prebuilt weight buffer, which is what made
+/// 279.8 GB/s reachable for f32. Matched bytes: a q5_K row is (in/256)*176 B; an
+/// f32 row is in*4 B, so in_f32 = in_q5K * 176 / 1024.
+#[test]
+fn the_q5k_pattern_is_priced_on_the_hoisted_path() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let out_dim = 8192u64;
+    let n = 8usize;
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    let mut rates: Vec<(&str, f64)> = Vec::new();
+    for (name, in_dim, kind) in [
+        ("q5_K", 8192u32, PlainWeight::Q5_K),
+        ("f32 ", 1408u32, PlainWeight::F32),
+    ] {
+        let bytes: u64 = match kind {
+            PlainWeight::F32 => in_dim as u64 * 4 * out_dim,
+            _ => (in_dim as u64 / 256) * 176 * out_dim,
+        };
+        let w = vec![0x2bu8; bytes as usize];
+        let x = vec![0.01f32; in_dim as usize];
+        let wbuf = dev.new_buffer_with_data(
+            w.as_ptr() as *const _, w.len() as u64, MTLResourceOptions::StorageModeShared,
+        );
+        let xbuf = dev.new_buffer_with_data(
+            x.as_ptr() as *const _, (x.len() * 4) as u64, MTLResourceOptions::StorageModeShared,
+        );
+        let obuf = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+        let run = || -> f64 {
+            let t0 = Instant::now();
+            let mut cbs = Vec::new();
+            for _ in 0..n {
+                let cb = queue.new_command_buffer();
+                bridge
+                    .encode_plain_matvec_for_test(
+                        &cb, &w, kind, in_dim, out_dim as u32, &xbuf, &obuf, Some((&wbuf, 0)),
+                    )
+                    .expect("encode");
+                cb.commit();
+                cbs.push(cb);
+            }
+            for cb in &cbs {
+                cb.wait_until_completed();
+            }
+            t0.elapsed().as_secs_f64()
+        };
+        let _ = run();
+        let mut v = Vec::new();
+        for _ in 0..4 {
+            v.push(run());
+        }
+        let s = med(&mut v);
+        let gbs = bytes as f64 * n as f64 / s / 1e9;
+        eprintln!("{name} in_dim {in_dim:>5}: {:.4} ms/dispatch, {gbs:.1} GB/s", s * 1e3 / n as f64);
+        rates.push((name, gbs));
+    }
+    let (q, f) = (rates[0].1, rates[1].1);
+    let ratio = q / f;
+    eprintln!("q5_K / f32 at matched bytes, both hoisted: {ratio:.3}");
+    assert!(f >= 200.0, "the f32 arm reached only {f:.1} GB/s; the harness fix did not take");
+    assert!(
+        ratio > 0.02 && ratio <= 1.5,
+        "q5_K / f32 is {ratio:.3}: outside the band where the two kernels are comparable at all"
+    );
+    eprintln!(
+        "  PREDICTION q5_K / f32 <= 0.65: {}",
+        if ratio <= 0.65 { "REALISED -- the pattern costs this much" } else { "UNREALISED -- the pattern is nearly free" }
+    );
+}
+
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
     let bridge = match V41Bridge::open() {

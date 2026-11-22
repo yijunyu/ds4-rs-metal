@@ -3313,12 +3313,6 @@ impl V41Bridge {
         obuf: &metal::Buffer,
         prebuilt_weight: Option<(&metal::Buffer, u64)>,
     ) -> Result<(u64, i16, i32)> {
-        let (name, nsg, nr0, smem): (&str, i16, i32, u64) = match kind {
-            PlainWeight::F32 => plain_mv_dispatch_f32(in_dim),
-            PlainWeight::Q5_K => ("laguna_q5_K_matvec_f32", 2, 2, 0),
-            other => bail!("encode_plain_matvec_for_test: {other:?} is not wired"),
-        };
-        let pso = self.mv_pipeline(name, nsg)?;
         // A PREBUILT weight buffer skips `weight_buffer`, which COPIES the whole
         // slice for an unregistered one -- 46 MB a call in a test, which measured
         // 8x SLOWER than the waiting arm and nearly hid the effect under test.
@@ -3326,38 +3320,66 @@ impl V41Bridge {
             Some((b, o)) => (b.clone(), o),
             None => self.weight_buffer(weight),
         };
-        // The K-quant arms build their args inside `encode_matmul_qk`, so the
-        // only constructor reachable here is the f32 one; Q5_K is refused below
-        // until that arm is lifted out. This keeps the seam honest rather than
-        // silently encoding an f32 arg struct for a k-quant kernel.
-        let args = match kind {
-            PlainWeight::F32 => MatvecArgs::f32(in_dim, out_dim, nr0),
-            other => bail!(
-                "encode_plain_matvec_for_test: {other:?} needs the K-quant arg builder, which \
-                 lives inside encode_matmul_qk; lift it before wiring this arm"
-            ),
-        };
-        let enc = cb.new_compute_command_encoder();
-        self.set_pipeline(enc, &pso);
-        enc.set_bytes(
-            0,
-            std::mem::size_of::<MatvecArgs>() as u64,
-            &args as *const MatvecArgs as *const _,
-        );
-        enc.set_buffer(1, Some(&wbuf), w_off);
-        enc.set_buffer(2, Some(xbuf), 0);
-        enc.set_buffer(3, Some(obuf), 0);
-        if smem > 0 {
-            enc.set_threadgroup_memory_length(0, smem);
+        // The two arms take DIFFERENT signatures -- the K-quant matvecs are
+        // `(char*, float*, float*, uint, uint, uint, ulong[, uint])` and use
+        // `NSG*NR0` rows a group, where the f32 one takes a `MatvecArgs` struct
+        // and its own dispatch constants. Encoding one as the other is the
+        // failure this seam exists to avoid, so each is written out.
+        match kind {
+            PlainWeight::Q5_K => {
+                // The same constants `encode_matmul_qk` uses: NSG 2, NR0 2, and the
+                // pipeline fetched from OUR library, which is where the fast algebra
+                // lives. Copied rather than shared so this test seam cannot drift
+                // from the served dispatch without the numbers moving visibly.
+                const QK_NSG: u64 = 2;
+                const QK_NR0: u64 = 2;
+                let row_bytes = MoeExpertQuant::row_bytes(GgmlType::Q5_K, in_dim)?;
+                let name = "laguna_q5_K_matvec_fast_f32";
+                let width = 32 * QK_NSG;
+                let pso = self.ours_pipeline(name)?;
+                let enc = cb.new_compute_command_encoder();
+                self.set_pipeline(enc, &pso);
+                enc.set_buffer(0, Some(&wbuf), w_off);
+                enc.set_buffer(1, Some(xbuf), 0);
+                enc.set_buffer(2, Some(obuf), 0);
+                for (i, v) in [in_dim, out_dim, 1u32].iter().enumerate() {
+                    enc.set_bytes((3 + i) as u64, 4, v as *const u32 as *const _);
+                }
+                enc.set_bytes(6, 8, &row_bytes as *const u64 as *const _);
+                enc.set_bytes(7, 4, &out_dim as *const u32 as *const _);
+                let groups = (out_dim as u64 + QK_NSG * QK_NR0 - 1) / (QK_NSG * QK_NR0);
+                self.counted_dispatch(enc, MTLSize::new(groups, 1, 1), MTLSize::new(width, 1, 1));
+                enc.end_encoding();
+                Ok((groups, QK_NSG as i16, QK_NR0 as i32))
+            }
+            PlainWeight::F32 => {
+                let (name, nsg, nr0, smem) = plain_mv_dispatch_f32(in_dim);
+                let pso = self.mv_pipeline(name, nsg)?;
+                let args = MatvecArgs::f32(in_dim, out_dim, nr0);
+                let enc = cb.new_compute_command_encoder();
+                self.set_pipeline(enc, &pso);
+                enc.set_bytes(
+                    0,
+                    std::mem::size_of::<MatvecArgs>() as u64,
+                    &args as *const MatvecArgs as *const _,
+                );
+                enc.set_buffer(1, Some(&wbuf), w_off);
+                enc.set_buffer(2, Some(xbuf), 0);
+                enc.set_buffer(3, Some(obuf), 0);
+                if smem > 0 {
+                    enc.set_threadgroup_memory_length(0, smem);
+                }
+                let groups = (out_dim as u64 + nr0 as u64 - 1) / nr0 as u64;
+                self.counted_dispatch(
+                    enc,
+                    MTLSize::new(groups, 1, 1),
+                    MTLSize::new(32, nsg as u64, 1),
+                );
+                enc.end_encoding();
+                Ok((groups, nsg, nr0))
+            }
+            other => bail!("encode_plain_matvec_for_test: {other:?} is not wired"),
         }
-        let groups = (out_dim as u64 + nr0 as u64 - 1) / nr0 as u64;
-        self.counted_dispatch(
-            enc,
-            MTLSize::new(groups, 1, 1),
-            MTLSize::new(32, nsg as u64, 1),
-        );
-        enc.end_encoding();
-        Ok((groups, nsg, nr0))
     }
 
     pub fn mv_pipeline_for_test(&self, name: &str, nsg: i16) -> Result<ComputePipelineState> {

@@ -381,6 +381,13 @@ slice into a new device buffer for an unregistered weight, once per call. So
 "the harness is the ceiling" needed two fixes, and the seam now takes a prebuilt
 weight. The q5_K-versus-f32 stride comparison is possible from here.
 
+**The access pattern is dead (2026-11-22, row 181).** On the harness rows 173/180
+fixed, at matched bytes: **q5_K 205.6 GB/s against the dense f32 matvec's 211.0 --
+ratio 0.974**. So the addressing costs 2.6%, and with rows 172 (arithmetic 24%),
+173 (the wait), 174 (cache) and 178 (block count) every form of that hypothesis
+a shape sweep can test is excluded. The dense comparison is also shape-dependent:
+f32 reads 211 here, not the ~297 the campaign has quoted.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat
