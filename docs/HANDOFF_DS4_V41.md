@@ -404,6 +404,14 @@ confirmed, not a small-shape artefact. Two instrument defects were fixed on the
 way: windows indexed past the mapping, and a rate that divided by 4 where it
 should have multiplied (16x, reading 20 GB/s for a 328 GB/s kernel).
 
+**Both routed halves now have a size-swept load path (2026-11-22, row 184).**
+The sum6 over registered pages: **368-372 / 388-396 / 502-508 GB/s at 82 / 165 /
+330 MB**, rising 1.35-1.38x. At 330 MB it reads 502-508 where the pair reaches
+387 at 830, so the sum6 is the more bandwidth-efficient half per byte. Row 169's
+458 was a small-size reading and understated it ~10%; its arithmetic conclusion
+(72-75%) is untouched, and whether THAT share is also size-dependent is the next
+question.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat

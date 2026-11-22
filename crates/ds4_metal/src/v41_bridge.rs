@@ -10833,6 +10833,56 @@ impl V41Bridge {
     /// produces wrong output for tokens 2..n rather than a crash, which is why
     /// the extents are written out here rather than derived from a common value.
     #[allow(clippy::too_many_arguments)]
+    /// Encode ONE slots6 SUM6 dispatch into an OPEN command buffer.
+    ///
+    /// The sum6's counterpart of `encode_slots6_pair_for_test`, for the same
+    /// reason: `routed_moe_slots6` reads six buffers back per call, so a sweep
+    /// through it measures host work. The caller owns the six down-tensor
+    /// buffers, the mid input and the output.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_slots6_sum6_for_test(
+        &self,
+        cb: &metal::CommandBufferRef,
+        down_args: &MulMvIdArgs,
+        down_slots: &[metal::Buffer],
+        midbuf: &metal::Buffer,
+        outbuf: &metal::Buffer,
+        down_groups: u64,
+        n_tokens: u64,
+    ) -> Result<()> {
+        if down_slots.len() < 6 {
+            bail!("encode_slots6_sum6_for_test: {} slots, want 6", down_slots.len());
+        }
+        let sum6_name = "kernel_mul_mv_slots6_q2_K_sum6_f32";
+        if self.source_for_available(sum6_name)? != KernelSource::Ours {
+            bail!("encode_slots6_sum6_for_test: the sum6 must be forced to Ours");
+        }
+        let sum6 = self.ours_specialised(
+            sum6_name,
+            &[(600, ROUTED_NSG as i16)],
+            &[(604, self.slots6_sum6_loadonly())],
+        )?;
+        let enc = cb.new_compute_command_encoder();
+        self.set_pipeline(enc, &sum6);
+        enc.set_bytes(
+            0,
+            std::mem::size_of::<MulMvIdArgs>() as u64,
+            down_args as *const MulMvIdArgs as *const _,
+        );
+        for (i, b) in down_slots.iter().take(6).enumerate() {
+            enc.set_buffer(1 + i as u64, Some(b), 0);
+        }
+        enc.set_buffer(7, Some(midbuf), 0);
+        enc.set_buffer(8, Some(outbuf), 0);
+        self.counted_dispatch(
+            enc,
+            MTLSize::new(down_groups, n_tokens, 1),
+            MTLSize::new(32, ROUTED_NSG as u64, 1),
+        );
+        enc.end_encoding();
+        Ok(())
+    }
+
     /// Encode ONE slots6 pair dispatch into an OPEN command buffer.
     ///
     /// `routed_moe_slots6` allocates, commits, WAITS and copies SIX buffers back

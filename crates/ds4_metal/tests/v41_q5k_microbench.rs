@@ -1046,6 +1046,104 @@ fn the_pair_load_path_is_priced_over_registered_pages() {
     assert!(b > 100.0, "the pair read only {b:.1} GB/s -- the registered window was not taken");
 }
 
+/// The sum6's load path over registered pages, at three sizes.
+///
+/// Row 169 measured it once, at 23.22 MB (0.0507 ms, 458 GB/s), and rows 182-183
+/// showed how badly a single-size number can mislead. This gives the sum6 the
+/// treatment the pair just got: registered windows, the encoder seam, a sweep.
+#[test]
+fn the_sum6_load_path_is_priced_over_registered_pages() {
+    use ds4_metal::v41_bridge::{KernelSource, MulMvIdArgs};
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let (mid_dim, out_dim, used) = (8192u32, 5120u64, 6usize);
+    // Q2_K down blocks are 84 B per 256 weights of MID_DIM.
+    let down_row = (mid_dim as u64 / 256) * 84;
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    let mid = vec![0.01f32; mid_dim as usize * used];
+    let weights = vec![1.0f32 / 6.0; 6];
+    bridge.force_one_kernel_source(
+        "kernel_mul_mv_slots6_q2_K_sum6_f32",
+        Some(KernelSource::Ours),
+    );
+    bridge.set_slots6_sum6_loadonly(true);
+    // Size the mapping for the LARGEST out_dim the sweep uses, not for the first
+    // one: the first version sized it off `out_dim` (5120) and the second loop
+    // iteration asked for twice the slice. Same defect as round 21's window
+    // indexing, in a new test -- so it is fixed where it is made, not where it
+    // showed.
+    let largest = down_row as usize * 20480 * used;
+    let mapping = vec![0x2bu8; largest];
+    unsafe { bridge.register_test_mapping(&mapping) };
+    assert_eq!(bridge.registered_mappings(), 1, "the mapping did not register");
+    let mut out: Vec<(u64, f64)> = Vec::new();
+    for od in [5120u64, 10240, 20480] {
+        let dn = down_row * od;
+        let slots: Vec<metal::Buffer> = (0..used)
+            .map(|i| {
+                let start = i * dn as usize;
+                bridge.registered_window(&mapping[start..start + dn as usize])
+            })
+            .collect();
+        let midbuf = dev.new_buffer_with_data(
+            mid.as_ptr() as *const _, (mid.len() * 4) as u64,
+            MTLResourceOptions::StorageModeShared,
+        );
+        let outbuf = dev.new_buffer(od * 4, MTLResourceOptions::StorageModePrivate);
+        let wbuf = dev.new_buffer_with_data(
+            weights.as_ptr() as *const _, (weights.len() * 4) as u64,
+            MTLResourceOptions::StorageModeShared,
+        );
+        let down_args = MulMvIdArgs::routed(
+            mid_dim, od as u32, 128, down_row, dn, used as u32, used as u32, 1, 4,
+        );
+        let groups = (od + 8 - 1) / 8;
+        let run = || -> f64 {
+            let t0 = Instant::now();
+            let mut cbs = Vec::new();
+            for _ in 0..4 {
+                let cb = queue.new_command_buffer();
+                bridge
+                    .encode_slots6_sum6_for_test(
+                        &cb, &down_args, &slots, &midbuf, &outbuf, groups, 1,
+                    )
+                    .expect("encode sum6");
+                cb.commit();
+                cbs.push(cb);
+            }
+            for cb in &cbs {
+                cb.wait_until_completed();
+            }
+            t0.elapsed().as_secs_f64()
+        };
+        let _ = (wbuf, run());
+        let mut v = Vec::new();
+        for _ in 0..4 {
+            v.push(run());
+        }
+        let s = med(&mut v);
+        let bytes = dn * used as u64;
+        let per = bytes as f64 * 4.0 / s / 1e9;
+        eprintln!("sum6 load-only out_dim {od:>6}: {} MB, {per:.1} GB/s", bytes / 1_000_000);
+        out.push((od, per));
+    }
+    bridge.set_slots6_sum6_loadonly(false);
+    std::hint::black_box(&mapping);
+    let (a, b) = (out[0].1, out[2].1);
+    eprintln!("  sum6 load path {a:.1} -> {b:.1} GB/s ({:.2}x)", b / a);
+    assert!(b > 100.0, "the sum6 read only {b:.1} GB/s -- the seam was not taken");
+}
+
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
     let bridge = match V41Bridge::open() {

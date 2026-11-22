@@ -2229,6 +2229,16 @@
       "status": "the pair's load path is 328-387 GB/s over 207-830 MB, ahead of dense at every size; row 182's lead is confirmed rather than a single-point artefact; no KPI movement",
       "extends": "rows 165, 166, 182",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_sum6_load_path_rises_to_502_to_508_GBs_and_is_faster_than_the_pair_PER_BYTE_at_every_size_2026_11_22",
+      "finding": "Row 169 measured the sum6's load-only arm once, at 23.22 MB (0.0507 ms, 458 GB/s). Rows 182-183 then showed the pair's rate is size-dependent, so the sum6 had the same single-size weakness -- and its 72-75% arithmetic share is the campaign's densest remaining claim. With an encoder seam of its own (`encode_slots6_sum6_for_test`) and registered pages, swept over 82 / 165 / 330 MB: **371.7 / 396.2 / 502.6 GB/s**, and **368.1 / 388.4 / 508.2** and **367.7 / 389.6 / 504.3** on repeats. The curve rises 1.35-1.38x with size.",
+      "what_it_settles": "Both routed halves now have a size-swept load path, and the ordering is clear: at 330 MB the sum6 reads 502-508 GB/s where the pair reaches 387 at 830 MB -- so the sum6 is the more bandwidth-efficient half per byte, which is what row 169's single-size 458 against the pair's 266 suggested. Row 169's figure was a SMALL-SIZE reading and understated the sum6 by about 10%; the conclusion it supported (the sum6 is the denser arithmetic target) is unaffected.",
+      "the_estimate_that_was_high": "CRSI round 22 predicted >= 550 GB/s at 330 MB and measured 502-508. The shape was right and the magnitude was 8% high -- recorded because a prediction that misses in magnitude is a smaller error than one that misses in shape, and the campaign's rule is to write both down.",
+      "what_this_does_not_say": "It does not re-measure the sum6's ARITHMETIC share at a larger size, which row 169 put at 72-75% at 23 MB. If that share is also size-dependent, the sum6 is even more arithmetic-bound than 72-75% -- the next question. And it moves no KPI; round 3's re-sample is still paused.",
+      "status": "sum6 load path 368-508 GB/s over 82-330 MB, faster per byte than the pair at every size; row 169's single-size figure understated it; no KPI movement",
+      "extends": "rows 169, 171, 183",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
