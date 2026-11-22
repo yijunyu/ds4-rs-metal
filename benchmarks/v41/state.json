@@ -2239,6 +2239,16 @@
       "status": "sum6 load path 368-508 GB/s over 82-330 MB, faster per byte than the pair at every size; row 169's single-size figure understated it; no KPI movement",
       "extends": "rows 169, 171, 183",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_sum6_arithmetic_share_FALLS_with_size_50_to_36_percent_over_82_to_330_MB_2026_11_22",
+      "finding": "Row 184 left open whether the sum6's 72-75% arithmetic share (row 169, one size, 23 MB) is size-dependent. `the_sum6_arithmetic_share_is_priced_over_registered_pages` times the full and load-only arms on the SAME registered windows at 82 / 165 / 330 MB, each arm a whole block, A/B/B/A. Six runs (REPS=4 x3 counting the first, REPS=16 x3): share **49.6-56.3% / 28.7-50.1% / 34.9-46.7%**; full rate **159-251 / 197-323 / 291-366 GB/s**; load-only **363-453 / 394-455 / 542-573 GB/s**. At REPS=16 (three runs): **44-51% / 29-38% / 35-36%**.",
+      "what_it_settles": "The share does not rise with size; it falls, from about half at 82 MB to about a third at 330 MB, because the FULL kernel's rate rises faster (1.4-1.9x) than the load path's (1.3-1.5x). The 165 and 330 MB points overlap within run-to-run spread, so the curve is a drop and then a plateau, not a slope. A fixed per-run overhead would push the small-size share DOWN, so overhead cannot produce this ordering. The sum6 is therefore not compute-bound at served-scale bytes the way row 169's single point read.",
+      "the_prediction_that_missed": "CRSI round 23 predicted, before the first run, that the full rate would stay within 10% of ~128 GB/s and the share would RISE to ~75-80% at 330 MB. Both parts missed in DIRECTION: the full rate rose 1.4-1.9x and the share fell. 0 of 2 realised. The assumed cause -- 'the sum6 is arithmetic-bound, so only the load path scales' -- is wrong at these sizes.",
+      "what_this_does_not_say": "It is synthetic bytes (0x2b) with mid_dim 8192, timed as four back-to-back command buffers by wall clock; row 169 was a real 23 MB layer priced by doubling inside routed_moe_slots6. The 82 MB point (~50%) against row 169's 72% is consistent with a fall but crosses instruments, so it is not a measured slope from 23 MB. The served sum6 moves ~23 MB a layer, so the served share is still row 169's figure. No KPI movement; round 3's re-sample is still blocked (probe prefill 311 s with the :8017 engine stopped, 951-1142 s with it resident).",
+      "status": "sum6 arithmetic share 50% -> 36% over 82 -> 330 MB, opposite to the prediction; served-size share unchanged at row 169's 72-75%; no KPI movement",
+      "extends": "rows 169, 171, 184",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

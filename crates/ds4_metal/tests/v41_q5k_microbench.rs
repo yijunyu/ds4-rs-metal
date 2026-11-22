@@ -1144,6 +1144,116 @@ fn the_sum6_load_path_is_priced_over_registered_pages() {
     assert!(b > 100.0, "the sum6 read only {b:.1} GB/s -- the seam was not taken");
 }
 
+/// The sum6's ARITHMETIC share at the three sizes its load path was swept at.
+///
+/// Row 169 put the share at 72-75%, measured once at 23 MB; row 184 then showed
+/// the load path is size-dependent (368 -> 508 GB/s over 82 -> 330 MB). The share
+/// is `1 - t_loadonly / t_full` on the same registered windows, and both arms are
+/// timed here at each size. Each arm owns the process for a whole block and the
+/// blocks run A/B/B/A, because row 171 showed a short body measured in rotation
+/// reads the pipeline state rather than the kernel.
+///
+/// Prediction, written before the first run (CRSI round 23): the full kernel is
+/// arithmetic-bound, so its rate stays within 10% of ~128 GB/s at every size,
+/// while the load path speeds up -- so the share RISES with size, from ~65-72% at
+/// 82 MB to ~75-80% at 330 MB.
+#[test]
+fn the_sum6_arithmetic_share_is_priced_over_registered_pages() {
+    use ds4_metal::v41_bridge::{KernelSource, MulMvIdArgs};
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let (mid_dim, used) = (8192u32, 6usize);
+    let down_row = (mid_dim as u64 / 256) * 84;
+    let block: usize = std::env::var("DS4_BENCH_REPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(4);
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let dev = bridge.device();
+    let queue = dev.new_command_queue();
+    let mid = vec![0.01f32; mid_dim as usize * used];
+    bridge.force_one_kernel_source(
+        "kernel_mul_mv_slots6_q2_K_sum6_f32",
+        Some(KernelSource::Ours),
+    );
+    let largest = down_row as usize * 20480 * used;
+    let mapping = vec![0x2bu8; largest];
+    unsafe { bridge.register_test_mapping(&mapping) };
+    assert_eq!(bridge.registered_mappings(), 1, "the mapping did not register");
+    let mut shares = Vec::new();
+    for od in [5120u64, 10240, 20480] {
+        let dn = down_row * od;
+        let slots: Vec<metal::Buffer> = (0..used)
+            .map(|i| {
+                let start = i * dn as usize;
+                bridge.registered_window(&mapping[start..start + dn as usize])
+            })
+            .collect();
+        let midbuf = dev.new_buffer_with_data(
+            mid.as_ptr() as *const _, (mid.len() * 4) as u64,
+            MTLResourceOptions::StorageModeShared,
+        );
+        let outbuf = dev.new_buffer(od * 4, MTLResourceOptions::StorageModePrivate);
+        let down_args = MulMvIdArgs::routed(
+            mid_dim, od as u32, 128, down_row, dn, used as u32, used as u32, 1, 4,
+        );
+        let groups = (od + 8 - 1) / 8;
+        let run = |loadonly: bool| -> f64 {
+            bridge.set_slots6_sum6_loadonly(loadonly);
+            let t0 = Instant::now();
+            let mut cbs = Vec::new();
+            for _ in 0..4 {
+                let cb = queue.new_command_buffer();
+                bridge
+                    .encode_slots6_sum6_for_test(
+                        &cb, &down_args, &slots, &midbuf, &outbuf, groups, 1,
+                    )
+                    .expect("encode sum6");
+                cb.commit();
+                cbs.push(cb);
+            }
+            for cb in &cbs {
+                cb.wait_until_completed();
+            }
+            t0.elapsed().as_secs_f64()
+        };
+        let (mut full, mut load) = (Vec::new(), Vec::new());
+        for arm in [false, true, true, false] {
+            let _ = run(arm); // first call of a block pays the switch
+            for _ in 0..block {
+                let t = run(arm);
+                if arm { load.push(t) } else { full.push(t) }
+            }
+        }
+        let (tf, tl) = (med(&mut full), med(&mut load));
+        let bytes = (dn * used as u64) as f64 * 4.0;
+        let share = 1.0 - tl / tf;
+        eprintln!(
+            "sum6 out_dim {od:>6}: {} MB  full {:.1} GB/s  load-only {:.1} GB/s  arithmetic {:.1}%",
+            dn * used as u64 / 1_000_000,
+            bytes / tf / 1e9,
+            bytes / tl / 1e9,
+            share * 100.0
+        );
+        shares.push(share);
+    }
+    bridge.set_slots6_sum6_loadonly(false);
+    std::hint::black_box(&mapping);
+    eprintln!(
+        "  sum6 arithmetic share {:.1}% -> {:.1}% -> {:.1}%",
+        shares[0] * 100.0, shares[1] * 100.0, shares[2] * 100.0
+    );
+    assert!(shares.iter().all(|s| *s > 0.0), "load-only was not faster -- the constant did not bind");
+}
+
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
     let bridge = match V41Bridge::open() {

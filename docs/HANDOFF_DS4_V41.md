@@ -412,6 +412,16 @@ The sum6 over registered pages: **368-372 / 388-396 / 502-508 GB/s at 82 / 165 /
 (72-75%) is untouched, and whether THAT share is also size-dependent is the next
 question.
 
+**The sum6's arithmetic share FALLS with size (2026-11-22, row 185).** Timing the
+full and load-only arms on the same registered windows, whole-run A/B/B/A blocks,
+six runs: **~50% at 82 MB, 29-47% at 165 MB, 35-47% at 330 MB** (REPS=16: 44-51 /
+29-38 / 35-36%). The full rate rises faster (159-366 GB/s) than the load path
+(363-573), so at large sizes the sum6 is not arithmetic-bound. The prediction
+(share rising to 75-80%, full rate flat at ~128) missed in direction on both
+counts. Synthetic bytes and a wall-clock harness; the served 23 MB layer keeps
+row 169's 72-75%. Also measured: with the :8017 engine stopped, probe prefill was
+**311 s** against 951-1142 s with it resident -- better, still over 150 s.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat
