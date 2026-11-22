@@ -1159,6 +1159,43 @@ fn the_sum6_load_path_is_priced_over_registered_pages() {
 /// 82 MB to ~75-80% at 330 MB.
 #[test]
 fn the_sum6_arithmetic_share_is_priced_over_registered_pages() {
+    sum6_share_sweep(&[(8192, 5120), (8192, 10240), (8192, 20480)], false);
+}
+
+/// The same split at the SERVED geometry and along K.
+///
+/// Row 185 swept out_dim at mid_dim 8192, but the served down tensor is
+/// mid 2304 (n_ff_exp) by out 5120 -- 23.22 MB for six experts, the size row 169
+/// priced at 72-75% by doubling. Here out_dim is held at 5120 and mid_dim is
+/// 2304 / 4608 / 9216 (9 / 18 / 36 Q2_K blocks a row).
+///
+/// Prediction, written before the first run (CRSI round 24): at 2304 this harness
+/// reads 60-75% -- row 169 within the instrument difference -- and the share FALLS
+/// as K grows (more work per threadgroup amortises the per-group fixed cost),
+/// reaching row 185's ~50% near mid 9216.
+#[test]
+fn the_sum6_arithmetic_share_is_priced_along_k_at_the_served_out_dim() {
+    sum6_share_sweep(&[(2304, 5120), (4608, 5120), (9216, 5120)], false);
+}
+
+/// The served shape with the SLC taken out.
+///
+/// This box is an M1 Ultra: ~800 GB/s DRAM and a 96 MB system-level cache. The
+/// hot sweep's load-only arm read 823-898 GB/s at 82 MB -- above DRAM -- so at
+/// or under 96 MB the eight dispatches of a run re-read cache, not memory. The
+/// served path never does that: a layer's experts are next read one token (40
+/// layers, ~0.9 GB) later. Here each of the eight dispatches reads its OWN
+/// window, 8 x 23 MB = 186 MB a run, so no dispatch finds its bytes in the SLC.
+///
+/// Prediction, written before the first run (CRSI round 25): the cold load-only
+/// arm falls to <= ~400 GB/s at 2304 x 5120, the full arm moves much less, and the
+/// share drops from the hot 70% to 45-60%.
+#[test]
+fn the_sum6_arithmetic_share_is_priced_cold_at_the_served_shape() {
+    sum6_share_sweep(&[(2304, 5120), (4608, 5120)], true);
+}
+
+fn sum6_share_sweep(shapes: &[(u32, u64)], rotate: bool) {
     use ds4_metal::v41_bridge::{KernelSource, MulMvIdArgs};
     let bridge = match V41Bridge::open() {
         Ok(b) => b,
@@ -1167,8 +1204,7 @@ fn the_sum6_arithmetic_share_is_priced_over_registered_pages() {
             return;
         }
     };
-    let (mid_dim, used) = (8192u32, 6usize);
-    let down_row = (mid_dim as u64 / 256) * 84;
+    let used = 6usize;
     let block: usize = std::env::var("DS4_BENCH_REPS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -1179,22 +1215,35 @@ fn the_sum6_arithmetic_share_is_priced_over_registered_pages() {
     };
     let dev = bridge.device();
     let queue = dev.new_command_queue();
-    let mid = vec![0.01f32; mid_dim as usize * used];
     bridge.force_one_kernel_source(
         "kernel_mul_mv_slots6_q2_K_sum6_f32",
         Some(KernelSource::Ours),
     );
-    let largest = down_row as usize * 20480 * used;
+    // Size the one mapping for the largest shape in the sweep.
+    let sets = if rotate { 8usize } else { 1 };
+    let largest = shapes
+        .iter()
+        .map(|&(m, o)| (m as usize / 256) * 84 * o as usize * used * sets)
+        .max()
+        .unwrap();
     let mapping = vec![0x2bu8; largest];
     unsafe { bridge.register_test_mapping(&mapping) };
     assert_eq!(bridge.registered_mappings(), 1, "the mapping did not register");
     let mut shares = Vec::new();
-    for od in [5120u64, 10240, 20480] {
+    for &(mid_dim, od) in shapes {
+        let down_row = (mid_dim as u64 / 256) * 84;
+        let mid = vec![0.01f32; mid_dim as usize * used];
         let dn = down_row * od;
-        let slots: Vec<metal::Buffer> = (0..used)
-            .map(|i| {
-                let start = i * dn as usize;
-                bridge.registered_window(&mapping[start..start + dn as usize])
+        // One set of six windows per dispatch slot; with `rotate` off every
+        // slot is the same set, which is the hot measurement.
+        let slot_sets: Vec<Vec<metal::Buffer>> = (0..sets)
+            .map(|k| {
+                (0..used)
+                    .map(|i| {
+                        let start = (k * used + i) * dn as usize;
+                        bridge.registered_window(&mapping[start..start + dn as usize])
+                    })
+                    .collect()
             })
             .collect();
         let midbuf = dev.new_buffer_with_data(
@@ -1206,24 +1255,32 @@ fn the_sum6_arithmetic_share_is_priced_over_registered_pages() {
             mid_dim, od as u32, 128, down_row, dn, used as u32, used as u32, 1, 4,
         );
         let groups = (od + 8 - 1) / 8;
+        // GPU time, not wall: row 186 found the wall-clock version of this
+        // closure (four command buffers, ~1-8 ms) read the 82 MB share as 26%
+        // and 56% on the same binary. Eight dispatches go into ONE command
+        // buffer and the run is charged GPUEndTime - GPUStartTime, which
+        // excludes submit and wake.
         let run = |loadonly: bool| -> f64 {
             bridge.set_slots6_sum6_loadonly(loadonly);
-            let t0 = Instant::now();
-            let mut cbs = Vec::new();
-            for _ in 0..4 {
-                let cb = queue.new_command_buffer();
+            let cb = queue.new_command_buffer();
+            for j in 0..8 {
                 bridge
                     .encode_slots6_sum6_for_test(
-                        &cb, &down_args, &slots, &midbuf, &outbuf, groups, 1,
+                        cb, &down_args, &slot_sets[j % sets], &midbuf, &outbuf, groups, 1,
                     )
                     .expect("encode sum6");
-                cb.commit();
-                cbs.push(cb);
             }
-            for cb in &cbs {
-                cb.wait_until_completed();
-            }
-            t0.elapsed().as_secs_f64()
+            cb.commit();
+            cb.wait_until_completed();
+            let (s, e) = unsafe {
+                use objc::{msg_send, sel, sel_impl};
+                let p: *mut objc::runtime::Object = std::mem::transmute(cb);
+                let s: f64 = msg_send![p, GPUStartTime];
+                let e: f64 = msg_send![p, GPUEndTime];
+                (s, e)
+            };
+            assert!(e > s && s > 0.0, "no GPU timestamps on the command buffer");
+            (e - s) / 2.0 // 8 dispatches, reported per the old 4-dispatch unit
         };
         let (mut full, mut load) = (Vec::new(), Vec::new());
         for arm in [false, true, true, false] {
@@ -1237,7 +1294,8 @@ fn the_sum6_arithmetic_share_is_priced_over_registered_pages() {
         let bytes = (dn * used as u64) as f64 * 4.0;
         let share = 1.0 - tl / tf;
         eprintln!(
-            "sum6 out_dim {od:>6}: {} MB  full {:.1} GB/s  load-only {:.1} GB/s  arithmetic {:.1}%",
+            "sum6 {} mid {mid_dim:>5} out {od:>6}: {} MB  full {:.1} GB/s  load-only {:.1} GB/s  arithmetic {:.1}%",
+            if rotate { "cold" } else { "hot " },
             dn * used as u64 / 1_000_000,
             bytes / tf / 1e9,
             bytes / tl / 1e9,
@@ -1247,10 +1305,8 @@ fn the_sum6_arithmetic_share_is_priced_over_registered_pages() {
     }
     bridge.set_slots6_sum6_loadonly(false);
     std::hint::black_box(&mapping);
-    eprintln!(
-        "  sum6 arithmetic share {:.1}% -> {:.1}% -> {:.1}%",
-        shares[0] * 100.0, shares[1] * 100.0, shares[2] * 100.0
-    );
+    let line: Vec<String> = shares.iter().map(|s| format!("{:.1}%", s * 100.0)).collect();
+    eprintln!("  sum6 arithmetic share {}", line.join(" -> "));
     assert!(shares.iter().all(|s| *s > 0.0), "load-only was not faster -- the constant did not bind");
 }
 

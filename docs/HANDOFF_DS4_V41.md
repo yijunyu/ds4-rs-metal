@@ -422,6 +422,18 @@ counts. Synthetic bytes and a wall-clock harness; the served 23 MB layer keeps
 row 169's 72-75%. Also measured: with the :8017 engine stopped, probe prefill was
 **311 s** against 951-1142 s with it resident -- better, still over 150 s.
 
+**Row 185 is retracted as a curve; the served share is ~66-70% (rows 186-187).**
+The wall-clock harness behind rows 184-185 (four command buffers, 1-8 ms) does
+not reproduce: the same binary read the 82 MB share at 26% and 56%, and row
+184's load-path rise read 0.92x today against 1.37x recorded. On GPU timestamps
+(eight dispatches in one buffer) the served shape, mid 2304 x out 5120, reads
+**70.2-70.7%** over six runs -- row 169's 72-75% by a second instrument. This box
+is an M1 Ultra (96 MB SLC, ~800 GB/s DRAM); 82 MB load-only readings of 823-898
+GB/s were cache. With each dispatch reading its own windows (186 MB a run) the
+served share is **66.5-66.8%** over five runs, so the cache explained 4 points and
+the sum6 at served size is two-thirds arithmetic. Only the 330 MB end of row 185
+(~40%) holds. Predictions: round 24 1 of 2, round 25 0 of 2.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat

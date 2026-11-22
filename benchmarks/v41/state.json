@@ -2249,6 +2249,25 @@
       "status": "sum6 arithmetic share 50% -> 36% over 82 -> 330 MB, opposite to the prediction; served-size share unchanged at row 169's 72-75%; no KPI movement",
       "extends": "rows 169, 171, 184",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_sum6_share_needs_GPU_timestamps_wall_clock_could_not_resolve_it_served_shape_70_percent_2026_11_22",
+      "finding": "Re-running row 185's sweep on the same binary read the 82 MB share at 26.3% where row 185 read 44-56%, and the order of the three sizes flipped. The instrument -- wall clock over four command buffers of 1-8 ms -- cannot resolve the share. Rewritten to put eight dispatches in ONE command buffer and charge GPUEndTime - GPUStartTime. On it, the served shape (mid 2304 x out 5120, 23 MB) reads **70.2 / 70.3 / 70.3 / 70.3 / 70.5 / 70.7%** over six runs at REPS 8-32 -- row 169's 72-75% by a different instrument, within 2-5 points. Along K at out 5120: **2304 / 4608 / 9216 = 70.3 / 66-73 / 64-68%**. At 330 MB (mid 8192) **39.1-40.0%** over five runs; at 82 and 165 MB the share is bimodal (34-66%, 35-50%).",
+      "what_it_settles": "The served-size share is ~70% and now has two instruments behind it. Row 185's 'falls from 50% to 36%' is RETRACTED as a curve: its 82 and 165 MB points do not reproduce on either instrument, and only the 330 MB end (~40%) holds. Row 184's load-path sweep is wall-clock too and its rise does not reproduce either -- the same test read 253 / 306 / 234 GB/s (0.92x) today against the recorded 368-508 (1.37x) -- so the 'load path rises with size' claim is unconfirmed.",
+      "the_prediction": "CRSI round 24, written before the run: the served shape reads 60-75% (REALISED, 70.3%); the share falls with K to ~50% at mid 9216 (direction realised, magnitude missed: 64-68%). 1 of 2 fully.",
+      "what_this_does_not_say": "The load-only arm above ~96 MB is beyond this M1 Ultra's SLC; at and below it the eight dispatches re-read cache, and 823-898 GB/s readings at 82 MB exceed the ~800 GB/s DRAM -- see the next row for the served shape with that removed. Synthetic bytes (0x2b). No KPI movement.",
+      "status": "served-shape sum6 share ~70% on GPU timestamps, agreeing with row 169; row 185's curve retracted; row 184's size-rise unconfirmed (wall clock)",
+      "extends": "rows 169, 184, 185",
+      "date": "2026-11-22"
+    },
+    {
+      "id": "the_sum6_served_share_is_66_percent_with_the_SLC_removed_the_cache_was_not_hiding_the_arithmetic_2026_11_22",
+      "finding": "Each of the eight dispatches in a run reads its own six windows (8 x 23 MB = 186 MB, beyond the 96 MB SLC), so no dispatch finds its bytes in cache -- what the served path sees, where a layer's experts come round again ~0.9 GB later. At the served shape (mid 2304 x out 5120): load-only **437-442 GB/s** cold against 515-596 hot, full **146.4-146.7 GB/s** cold against 153-174 hot, share **66.5 / 66.5 / 66.5 / 66.7 / 66.8%** over five runs against the hot 70.2-70.7%. At mid 4608: 58.5-65.8%.",
+      "what_it_settles": "The SLC inflated the load-only arm by 15-35% and the share by about 4 points, no more. With memory cold, the served sum6 is still two-thirds arithmetic: the Q2_K unpack is the cost at served size, and the next lever remains its arithmetic, of which row 171 put ~22% in the scale fold and the rest in minimal MACs.",
+      "the_prediction_that_missed": "CRSI round 25, written before the run: cold load-only <= ~400 GB/s (missed: 437-442) and the share 45-60% (missed: 66.5-66.8%). The full arm moving little was right. The cause assumed -- 'cache residency is why the served share reads 70%' -- is wrong; it explains 4 points of 70.",
+      "status": "served sum6 share 66.5-66.8% cold, 70.2-70.7% hot; SLC is not the explanation; no KPI movement",
+      "extends": "rows 169, 171, 186",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
