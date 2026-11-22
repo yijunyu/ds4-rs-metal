@@ -39,6 +39,10 @@ WARMUP_PASSES = int(os.environ.get("DS4_V41_WARMUP_PASSES", "1"))
 RUNS = int(os.environ.get("DS4_V41_RUNS", "2"))
 CTX = int(os.environ.get("DS4_V41_CTX", "0"))
 LOG = Path(os.environ.get("DS4_V41_LOG", "/tmp/ds4-v41-bench.log"))
+# Per-request HTTP timeout. A 1019-token prefill took 1188.7 s on m1u with
+# :8017 resident (row 195), against the old fixed 1200 s, so the --full text
+# gate could not finish. The default is now an hour.
+HTTP_TIMEOUT = float(os.environ.get("DS4_V41_HTTP_TIMEOUT", "3600"))
 
 
 def wait_ready(proc: subprocess.Popen, timeout: float = 300.0) -> None:
@@ -54,7 +58,7 @@ def wait_ready(proc: subprocess.Popen, timeout: float = 300.0) -> None:
 
 
 def post(max_tokens: int) -> tuple[dict, float]:
-    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=1200)
+    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=HTTP_TIMEOUT)
     body = json.dumps(
         {
             "model": "deepseek-v4",
