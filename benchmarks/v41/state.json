@@ -2112,6 +2112,17 @@
       "status": "slots6 provenance recorded and asserted in both directions; 74 last-bit lanes localised to the pair and recorded; fifth prospective prediction realised; no KPI movement",
       "extends": "rows 148, 160, 161, 168",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_sum6_fold_is_21_to_24_percent_of_its_arithmetic_and_the_answer_only_survived_a_MEASUREMENT_FIX_2026_11_22",
+      "finding": "Row 169 measured the sum6 at 72-75% arithmetic without separating the vector body from the scalar tail. A no-fold diagnostic (function constant 605) keeps all 32 masked multiply-adds and every load and replaces the scale fold with a bare accumulator sum. The FIRST measurement of it was worthless: the same edit read **0.836** and **0.249** within one instrument, and the same-process `full` marginal read 0.0923 and 0.1857 ms. The load-only arm was stable across those runs (0.241-0.245, 128-129 GB/s), so the instability was in the nofold pair, not the box. CAUSE: the two fold arms rotated through ONE 8-slot cycle, and the nofold body is short enough that pipeline state, not arithmetic, decided the number.",
+      "the_fix_and_the_number_it_produced": "Hold each fold arm for a WHOLE-RUN block and alternate the blocks ABBA. Four settings then agree: **0.227 / 0.210 / 0.211 / 0.242** at reps 12 / 8 / 16 / 24 -- a 0.032 spread against round 6's 0.67 spread on the same edit, all clearing the 0.25 bound. **The fold is 21-24% of the sum6 arithmetic; the 32 masked multiply-adds are 76-79%.**",
+      "why_the_number_is_recorded_with_the_fix_and_not_separately": "0.249 was already the value round 6 read, and crediting it from that run would have been crediting a coincidence. The retry is what makes the number a result, so the memory holds them as one attempt and the ledger entry names the defect.",
+      "what_it_means_for_the_lever": "The sum6's arithmetic is now itemised: 72-75% of the kernel (row 169), of which ~77% is the multiply-accumulate and ~22% is the fold. So an arithmetic rewrite of the sum6 has at most ~22% of its arithmetic to win, and the 32 multiply-adds stay minimal for the same reason the pair's dots do -- reordering them changes the bits. Under the byte-identity gate the sum6's arithmetic is as closed as the pair's.",
+      "what_this_does_not_say": "It does not say the sum6 cannot be improved by a NON-arithmetic change: the fold consumes four nibble reads and two half reads per lane that are row-dependent (each row advances by nb01), so they cannot be hoisted, and nothing else in the loop has been attempted. It moves no KPI. And it does not generalise the instrument lesson beyond this kernel: a short kernel body measured in rotation is a pipeline-state measurement, not a cost measurement.",
+      "status": "sum6 fold is 21-24% of its arithmetic, stable at four settings after the whole-run ABBA fix; seventh prospective prediction realised; no KPI movement",
+      "extends": "rows 166, 167, 169",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

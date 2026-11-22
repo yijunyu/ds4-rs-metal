@@ -329,8 +329,18 @@ target at 72-75% arithmetic against the pair's 53%. The KPI is still
 unmeasurable on this box (round 3: prefill 1109.7 s and 978.35 s against a 150 s
 bar, with the reference engine resident at 70.6 GB).
 
-**Two instrument lessons worth carrying.** A `device` pointer array indexed by a
+**The sum6's arithmetic is also itemised (2026-11-22, row 171).** A no-fold
+diagnostic (constant 605) keeps all 32 masked multiply-adds and drops the scale
+fold: the fold is **21-24% of the arithmetic**, so the multiply-accumulates are
+76-79%. Both routed halves' arithmetic are therefore minimal under the gate --
+the pair's dots (94.6%) and the sum6's MACs (~77%) -- and only ~22% of the
+sum6's arithmetic is even a candidate.
+
+**Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat
 NaN-in-both as agreement: the first one reported 4,931 of 5,120 lanes as failing
-while the worst real error was 1.5e-5 (row 170).
+while the worst real error was 1.5e-5 (row 170). And a SHORT kernel body
+measured in ROTATION is a pipeline-state measurement: the sum6's fold share read
+0.836 and 0.249 on the same edit until each arm was held for a whole run, after
+which four settings agreed to 0.032 (row 171).
