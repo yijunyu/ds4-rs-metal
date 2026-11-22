@@ -10823,6 +10823,13 @@ impl V41Bridge {
         // function constant.
         let sum6_name = "kernel_mul_mv_slots6_q2_K_sum6_f32";
         let sum6_src = self.source_for_available(sum6_name)?;
+        // RECORD THE PROVENANCE OF THE SERVED CALL. `note` existed for the
+        // `_id_` path only, so the slots6 path -- the one the served decode
+        // actually takes -- never charged either kernel to a library and
+        // `sources_taken()` could not answer "which library ran". A provenance
+        // claim with no record is how rows 142-158 got control against control.
+        self.note(pair_name, pair_src);
+        self.note(sum6_name, sum6_src);
         let sum6_loadonly = self.slots6_sum6_loadonly();
         let sum6 = match sum6_src {
             KernelSource::Ours => self.specialised_shorts_src(
