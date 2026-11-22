@@ -2142,6 +2142,15 @@
       "status": "the q5K microbench's per-dispatch wait is 46-52% of every figure it prints; absolute GB/s there are latency, not throughput; row 172's ratio stands; ninth prospective prediction realised in direction and missed 10x in magnitude; no KPI movement",
       "extends": "rows 151, 172",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_top_sites_3_3x_gap_is_NOT_cache_the_cold_and_hot_rates_are_indistinguishable_2026_11_22",
+      "finding": "Round 9 raised the top-site q5_K matvec from 46-48 GB/s to ~90 GB/s by hoisting the harness's per-dispatch wait, leaving a 3.3x gap to the dense sites' ~297 GB/s unexplained. The obvious suspect was the INSTRUMENT flattering the kernel: the microbench re-reads the same 8192 rows (58 MB) for all 40 dispatches, so after the first they could be resident. Priced directly -- each dispatch reading a DIFFERENT 1.4 MB slice from an 8x buffer -- **cold/hot is 1.002 / 1.008 / 1.017** across three runs. Cache residency is NOT the explanation.",
+      "what_the_absolute_shows_and_what_it_does_not": "The absolute moved a lot across those runs (98.9 GB/s then 138.6 and 137.6), which is machine drift, and the RATIO is stable to 2% -- so the ratio is the result and the absolute is not. At ~138 GB/s the kernel is 2.2x from the dense sites, not 3.3x; the gap narrowed because the machine was faster, which is exactly why the campaign rules forbid a ratio taken at one setting and an absolute taken at another.",
+      "where_the_gap_now_points": "With arithmetic excluded (row 172, 24%), the harness's wait excluded (row 173, 46-52%), and cache excluded here, what is left is the ACCESS PATTERN: q5_K reads 176-byte blocks with a per-lane stride across 32 lanes, against the dense sites' contiguous reads. That is a hypothesis for the next round, not a result, and it is the first of the campaign's explanations that has survived the two cheaper ones.",
+      "status": "cold and hot rates are indistinguishable (1.00-1.02), so the microbench is not cache-flattered; the top-site gap is real and now points at the block stride; tenth prospective prediction realised; no KPI movement",
+      "extends": "rows 166, 172, 173",
+      "date": "2026-11-22"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

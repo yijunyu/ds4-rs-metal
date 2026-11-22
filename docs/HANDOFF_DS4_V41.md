@@ -352,6 +352,13 @@ figure the file prints**. Row 172's 24% arithmetic share is a ratio through the
 same wait and stands; the absolute 45 GB/s does not -- the served path batches,
 so the kernel is ~2x faster in production than that file has been saying.
 
+**The top site's 3.3x gap is not cache (2026-11-22, row 174).** Reading a
+different 1.4 MB slice each dispatch instead of re-reading one: **cold/hot 1.002
+/ 1.008 / 1.017**. With arithmetic excluded (24%), the harness wait excluded
+(46-52%), and cache excluded, the remaining suspect is the **access pattern** --
+q5_K's 176-byte blocks with a per-lane stride against the dense sites'
+contiguous reads. That is a hypothesis for the next round, not a result.
+
 **Three instrument lessons worth carrying.** A `device` pointer array indexed by a
 loop variable was the plausible cause of 189 wrong lanes and was NOT it -- byte
 strides added to a `float *` were (row 168). And agreement closures must treat

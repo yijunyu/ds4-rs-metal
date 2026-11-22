@@ -337,6 +337,119 @@ fn the_microbench_wait_is_priced_against_the_kernel() {
     );
 }
 
+/// Is the hoisted q5_K rate a CACHE figure or a streaming one?
+///
+/// Round 9 removed the harness's per-dispatch wait and the top-site matvec
+/// reached ~90 GB/s against the dense sites' ~297. Round 8 showed the gap is not
+/// arithmetic (24%). The remaining question this can answer without touching the
+/// kernel: the microbench re-reads the SAME 8192 rows (58 MB) for all 40
+/// dispatches, so after the first the weights may be resident. Here each
+/// dispatch reads a DIFFERENT slice from a buffer 8x larger, same bytes a
+/// dispatch, same dispatch count.
+#[test]
+fn the_hoisted_rate_is_priced_cold_and_hot() {
+    let bridge = match V41Bridge::open() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("no Metal bridge here: {e}");
+            return;
+        }
+    };
+    let (in_dim, out_dim, n) = (4096u64, 8192u64, 40usize);
+    let rb = row_bytes(in_dim);
+    let dev = bridge.device();
+    let slice = out_dim * rb;
+    let slots = 8u64;
+    // One buffer holding `slots` DIFFERENT weight sets, so a cold arm can read a
+    // different 1.4 MB every dispatch while the hot arm re-reads the first.
+    let w = dev.new_buffer(slice * slots, MTLResourceOptions::StorageModeShared);
+    let y = dev.new_buffer(in_dim * 4, MTLResourceOptions::StorageModeShared);
+    let o = dev.new_buffer(out_dim * 4, MTLResourceOptions::StorageModeShared);
+    unsafe {
+        let p = w.contents() as *mut u8;
+        for i in 0..(slice * slots) as usize {
+            p.add(i).write(((i * 37 + 11) & 0xff) as u8);
+        }
+    }
+    let run = |cold: bool| -> f64 {
+        let pso = bridge.ours_pipeline("laguna_q5_K_matvec_f32").expect("pso");
+        let queue = dev.new_command_queue();
+        let grid = MTLSize::new(out_dim / (NSG * NR0), 1, 1);
+        let tg = MTLSize::new(NSG * 32, 1, 1);
+        for _ in 0..2 {
+            let cb = queue.new_command_buffer();
+            let enc = cb.new_compute_command_encoder();
+            enc.set_compute_pipeline_state(&pso);
+            enc.set_buffer(0, Some(&w), 0);
+            enc.set_buffer(1, Some(&y), 0);
+            enc.set_buffer(2, Some(&o), 0);
+            enc.set_bytes(3, 4, &(in_dim as u32) as *const u32 as *const _);
+            enc.set_bytes(4, 4, &(out_dim as u32) as *const u32 as *const _);
+            enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+            enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+            enc.dispatch_thread_groups(grid, tg);
+            enc.end_encoding();
+            cb.commit();
+            cb.wait_until_completed();
+        }
+        let t0 = Instant::now();
+        let mut cbs = Vec::new();
+        for i in 0..n {
+            let cb = queue.new_command_buffer();
+            {
+                let enc = cb.new_compute_command_encoder();
+                enc.set_compute_pipeline_state(&pso);
+                let off = if cold { (i as u64 % slots) * slice } else { 0 };
+                enc.set_buffer(0, Some(&w), off);
+                enc.set_buffer(1, Some(&y), 0);
+                enc.set_buffer(2, Some(&o), 0);
+                enc.set_bytes(3, 4, &(in_dim as u32) as *const u32 as *const _);
+                enc.set_bytes(4, 4, &(out_dim as u32) as *const u32 as *const _);
+                enc.set_bytes(5, 4, &1u32 as *const u32 as *const _);
+                enc.set_bytes(6, 8, &rb as *const u64 as *const _);
+                enc.dispatch_thread_groups(grid, tg);
+                enc.end_encoding();
+            }
+            cb.commit();
+            cbs.push(cb);
+        }
+        for cb in &cbs {
+            cb.wait_until_completed();
+        }
+        t0.elapsed().as_secs_f64()
+    };
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    };
+    let (mut hot, mut cold) = (Vec::new(), Vec::new());
+    for k in 0..4 {
+        if k % 2 == 0 {
+            hot.push(run(false));
+            cold.push(run(true));
+        } else {
+            cold.push(run(true));
+            hot.push(run(false));
+        }
+    }
+    let (h, c) = (med(&mut hot), med(&mut cold));
+    let bytes = slice;
+    eprintln!(
+        "4096x8192 n={n} hoisted: hot {:.1} GB/s ({:.4} ms/dispatch) | cold {:.1} GB/s ({:.4} ms/dispatch) | cold/hot {:.3}",
+        bytes as f64 * n as f64 / h / 1e9,
+        h * 1e3 / n as f64,
+        bytes as f64 * n as f64 / c / 1e9,
+        c * 1e3 / n as f64,
+        c / h
+    );
+    assert!(
+        c / h > 0.40,
+        "the cold rate is {:.0}% of the hot one: the hoisted 90 GB/s is largely a CACHE figure, \
+         so the served path, which streams fresh experts each token, is closer to the cold one",
+        100.0 * c / h
+    );
+}
+
 #[test]
 fn the_dequant_arithmetic_is_priced_against_the_loads() {
     let bridge = match V41Bridge::open() {
