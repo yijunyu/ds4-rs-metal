@@ -1,0 +1,25 @@
+{
+  "campaign": "v41-flash-decode",
+  "source_policy": "claude-opus-5.5",
+  "created": "2026-11-23T13:56:11Z",
+  "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+  "harness": [
+    "crates/ds4_metal/ (decode kernels and graph)",
+    "crates/ds4_server/ (serving and slot scheduling)",
+    "bench/v41_slots.py",
+    "bench/v41_text_gate.py",
+    "bench/v41_coder_round.py"
+  ],
+  "kpi": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+  "kpi_reader": "python3 bench/v41_slots.py --slots 4 --json",
+  "target_value": 17.5,
+  "conditions": [
+    "cold-start",
+    "harness-transfer",
+    "problem-only",
+    "full-sim"
+  ],
+  "promotion": "the KPI moves in the direction the round predicted, on the frozen benchmark, with the prediction written before the measurement. A round that records no realised prediction is a wrong cause and is recorded as such.",
+  "stop": "the KPI reaches its target, or the budget is spent, or two consecutive rounds record no realised prediction.",
+  "continuing": false
+}

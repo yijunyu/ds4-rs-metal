@@ -1,0 +1,44 @@
+{
+ "version": 1,
+ "note": "Goals are LOCAL to this repository. Declares the V4.1 Flash served-decode campaign as a CRSI source run. Nothing here owns a path in ~/yijunyu.github.io (the local-mind-catalog campaign's).",
+ "loops": [
+  {
+   "campaign": "v41-flash-decode",
+   "session": "ds4-rs v41 lane (main session in /Users/yijun/ds4-rs-metal, branch v41-flash)",
+   "worktree": "/Users/yijun/ds4-rs-metal",
+   "active": true,
+   "owned": [
+    "crates/ds4_metal/",
+    "crates/ds4_engine/",
+    "crates/ds4_server/",
+    "bench/v41_*",
+    "benchmarks/v41/",
+    "docs/HANDOFF_DS4_V41.md",
+    "flashrsi/"
+   ],
+   "shared": [],
+   "read_only": [],
+   "landing": "branch v41-flash, committed locally; push only when the user authorises it",
+   "conflict": null,
+   "policy": "claude-opus-5.5",
+   "policy_source": "the main ds4-rs session that declared this charter on 2026-11-23 (model id claude-opus-5-5). Rounds 1-124 in flashrsi/history.jsonl carry no policy and enter the SIM only as backfilled attempts.",
+   "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+   "kpi": "C4 = four-slot aggregate served decode tok/s (bench/v41_slots.py --slots 4), target 17.5 = the reference llama.cpp b1-7071ba3 four-slot end-to-end on the same export. Gate: served text byte-identical to the base (bench/v41_text_gate.py --full). Secondary: C = single-slot tok/s (bench/v41_coder_round.py), floor 6.20 (met at 6.492).",
+   "kpi_reader": "python3 bench/v41_slots.py --slots 4 --json",
+   "harness": [
+    "crates/ds4_metal/ (decode kernels and graph)",
+    "crates/ds4_server/ (serving and slot scheduling)",
+    "bench/v41_slots.py",
+    "bench/v41_text_gate.py",
+    "bench/v41_coder_round.py"
+   ],
+   "sim": "flashrsi/v41-flash-decode/sim.json",
+   "device": {
+    "host": "ultrahub",
+    "slots": 1,
+    "purpose": "one GPU benchmark at a time; never beside the catalog lane's measurements; :8017 production stays up unless the user approves a stop window in that session"
+   },
+   "standing": "C 6.492/6.20 MET (single slot); C4 6.946/17.5 (four-slot); text gate verified to catch gross errors but insensitive to BF16 rounding at 64 and 128 tokens (rows 195-196)"
+  }
+ ]
+}
