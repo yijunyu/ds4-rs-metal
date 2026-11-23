@@ -2349,6 +2349,16 @@
       "status": "MEASURED; gate instrument verified (DIFFERS detected); the screen is insensitive to the BF16 arm; --full sensitivity unmeasured (timeout)",
       "extends": "row 149 (BF16 ceiling), commit 52fcfa4 (text gate)",
       "date": "2026-11-22"
+    },
+    {
+      "id": "the_full_text_gate_passes_the_BF16_SKIP_arm_2026_11_23",
+      "finding": "`python3 bench/v41_text_gate.py --full DS4_V41_BF16_SKIP=1` (the pinned protocol: 1019-token fixture prompt, 128 greedy tokens) -> **IDENTICAL, exit 0, sha b3d28506bea89b19.** Run on m1u in the user-approved :8017 stop window (com.local.studio-coder booted out), DS4_V41_HTTP_TIMEOUT=3600 (commit 08cc07f). Host was NOT quiet: com.yijun.minicpm-studio (:8011) resident and restarted by launchd mid-run, free pages ~3.5k, swap 3.2-3.8 GB used, external-disk reads ~245 MB/s, load 1.4-10. Base arm: prefill 651.9 s, total ~48 min. BF16_SKIP arm: prefill 2330.9 s, total ~85 min. These timings are host-pressure numbers, not rates.",
+      "what_it_settles": "Removing the reference graph's whole BF16 rounding programme (row 149: 551 dispatches a step, logits change) leaves the served text byte-identical not only over the 64-token screen (row 195) but over the full 128-token protocol too. So the relaxed gate (served text identity) cannot distinguish a rounding-scale change at this prompt and length: --full is ALSO insensitive to rounding-scale perturbations. It still catches gross errors (row 195's MAX_TOKENS=63 control), but passing it is not evidence of numerical equivalence. Under the relaxed gate, BF16_SKIP itself is admissible; whether to bank it is the owner's call, because the gate as defined says yes while the logits differ.",
+      "the_prediction_that_missed": "No prediction was written before this run (a protocol lapse); none is claimed.",
+      "disposition": "No code change. If a stricter gate is wanted, the instrument needs either a longer generation, several fixture prompts, or a logit/top-k margin check rather than text identity.",
+      "status": "MEASURED; --full IDENTICAL for BF16_SKIP; the text gate is insensitive to BF16 rounding at both lengths",
+      "extends": "row 195, row 149, commit 08cc07f",
+      "date": "2026-11-23"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

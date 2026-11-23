@@ -182,6 +182,10 @@ so its sensitivity is unproven.
 - `DS4_V41_BF16_SKIP=1` (deletes every bf16 round; logits change, row 149) is IDENTICAL on the 64-token screen. The screen does not detect rounding-scale changes. Treat a screen pass as "no gross error" only; `--full` is still required before banking.
 - `--full` cannot finish on m1u while :8017 is resident: the 1019-token prefill took 1188.7 s against the bench's 1200 s HTTP timeout. Raise the timeout in `bench/v41_served_bench.py` or run it on a quiet box.
 
+### Full text gate (row 196, 2026-11-23)
+
+`v41_text_gate.py --full DS4_V41_BF16_SKIP=1` is IDENTICAL (sha b3d28506bea89b19). It ran in the approved :8017 stop window, under heavy memory pressure (prefill 652 s base, 2331 s override). The full protocol (1019-token prompt, 128 tokens) does not catch the removal of the BF16 rounding programme, even though row 149 shows the logits change. The text gate, at both lengths, filters gross errors only. A stricter gate would need more prompts, longer output, or a logit-margin check.
+
 ## Design documents
 
 `docs/DS4_V41_FLASH.md` (round log), `docs/V41_DATAFLOW_PLAN.md` (its central
