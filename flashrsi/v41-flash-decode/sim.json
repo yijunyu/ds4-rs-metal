@@ -616,6 +616,34 @@
     {
       "root_cause": "kernel provenance is mixed on the MoE",
       "attempts": []
+    },
+    {
+      "root_cause": "the decode step is encode-bound on many tiny dispatches",
+      "attempts": [
+        {
+          "action": "serve with DS4_V41_BF16_SKIP=1 (drops the 551 ds41_bf16 round dispatches of 2480 a step); measured as an env arm (config), engine unchanged",
+          "rationale": "row 149 priced the BF16 programme at 2.3 ms of GPU but never measured host encode; removing 22% of dispatches should cut encode if the step is encode-bound. It passes the relaxed text gate (row 196).",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+3% to +10%; per-slot step down 5-15 ms",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+3.8% vs same-session base A3 4.842, inside drift; per-slot 5.089 vs 5.132 (-0.8%); prediction NOT realised",
+            "metric": "C4",
+            "value": 5.024,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol, 4 slots",
+            "policy": "claude-opus-5.5",
+            "round": 4
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

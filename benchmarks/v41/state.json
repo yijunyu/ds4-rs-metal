@@ -2359,6 +2359,15 @@
       "status": "MEASURED; --full IDENTICAL for BF16_SKIP; the text gate is insensitive to BF16 rounding at both lengths",
       "extends": "row 195, row 149, commit 08cc07f",
       "date": "2026-11-23"
+    },
+    {
+      "id": "BF16_SKIP_does_not_move_four_slot_decode_so_the_step_is_not_dispatch_count_bound_2026_11_23",
+      "finding": "CRSI round 4 (prediction in flashrsi/v41-flash-decode/predictions/round4.md, written before measurement). bench/v41_slots.py --slots 4 --dry-run on m1u with :8017 and :8011 stopped (user-approved), crsi lease held. Valid arms: B2 DS4_V41_BF16_SKIP=1 -> aggregate 5.024 tok/s, per-slot 5.089; A3 base -> aggregate 4.842, per-slot 5.132. All four slots byte-identical to b3d28506bea89b19 in both. Invalid arms, kept for the record: A (base) 6.751 aggregate but one slot returned EMPTY text (sha e3b0c442..., window 0.0 s) so its aggregate counts three slots' overlap; B (skip) died after 8 s with RemoteDisconnected, most likely connecting to the previous arm's exiting server on :8811 (unconfirmed); A2 (base) one slot's decode window was 214 s against ~25 s for the other three, aggregate 1.711 -- cause unknown, host otherwise idle.",
+      "what_it_settles": "Removing 22% of dispatches (551 of 2480) leaves per-slot decode unchanged (-0.8%) and moves the four-slot aggregate +3.8%, inside the 10-20% drift. The prediction (+3-10% C4, per-slot step -5-15 ms) is NOT realised: the step is not bound by dispatch count or host encode of tiny kernels. Separately, the four-slot path has two unexplained defects in 4 of 5 runs: an empty slot response (A) and a 214 s outlier slot (A2). The aggregate column is not trustworthy until those are explained.",
+      "disposition": "BF16_SKIP stays off by default (no speed to bank). Next: investigate the empty-slot and outlier-slot defects in ds4-server's slot path before any further C4 round; the per-request prefill of ~190-228 s each despite 'reusable=100%' in kvstats also needs explaining.",
+      "status": "MEASURED; prediction unrealised (no-effect); two four-slot harness defects observed",
+      "extends": "rows 149, 196",
+      "date": "2026-11-23"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
