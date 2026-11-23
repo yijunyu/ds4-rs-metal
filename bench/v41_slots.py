@@ -92,6 +92,7 @@ def one_slot(idx: int, prompt: str, max_tokens: int, barrier, results: list) -> 
         t0 = time.perf_counter()
         conn, resp = post(max_tokens, prompt, stream=True)
         text = []
+        stamps = []  # one perf_counter per text chunk (row 198: locate stalls)
         first = None
         for raw in resp:
             line = raw.decode(errors="replace").strip()
@@ -106,8 +107,10 @@ def one_slot(idx: int, prompt: str, max_tokens: int, barrier, results: list) -> 
                 continue
             piece = chunk.get("choices", [{}])[0].get("text") or ""
             if piece:
+                now = time.perf_counter()
                 if first is None:
-                    first = time.perf_counter()
+                    first = now
+                stamps.append(now)
                 text.append(piece)
         end = time.perf_counter()
         conn.close()
@@ -117,9 +120,17 @@ def one_slot(idx: int, prompt: str, max_tokens: int, barrier, results: list) -> 
             # 127 tokens over a 0.0 s window and inflated the aggregate to 6.751.
             # An empty response is a failed slot, not a measurement.
             raise RuntimeError("empty response: the stream carried no text")
+        gaps = [b - a for a, b in zip(stamps, stamps[1:])]
         results[idx] = {
             "slot": idx,
             "t0": t0,
+            "chunks": len(stamps),
+            "gap_max_s": round(max(gaps), 3) if gaps else None,
+            "gap_median_s": round(statistics.median(gaps), 3) if gaps else None,
+            # A stall inside the decode window: (chunk index, seconds, start
+            # offset from the batch's first request). Row 197's 214 s slot.
+            "stalls": [(i + 1, round(g, 2), round(stamps[i] - t0, 2))
+                       for i, g in enumerate(gaps) if g > 5.0],
             "first": first,
             "end": end,
             "tokens": max_tokens,  # greedy, no stop sequence in this harness
@@ -277,6 +288,13 @@ def main() -> int:
         "aggregate_tok_s": [round(x, 3) for x in aggregates],
         "serving_tok_s_incl_prefill": [round(x, 3) for x in serving],
         "decode_windows_s": decode_windows,
+        "slot_timeline": [
+            [{"slot": r["slot"], "first_s": round(r["first"] - b["sent"], 2),
+              "end_s": round(r["end"] - b["sent"], 2), "chunks": r["chunks"],
+              "gap_median_s": r["gap_median_s"], "gap_max_s": r["gap_max_s"],
+              "stalls": r["stalls"]} for r in b["slots"]]
+            for b in ok_batches
+        ],
         "per_slot_tok_s": [round(x, 3) for x in per_slot],
         "batch_wall_s": [round(b["wall_s"], 1) for b in ok_batches],
         "output_sha256": sorted(hashes),

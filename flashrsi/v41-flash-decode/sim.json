@@ -644,6 +644,34 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the four-slot decode window counts time the slot spent waiting for other slots' prefill",
+      "attempts": [
+        {
+          "action": "bench/v41_slots.py records a timestamp per streamed chunk and reports per-slot median/max gap and stalls > 5 s",
+          "rationale": "a 214 s window beside ~25 s windows (row 197) is either a slot waiting through another request's ~200 s prefill or a slot decoding slowly; inter-chunk gaps separate the two",
+          "predicted": {
+            "direction": "outlier window = one or more 150-250 s stalls",
+            "magnitude": "median gap 0.15-0.30 s",
+            "metric": "slot stall gaps"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "contaminated: :8017 (llama-server -np 4, same Coder pack) and :8011 were restarted by another session at 19:35, 25 min into the run; warm-up prefill 2826 s, slot prefill ~1920 s, step ~1.8 s/tok (10x row 197); 3/4 slots completed, aborted to protect production, no stamps kept",
+            "value": null,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 5
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
     }
   ]
 }
