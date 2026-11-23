@@ -112,6 +112,11 @@ def one_slot(idx: int, prompt: str, max_tokens: int, barrier, results: list) -> 
         end = time.perf_counter()
         conn.close()
         body = "".join(text)
+        if first is None or not body:
+            # Row 197: a slot that streams no text (sha e3b0c442...) once counted
+            # 127 tokens over a 0.0 s window and inflated the aggregate to 6.751.
+            # An empty response is a failed slot, not a measurement.
+            raise RuntimeError("empty response: the stream carried no text")
         results[idx] = {
             "slot": idx,
             "t0": t0,
