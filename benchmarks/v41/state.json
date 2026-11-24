@@ -2404,6 +2404,15 @@
       "status": "MEASURED; prediction partial (counts realised, wall at the noise edge, GPU unchanged)",
       "extends": "rows 114, 125, 130, 154, 155, 199, 200",
       "date": "2026-11-24"
+    },
+    {
+      "id": "the_four_slot_ceiling_with_todays_kernels_is_13_3_tok_s_even_at_zero_host_overhead_so_17_5_needs_the_batched_pass_to_share_gpu_work_2026_11_24",
+      "finding": "Arithmetic from row 201's measured arms (cache 48, 4 slots, 10 interleaved rounds, flag on): batched pass per position wall 1000-1095 ms, GPU 299-303 ms, encode 143-172 ms, drain 500-590 ms, 1184 command buffers. Serial four steps: wall 1039-1165 ms, GPU 318-330 ms. So GPU busy is ~29% of the batched pass; the other ~71% is host encode plus drain (commit/wait latency beyond GPU busy) across ~1184 submissions, ~0.6 ms each.",
+      "what_it_settles": "C4 = 4 tokens / batched pass. Today ~3.8 tok/s in-process (4/1.05 s); the served 4.49 is a different protocol. Even with ZERO host overhead the pass is bounded by its GPU busy: 4 / 0.300 s = 13.3 tok/s, below the 17.5 target. Reaching 17.5 needs the batched pass's GPU at or below 228 ms (0.71x of four serial steps' ~322 ms), and the measured GPU ratio is 0.92-0.94: the pass does not share GPU work, because routed experts differ per slot and the dense kernels re-read per token (rows 199-200). Host overhead is the larger lever (~750 ms of ~1050), and it can carry C4 to at most 13.3.",
+      "disposition": "Two levers remain and both are needed for 17.5: (1) host overhead -- fewer submissions per layer in the batched pass (attn_out_chain, hc_mix_norm, router are still 160 a position each, i.e. per slot) -- worth up to ~3.5x on the pass but capped at 13.3 tok/s; (2) GPU sharing across slots -- a routed-MoE pass that groups the four slots' 24 expert reads by expert, and dense kernels that read weight once (row 200 shows the naive token loop loses). Neither moves the served KPI until ds4-server schedules concurrent requests through step_batch.",
+      "status": "DERIVED from measured arms (row 201); ceiling stated",
+      "extends": "rows 109, 130, 131, 201",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
