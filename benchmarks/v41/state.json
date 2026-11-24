@@ -2377,6 +2377,15 @@
       "status": "MEASURED; cause untested (no outlier); prefill re-run explained (prefix cache opt-in, off by protocol)",
       "extends": "rows 197",
       "date": "2026-11-24"
+    },
+    {
+      "id": "the_n_row_q5K_project_shares_only_31_percent_of_gpu_at_n4_because_the_token_axis_is_a_grid_axis_that_rereads_the_weight_2026_11_24",
+      "finding": "CRSI round 6 probe (tests/v41_project_token_axis.rs, probe_the_n_row_project_against_n_single_rows; synthetic Q5_K weights in one registered page-aligned mapping so no call copies them; GPU time from BridgeCost.gpu_ns; 30 alternated rounds, medians; host shared with an unrelated build at load ~7). Project chain at 5120 -> 1024 -> 64x512, kv 512, 28.5 MB of weights: N=1 0.183 ms GPU (155 GB/s); N=2 0.284 vs 0.359 ms (0.791); N=4 0.494 vs 0.716 ms (0.690). Wall 0.757 vs 1.683 ms at N=4 (0.450), most of that the three submissions the N-row chain does not pay. A first probe without a registered mapping measured the per-call weight COPY (8 ms either way, ratio 0.258) and is discarded -- the same defect row 179 recorded.",
+      "what_it_settles": "The N-form Q5_K matvec (row 122) puts tokens on grid y, so each token's threadgroups re-stream the weight and only cache reuse is shared: GPU falls to 0.69x at N=4, not toward 0.25x. Round 6's prediction (batched GPU down 25-35%) assumed weight bytes are read once; with this kernel the attention share of a step would fall by ~31% at most, about 15% of the step. A kernel that loads each weight block once and dots it against all N token vectors in registers is the change that would move bytes, and it is a kernel change, not wiring.",
+      "disposition": "Round 6 continues with a token-looped Q5_K matvec (weight block in registers, N dot products) gated bit-for-bit against the grid-y form, then this probe re-run. Wiring into decode_step_batch waits until the kernel shows < 0.45x GPU at N=4.",
+      "status": "MEASURED (synthetic, isolated); mechanism located",
+      "extends": "rows 118, 122, 130, 179",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

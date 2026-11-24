@@ -131,3 +131,60 @@ fn the_attention_project_widens_to_n_tokens_bit_for_bit() {
 fn the_attention_project_widens_to_n_tokens_bit_for_bit_compressed() {
     run(true);
 }
+
+/// Timing probe, not a gate: does the N-row project amortise weight traffic?
+/// The three weights live in ONE registered mapping, as the served path's do,
+/// so no call copies them; GPU time comes from the bridge's own charge.
+/// Run: cargo test --release -p ds4_metal --test v41_project_token_axis -- --ignored --nocapture
+#[test]
+#[ignore]
+fn probe_the_n_row_project_against_n_single_rows() {
+    let Ok(bridge) = V41Bridge::open() else { return };
+    let (n_embd, n_lora_q, n_head, head_dim) = (5120u32, 1024u32, 64u32, 512u32);
+    let q_dim = (n_head * head_dim) as usize;
+    let qa0 = q5k_weight(n_lora_q as usize, n_embd as u64, 0x11);
+    let qb0 = q5k_weight(q_dim, n_lora_q as u64, 0x22);
+    let kv0 = q5k_weight(head_dim as usize, n_embd as u64, 0x33);
+    // One page-aligned mapping holding all three, registered like a model file.
+    let page = 16384usize;
+    let round_up = |n: usize| (n + page - 1) / page * page;
+    let (oa, ob, ok) = (0usize, round_up(qa0.len()), round_up(qa0.len()) + round_up(qb0.len()));
+    let total = ok + round_up(kv0.len());
+    let layout = std::alloc::Layout::from_size_align(total, page).unwrap();
+    let base = unsafe { std::alloc::alloc_zeroed(layout) };
+    let map: &mut [u8] = unsafe { std::slice::from_raw_parts_mut(base, total) };
+    map[oa..oa + qa0.len()].copy_from_slice(&qa0);
+    map[ob..ob + qb0.len()].copy_from_slice(&qb0);
+    map[ok..ok + kv0.len()].copy_from_slice(&kv0);
+    let map: &[u8] = map;
+    unsafe { bridge.register_test_mapping(map) };
+    let (qa, qb, kv) = (&map[oa..oa + qa0.len()], &map[ob..ob + qb0.len()], &map[ok..ok + kv0.len()]);
+    let mb = (qa.len() + qb.len() + kv.len()) as f64 / 1e6;
+    let qa_norm = vec![1.0f32; n_lora_q as usize];
+    let kv_norm = vec![1.0f32; head_dim as usize];
+    let gpu_ms = |f: &mut dyn FnMut()| {
+        bridge.reset_cost();
+        let t = std::time::Instant::now();
+        f();
+        (bridge.cost().gpu_ns as f64 / 1e6, t.elapsed().as_secs_f64() * 1e3)
+    };
+    for n_tokens in [1usize, 2, 4] {
+        let x: Vec<f32> = (0..n_tokens * n_embd as usize).map(|i| ((i % 997) as f32) * 1e-3 - 0.5).collect();
+        let (mut wg, mut ng, mut ww, mut nw) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for round in 0..31 {
+            let (g, w) = gpu_ms(&mut || {
+                bridge.attention_project_n(&x, n_tokens as u32, qa, PlainWeight::Q5_K, &qa_norm, qb, PlainWeight::Q5_K, kv, PlainWeight::Q5_K, &kv_norm, n_embd, n_lora_q, n_head, head_dim, 5, false, 1e-6, 1).unwrap();
+            });
+            let (g2, w2) = gpu_ms(&mut || {
+                for r in 0..n_tokens {
+                    bridge.attention_project_chain(&x[r * n_embd as usize..(r + 1) * n_embd as usize], qa, PlainWeight::Q5_K, &qa_norm, qb, PlainWeight::Q5_K, kv, PlainWeight::Q5_K, &kv_norm, n_embd, n_lora_q, n_head, head_dim, 5, false, 1e-6, 1).unwrap();
+                }
+            });
+            if round > 0 { wg.push(g); ng.push(g2); ww.push(w); nw.push(w2); }
+        }
+        for v in [&mut wg, &mut ng, &mut ww, &mut nw] { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); }
+        let med = |v: &Vec<f64>| v[v.len() / 2];
+        eprintln!("N={n_tokens}: GPU  N-row {:.3} ms vs {n_tokens} x single {:.3} ms, ratio {:.3}  |  wall {:.3} vs {:.3}  |  {:.1} MB weights, N-row {:.0} GB/s of weight",
+            med(&wg), med(&ng), med(&wg) / med(&ng), med(&ww), med(&nw), mb, mb / med(&wg));
+    }
+}
