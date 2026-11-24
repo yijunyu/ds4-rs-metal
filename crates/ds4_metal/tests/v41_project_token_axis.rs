@@ -45,11 +45,37 @@ fn q5k_weight(rows: usize, in_dim: u64, seed: u32) -> Vec<u8> {
     w
 }
 
+fn q8_weight(rows: usize, in_dim: u64, seed: u32) -> Vec<u8> {
+    let blocks = (in_dim / 32) as usize;
+    let mut w = vec![0u8; rows * blocks * 34];
+    let mut s = seed | 1;
+    let mut next = || {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        s
+    };
+    for b in 0..rows * blocks {
+        let o = b * 34;
+        // d = 2^-10 as f16 (0x1400): small and finite.
+        w[o] = 0x00;
+        w[o + 1] = 0x14;
+        for k in 0..32 {
+            w[o + 2 + k] = (next() & 0xff) as u8;
+        }
+    }
+    w
+}
+
 fn bits(v: &[f32]) -> Vec<u32> {
     v.iter().map(|x| x.to_bits()).collect()
 }
 
 fn run(compressed: bool) {
+    run_kinds(compressed, false)
+}
+
+fn run_kinds(compressed: bool, kv_q8: bool) {
     let bridge = match V41Bridge::open() {
         Ok(b) => b,
         Err(e) => {
@@ -64,7 +90,8 @@ fn run(compressed: bool) {
 
     let qa = q5k_weight(n_lora_q as usize, n_embd as u64, 0x11);
     let qb = q5k_weight(q_dim, n_lora_q as u64, 0x22);
-    let kv = q5k_weight(head_dim as usize, n_embd as u64, 0x33);
+    let kv = if kv_q8 { q8_weight(head_dim as usize, n_embd as u64, 0x33) } else { q5k_weight(head_dim as usize, n_embd as u64, 0x33) };
+    let kv_kind = if kv_q8 { PlainWeight::Q8_0 } else { PlainWeight::Q5_K };
     let qa_norm: Vec<f32> = (0..n_lora_q).map(|i| 0.5 + (i % 7) as f32 * 0.1).collect();
     let kv_norm: Vec<f32> = (0..head_dim).map(|i| 0.75 + (i % 5) as f32 * 0.05).collect();
 
@@ -78,7 +105,7 @@ fn run(compressed: bool) {
     let (wqr, wq, wkv) = bridge
         .attention_project_n(
             &x, n_tokens as u32, &qa, PlainWeight::Q5_K, &qa_norm, &qb, PlainWeight::Q5_K, &kv,
-            PlainWeight::Q5_K, &kv_norm, n_embd, n_lora_q, n_head, head_dim, pos, compressed,
+            kv_kind, &kv_norm, n_embd, n_lora_q, n_head, head_dim, pos, compressed,
             eps, kv_format,
         )
         .expect("the N-row project did not run");
@@ -89,7 +116,7 @@ fn run(compressed: bool) {
         let (qr, q, k) = bridge
             .attention_project_chain(
                 row, &qa, PlainWeight::Q5_K, &qa_norm, &qb, PlainWeight::Q5_K, &kv,
-                PlainWeight::Q5_K, &kv_norm, n_embd, n_lora_q, n_head, head_dim, pos,
+                kv_kind, &kv_norm, n_embd, n_lora_q, n_head, head_dim, pos,
                 compressed, eps, kv_format,
             )
             .expect("the single-row project did not run");
@@ -112,7 +139,7 @@ fn run(compressed: bool) {
             control += (0..len).filter(|&i| narrow[t * len + i].to_bits() != narrow[i].to_bits()).count();
         }
         eprintln!(
-            "compressed={compressed} {name}: {} floats, {differ} differ, {finite_nonzero} finite non-zero, control {control}/{}",
+            "compressed={compressed} kv_q8={kv_q8} {name}: {} floats, {differ} differ, {finite_nonzero} finite non-zero, control {control}/{}",
             wide.len(),
             (n_tokens - 1) * len
         );
@@ -130,6 +157,14 @@ fn the_attention_project_widens_to_n_tokens_bit_for_bit() {
 #[test]
 fn the_attention_project_widens_to_n_tokens_bit_for_bit_compressed() {
     run(true);
+}
+
+/// The Coder export's attn_kv is Q8_0 in every layer, so the served shape is
+/// Q5_K q_a/q_b with a Q8_0 kv.
+#[test]
+fn the_attention_project_widens_with_a_q8_0_kv_bit_for_bit() {
+    run_kinds(false, true);
+    run_kinds(true, true);
 }
 
 /// Timing probe, not a gate: does the N-row project amortise weight traffic?

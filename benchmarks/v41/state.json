@@ -2395,6 +2395,15 @@
       "status": "MEASURED (synthetic, isolated, alternated A/B); prediction unrealised (regressed)",
       "extends": "rows 199, 122, 180-191",
       "date": "2026-11-24"
+    },
+    {
+      "id": "batching_the_project_chain_cuts_120_command_buffers_and_1440_dispatches_a_position_and_moves_the_batched_walk_from_1_01x_to_0_975x_with_no_gpu_saving_2026_11_24",
+      "finding": "CRSI round 6c (prediction flashrsi/v41-flash-decode/predictions/round6c.md, written before measurement). DS4_V41_BATCH_PROJECT=1: decode_step_batch runs each layer's engram + HC mix+norm + attention project for all slots in ONE submission (hc_mix_norm_then_project_batch), q_a/q_b on the Q5_K grid-y N-form and attn_kv on a new Q8_0 N-form (llama mul_mv ne11/ne1 = N; gated synthetic 0 differ). The first window found every layer's attn_kv is Q8_0 (the arm refused, then the guard excluded every layer, so a second A/B measured identical code: 0.90-1.03 ratio spread, kept as the noise floor). Third window, :8017/:8011 stopped 03:07-03:11 (user-approved), cache 48, 10 interleaved rounds a run, flags alternated over 8 runs. Identity gate with the flag on: N=4 1,551,360 logits and N=1 387,840 all equal; desync refusal fires. Counts per position: batched cbs 1304 -> 1184 (-120, exactly 40 layers x 3), dispatches 8734 -> 7294. Arm-level batched/serial ratios -- flag on wall 0.94/0.99/0.96/1.00 (median 0.975), GPU 0.92/0.93/0.91/0.94; flag off wall 1.10/0.99/1.01/1.01 (median 1.01), GPU 0.95/0.93/0.94/0.92. Batched GPU per position ~300 ms on both flags; encode and drain fall.",
+      "what_it_settles": "The submission count prediction (-120) is realised exactly. The wall ratio moves -0.035 (predicted -0.04 to -0.10), at the edge of the 0.05 noise floor. GPU does NOT fall: the isolated 0.60x weight sharing of the project (row 200) does not show at the walk level, so the gain is host-side (fewer commits and waits). The batched walk is now at or slightly below four serial steps at cache 48 (0.975x) -- the first configuration where it is not slower -- but ds4-server never calls step_batch, so C4 is unchanged.",
+      "disposition": "Keep DS4_V41_BATCH_PROJECT opt-in. The remaining step-level levers are host-side (encode/drain); the KPI cannot move until ds4-server schedules concurrent requests through step_batch, which is the next round's subject and needs a serving A/B in a stop window.",
+      "status": "MEASURED; prediction partial (counts realised, wall at the noise edge, GPU unchanged)",
+      "extends": "rows 114, 125, 130, 154, 155, 199, 200",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

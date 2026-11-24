@@ -3941,6 +3941,18 @@ impl V41Bridge {
                     cb, &args, name, nsg, nr0, smem, w, out_dim, xbuf, obuf, round, n_tokens,
                 )
             }
+            // Q8_0: llama.cpp's mul_mv takes src1 columns on grid y (ne11/ne1),
+            // the same launch the F32 arm widens. Gated for N > 1 in
+            // `tests/v41_project_token_axis.rs` (the Coder export's attn_kv).
+            PlainWeight::Q8_0 if n_tokens > 1 => {
+                let (name, nsg, nr0, smem) = q8_0_mv_dispatch(out_dim);
+                let mut args = MatvecArgs::q8_0(in_dim, out_dim, nr0)?;
+                args.ne11 = n_tokens as i32;
+                args.ne1 = n_tokens as i32;
+                self.encode_matvec_args_n(
+                    cb, &args, name, nsg, nr0, smem, weight, out_dim, xbuf, obuf, round, n_tokens,
+                )
+            }
             other if n_tokens == 1 => {
                 self.encode_matmul_plain(cb, weight, other, in_dim, out_dim, xbuf, obuf, round)
             }
@@ -4460,6 +4472,141 @@ impl V41Bridge {
             cb: None,
             cb_open: None,
         })
+    }
+
+    /// The mix+norm+project of N slots at ONE position, in ONE command buffer,
+    /// with the three attention projections streamed once for all N rows
+    /// (CRSI round 6, step 3). The capture form only: everything is committed,
+    /// waited and read back, exactly as `hc_mix_norm_then_project` does with
+    /// `capture = true` and no carrier, so each returned `HcProject` is what
+    /// that call would have returned for its slot.
+    ///
+    /// Per slot the mix+norm is the same `encode_hc_mix_norm` dispatch; the N
+    /// norms are blitted into one stacked buffer, `encode_attention_project_n`
+    /// runs once, and each slot's `q` and `kv` rows are blitted out into
+    /// buffers of their own (so every consumer downstream is unchanged), with
+    /// the slot's `kv` row also blitted into its window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hc_mix_norm_then_project_batch(
+        &self,
+        residuals_hc: &[&[f32]],
+        gates: &[&[f32]],
+        windows: &[(&metal::Buffer, usize)],
+        mix_weight: &[u8],
+        mix_kind: PlainWeight,
+        scale: &[f32],
+        base: &[f32],
+        norm_weight: &[f32],
+        n_hc: u32,
+        sinkhorn_iters: u32,
+        hc_eps: f32,
+        q_a: &[u8],
+        q_a_kind: PlainWeight,
+        q_a_norm: &[f32],
+        q_b: &[u8],
+        q_b_kind: PlainWeight,
+        kv_w: &[u8],
+        kv_kind: PlainWeight,
+        kv_a_norm: &[f32],
+        n_embd: u32,
+        n_lora_q: u32,
+        n_head: u32,
+        head_dim: u32,
+        pos: u32,
+        compressed: bool,
+        eps: f32,
+        kv_format: u32,
+    ) -> Result<Vec<HcProject>> {
+        let n = residuals_hc.len();
+        if n == 0 || gates.len() != n || windows.len() != n {
+            bail!(
+                "mix+project batch: {n} residuals, {} gates, {} windows",
+                gates.len(),
+                windows.len()
+            );
+        }
+        if !phase_on(PHASE_PROJECT) || mix_kind != PlainWeight::F32 {
+            bail!("mix+project batch: the project is unchained here ({mix_kind:?} mix weight or PHASE_PROJECT off)");
+        }
+        let hc_values = (n_hc * n_embd) as usize;
+        let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
+        let q_dim = (n_head * head_dim) as usize;
+        let shared = MTLResourceOptions::StorageModeShared;
+        let cb_owned = self.command_buffer_at("attn_project").to_owned();
+        let cb: &metal::CommandBufferRef = &cb_owned;
+
+        let row = n_embd as u64 * 4;
+        let stacked = self.out_buffer(row * n as u64, shared);
+        let mut splits = Vec::with_capacity(n);
+        let mut norms = Vec::with_capacity(n);
+        for i in 0..n {
+            if residuals_hc[i].len() != hc_values {
+                bail!("mix+project batch: slot {i} has {} residual floats", residuals_hc[i].len());
+            }
+            let xbuf = self.counted_buffer_with_data(
+                residuals_hc[i].as_ptr() as *const _,
+                (hc_values * 4) as u64,
+                shared,
+            );
+            let (splitbuf, obuf) = self.encode_hc_mix_norm(
+                cb, &xbuf, hc_values, mix_weight, scale, base, gates[i], norm_weight, n_embd,
+                n_hc, sinkhorn_iters, hc_eps, eps, false, None,
+            )?;
+            let blit = cb.new_blit_command_encoder();
+            blit.copy_from_buffer(&obuf, 0, &stacked, i as u64 * row, row);
+            blit.end_encoding();
+            splits.push(splitbuf);
+            norms.push(obuf);
+        }
+        let (qrbuf, qbuf, kvbuf) = self.encode_attention_project_n(
+            cb, &stacked, n as u32, q_a, q_a_kind, q_a_norm, q_b, q_b_kind, kv_w, kv_kind,
+            kv_a_norm, n_embd, n_lora_q, n_head, head_dim, pos, compressed, eps, kv_format,
+        )?;
+        let (q_bytes, kv_bytes) = ((q_dim * 4) as u64, (head_dim as usize * 4) as u64);
+        let mut qs = Vec::with_capacity(n);
+        let mut kvs = Vec::with_capacity(n);
+        let blit = cb.new_blit_command_encoder();
+        for i in 0..n {
+            let q = self.out_buffer(q_bytes, shared);
+            let kv = self.out_buffer(kv_bytes, shared);
+            blit.copy_from_buffer(&qbuf, i as u64 * q_bytes, &q, 0, q_bytes);
+            blit.copy_from_buffer(&kvbuf, i as u64 * kv_bytes, &kv, 0, kv_bytes);
+            let (w, slot) = windows[i];
+            blit.copy_from_buffer(&kvbuf, i as u64 * kv_bytes, w, (slot as u64) * kv_bytes, kv_bytes);
+            qs.push(q);
+            kvs.push(kv);
+        }
+        blit.end_encoding();
+        cb.commit();
+        self.wait_and_charge_gpu(cb);
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the batched HC mix + attention-project command buffer failed");
+        }
+        let read = |buf: &metal::Buffer, off: usize, len: usize| {
+            let mut v = vec![0.0f32; len];
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    (buf.contents() as *const f32).add(off),
+                    v.as_mut_ptr(),
+                    len,
+                );
+            }
+            v
+        };
+        let mut out = Vec::with_capacity(n);
+        for (i, (q, kv)) in qs.into_iter().zip(kvs).enumerate() {
+            out.push(HcProject {
+                split: read(&splits[i], 0, mix_hc),
+                norm: read(&norms[i], 0, n_embd as usize),
+                qr: read(&qrbuf, i * n_lora_q as usize, n_lora_q as usize),
+                q,
+                kv,
+                split_dev: splits[i].clone(),
+                cb: None,
+                cb_open: None,
+            });
+        }
+        Ok(out)
     }
 
     /// Encode `ds41_attention_project`'s two branches and the ropes after them

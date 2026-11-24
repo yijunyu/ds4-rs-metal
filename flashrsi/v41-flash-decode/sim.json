@@ -725,6 +725,33 @@
           },
           "source": "prospective",
           "scope": "tool"
+        },
+        {
+          "action": "DS4_V41_BATCH_PROJECT=1: one submission per layer for all slots' engram + HC mix+norm + attention project, q_a/q_b Q5_K and attn_kv Q8_0 on grid-y N-forms",
+          "rationale": "the per-slot project chain pays N submissions and N weight passes a layer; batching it removes 3 of 4 of both",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "-0.04 to -0.10; cbs -120",
+            "metric": "batched/serial wall ratio (cache 48)"
+          },
+          "observed": {
+            "baseline": 1.01,
+            "cbs": "1304->1184",
+            "delta": -0.035,
+            "gpu_ratio": "0.92-0.94 both flags",
+            "metric": "batched/serial wall ratio",
+            "note": "counts exact, wall at noise edge, no GPU saving (row 201)",
+            "value": 0.975,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 6
+          },
+          "source": "prospective",
+          "scope": "tool"
         }
       ]
     }

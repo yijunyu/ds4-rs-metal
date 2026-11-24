@@ -1819,13 +1819,74 @@ pub fn decode_step_batch<T: StepTap>(
         // stay per slot (`upload_cursor` is only ever cleared by the single
         // wait at the boundary), and every encode is ordered against the work
         // already in the buffer by the encoders it passes through.
+        // Round 6 step 3 (opt-in, DS4_V41_BATCH_PROJECT=1): run every slot's
+        // engram, HC mix+norm and attention project in ONE submission, with
+        // q_a / q_b / kv streamed once for all N rows. Only the host-readback
+        // form exists, so it is taken only where the per-slot call would read
+        // back anyway (need_host).
+        let batch_project = n_tokens > 1
+            && need_host
+            && std::env::var("DS4_V41_BATCH_PROJECT").as_deref() == Ok("1")
+            && phase_on(crate::v41_bridge::PHASE_PROJECT)
+            && hck == PlainWeight::F32
+            // Only arms with a gated token axis; a Q8_0 projection layer keeps
+            // the per-slot path (the first gate run refused exactly that).
+            && [qak, qbk, kvk].iter().all(|k| {
+                matches!(k, PlainWeight::Q5_K | PlainWeight::Q6_K | PlainWeight::Q8_0 | PlainWeight::F32 | PlainWeight::BF16)
+            });
+        let mut pre_projected: Vec<Option<(Vec<f32>, metal::Buffer, crate::v41_bridge::HcProject)>> =
+            (0..n_tokens).map(|_| None).collect();
+        if batch_project {
+            let mut res_after: Vec<Vec<f32>> = Vec::with_capacity(n_tokens);
+            let mut wins: Vec<metal::Buffer> = Vec::with_capacity(n_tokens);
+            for i in 0..n_tokens {
+                let mut residual = residuals[i].clone();
+                if engram_layer(il) {
+                    let ei = if il == 1 { 0 } else { 1 };
+                    let rows = engram_rows_per_slot[i]
+                        .get(ei)
+                        .with_context(|| format!("no engram rows for layer {il} (index {ei})"))?;
+                    let (wb, kind) = w.plain(&b("engram_kv.weight"))?;
+                    let kv = bridge.matmul_plain_round(wb, kind, rows.len() as u32, 5 * d, rows)?;
+                    let (q_norm, k_norm) = w.engram_norms(il)?;
+                    residual = bridge.engram_add(&residual, &kv, &q_norm, &k_norm, d, eps)?;
+                    tap.see(pos, il, Stage::EngramResidual, &residual)?;
+                }
+                wins.push(bridge.ensure_window(
+                    slot_of[i],
+                    il as usize,
+                    &states[i].window[il as usize],
+                    head_dim,
+                )?);
+                res_after.push(residual);
+            }
+            let res_refs: Vec<&[f32]> = res_after.iter().map(|v| v.as_slice()).collect();
+            let gate_refs: Vec<&[f32]> = pres.iter().map(|v| v.as_slice()).collect();
+            let win_refs: Vec<(&metal::Buffer, usize)> = wins.iter().map(|b| (b, window_slot)).collect();
+            let projs = bridge.hc_mix_norm_then_project_batch(
+                &res_refs, &gate_refs, &win_refs, hcw, hck, &hc_attn_scale, &hc_attn_base,
+                &attn_norm_w, hc, SINKHORN_ITERS, HC_EPS, qaw, qak, &attn_q_a_norm_w, qbw, qbk,
+                kvw, kvk, &attn_kv_a_norm_w, d, shape.n_lora_q, n_head, head_dim, pos, ratio != 0,
+                eps, 1,
+            )?;
+            drop(res_refs);
+            for (i, ((r, wb), p)) in res_after.into_iter().zip(wins).zip(projs).enumerate() {
+                pre_projected[i] = Some((r, wb, p));
+            }
+        }
         let mut carrier: Option<metal::CommandBuffer> = None;
         for i in 0..n_tokens {
             let slot = slot_of[i];
             let state = &mut *states[i];
-            let mut residual = residuals[i].clone();
             let engram_rows = engram_rows_per_slot[i];
             let pre_i: &mut Vec<f32> = pres[i];
+            // Round 6 step 3: a slot whose mix+project ran in the layer's
+            // batched pre-pass takes its residual, window and projection from
+            // there; every other slot runs the per-slot code below unchanged.
+            let (mut residual, window_dev, proj) = if let Some(pp) = pre_projected[i].take() {
+                pp
+            } else {
+            let mut residual = residuals[i].clone();
 
             // ds41_graph_before_attention: the engram, then the HC mix.
             if engram_layer(il) {
@@ -1883,6 +1944,8 @@ pub fn decode_step_batch<T: StepTap>(
                     None => carry::Buffers::None,
                 },
             )?;
+            (residual, window_dev, proj)
+            };
             if let Some(back) = proj.cb_open {
                 // The project encoded nothing and handed the carrier straight
                 // back. Re-seating it is not bookkeeping: without it the slot
