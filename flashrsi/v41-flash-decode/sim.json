@@ -670,6 +670,31 @@
           },
           "source": "prospective",
           "scope": "tool"
+        },
+        {
+          "action": "rerun round 5 in a clean window with per-chunk stamps",
+          "rationale": "round 5's first run was contaminated by :8017/:8011 restarting; the stamps separate decode from waiting",
+          "predicted": {
+            "direction": "outlier window = one or more 150-250 s stalls",
+            "magnitude": "median gap 0.15-0.30 s",
+            "metric": "slot stall gaps"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "no outlier slot this run; 0 stalls >5 s; median gaps 0.194-0.234 s (band realised); requests fully serialised, each prefill 196-258 s despite kvstats reusable=100% would_prefill=0 (row 198)",
+            "per_slot": 4.575,
+            "serving": 0.524,
+            "value": 4.488,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 5
+          },
+          "source": "prospective",
+          "scope": "tool"
         }
       ]
     }

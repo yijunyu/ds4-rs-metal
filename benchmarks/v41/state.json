@@ -33,7 +33,7 @@
     },
     {
       "key": "warm-16-after-16",
-      "step_ms": 185.0,
+      "step_ms": 185,
       "tok_s": 5.405
     },
     {
@@ -2368,6 +2368,15 @@
       "status": "MEASURED; prediction unrealised (no-effect); two four-slot harness defects observed",
       "extends": "rows 149, 196",
       "date": "2026-11-23"
+    },
+    {
+      "id": "four_slot_windows_carry_no_stall_and_each_request_reprefills_200_s_despite_100pct_reuse_2026_11_24",
+      "finding": "CRSI round 5 (prediction flashrsi/v41-flash-decode/predictions/round5.md, written before measurement). bench/v41_slots.py --slots 4 --json --dry-run on m1u with :8017 and :8011 stopped (user-approved; restarted after, both listening), h3 lane paused by agreement. Per-chunk stamps: all four slots 128 chunks, decode windows 32.3/24.8/30.9/25.1 s, median inter-chunk gap 0.194-0.234 s, max gap 0.203-0.418 s, ZERO stalls over 5 s. The four requests ran strictly one after another: first chunk at 257.5, 493.0, 714.4, 946.2 s after the batch was sent; each request's prefill 196-258 s (warm-up 255 s). Aggregate 4.488 tok/s, per-slot 4.575, serving incl. queued prefill 0.524 tok/s, all slots byte-identical b3d28506bea89b19. The crsi lease acquire was refused (probe saw 11.8 GB in use, 0 free chips) and the run proceeded without it; the host was otherwise idle (80% free memory, no other GPU process).",
+      "what_it_settles": "No outlier occurred, so the cause 'the window absorbs another slot's prefill' is untested (inconclusive by the pre-written rule); the prediction's median-gap band (0.15-0.30 s) is realised. The decode KPI is not the serving bottleneck: decode is 25-32 s of each ~235 s request. Every request re-prefills the same 1019-token prompt in ~200 s although ds4-kvstats prints reusable=100% would_prefill=0 -- the prefix-reuse accounting and the engine disagree.",
+      "disposition": "Next round: explain why prefill=~200 s when kvstats reports would_prefill=0 (is reuse computed but not applied on this engine path, or does the prefill timer include something else?). That is worth ~8x on the serving number at four slots and does not need a stop window to diagnose from code.",
+      "status": "MEASURED; cause untested (no outlier); new defect located: prefix reuse reported but not realised",
+      "extends": "rows 197",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
@@ -2414,7 +2423,7 @@
       207.55
     ],
     "prefill_ms_median": 185697.4,
-    "wall_ms_median": 210231.0,
+    "wall_ms_median": 210231,
     "text": "The harbour at dawn is a working place, not a view. ...",
     "note": "Committed v41_coder_round.py: one warm-up, 128-token runs, 1019-token prompt. | 2026-11-14 F16 CLEARED: the IQ1_S pair/sum6 kernels were appended to v41_ext.metal, v41_bridge.rs now refuses an undefined arm via require_defined(), and the served path prefills and decodes (exit 0). Nine ds4-census rows followed; the served cost ranking is in census_after_mirrors_served_2026_11_14 (top three sites = 94.8% of a flat 84.2 ms GPU busy, so host elimination alone caps at ~11.9 tok/s).",
     "cache_trials": {
@@ -2720,7 +2729,7 @@
     },
     "ctx_tokens": 262144,
     "gpu_floor": {
-      "gpu_busy_ms_per_step": 102.0,
+      "gpu_busy_ms_per_step": 102,
       "host_ms_per_step": 104.8,
       "measured_step_ms": 206.8,
       "host_elimination_ceiling_tok_s": 9.8,
@@ -2759,7 +2768,7 @@
       }
     ],
     "protocol_note": "Round 66.0 clean-host baseline, measured with the contending com.local.studio-coder service stopped and fast phase confirmed (prefill 165.8 s). Steps degrade monotonically WITHIN the run (149.28 -> 191.27 -> 207.55 ms) with prefill degrading in lockstep (163.2 -> 185.7 -> 213.2 s), a clock/thermal signature on an unchanged graph. The BEST run is 149.28 ms = 6.699 tok/s; the median is quoted as current because the protocol is a median of three. NO wall-clock A/B is admissible on this host without interleaving arms inside one process lifetime.",
-    "with_run_drift_pct": 39.0,
+    "with_run_drift_pct": 39,
     "kernel_name_map_2026_11_14": {
       "what": "The complete dispatchable-pipeline name list for one served decode token, on the campaign protocol path (pinned prompt, DS4_V41_KERNEL_GEOM=1 DS4_V41_KERNEL_GEOM_N=999, one request on the real six-shard IQ2_XXS export). 38 families, 2498 dispatches, 0 conflicts, and the per-family dispatches sum EXACTLY to the header total, so this is the whole population with nothing truncated.",
       "why_it_was_needed": "The interleave-AB selector (DS4_V41_INTERLEAVE_AB) matches a substring against the REGISTERED pipeline key, and no reader could say what that list contains: the served dump truncated at 24 rows and the decode-step test never printed this block at all (DS4_V41_KERNEL_GEOM is read only in crates/ds4_server/src/gen.rs:903, on the served path). Naming a treatment arm from the site-census labels was therefore a guess.",
@@ -2778,7 +2787,7 @@
           "name": "ours:ds4_laguna_q5_K_matvec_fast_r_f32",
           "dispatches": 242,
           "pct": 9.7,
-          "tg_per_disp": 2359.0,
+          "tg_per_disp": 2359,
           "thr_per_tg": 64,
           "threads": 36536320
         },
@@ -2786,7 +2795,7 @@
           "name": "kernel_rms_norm_mul_f32_4",
           "dispatches": 169,
           "pct": 6.8,
-          "tg_per_disp": 1.0,
+          "tg_per_disp": 1,
           "thr_per_tg": 600,
           "threads": 101504
         },
@@ -2818,7 +2827,7 @@
           "name": "kernel_dsv4_hc_weighted_sum",
           "dispatches": 81,
           "pct": 3.2,
-          "tg_per_disp": 20.0,
+          "tg_per_disp": 20,
           "thr_per_tg": 256,
           "threads": 414720
         },
@@ -2826,7 +2835,7 @@
           "name": "kernel_dsv4_hc_expand4",
           "dispatches": 80,
           "pct": 3.2,
-          "tg_per_disp": 20.0,
+          "tg_per_disp": 20,
           "thr_per_tg": 256,
           "threads": 409600
         },
@@ -2834,7 +2843,7 @@
           "name": "kernel_dsv4_hc_split_sinkhorn",
           "dispatches": 80,
           "pct": 3.2,
-          "tg_per_disp": 1.0,
+          "tg_per_disp": 1,
           "thr_per_tg": 1,
           "threads": 80
         },
@@ -2842,7 +2851,7 @@
           "name": "kernel_mul_mv_q8_0_f32_nsg=4",
           "dispatches": 80,
           "pct": 3.2,
-          "tg_per_disp": 448.0,
+          "tg_per_disp": 448,
           "thr_per_tg": 128,
           "threads": 4587520
         },
@@ -2850,7 +2859,7 @@
           "name": "kernel_rms_norm_f32_4",
           "dispatches": 80,
           "pct": 3.2,
-          "tg_per_disp": 1.0,
+          "tg_per_disp": 1,
           "thr_per_tg": 1024,
           "threads": 81920
         },
@@ -2858,7 +2867,7 @@
           "name": "kernel_get_rows_f32",
           "dispatches": 78,
           "pct": 3.1,
-          "tg_per_disp": 501.0,
+          "tg_per_disp": 501,
           "thr_per_tg": 254,
           "threads": 9943280
         },
@@ -2874,7 +2883,7 @@
           "name": "kernel_argsort_f32_i32_desc",
           "dispatches": 48,
           "pct": 1.9,
-          "tg_per_disp": 1.0,
+          "tg_per_disp": 1,
           "thr_per_tg": 352,
           "threads": 16896
         },
@@ -2882,7 +2891,7 @@
           "name": "kernel_add2_f32",
           "dispatches": 40,
           "pct": 1.6,
-          "tg_per_disp": 20.0,
+          "tg_per_disp": 20,
           "thr_per_tg": 256,
           "threads": 204800
         },
@@ -2890,7 +2899,7 @@
           "name": "kernel_bin_fuse_f32_f32_f32_s1300=0_s1301=1_b1302=0_b1303=0",
           "dispatches": 40,
           "pct": 1.6,
-          "tg_per_disp": 1.0,
+          "tg_per_disp": 1,
           "thr_per_tg": 128,
           "threads": 5120
         },
@@ -2898,7 +2907,7 @@
           "name": "kernel_bin_fuse_f32_f32_f32_s1300=2_s1301=1_b1302=0_b1303=1",
           "dispatches": 40,
           "pct": 1.6,
-          "tg_per_disp": 1.0,
+          "tg_per_disp": 1,
           "thr_per_tg": 4,
           "threads": 160
         },
@@ -2906,7 +2915,7 @@
           "name": "kernel_bin_fuse_f32_f32_f32_s1300=3_s1301=1_b1302=0_b1303=1",
           "dispatches": 40,
           "pct": 1.6,
-          "tg_per_disp": 1.0,
+          "tg_per_disp": 1,
           "thr_per_tg": 4,
           "threads": 160
         },
@@ -2914,7 +2923,7 @@
           "name": "kernel_flash_attn_ext_vec_reduce_i500=512_i501=32",
           "dispatches": 40,
           "pct": 1.6,
-          "tg_per_disp": 64.0,
+          "tg_per_disp": 64,
           "thr_per_tg": 1024,
           "threads": 2621440
         },
@@ -2922,7 +2931,7 @@
           "name": "kernel_sum_rows_f32_f32_s1400=10",
           "dispatches": 40,
           "pct": 1.6,
-          "tg_per_disp": 1.0,
+          "tg_per_disp": 1,
           "thr_per_tg": 6,
           "threads": 240
         },
@@ -2930,7 +2939,7 @@
           "name": "kernel_swiglu_flat_f32",
           "dispatches": 40,
           "pct": 1.6,
-          "tg_per_disp": 9.0,
+          "tg_per_disp": 9,
           "thr_per_tg": 256,
           "threads": 92160
         },
@@ -2938,7 +2947,7 @@
           "name": "kernel_unary_f32_f32_4_s1200=115_b1201=0",
           "dispatches": 40,
           "pct": 1.6,
-          "tg_per_disp": 1.0,
+          "tg_per_disp": 1,
           "thr_per_tg": 48,
           "threads": 1920
         },
@@ -2946,7 +2955,7 @@
           "name": "kernel_unary_f32_f32_4_s1200=14_b1201=0",
           "dispatches": 40,
           "pct": 1.6,
-          "tg_per_disp": 1.0,
+          "tg_per_disp": 1,
           "thr_per_tg": 48,
           "threads": 1920
         },
@@ -2954,7 +2963,7 @@
           "name": "kernel_unary_f32_f32_s1200=12_b1201=0",
           "dispatches": 40,
           "pct": 1.6,
-          "tg_per_disp": 1.0,
+          "tg_per_disp": 1,
           "thr_per_tg": 1,
           "threads": 40
         },
@@ -2962,7 +2971,7 @@
           "name": "ours:ds4_kernel_mul_mv_id_iq1_m_sum6_f32",
           "dispatches": 28,
           "pct": 1.1,
-          "tg_per_disp": 640.0,
+          "tg_per_disp": 640,
           "thr_per_tg": 64,
           "threads": 1146880
         },
@@ -2970,7 +2979,7 @@
           "name": "kernel_flash_attn_ext_vec_f16_dk512_dv512_b400=1_b401=1_b402=0_b403=0_b404=0_b405=0_i420=512_i421=512_i422=1_i423=32",
           "dispatches": 22,
           "pct": 0.9,
-          "tg_per_disp": 2048.0,
+          "tg_per_disp": 2048,
           "thr_per_tg": 32,
           "threads": 1441792
         },
@@ -2978,7 +2987,7 @@
           "name": "kernel_flash_attn_ext_pad_b100=1_i125=32",
           "dispatches": 18,
           "pct": 0.7,
-          "tg_per_disp": 32.0,
+          "tg_per_disp": 32,
           "thr_per_tg": 32,
           "threads": 18432
         },
@@ -2986,7 +2995,7 @@
           "name": "kernel_flash_attn_ext_vec_f16_dk512_dv512_b400=1_b401=1_b402=0_b403=0_b404=1_b405=0_i420=512_i421=512_i422=1_i423=32",
           "dispatches": 18,
           "pct": 0.7,
-          "tg_per_disp": 2048.0,
+          "tg_per_disp": 2048,
           "thr_per_tg": 32,
           "threads": 1179648
         },
@@ -2994,7 +3003,7 @@
           "name": "kernel_mul_mv_id_iq2_xxs_pair_swiglu_f32_s600=2",
           "dispatches": 17,
           "pct": 0.7,
-          "tg_per_disp": 1728.0,
+          "tg_per_disp": 1728,
           "thr_per_tg": 64,
           "threads": 1880064
         },
@@ -3002,7 +3011,7 @@
           "name": "ours:ds4_kernel_mul_mv_id_iq1_m_pair_swiglu_f32",
           "dispatches": 16,
           "pct": 0.6,
-          "tg_per_disp": 1728.0,
+          "tg_per_disp": 1728,
           "thr_per_tg": 64,
           "threads": 1769472
         },
@@ -3018,7 +3027,7 @@
           "name": "kernel_mul_mv_id_iq2_xxs_sum6_f32_s600=2",
           "dispatches": 8,
           "pct": 0.3,
-          "tg_per_disp": 640.0,
+          "tg_per_disp": 640,
           "thr_per_tg": 64,
           "threads": 327680
         },
@@ -3026,7 +3035,7 @@
           "name": "ours:ds4_kernel_mul_mv_id_iq2_xs_pair_swiglu_f32",
           "dispatches": 7,
           "pct": 0.3,
-          "tg_per_disp": 1728.0,
+          "tg_per_disp": 1728,
           "thr_per_tg": 64,
           "threads": 774144
         },
@@ -3034,7 +3043,7 @@
           "name": "kernel_mul_mv_f32_f32_4_nsg=4",
           "dispatches": 4,
           "pct": 0.2,
-          "tg_per_disp": 64.0,
+          "tg_per_disp": 64,
           "thr_per_tg": 128,
           "threads": 32768
         },
@@ -3042,7 +3051,7 @@
           "name": "ours:ds4_kernel_mul_mv_id_iq2_xs_sum6_f32",
           "dispatches": 4,
           "pct": 0.2,
-          "tg_per_disp": 640.0,
+          "tg_per_disp": 640,
           "thr_per_tg": 64,
           "threads": 163840
         },
@@ -3050,7 +3059,7 @@
           "name": "kernel_dsv41_pool2",
           "dispatches": 3,
           "pct": 0.1,
-          "tg_per_disp": 2.0,
+          "tg_per_disp": 2,
           "thr_per_tg": 256,
           "threads": 1536
         },
@@ -3058,15 +3067,15 @@
           "name": "kernel_dsv41_engram_add",
           "dispatches": 2,
           "pct": 0.1,
-          "tg_per_disp": 4.0,
+          "tg_per_disp": 4,
           "thr_per_tg": 32,
           "threads": 256
         },
         {
           "name": "ours:ds4_laguna_q5_K_matvec_fast_f32",
           "dispatches": 1,
-          "pct": 0.0,
-          "tg_per_disp": 32320.0,
+          "pct": 0,
+          "tg_per_disp": 32320,
           "thr_per_tg": 64,
           "threads": 2068480
         }
@@ -3090,7 +3099,7 @@
         85.4
       ],
       "host_ms_per_step": 192.8,
-      "measured_step_ms": 277.0,
+      "measured_step_ms": 277,
       "host_elimination_ceiling_tok_s": 11.9,
       "note": "Served-path replacement for gpu_floor (which holds TEST-PATH numbers). Nine ds4-census tokens: GPU busy is FLAT at 84.2-85.4 ms while the step swings 251.4 -> 7242.1 ms, so the whole ~20x swing is host-side and tracks the expert-cache hit rate (100% -> 251-292 ms; 45-60% -> 5505-7242 ms). Hot step ~277 ms = 84 GPU + 14 encode + 44 drain + ~135 other host. Even deleting ALL host time caps the Coder at ~11.9 tok/s, so 24.8 needs a further ~3x cut in GPU kernel work, not host plumbing alone. NOT a frozen-protocol wall measurement: prompt=5tok / gen=4tok / --runs 1; only by_site_gpu_ns is admissible evidence here.",
       "source": "/tmp/ds4-census-667.log, 9 ds4-census rows"
@@ -3098,7 +3107,7 @@
     "census_after_mirrors_served_2026_11_14": {
       "gpu_busy_ms": 84.2,
       "host_ms": 192.8,
-      "step_ms_median": 277.0,
+      "step_ms_median": 277,
       "sites_ms_gpu": {
         "routed_moe": 32.2,
         "attn_out_chain": 31.4,
@@ -3161,7 +3170,7 @@
       "agrees_with_stored": "within scatter of the stored 5.228 tok/s / 191.27 ms; no regression from the iq1_s work, as expected -- it added no decode-path work",
       "census": {
         "rows": 385,
-        "step_ms_median": 196.0,
+        "step_ms_median": 196,
         "gpu_busy_ms_median": 82.9,
         "encode_ms_median": 42.1,
         "drain_ms_median": 61.2,
@@ -3202,7 +3211,7 @@
           "gpu_busy": 82.5,
           "host_data_movement_moe_slab": 8.3,
           "encode_build_command_buffers": 34.7,
-          "drain_submit_plus_completion_delivery": 61.0,
+          "drain_submit_plus_completion_delivery": 61,
           "note": "sums to 186.5 of 195.0 ms (96%); the residual is the head and close_cost attribution"
         },
         "why_encode_is_34_7_and_not_43_0": "encode_ns is measured open->wait_and_charge_gpu and therefore already CONTAINS every charge_host_site interval (open_host_ns is subtracted from by_site_ns at v41_bridge.rs:2107 and :1348, but never from encode_ns). Subtracting the ~8.3 ms of host charges once avoids double-counting them. Source: /tmp/ds4-host-census72.log, 129 warm census rows at DS4_V41_EXPERT_CACHE=72.",
@@ -3220,7 +3229,7 @@
       },
       "correct_statement": {
         "target_step_budget_ms": 40.32,
-        "step_now_ms": 195.0,
+        "step_now_ms": 195,
         "gpu_now_ms": 82.5,
         "gpu_cut_needed_to_hit_budget_if_everything_else_were_free": "2.05x (82.5 -> 40.3 ms)",
         "the_real_requirement": "step <= 40.32 ms total. Neither a kernel cut alone (ceiling 12.12 tok/s) nor a serialize/host cut alone (ceiling 9.62 tok/s) can reach it. The two ceilings are each roughly half the target, which is the shape of the problem: this is a 2x-on-two-axes problem, not a 3x-on-one."
@@ -3267,13 +3276,13 @@
         ],
         "batched_in_cmdbuf_64": [
           112574.7,
-          156193.0,
-          119997.0
+          156193,
+          119997
         ],
         "batched_in_cmdbuf_256": [
           214738.8,
           277285.1,
-          217853.0
+          217853
         ]
       },
       "KEY_FINDING_1_the_win_is_not_removing_waits": {
@@ -3306,7 +3315,7 @@
       "why_this_matters_to_the_goal": "even the OPTIMISTIC end (6.91 tok/s) is 28% of the 24.8 target. Batching is necessary progress, not a solution. It is consistent with, and further supports, the dual-ceiling finding: GPU 82.5 ms and encode 34.7 ms must also fall.",
       "reproduced_2026_11_15": {
         "note": "the corrected probe (stale tail constants replaced) was re-run in a FRESH process and reproduces the direction of every finding",
-        "batched_in_cmdbuf_256_ops_per_s": 278060.0,
+        "batched_in_cmdbuf_256_ops_per_s": 278060,
         "commit_no_wait_until_last_256_ops_per_s": 29673.2,
         "gap": "9.4x -- the recorded run had 5.7x; same direction, same conclusion, magnitude varies run to run",
         "batched_in_cmdbuf_64_ops_per_s": 121783.8,
@@ -3445,7 +3454,7 @@
         },
         "middle_third": {
           "step": 730.6,
-          "gpu": 85.0,
+          "gpu": 85,
           "enc": 34.9,
           "drain": 605.7,
           "pre": 582.7,
@@ -3453,7 +3462,7 @@
           "pre_pct_of_drain": 96.1
         },
         "last_third": {
-          "step": 175.0,
+          "step": 175,
           "gpu": 78.7,
           "enc": 35.6,
           "drain": 48.5,
@@ -3485,7 +3494,7 @@
       "the_real_seam": "the per-layer iteration. Inside one layer there are several sequential cbs, each independently committed and waited, so `pre` (submit latency + queue wait + residency) is paid ~151 times per token instead of ~1-2. This is the coarsest boundary that does not cross a layer's data dependency.",
       "top6_concentration": {
         "routed_moe": 48.5,
-        "attn_out_chain": 53.0,
+        "attn_out_chain": 53,
         "attn_project": 29.3,
         "indexer_score": 7.8,
         "indexer_topk": 2.6,
@@ -3533,11 +3542,11 @@
           96.7
         ],
         "encode_range_ms": [
-          27.0,
+          27,
           51.3
         ],
         "drain_range_ms": [
-          44.0,
+          44,
           853.5
         ],
         "upload_range_GiB": [
@@ -3579,7 +3588,7 @@
           146.7,
           149.4,
           175.21,
-          185.0,
+          185,
           188.6
         ],
         "fast_regime": {
@@ -3589,7 +3598,7 @@
         },
         "slow_regime": {
           "n": 3,
-          "median_ms": 185.0,
+          "median_ms": 185,
           "tok_s": 5.405
         },
         "interpretation": "Two populations with a gap and nothing between. This is the llama-server contention signature stored in the ledger; the stored median 6.754 blends a contended and an uncontended regime."
@@ -3656,7 +3665,7 @@
         "acceptor": "line ~433: listener.accept() spawns a per-connection parser thread (parse_conn) that forwards inference jobs over an mpsc channel `tx`.",
         "worker": "one worker thread owns ONE runner and loops on rx.recv_timeout, calling serve_inference(&mut job.stream, &job.req, &runner, ...) SERIALLY. The in-tree comment says: 'Worker loop: process inference serially on this (Metal) thread.'",
         "explicit_busy_path": "busy_body() returns HTTP 429 with the message 'the local model is serving another request (one GPU, one request at a time); retry in {secs}s'.",
-        "header_comment": "crates/ds4_server/src/http.rs:3 \u2014 'Single connection at a time (the GPU session is single-threaded).'"
+        "header_comment": "crates/ds4_server/src/http.rs:3 — 'Single connection at a time (the GPU session is single-threaded).'"
       },
       "count_based_confirmation": {
         "cluster_kpi": {
@@ -3664,7 +3673,7 @@
           "aggregate_tok_s_median": 7.295
         },
         "reading": "aggregate ~= per_slot, NOT 4x. If four slots truly decoded together the aggregate would approach 4 * 7.45 = 29.8. It is 7.295, i.e. 0.98x per-slot: the textbook signature of a serial queue.",
-        "stored_protocol_note_agrees": "cluster_kpi.protocol says the aggregate 'reaches 4x per-slot only when the requests actually decode in one step' \u2014 with a serial worker they never do."
+        "stored_protocol_note_agrees": "cluster_kpi.protocol says the aggregate 'reaches 4x per-slot only when the requests actually decode in one step' — with a serial worker they never do."
       },
       "why_llama_cpp_is_3x_faster_here": "llama.cpp runs -ub 512 and packs several slots' tokens into ONE ubatch, so a single forward pass advances all four slots. We run one request's tokens per forward pass. Measured live this session: llama.cpp 1 slot 10.646 tok/s -> 4 slots 33.375 tok/s aggregate (3.13x), all four finishing within 0.2 s of each other.",
       "why_this_is_not_a_kernel_problem": "No kernel change can fix a serial queue. This is a scheduling/architecture gap in ds4-server: one runner, one worker, one request at a time. Confirmed independently by the 429 message and the http.rs header comment, both of which predate this investigation.",
@@ -3676,7 +3685,7 @@
       "status": "SCOPING for the next implementation round. Read from source; no measurement claimed.",
       "the_gap_in_one_line": "step() advances ONE session's ONE token per forward pass, and the worker loop serves ONE request at a time, so four slots take turns.",
       "what_already_exists_and_helps": {
-        "per_session_state": "crates/ds4_metal/src/v41_runner.rs \u2014 V41State is a standalone, clonable per-conversation object; V41Session { state: V41State } and Snapshot already clone/restore it for prefix caching. Per-slot state separation is DONE.",
+        "per_session_state": "crates/ds4_metal/src/v41_runner.rs — V41State is a standalone, clonable per-conversation object; V41Session { state: V41State } and Snapshot already clone/restore it for prefix caching. Per-slot state separation is DONE.",
         "shared_device": "decode_step(&self.runner.bridge, &src, &shape, &mut self.state, self.pos, token, ...) takes the bridge by shared reference, so one GPU submission can in principle serve several states.",
         "prior_scaffolding": "a batch_depth/batch_open (AtomicUsize) + batch_encode_ns (Mutex<u64>) skeleton existed in v41_bridge.rs under DS4_V41_CB_BATCH and was removed in 6128d72 because that arm was unsound (objc 'unknown class', use-after-free during prefill). Re-add ONLY under the readback-safe design."
       },
@@ -3723,7 +3732,7 @@
         "capture_flag_is_vestigial": "decode_step's `capture: bool` parameter is accepted and then explicitly discarded (v41_step.rs:507 `let _ = capture;`). It is NOT a latent batching seam; do not build on it.",
         "no_cross_request_batching_today": "v41_runner.rs:284 step(&mut self, token: i32) is singular in session and token. There is no multi-session or multi-token path to extend."
       },
-      "queue_behaviour_verified": "crates/ds4_server/src/lib.rs:676 \u2014 a STREAMING request with ahead>0 opens SSE headers and keepalive-pings until its turn (it queues); a NON-streaming one gets 429 + Retry-After. bench/v41_slots.py streams, so its four clients genuinely queue on the one worker. This is why aggregate == per_slot.",
+      "queue_behaviour_verified": "crates/ds4_server/src/lib.rs:676 — a STREAMING request with ahead>0 opens SSE headers and keepalive-pings until its turn (it queues); a NON-streaming one gets 429 + Retry-After. bench/v41_slots.py streams, so its four clients genuinely queue on the one worker. This is why aggregate == per_slot.",
       "contention_reprobe": "llama-server PID 15696 resident, 18h49m, 72.7 GB RSS, memory 31% free. External, transient, recorded not blocking."
     },
     "the_whole_gap_is_submission_count_2026_11_15": {
@@ -3962,7 +3971,7 @@
       },
       "cold_vs_steady": {
         "routed_moe_first_token_ms": 838.59,
-        "routed_moe_steady_ms_per_token": 62.0,
+        "routed_moe_steady_ms_per_token": 62,
         "expert_hits_first": 0,
         "expert_hits_steady": 240,
         "moe_slab_first_ms": 143.28,
@@ -3979,7 +3988,7 @@
       "sites_ms_per_token": [
         {
           "site": "routed_moe",
-          "ms": 62.0,
+          "ms": 62,
           "gpu_ms": 34.9,
           "disp": 440
         },
@@ -3998,7 +4007,7 @@
         {
           "site": "attn_out_chain",
           "ms": 26.6,
-          "gpu_ms": 10.0,
+          "gpu_ms": 10,
           "disp": 120
         },
         {
@@ -4046,7 +4055,7 @@
         {
           "site": "moe_slab",
           "ms": 1.1,
-          "gpu_ms": 0.0,
+          "gpu_ms": 0,
           "disp": 0
         },
         {
@@ -4058,7 +4067,7 @@
         {
           "site": "hc_sum_norm",
           "ms": 0.4,
-          "gpu_ms": 0.0,
+          "gpu_ms": 0,
           "disp": 4
         }
       ],
@@ -4103,14 +4112,14 @@
       },
       "measured": {
         "hot_token": {
-          "step_ms": 267.0,
+          "step_ms": 267,
           "cbs": 306,
           "host_charges": 40,
           "dispatches": 2480,
           "gpu_ms": 88.9,
           "encode_ms": 45.1,
           "drain_ms": 120.9,
-          "upload_ms": 24.0,
+          "upload_ms": 24,
           "host_total_ms": 0.1,
           "host_total_pct": 0,
           "experts": "240 hits / 0 misses",
@@ -4195,7 +4204,7 @@
           "max": 56.2
         },
         "drain_total_ms": {
-          "min": 101.0,
+          "min": 101,
           "median": 118.4,
           "max": 125.6
         },
@@ -4238,9 +4247,9 @@
       "measured_steady_state_medians_ms": {
         "tailon_306cbs": {
           "pre": 47.7,
-          "post": 49.0,
+          "post": 49,
           "drain": 95.8,
-          "gpu": 81.0,
+          "gpu": 81,
           "encode": 28.9,
           "step": 213.8
         },
@@ -4249,7 +4258,7 @@
           "post": 59.5,
           "drain": 113.7,
           "gpu": 79.8,
-          "encode": 28.0,
+          "encode": 28,
           "step": 229.7
         },
         "delta": {
@@ -4288,7 +4297,7 @@
       "measured": {
         "commits_per_token": 306,
         "commits_per_layer": 7.65,
-        "host_charges_per_layer": 1.0,
+        "host_charges_per_layer": 1,
         "drain_per_commit_us": {
           "median_all": 313,
           "pre": 156,
