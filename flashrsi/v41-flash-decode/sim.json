@@ -848,6 +848,39 @@
           },
           "source": "prospective",
           "scope": "tool"
+        },
+        {
+          "action": "rerun pinned no-copy vs expert cache in balanced A/B/B/A order",
+          "rationale": "row 205 ran B between a cold and a warm A arm; balance the order before deciding",
+          "predicted": {
+            "direction": "<=",
+            "magnitude": "1.2x (from 3.46x unpinned on IQ1_S)",
+            "metric": "pinned no-copy routed path / expert-cache path, per step"
+          },
+          "observed": {
+            "A_ms": [
+              312.5,
+              368.5
+            ],
+            "B_ms": [
+              314.1,
+              360
+            ],
+            "identical": true,
+            "metric": "step(engine) B/A balanced",
+            "note": "window ~1.5x slower than row 205 and A drifted 18%/44%; decode equal within noise (row 206)",
+            "prefill_ratio": 1.12,
+            "value": 0.99,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 9
+          },
+          "source": "prospective",
+          "scope": "tool"
         }
       ]
     }

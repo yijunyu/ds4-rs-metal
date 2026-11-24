@@ -2440,6 +2440,15 @@
       "status": "MEASURED; prediction partial (1.26x vs <=1.2x; bit-identical)",
       "extends": "rows 131, 145, 201, 202",
       "date": "2026-11-24"
+    },
+    {
+      "id": "balanced_rerun_pinned_no_copy_decode_step_equals_the_expert_cache_within_a_noisy_window_2026_11_24",
+      "finding": "Round 9 step 1 rerun in balanced order (A0 warm-up discarded, then A1 / B1 / B2 / A2), same protocol as row 205 (single slot, pinned 1019-token prompt, 32 tokens; A = expert cache 96; B = DS4_V41_EXPERT_CACHE=0 DS4_V41_MOE_SLAB=0 DS4_V41_PIN_WINDOWS=1), :8017/:8011 booted out 06:37-07:22 (user-approved), lease held. Decode step(engine): A1 312.5, B1 314.1, B2 360.0, A2 368.5 ms -> A mean 340.5, B mean 337.0 (B/A 0.99). Prefill: A1 313.4, B1 529.7, B2 330.4, A2 451.3 s -> A mean 382, B mean 430 (B/A 1.12). Text identical on all five runs (3ceb315f497c489b). The whole window ran ~1.5x slower than row 205's (A2 there: 203 ms step, 186 s prefill), with A drifting +18% (step) and +44% (prefill) between its first and last run; the host now carries a GUI login session and an SMB share being mounted from a remote client.",
+      "what_it_settles": "In balanced order the pinned no-copy decode step is indistinguishable from the expert-cache step (0.99x); row 205's 1.26x was at least partly order (B ran right after a cold arm). Prefill reads 1.12x but sits inside a 44% within-arm drift, so no prefill claim. Combined with bit-identity on every run, device-indexed experts cost nothing measurable on decode, which removes the reason to keep the host-managed expert copy for the event-tensor step.",
+      "disposition": "Proceed to round 9 step 2 (device-side selection: router -> routed MoE -> tail in one submission per layer on the pinned no-copy path). Take its A/B in a quieter window and record host state (memory pressure, swap) per arm, because this window's drift is larger than the effect sizes being measured.",
+      "status": "MEASURED; noisy window; decode equal within noise",
+      "extends": "rows 205",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
