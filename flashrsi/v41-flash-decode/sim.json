@@ -1067,6 +1067,57 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "a cold page cache makes the per-position V4.1 prefill seconds per token, so the served C4 window never reaches decode",
+      "attempts": [
+        {
+          "action": "rerun round 12 (D) with DS4_V41_PREFAULT=1",
+          "rationale": "row 212 stalled on GPU-faulted windows at 0.78 GB/s; PREFAULT reads a window with pread at 7.3-7.9 GB/s when it is built",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5 tok/s, warm-up finishes inside 50 min",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "warm-up still unfinished at 50 min, stalled at the same 5.1 GiB; prediction unrealised",
+            "value": null,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "diagnose the four-slot stall: per-minute vm_stat/ps sampling and two process samples",
+          "rationale": "separate memory thrash, a hang and a slow cold path before changing code",
+          "predicted": {
+            "direction": "n/a",
+            "magnitude": "H1 memory thrash, else H2 hang",
+            "metric": "stall cause"
+          },
+          "observed": {
+            "metric": "stall cause",
+            "note": "prediction unrealised: swapouts flat, stack advancing through per-position prefill steps waiting on GPU expert faults",
+            "value": "H3 slow cold path",
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

@@ -14,3 +14,12 @@ Prediction:
 - All four slots byte-identical to b3d28506bea89b19.
 - C4 6.5-7.5 tok/s (trio runs 5.279 / 6.244, rows 208/209).
 - If C4 < 6.2, the in-process step gain does not reach the served step.
+
+## Rerun (written 2026-11-24 22:33, BEFORE measurement)
+
+The first attempt (row 212) never finished its cold warm-up in 50 min: the
+no-copy windows were GPU-faulted at ~0.78 GB/s. The rerun adds
+DS4_V41_PREFAULT=1 (pread each window once at 7.3-7.9 GB/s before the GPU
+sees it) to the same D config; no code change. Same predictions as above:
+byte-identical, C4 6.5-7.5 tok/s. Additional: the warm-up completes inside
+the 50 min cap; if it does not, PREFAULT is not the bottleneck of the cold path.

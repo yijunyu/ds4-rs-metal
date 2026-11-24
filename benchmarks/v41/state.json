@@ -2503,6 +2503,15 @@
       "status": "ABORTED (cold cache); no measurement",
       "extends": "rows 209, 211",
       "date": "2026-11-24"
+    },
+    {
+      "id": "round12_rerun_prefault_did_not_finish_the_cold_warm_up_and_the_diagnostic_shows_per_token_prefill_faulting_experts_2026_11_24",
+      "finding": "Two windows, :8017/:8011 booted out 22:33-23:24 and 23:24-23:44 (user-approved), lease held, load 3-4. (1) Round 12 rerun: D + DS4_V41_PREFAULT=1, pinned four-slot C4 protocol, 50 min cap. Same outcome as row 212: the warm-up request's prefill did not finish; the log stops at 'pinned 5.1 GiB of weight windows resident'. (2) Diagnostic (prediction round12c.md): the same server sampled each minute for 18 min. Swapouts flat (34488894 throughout), memory 46-69% free, ds4-server at 55-77% CPU, RSS rising ~25 MB/min, wired pages 3.2-4.0 M (52-64 GB) and moving. 'sample' at 6 and 12 min: main thread inside gen::generate -> V41DecodeSession::step -> decode_step, mostly in waitUntilCompleted under router_then_routed_moe (390/756), attention_output_then_after_attention (259/756), indexer and project, plus weight_buffer -> counted_buffer_with_data memmove on small weights.",
+      "what_it_settles": "H1 (memory thrash) and H2 (hang) are rejected; H3 holds: the server is advancing through the per-position prefill (gen.rs documents there is no batched V4.1 prefill), and each prompt token's routed-expert reads are GPU page faults on a cold page cache. The experts (~165 GB of the 170 GB export) do not fit the ~110 GB of free memory, so a cold 1019-token prefill is seconds per token and cannot finish in 50 min. PREFAULT only touches windows when they are first built (the 5.1 GiB of non-expert windows), so it cannot help the expert path. Rows 208/209 finished because the page cache was warm at the time; the served C4 measurement therefore depends on page-cache state the protocol does not pin.",
+      "disposition": "Remove the cold prefill from the measured window rather than chase the page cache: persist the pinned prompt's V41PrefillSnapshot to disk (keyed by model path, active DS4_V41_* flags and the prompt token hash) so a fresh server's warm-up restores it and only decodes. Then rerun round 12 (D, pinned C4).",
+      "status": "MEASURED; no C4 number; cause found",
+      "extends": "rows 208, 209, 211, 212",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
