@@ -172,6 +172,11 @@ pub fn bridge_source_as_he_compiles_it() -> String {
 pub struct V41Bridge {
     device: Device,
     queue: CommandQueue,
+    /// CRSI round 9 (`DS4_V41_PIN_WINDOWS=1`): an MTLResidencySet, attached to
+    /// `queue`, holding every no-copy weight window `weight_buffer` builds, so
+    /// file-backed weights are wired resident instead of faulting on GPU access.
+    /// Stored as the raw object pointer; 0 means none yet.
+    residency: Mutex<usize>,
     lib: Library,
     /// Our own emitted V4.1 kernels, when they compile. `None` when the
     /// emitted library is empty, which keeps the bridge usable for the
@@ -1158,6 +1163,7 @@ impl V41Bridge {
             )
         };
         Ok(Self {
+            residency: Mutex::new(0),
             device,
             queue,
             lib,
@@ -2309,21 +2315,70 @@ impl V41Bridge {
                     if std::env::var("DS4_V41_PREFAULT").as_deref() == Ok("1") {
                         self.prefault_window(page_base, span as usize);
                     }
-                    cache.insert(
-                        key,
-                        self.device.new_buffer_with_bytes_no_copy(
-                            page_base as *const _,
-                            span,
-                            shared,
-                            None,
-                        ),
+                    let win = self.device.new_buffer_with_bytes_no_copy(
+                        page_base as *const _,
+                        span,
+                        shared,
+                        None,
                     );
+                    if std::env::var("DS4_V41_PIN_WINDOWS").as_deref() == Ok("1") {
+                        self.pin_resident(&win);
+                    }
+                    cache.insert(key, win);
                 }
                 let buf = &cache[&key];
                 return (buf.clone(), (p - page_base) as u64);
             }
         }
         (self.counted_buffer_with_data(w.as_ptr() as *const _, w.len() as u64, shared), 0)
+    }
+
+    /// Add `buf` to the bridge's residency set (created and attached to the
+    /// queue on first use), then commit and request residency, so its pages are
+    /// wired before the GPU reads them. A no-op where MTLResidencySet does not
+    /// exist (macOS < 15). Counts pinned bytes into `BridgeCost` via the log.
+    fn pin_resident(&self, buf: &metal::Buffer) {
+        use metal::foreign_types::ForeignType;
+        use objc::runtime::Object;
+        use objc::{msg_send, sel, sel_impl};
+        let mut guard = self.residency.lock().unwrap();
+        unsafe {
+            if *guard == 0 {
+                let Some(desc_class) = objc::runtime::Class::get("MTLResidencySetDescriptor") else {
+                    eprintln!("ds4_metal: V4.1 DS4_V41_PIN_WINDOWS: no MTLResidencySet on this OS; not pinning");
+                    *guard = usize::MAX;
+                    return;
+                };
+                let desc: *mut Object = msg_send![desc_class, alloc];
+                let desc: *mut Object = msg_send![desc, init];
+                let device_ptr: *mut Object = std::mem::transmute(self.device.as_ptr());
+                let mut error: *mut Object = std::ptr::null_mut();
+                let set: *mut Object =
+                    msg_send![device_ptr, newResidencySetWithDescriptor: desc error: &mut error];
+                let _: () = msg_send![desc, release];
+                if set.is_null() {
+                    eprintln!("ds4_metal: V4.1 DS4_V41_PIN_WINDOWS: newResidencySetWithDescriptor failed; not pinning");
+                    *guard = usize::MAX;
+                    return;
+                }
+                let q: *mut Object = std::mem::transmute(self.queue.as_ptr());
+                let _: () = msg_send![q, addResidencySet: set];
+                *guard = set as usize;
+            }
+            if *guard == usize::MAX {
+                return;
+            }
+            let set = *guard as *mut Object;
+            let b: *mut Object = std::mem::transmute(buf.as_ptr());
+            let _: () = msg_send![set, addAllocation: b];
+            let _: () = msg_send![set, commit];
+            let _: () = msg_send![set, requestResidency];
+        }
+        static PINNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let total = PINNED.fetch_add(buf.length(), std::sync::atomic::Ordering::Relaxed) + buf.length();
+        if total >> 30 != (total - buf.length()) >> 30 {
+            eprintln!("ds4_metal: V4.1 pinned {:.1} GiB of weight windows resident", total as f64 / (1u64 << 30) as f64);
+        }
     }
 
     /// `new_buffer_with_data`, counted.
