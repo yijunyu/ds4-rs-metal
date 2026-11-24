@@ -4609,6 +4609,160 @@ impl V41Bridge {
         Ok(out)
     }
 
+    /// The attention output, the HC expand + mix + norm after it, and the
+    /// router logits, for N slots at ONE position in ONE command buffer (CRSI
+    /// round 7). The host-readback arm only, matching what the per-slot walk
+    /// does by default (`PHASE_ATTN_OUT` off): per slot it is
+    /// `attention_output_chain` then `expand_then_mix_norm` then
+    /// `matmul_plain(gate_inp)`, three submissions; here it is one, with
+    /// `attn_output_b` and the router matvec on their N-row forms.
+    ///
+    /// Returns per slot `(low, block, after_attn, ffn_split, ffn_norm, logits)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attention_output_mix_batch(
+        &self,
+        heads: &[Vec<f32>],
+        head_dim: u32,
+        n_head: u32,
+        pos: u32,
+        compressed: bool,
+        low: AttnOutLow<'_>,
+        b_weight: &[u8],
+        b_kind: PlainWeight,
+        b_in: u32,
+        b_out: u32,
+        residuals_hc: &[&[f32]],
+        attn_splits: &[&[f32]],
+        split_devs: &[&metal::Buffer],
+        mix_weight: &[u8],
+        scale: &[f32],
+        base: &[f32],
+        norm_weight: &[f32],
+        n_embd: u32,
+        n_hc: u32,
+        sinkhorn_iters: u32,
+        hc_eps: f32,
+        norm_eps: f32,
+        gate_inp: &[u8],
+        gate_kind: PlainWeight,
+        n_expert: u32,
+    ) -> Result<Vec<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>)>> {
+        let n = heads.len();
+        if n == 0 || residuals_hc.len() != n || attn_splits.len() != n || split_devs.len() != n {
+            bail!("attn out + mix batch: slot counts disagree ({n} heads)");
+        }
+        if n_hc != 4 || b_out != n_embd {
+            bail!("attn out + mix batch: n_hc={n_hc}, b_out={b_out}, n_embd={n_embd}");
+        }
+        let hc_values = (n_hc * n_embd) as usize;
+        let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
+        let shared = MTLResourceOptions::StorageModeShared;
+        let mk = |v: &[f32]| {
+            self.counted_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
+        };
+        let cb_owned = self.command_buffer_at("attn_out_chain").to_owned();
+        let cb: &metal::CommandBufferRef = &cb_owned;
+
+        // Stage one per slot: inverse rope and the low projection, exactly the
+        // first two stages of `encode_attention_output`.
+        let mut lbufs = Vec::with_capacity(n);
+        let mut low_len = 0usize;
+        for i in 0..n {
+            let heads_len = heads[i].len();
+            let args = Self::rope_args(heads_len, head_dim, n_head, pos, compressed, true)?;
+            let hbuf = mk(&heads[i]);
+            low_len = match low {
+                AttnOutLow::FusedQ8 { rank, n_groups, .. } => (n_groups * rank) as usize,
+                AttnOutLow::Grouped { groups, rank, .. } => (groups * rank) as usize,
+            };
+            if low_len != b_in as usize {
+                bail!("attn out + mix batch: the low projection makes {low_len}, not {b_in}");
+            }
+            let lbuf = self.out_buffer((low_len * 4) as u64, shared);
+            self.encode_rope(cb, &hbuf, &args, n_head)?;
+            match low {
+                AttnOutLow::FusedQ8 { weight, group_dim, rank, n_groups } => self
+                    .encode_attn_out_low_q8(cb, weight, group_dim, rank, n_groups, &hbuf, &lbuf, true)?,
+                AttnOutLow::Grouped { weight, ty, groups, group_dim, rank } => self
+                    .encode_matmul_qk_grouped(cb, weight, ty, groups, group_dim, rank, &hbuf, &lbuf, true)?,
+            }
+            lbufs.push(lbuf);
+        }
+        // Stage two once: attn_output_b over the N stacked low rows.
+        let low_row = (low_len * 4) as u64;
+        let stacked_low = self.out_buffer(low_row * n as u64, shared);
+        let blit = cb.new_blit_command_encoder();
+        for (i, l) in lbufs.iter().enumerate() {
+            blit.copy_from_buffer(l, 0, &stacked_low, i as u64 * low_row, low_row);
+        }
+        blit.end_encoding();
+        let blk_row = n_embd as u64 * 4;
+        let stacked_block = self.out_buffer(blk_row * n as u64, shared);
+        self.encode_matmul_plain_n(
+            cb, b_weight, b_kind, b_in, b_out, &stacked_low, &stacked_block, true, n as u32,
+        )?;
+        // Stage three per slot: the HC expand and mix+norm, as `expand_then_mix_norm`'s
+        // fused arm encodes them, reading the slot's block row out of the stack.
+        let mut afters = Vec::with_capacity(n);
+        let mut splitbufs = Vec::with_capacity(n);
+        let stacked_norm = self.out_buffer(blk_row * n as u64, shared);
+        let mut blocks = Vec::with_capacity(n);
+        for i in 0..n {
+            let bblk = self.out_buffer(blk_row, shared);
+            let blit = cb.new_blit_command_encoder();
+            blit.copy_from_buffer(&stacked_block, i as u64 * blk_row, &bblk, 0, blk_row);
+            blit.end_encoding();
+            if residuals_hc[i].len() != hc_values {
+                bail!("attn out + mix batch: slot {i} has {} residual floats", residuals_hc[i].len());
+            }
+            let rbuf = mk(residuals_hc[i]);
+            let expanded = self.out_buffer((hc_values * 4) as u64, shared);
+            self.encode_hc_expand(cb, &bblk, &rbuf, split_devs[i], &expanded, n_embd, n_hc, true)?;
+            let (splitbuf, obuf) = self.encode_hc_mix_norm(
+                cb, &expanded, hc_values, mix_weight, scale, base, attn_splits[i], norm_weight,
+                n_embd, n_hc, sinkhorn_iters, hc_eps, norm_eps, true, Some(split_devs[i]),
+            )?;
+            let blit = cb.new_blit_command_encoder();
+            blit.copy_from_buffer(&obuf, 0, &stacked_norm, i as u64 * blk_row, blk_row);
+            blit.end_encoding();
+            afters.push(expanded);
+            splitbufs.push(splitbuf);
+            blocks.push(bblk);
+        }
+        // Stage four once: the router logits over the N ffn_norm rows.
+        let logit_row = n_expert as u64 * 4;
+        let stacked_logits = self.out_buffer(logit_row * n as u64, shared);
+        self.encode_matmul_plain_n(
+            cb, gate_inp, gate_kind, n_embd, n_expert, &stacked_norm, &stacked_logits, false,
+            n as u32,
+        )?;
+        cb.commit();
+        self.wait_and_charge_gpu(cb);
+        self.wait_deferred();
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the batched attention-output + mix + router command buffer failed");
+        }
+        let read = |buf: &metal::Buffer, off: usize, len: usize| {
+            let mut v = vec![0.0f32; len];
+            unsafe {
+                std::ptr::copy_nonoverlapping((buf.contents() as *const f32).add(off), v.as_mut_ptr(), len);
+            }
+            v
+        };
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push((
+                read(&lbufs[i], 0, low_len),
+                read(&blocks[i], 0, n_embd as usize),
+                read(&afters[i], 0, hc_values),
+                read(&splitbufs[i], 0, mix_hc),
+                read(&stacked_norm, i * n_embd as usize, n_embd as usize),
+                read(&stacked_logits, i * n_expert as usize, n_expert as usize),
+            ));
+        }
+        Ok(out)
+    }
+
     /// Encode `ds41_attention_project`'s two branches and the ropes after them
     /// into `cb`, reading `nbuf` on the device.
     ///
