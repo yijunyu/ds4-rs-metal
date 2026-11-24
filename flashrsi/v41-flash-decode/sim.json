@@ -972,6 +972,44 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "per layer the walk pays separate submissions for project, attention, output and mix on the single-slot path",
+      "attempts": [
+        {
+          "action": "DS4_V41_MERGE=1 DS4_V41_PHASE_ATTN_OUT=1 DS4_V41_PHASE_ATTN_HEADS=1 on top of the trio: project + attention + output in one buffer a layer",
+          "rationale": "row 207: each removed submission saves ~0.22 ms; the existing chain flags are bit-identical at N=1 (row 116)",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "8-15%; cbs 231 -> 110-150",
+            "metric": "single-slot decode step, D (chain flags) vs C (trio)"
+          },
+          "observed": {
+            "C_ms": [
+              183.1,
+              184.7
+            ],
+            "D_ms": [
+              441.9,
+              135.3
+            ],
+            "cbs": "231->119",
+            "identical": true,
+            "metric": "step(engine) D vs C",
+            "note": "load 10-47; one D arm 0.735x, one 2.4x (row 210)",
+            "value": null,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 11
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
     }
   ]
 }

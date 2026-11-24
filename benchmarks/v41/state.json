@@ -2476,6 +2476,15 @@
       "status": "MEASURED; byte-identical",
       "extends": "rows 196, 204, 208",
       "date": "2026-11-24"
+    },
+    {
+      "id": "chain_flags_on_the_device_route_cut_submissions_231_to_119_one_run_0_74x_one_run_2_4x_inconclusive_2026_11_24",
+      "finding": "CRSI round 11 (prediction flashrsi/v41-flash-decode/predictions/round11.md, written before measurement). Single slot, pinned 1019-token prompt, 32 tokens, DS4_V41_COST=1. C = trio (EXPERT_CACHE=0 MOE_SLAB=0 PIN_WINDOWS=1 DEVICE_ROUTE=1); D = C + DS4_V41_MERGE=1 DS4_V41_PHASE_ATTN_OUT=1 DS4_V41_PHASE_ATTN_HEADS=1. :8017/:8011 booted out 10:33-11:05 (user-approved), lease held. Host NOT quiet: load average 10-47 during the window (other sessions' work), memory 97% free. Order C0 (warm-up, discarded) / C1 / D1 / D2 / C2. Decode step(engine): C1 183.1, D1 441.9, D2 135.3, C2 184.7 ms. Submissions per token: C 231, D 119. GPU per token 78-81 ms in both. Text identical on all five runs (3ceb315f497c489b).",
+      "what_it_settles": "Submissions realised: 231 -> 119 (-112, predicted 110-150), and the chain flags are bit-identical at N=1 on this export with the device route. The step is NOT settled: D2 ran 0.735x of C (135 ms, the fastest single-slot step recorded) while D1 ran 2.4x (442 ms), in a window whose load swung 10 -> 47. One arm per sign is not a result. The earlier 'chain cut the count and lost the clock' finding is neither confirmed nor refuted here.",
+      "disposition": "Rerun D vs C in a quiet window with more repeats (D/C/D/C/D/C, record load per arm) before keeping or dropping the chain flags; if D1's 442 ms recurs on first use, look for a first-use cost on the merge path (pipeline builds, window uploads) rather than a steady-state one.",
+      "status": "MEASURED; submissions realised; step inconclusive (noisy host)",
+      "extends": "rows 116, 207, 209",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
