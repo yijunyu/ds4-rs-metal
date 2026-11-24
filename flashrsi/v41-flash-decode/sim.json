@@ -1008,6 +1008,40 @@
           },
           "source": "prospective",
           "scope": "tool"
+        },
+        {
+          "action": "rerun D (trio + chain flags) vs C (trio) interleaved, three pairs",
+          "rationale": "round 11 had one D arm at 0.735x and one at 2.4x; resolve with repeats",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "8-15%; cbs 231 -> 110-150",
+            "metric": "single-slot decode step, D (chain flags) vs C (trio)"
+          },
+          "observed": {
+            "C_ms": [
+              170.3,
+              272.5
+            ],
+            "D_ms": [
+              138.4,
+              148,
+              143.6
+            ],
+            "cbs": "231->119",
+            "identical": true,
+            "metric": "step(engine) D vs C",
+            "note": "C3 lost to a 2 h script limit; host load 5-33 (row 211)",
+            "value": 0.84,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 11
+          },
+          "source": "prospective",
+          "scope": "tool"
         }
       ]
     }

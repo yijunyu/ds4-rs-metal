@@ -2485,6 +2485,15 @@
       "status": "MEASURED; submissions realised; step inconclusive (noisy host)",
       "extends": "rows 116, 207, 209",
       "date": "2026-11-24"
+    },
+    {
+      "id": "chain_flags_on_the_device_route_hold_at_143_ms_a_step_three_of_three_with_119_submissions_2026_11_24",
+      "finding": "Round 11 rerun, single slot, pinned prompt, 32 tokens, order C0 (warm-up, discarded) / D1 / C1 / D2 / C2 / D3 / C3, :8017/:8011 booted out 11:45-13:46 (user-approved), lease held. Host busy: another session's rustc builds (12-20 processes), load 4.9-32.6 at arm start; two prefills went cold (warm-up 1749 s, D3 1067 s). C = trio; D = trio + MERGE + PHASE_ATTN_OUT + PHASE_ATTN_HEADS. Decode step(engine): D1 138.4, D2 148.0, D3 143.6 ms; C1 170.3, C2 272.5 ms; C3 did not finish -- the driving script hit a 2 h wall-clock limit and was killed mid-arm, its cleanup did not run, and the services stayed booted out ~55 min longer than needed until restored by hand at 13:46. Submissions per token D 119, C 231. Text identical on every finished arm (3ceb315f497c489b).",
+      "what_it_settles": "D's step is stable across three arms (138-148 ms, median 143.6) and beats both C arms (D1/C1 0.81, D2/C2 0.54 with C2 inflated by load). Round 11's 442 ms D arm did not recur and was noise. With round 11's D2 (135.3) that is four of five D arms at 135-148 ms. Against the cleaner C arms (C1 170.3, rounds 207/210: 166.8-184.7) the chain flags are worth ~0.80-0.86x on the step -- the prediction (-8-15%) realised or slightly exceeded. Caveat: the C side has only two arms here and one is load-inflated.",
+      "disposition": "Adopt D (trio + MERGE + PHASE_ATTN_OUT + PHASE_ATTN_HEADS) as the candidate serving configuration; next, a pinned C4 run with D to see the served KPI (expected ~6.5-7.5 if the step gain carries). Operational fix: split long windows so no single driving script can exceed the 2 h limit, and restore services in a separate step.",
+      "status": "MEASURED; noisy host; prediction realised on the D side",
+      "extends": "rows 207, 209, 210",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
