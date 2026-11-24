@@ -2386,6 +2386,15 @@
       "status": "MEASURED (synthetic, isolated); mechanism located",
       "extends": "rows 118, 122, 130, 179",
       "date": "2026-11-24"
+    },
+    {
+      "id": "the_token_looped_q5K_kernel_is_bit_identical_and_1_33x_SLOWER_than_the_grid_y_form_so_weight_streaming_does_not_bound_it_2026_11_24",
+      "finding": "CRSI round 6b (prediction flashrsi/v41-flash-decode/predictions/round6b.md, written before measurement). ds4_laguna_q5_K_matvec_fast_tok{,_r}_f32: one threadgroup takes up to 4 tokens, each Q5_K block's quants/high bits/scales loaded into registers once and dotted against every token. Gate with DS4_V41_Q5K_TOK=1: project chain N=4 (qr 4096, q 131072, kv 2048), q5_K matvec 4x5120 (9216), shared expert 4x5120 (20480) -- 0 differ from single-token calls, controls non-vacuous. A/B in one process (probe_token_loop_against_grid_y_alternated: arms rotated call by call, 60 rounds, registered weights, BridgeCost GPU), three runs, run 2 discarded for host load (quartiles 0.19-5.4 ms): N=4 grid-y 0.277/0.275 ms, token-loop 0.366/0.368 ms, 4 x single 0.459/0.454 ms -> tok/grid 1.325/1.336, grid/single 0.602/0.607. N=2: tok/grid 1.448/1.457.",
+      "what_it_settles": "Prediction (N=4 GPU 0.35-0.45 of four single rows) NOT realised: the token loop is 0.80x of four single rows and 1.33x slower than the existing grid-y form. Loading each block once does not pay because the grid-y form's re-reads already hit cache, and serialising four tokens inside one threadgroup cuts the parallelism the kernel needs; the kernel is latency/occupancy-bound at this size, not weight-streaming-bound. Row 199's 0.690 is revised to 0.60 under the cleaner alternated A/B.",
+      "disposition": "The token-looped kernel stays in the library, opt-in (DS4_V41_Q5K_TOK=1), never served. Round 6 proceeds with the existing grid-y N-form: wiring encode_attention_project_n into decode_step_batch, worth ~0.60x on the project's GPU and the submissions the per-slot chain pays. Needs a stop window to gate against the real model.",
+      "status": "MEASURED (synthetic, isolated, alternated A/B); prediction unrealised (regressed)",
+      "extends": "rows 199, 122, 180-191",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

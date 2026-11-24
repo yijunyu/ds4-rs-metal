@@ -4869,8 +4869,18 @@ impl V41Bridge {
         // tests/v41_q5k_microbench.rs, and byte-identical text on the pinned
         // protocol. `rank = out_dim` means one group, so the grouped kernel's
         // group offset is zero.
+        // Row 199: the grid-y token axis re-streams the weight once per token.
+        // `DS4_V41_Q5K_TOK=1` takes the token-looped twin for N > 1, which loads
+        // each block once for up to four tokens (CRSI round 6; opt-in until the
+        // served A/B is measured).
+        let tok_loop = matches!(ty, GgmlType::Q5_K)
+            && n_tokens > 1
+            && std::env::var("DS4_V41_Q5K_TOK").as_deref() == Ok("1");
+        const Q5K_TOK: u64 = 4;
         let host_name = match ty {
             GgmlType::Q6_K => "laguna_q6_K_matmul_f32",
+            GgmlType::Q5_K if tok_loop && round => "laguna_q5_K_matvec_fast_tok_r_f32",
+            GgmlType::Q5_K if tok_loop => "laguna_q5_K_matvec_fast_tok_f32",
             GgmlType::Q5_K if round => "laguna_q5_K_matvec_fast_r_f32",
             GgmlType::Q5_K => "laguna_q5_K_matvec_fast_f32",
             other => bail!("encode_matmul_qk: {other:?} is not a K-quant matvec"),
@@ -4899,9 +4909,10 @@ impl V41Bridge {
             enc.set_bytes(7, 4, &out_dim as *const u32 as *const _);
         }
         let groups = (out_dim as u64 + NSG * NR0 - 1) / (NSG * NR0);
+        let grid_y = if tok_loop { (n_tokens as u64 + Q5K_TOK - 1) / Q5K_TOK } else { n_tokens as u64 };
         self.counted_dispatch(
             enc,
-            MTLSize::new(groups, n_tokens as u64, 1),
+            MTLSize::new(groups, grid_y, 1),
             MTLSize::new(width, 1, 1),
         );
         enc.end_encoding();

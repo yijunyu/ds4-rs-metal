@@ -697,6 +697,36 @@
           "scope": "tool"
         }
       ]
+    },
+    {
+      "root_cause": "the batched walk shares no weight traffic because every dense projection launches a one-vector grid per slot",
+      "attempts": [
+        {
+          "action": "token-looped Q5_K matvec: each block loaded into registers once and dotted against up to 4 tokens (DS4_V41_Q5K_TOK=1)",
+          "rationale": "row 199: the grid-y token axis re-reads the weight per token (0.69x at N=4); reading it once should approach 0.25-0.45x",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "0.35-0.45 (from 0.690)",
+            "metric": "project GPU ratio N=4 vs 4 single rows"
+          },
+          "observed": {
+            "grid_over_single": 0.6,
+            "metric": "project GPU ratio N=4",
+            "note": "bit-identical; token loop slower than grid-y; weight streaming is not the bound at this size (row 200)",
+            "tok_over_grid": 1.33,
+            "value": 0.8,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 6
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
     }
   ]
 }

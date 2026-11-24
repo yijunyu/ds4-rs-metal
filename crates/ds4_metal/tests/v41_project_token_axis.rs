@@ -188,3 +188,58 @@ fn probe_the_n_row_project_against_n_single_rows() {
             med(&wg), med(&ng), med(&wg) / med(&ng), med(&ww), med(&nw), mb, mb / med(&wg));
     }
 }
+
+/// A/B in ONE process: the token-looped Q5_K kernel against the grid-y form,
+/// alternated call by call (DS4_V41_Q5K_TOK is read per dispatch), so host
+/// load lands on both arms alike. Probe, not a gate.
+#[test]
+#[ignore]
+fn probe_token_loop_against_grid_y_alternated() {
+    let Ok(bridge) = V41Bridge::open() else { return };
+    let (n_embd, n_lora_q, n_head, head_dim) = (5120u32, 1024u32, 64u32, 512u32);
+    let q_dim = (n_head * head_dim) as usize;
+    let qa0 = q5k_weight(n_lora_q as usize, n_embd as u64, 0x11);
+    let qb0 = q5k_weight(q_dim, n_lora_q as u64, 0x22);
+    let kv0 = q5k_weight(head_dim as usize, n_embd as u64, 0x33);
+    let page = 16384usize;
+    let round_up = |n: usize| (n + page - 1) / page * page;
+    let (oa, ob, ok) = (0usize, round_up(qa0.len()), round_up(qa0.len()) + round_up(qb0.len()));
+    let total = ok + round_up(kv0.len());
+    let layout = std::alloc::Layout::from_size_align(total, page).unwrap();
+    let base = unsafe { std::alloc::alloc_zeroed(layout) };
+    let map: &mut [u8] = unsafe { std::slice::from_raw_parts_mut(base, total) };
+    map[oa..oa + qa0.len()].copy_from_slice(&qa0);
+    map[ob..ob + qb0.len()].copy_from_slice(&qb0);
+    map[ok..ok + kv0.len()].copy_from_slice(&kv0);
+    let map: &[u8] = map;
+    unsafe { bridge.register_test_mapping(map) };
+    let (qa, qb, kv) = (&map[oa..oa + qa0.len()], &map[ob..ob + qb0.len()], &map[ok..ok + kv0.len()]);
+    let qa_norm = vec![1.0f32; n_lora_q as usize];
+    let kv_norm = vec![1.0f32; head_dim as usize];
+    for n_tokens in [2usize, 4] {
+        let x: Vec<f32> = (0..n_tokens * n_embd as usize).map(|i| ((i % 997) as f32) * 1e-3 - 0.5).collect();
+        let mut arms: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for round in 0..61 {
+            for arm in 0..3 {
+                let arm = (arm + round) % 3; // rotate the order
+                unsafe { std::env::set_var("DS4_V41_Q5K_TOK", if arm == 1 { "1" } else { "0" }) };
+                bridge.reset_cost();
+                if arm < 2 {
+                    bridge.attention_project_n(&x, n_tokens as u32, qa, PlainWeight::Q5_K, &qa_norm, qb, PlainWeight::Q5_K, kv, PlainWeight::Q5_K, &kv_norm, n_embd, n_lora_q, n_head, head_dim, 5, false, 1e-6, 1).unwrap();
+                } else {
+                    for r in 0..n_tokens {
+                        bridge.attention_project_chain(&x[r * n_embd as usize..(r + 1) * n_embd as usize], qa, PlainWeight::Q5_K, &qa_norm, qb, PlainWeight::Q5_K, kv, PlainWeight::Q5_K, &kv_norm, n_embd, n_lora_q, n_head, head_dim, 5, false, 1e-6, 1).unwrap();
+                    }
+                }
+                if round > 0 { arms[arm].push(bridge.cost().gpu_ns as f64 / 1e6); }
+            }
+        }
+        for v in arms.iter_mut() { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); }
+        let med = |v: &Vec<f64>| v[v.len() / 2];
+        let q = |v: &Vec<f64>| (v[v.len() / 4], v[3 * v.len() / 4]);
+        eprintln!("N={n_tokens}: GPU median grid-y {:.3} ms {:?} | token-loop {:.3} ms {:?} | {n_tokens} x single {:.3} ms {:?} | tok/grid {:.3}, tok/single {:.3}, grid/single {:.3}",
+            med(&arms[0]), q(&arms[0]), med(&arms[1]), q(&arms[1]), med(&arms[2]), q(&arms[2]),
+            med(&arms[1]) / med(&arms[0]), med(&arms[1]) / med(&arms[2]), med(&arms[0]) / med(&arms[2]));
+    }
+    unsafe { std::env::remove_var("DS4_V41_Q5K_TOK") };
+}
