@@ -883,6 +883,40 @@
           "scope": "tool"
         }
       ]
+    },
+    {
+      "root_cause": "per layer the walk pays separate submissions and waits for logits, router and MoE because the MoE encode needed the selection on the host",
+      "attempts": [
+        {
+          "action": "DS4_V41_DEVICE_ROUTE=1: router logits + selection + routed MoE (+tail) in one command buffer, MoE reads ids/weights from the router's device buffers (pinned no-copy experts)",
+          "rationale": "rows 205/206 showed device-indexed pinned experts cost nothing on decode, so the host copy that forced the round trip can go",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "8-20%; cbs -80",
+            "metric": "single-slot decode step, C (device route) vs B"
+          },
+          "observed": {
+            "B_ms": 188.3,
+            "C_ms": 170.7,
+            "cbs": "311->231",
+            "gpu_ms": "75-79 both",
+            "identical": true,
+            "metric": "step(engine) C/B",
+            "note": "row 207",
+            "prefill_ratio": 0.917,
+            "value": 0.907,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 9
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
     }
   ]
 }

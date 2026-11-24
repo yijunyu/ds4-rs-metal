@@ -2449,6 +2449,15 @@
       "status": "MEASURED; noisy window; decode equal within noise",
       "extends": "rows 205",
       "date": "2026-11-24"
+    },
+    {
+      "id": "device_route_puts_router_and_routed_moe_in_one_submission_cuts_80_cbs_a_token_and_9_percent_of_the_step_2026_11_24",
+      "finding": "CRSI round 9 step 2 (prediction flashrsi/v41-flash-decode/predictions/round9b.md, written before measurement). DS4_V41_DEVICE_ROUTE=1: router_then_routed_moe encodes the router logits matvec, the selection and the routed MoE (+ chained tail) in ONE command buffer, the MoE reading ids/weights from the router's device buffers, on the pinned no-copy expert arm (B = DS4_V41_EXPERT_CACHE=0 DS4_V41_MOE_SLAB=0 DS4_V41_PIN_WINDOWS=1). Single slot, pinned 1019-token prompt, 32 tokens, DS4_V41_COST=1; :8017/:8011 booted out 07:41-08:03 (user-approved), lease held; quiet host (load 5-6, 96-97% memory free; Mac-3's SMB pre-read of a different model reading m1u's disk at a few MB/s in the background for the first ~11 min). Order B0 (warm-up, discarded) / B1 / C1 / C2 / B2. Decode step(engine): B1 190.2, C1 174.5, C2 166.8, B2 186.4 ms -> B 188.3, C 170.7 (C/B 0.907). Prefill: B1 200.7, C1 187.1, C2 171.0, B2 189.9 s -> C/B 0.917. Submissions per token 311 -> 231 (-80, exactly 2 x 40 layers); GPU per token 75-79 ms on both. Text identical on all five runs (3ceb315f497c489b).",
+      "what_it_settles": "Prediction (submissions -80, step down 8-20%, text identical) realised: -80 cbs, -9.3% decode step, -8.3% prefill, GPU unchanged. The device-side route is the first event-tensor link that pays: removing a host round trip between two stages saves ~0.22 ms a submission (17.6 ms / 80). Also, in this quiet window the pinned no-copy arm B alone runs at 188 ms -- below row 205's warm expert-cache arm (203 ms) -- so the host-managed expert copy is no longer the faster path. Single-slot step 170.7 ms = 5.86 tok/s engine-side, the best single-slot step this campaign has recorded on the pinned protocol.",
+      "disposition": "Step 3: the remaining 231 submissions a token (~5.8 a layer) are project / attention / output / mix as separate buffers on the default single-slot walk. Chain them into the same per-layer buffer as the device-route MoE (the PHASE_* chain flags plus the device route), targeting one submission a layer (~40-50 a token); then make the trio (PIN_WINDOWS + no-copy + DEVICE_ROUTE) the served default after a pinned-protocol C4 run.",
+      "status": "MEASURED; prediction realised (improved)",
+      "extends": "rows 201, 202, 205, 206",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
