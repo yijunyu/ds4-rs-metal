@@ -2467,6 +2467,15 @@
       "status": "MEASURED; prediction realised (improved); byte-identity capture missing",
       "extends": "rows 197, 204, 205, 206, 207",
       "date": "2026-11-24"
+    },
+    {
+      "id": "trio_c4_rerun_6_24_tok_s_byte_identical_across_four_slots_2026_11_24",
+      "finding": "Rerun of row 208's trio arm with the full JSON kept (scratchpad c4_trio_rerun.txt). Pinned C4 protocol, serial worker, DS4_V41_EXPERT_CACHE=0 DS4_V41_MOE_SLAB=0 DS4_V41_PIN_WINDOWS=1 DS4_V41_DEVICE_ROUTE=1, :8017/:8011 booted out 09:23-09:42 (user-approved), lease held, quiet host (load 2.1, 97% memory free). C4 6.244, per-slot 6.300, decode windows 19.47/19.75/20.94/21.19 s (no ~255 ms tail slot this time), all four slots byte-identical: b3d28506bea89b19 -- the same text the pinned protocol has produced since row 196.",
+      "what_it_settles": "Byte-identity of the trio on the served four-slot path is confirmed (the gap row 208 left). Two trio runs: 5.279 and 6.244 (median 5.76); against the base arm's 4.447 / 4.689 (rows 204/208). Best measured C4 this campaign: 6.244 tok/s, 2.8x short of 17.5.",
+      "disposition": "The trio stays env-gated rather than becoming the code default, because DS4_V41_EXPERT_CACHE / MOE_SLAB defaults also serve the UD-IQ1_S export, where the no-copy path was measured 3.46x slower UNPINNED and pinned has not been measured. Record it as the pinned C4 protocol's serving configuration for this export instead, and continue with step 3 (one submission a layer).",
+      "status": "MEASURED; byte-identical",
+      "extends": "rows 196, 204, 208",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

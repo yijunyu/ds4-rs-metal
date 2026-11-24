@@ -944,6 +944,32 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "rerun the trio C4 with the full JSON kept to confirm byte-identity",
+          "rationale": "row 208 lost the per-slot hashes; the trio cannot be the protocol's serving config without them",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "4.9-5.6 (+8-20%)",
+            "metric": "C4 served (pinned protocol)"
+          },
+          "observed": {
+            "identical": true,
+            "metric": "C4",
+            "note": "second trio run, full JSON kept; trio runs 5.279 / 6.244 vs base 4.447 / 4.689 (row 209)",
+            "per_slot": 6.3,
+            "sha": "b3d28506bea89b19",
+            "value": 6.244,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 10
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
