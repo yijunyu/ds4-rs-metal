@@ -4537,6 +4537,135 @@ impl V41Bridge {
         Ok((qrbuf, qbuf, kvbuf))
     }
 
+    /// `encode_attention_project` for `n_tokens` rows at ONE position (CRSI
+    /// round 6): each weight is streamed once for all rows instead of once a
+    /// slot. `nbuf` holds the rows' attention norms contiguously; the three
+    /// returned buffers hold `qr`, `q` and `kv` row-major in the same order.
+    ///
+    /// Every row sits at the same `pos`, so the ropes are the single-row ropes
+    /// over `n_tokens` times the heads, and the KV quantize is `n_tokens` rows.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_attention_project_n(
+        &self,
+        cb: &metal::CommandBufferRef,
+        nbuf: &metal::Buffer,
+        n_tokens: u32,
+        q_a: &[u8],
+        q_a_kind: PlainWeight,
+        q_a_norm: &[f32],
+        q_b: &[u8],
+        q_b_kind: PlainWeight,
+        kv_w: &[u8],
+        kv_kind: PlainWeight,
+        kv_a_norm: &[f32],
+        n_embd: u32,
+        n_lora_q: u32,
+        n_head: u32,
+        head_dim: u32,
+        pos: u32,
+        compressed: bool,
+        eps: f32,
+        kv_format: u32,
+    ) -> Result<(metal::Buffer, metal::Buffer, metal::Buffer)> {
+        if n_tokens == 0 {
+            bail!("attention project: zero token rows");
+        }
+        let n = n_tokens;
+        let q_dim = n_head * head_dim;
+        if q_a_norm.len() != n_lora_q as usize {
+            bail!("attention project: {} q_a norm weights for {n_lora_q}", q_a_norm.len());
+        }
+        if kv_a_norm.len() != head_dim as usize {
+            bail!("attention project: {} kv norm weights for {head_dim}", kv_a_norm.len());
+        }
+        let q_args =
+            Self::rope_args((q_dim * n) as usize, head_dim, n_head * n, pos, compressed, false)?;
+        let kv_args = Self::rope_args((head_dim * n) as usize, head_dim, n, pos, compressed, false)?;
+        Self::check_quantize((head_dim * n) as usize, head_dim, n, kv_format)?;
+
+        let shared = MTLResourceOptions::StorageModeShared;
+        let mk = |v: &[f32]| {
+            self.counted_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
+        };
+        let qanbuf = mk(q_a_norm);
+        let kvnbuf = mk(kv_a_norm);
+        let alloc = |len: u32| self.out_buffer((len as usize * n as usize * 4) as u64, shared);
+        let qr_raw = alloc(n_lora_q);
+        let kv_raw = alloc(head_dim);
+        let qrbuf = alloc(n_lora_q);
+        let qbuf = alloc(q_dim);
+        let kvbuf = alloc(head_dim);
+
+        self.encode_matmul_plain_n(cb, q_a, q_a_kind, n_embd, n_lora_q, nbuf, &qr_raw, true, n)?;
+        self.encode_rms_norm_mul_rows(cb, &qr_raw, &qanbuf, &qrbuf, n_lora_q, n, eps, true)?;
+        self.encode_matmul_plain_n(cb, q_b, q_b_kind, n_lora_q, q_dim, &qrbuf, &qbuf, true, n)?;
+        self.encode_rope(cb, &qbuf, &q_args, n_head * n)?;
+        self.encode_matmul_plain_n(cb, kv_w, kv_kind, n_embd, head_dim, nbuf, &kv_raw, true, n)?;
+        self.encode_rms_norm_mul_rows(cb, &kv_raw, &kvnbuf, &kvbuf, head_dim, n, eps, true)?;
+        self.encode_rope(cb, &kvbuf, &kv_args, n)?;
+        self.encode_quantize(cb, &kvbuf, head_dim, n, kv_format)?;
+        Ok((qrbuf, qbuf, kvbuf))
+    }
+
+    /// Host form of [`Self::encode_attention_project_n`]: `norms` is
+    /// `n_tokens` rows of `n_embd`; returns `(qr, q, kv)` row-major. One
+    /// submission. Exists so the token axis can be gated against
+    /// `attention_project_chain` row by row without a model.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attention_project_n(
+        &self,
+        norms: &[f32],
+        n_tokens: u32,
+        q_a: &[u8],
+        q_a_kind: PlainWeight,
+        q_a_norm: &[f32],
+        q_b: &[u8],
+        q_b_kind: PlainWeight,
+        kv_w: &[u8],
+        kv_kind: PlainWeight,
+        kv_a_norm: &[f32],
+        n_embd: u32,
+        n_lora_q: u32,
+        n_head: u32,
+        head_dim: u32,
+        pos: u32,
+        compressed: bool,
+        eps: f32,
+        kv_format: u32,
+    ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+        if norms.len() != (n_embd * n_tokens) as usize {
+            bail!("attention project: {} norm floats for {n_tokens} x {n_embd}", norms.len());
+        }
+        let nbuf = self.counted_buffer_with_data(
+            norms.as_ptr() as *const _,
+            (norms.len() * 4) as u64,
+            MTLResourceOptions::StorageModeShared,
+        );
+        let cb = self.command_buffer_at("attn_project_n");
+        let (qrbuf, qbuf, kvbuf) = self.encode_attention_project_n(
+            cb, &nbuf, n_tokens, q_a, q_a_kind, q_a_norm, q_b, q_b_kind, kv_w, kv_kind,
+            kv_a_norm, n_embd, n_lora_q, n_head, head_dim, pos, compressed, eps, kv_format,
+        )?;
+        cb.commit();
+        self.wait_and_charge_gpu(cb);
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the N-row attention-project command buffer failed");
+        }
+        let read = |buf: &metal::Buffer, len: usize| {
+            let mut v = vec![0.0f32; len];
+            unsafe {
+                std::ptr::copy_nonoverlapping(buf.contents() as *const f32, v.as_mut_ptr(), len);
+            }
+            v
+        };
+        let n = n_tokens as usize;
+        Ok((
+            read(&qrbuf, n_lora_q as usize * n),
+            read(&qbuf, (n_head * head_dim) as usize * n),
+            read(&kvbuf, head_dim as usize * n),
+        ))
+    }
+
     pub fn attention_project_chain(
         &self,
         norm: &[f32],
@@ -4626,7 +4755,26 @@ impl V41Bridge {
         eps: f32,
         round: bool,
     ) -> Result<()> {
-        let args = NormArgs::rows(n, 1, eps)?;
+        self.encode_rms_norm_mul_rows(cb, inbuf, wbuf, obuf, n, 1, eps, round)
+    }
+
+    /// `encode_rms_norm_mul` over `rows` contiguous rows of `n`, one
+    /// threadgroup a row, the weight broadcast to every row (`nef1[1] = 1`).
+    /// Gated against `rows` single-row calls in
+    /// `tests/v41_project_token_axis.rs`.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_rms_norm_mul_rows(
+        &self,
+        cb: &metal::CommandBufferRef,
+        inbuf: &metal::Buffer,
+        wbuf: &metal::Buffer,
+        obuf: &metal::Buffer,
+        n: u32,
+        rows: u32,
+        eps: f32,
+        round: bool,
+    ) -> Result<()> {
+        let args = NormArgs::rows(n, rows, eps)?;
         let pso = self.pipeline("kernel_rms_norm_mul_f32_4")?;
         let width = rms_norm_threads(n);
         let max = pso.max_total_threads_per_threadgroup() as u64;
@@ -4645,10 +4793,10 @@ impl V41Bridge {
         enc.set_buffer(3, Some(inbuf), 0);
         enc.set_buffer(4, Some(obuf), 0);
         enc.set_threadgroup_memory_length(0, 32 * 4);
-        self.counted_dispatch(enc, MTLSize::new(1, 1, 1), MTLSize::new(width, 1, 1));
+        self.counted_dispatch(enc, MTLSize::new(rows as u64, 1, 1), MTLSize::new(width, 1, 1));
         enc.end_encoding();
         if round {
-            self.encode_bf16(cb, obuf, n as u64)?;
+            self.encode_bf16(cb, obuf, n as u64 * rows as u64)?;
         }
         Ok(())
     }
