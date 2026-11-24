@@ -1834,6 +1834,26 @@ pub fn decode_step_batch<T: StepTap>(
             && [qak, qbk, kvk].iter().all(|k| {
                 matches!(k, PlainWeight::Q5_K | PlainWeight::Q6_K | PlainWeight::Q8_0 | PlainWeight::F32 | PlainWeight::BF16)
             });
+        // Round 7 (opt-in, DS4_V41_BATCH_ATTN_OUT=1): the attention output, the
+        // HC expand + mix+norm and the router logits for every slot in ONE
+        // submission (attention_output_mix_batch). Only on the arm the per-slot
+        // walk takes by default: host readback, unfused output chain, router
+        // and its selection not chained.
+        let batch_out = n_tokens > 1
+            && need_host
+            && !out_fused
+            && !attn_chained
+            && !route_chained
+            && !router_after_chained
+            && phase_on(crate::v41_bridge::PHASE_AFTER_ATTN)
+            && fk == PlainWeight::F32
+            && std::env::var("DS4_V41_FUSED_ATTN_OUT").as_deref() != Ok("0")
+            && std::env::var("DS4_V41_BATCH_ATTN_OUT").as_deref() == Ok("1")
+            && [bk, gate_kind].iter().all(|k| {
+                matches!(k, PlainWeight::Q5_K | PlainWeight::Q6_K | PlainWeight::Q8_0 | PlainWeight::F32 | PlainWeight::BF16)
+            });
+        // Per slot, what the batched output needs: (heads, residual, attn_split, split_dev).
+        let mut out_stash: Vec<(Vec<f32>, Vec<f32>, Vec<f32>, metal::Buffer)> = Vec::new();
         let mut pre_projected: Vec<Option<(Vec<f32>, metal::Buffer, crate::v41_bridge::HcProject)>> =
             (0..n_tokens).map(|_| None).collect();
         if batch_project {
@@ -2203,6 +2223,11 @@ pub fn decode_step_batch<T: StepTap>(
             // exactly when the project had no host readback; on the slot that
             // opened it this is that slot's open, on every later slot it is the
             // carrier coming back unchanged.
+            if batch_out {
+                // The output, mix and router run for all slots after this loop.
+                out_stash.push((heads, residual.clone(), attn_split.clone(), proj.split_dev.clone()));
+                continue;
+            }
             let mut proj_cb = proj.cb;
             let (low, block, after_attn, ffn_split, ffn_norm, sel_chained, attn_after, chain_cb) =
                 bridge.attention_output_then_after_attention(
@@ -2331,6 +2356,52 @@ pub fn decode_step_batch<T: StepTap>(
                 sel_was_chained,
                 logits_sep,
             });
+        }
+
+        if batch_out {
+            let heads_v: Vec<Vec<f32>> = out_stash.iter().map(|s| s.0.clone()).collect();
+            let res_refs: Vec<&[f32]> = out_stash.iter().map(|s| s.1.as_slice()).collect();
+            let split_refs: Vec<&[f32]> = out_stash.iter().map(|s| s.2.as_slice()).collect();
+            let dev_refs: Vec<&metal::Buffer> = out_stash.iter().map(|s| &s.3).collect();
+            let outs = bridge.attention_output_mix_batch(
+                &heads_v, head_dim, n_head, pos, ratio != 0, low_arm, bw, bk,
+                shape.n_out_group * shape.n_lora_o, d, &res_refs, &split_refs, &dev_refs, fw,
+                &hc_ffn_scale, &hc_ffn_base, &ffn_norm_w, d, hc, SINKHORN_ITERS, HC_EPS, eps,
+                gate_inp, gate_kind, n_expert,
+            )?;
+            for (low, block, after_attn, ffn_split, ffn_norm, logits_sep) in outs {
+                tap.see(pos, il, Stage::AttnLow, &low)?;
+                tap.see(pos, il, Stage::Block, &block)?;
+                tap.see(pos, il, Stage::AfterAttn, &after_attn)?;
+                tap.see(pos, il, Stage::FfnSplit, &ffn_split)?;
+                tap.see(pos, il, Stage::FfnNorm, &ffn_norm)?;
+                // The router selection, exactly as the per-slot arm runs it when
+                // the logits were computed on their own (route_chained off).
+                let (sel_handle, back) = bridge.router_select(
+                    &logits_sep,
+                    &exp_bias,
+                    used,
+                    EXPERT_WEIGHT_SCALE,
+                    None,
+                    match carrier.as_ref() {
+                        Some(c) => carry::Buffers::Passenger(c),
+                        None => carry::Buffers::None,
+                    },
+                )?;
+                if let Some(cb) = back {
+                    carrier = Some(cb);
+                }
+                phase_a.push(SlotPhaseA {
+                    block,
+                    after_attn,
+                    ffn_split,
+                    ffn_norm,
+                    sel_handle,
+                    attn_after: None,
+                    sel_was_chained: false,
+                    logits_sep,
+                });
+            }
         }
 
         // ONE wait for the whole layer, on the last buffer committed. The queue

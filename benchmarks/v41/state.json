@@ -2413,6 +2413,15 @@
       "status": "DERIVED from measured arms (row 201); ceiling stated",
       "extends": "rows 109, 130, 131, 201",
       "date": "2026-11-24"
+    },
+    {
+      "id": "batching_the_attention_output_mix_and_router_cuts_440_submissions_and_takes_the_batched_walk_to_0_72x_of_four_serial_steps_2026_11_24",
+      "finding": "CRSI round 7 (prediction flashrsi/v41-flash-decode/predictions/round7.md, written before measurement). DS4_V41_BATCH_ATTN_OUT=1 on top of DS4_V41_BATCH_PROJECT=1: attention_output_mix_batch runs, for all slots in ONE submission per layer, the inverse rope + low projection per slot, attn_output_b on the N-form, the HC expand + mix+norm per slot and the router logits on the N-form. :8017/:8011 stopped 03:33:50-03:41:40 (user-approved); lease held; a peer lane restarted the servers for ~20 s at 03:33:50 while they only loaded, during the identity gate. Gate with both flags: N=4 1,551,360 logits and N=1 387,840 all equal. Counts per position: batched cbs 1184 -> 744 (-440, exactly as predicted), dispatches 7294 -> 7054. Interleaved A/B (cache 48, 10 rounds a run, flag alternated over 8 runs): flag on wall ratio 2.23 (first run of the window, encode 8.08x: cold pages, discarded) / 0.72 / 0.80 / 0.72 -> median 0.72; flag off 0.87 / 0.97 / 0.85 / 1.13 -> median 0.91. Batched wall per position flag on 744-853 ms, flag off 878-1487 ms; GPU 295-307 ms on both.",
+      "what_it_settles": "Prediction (cbs -440, wall ratio -0.08 to -0.15, GPU flat) realised and exceeded on wall: about -0.19 at the median. Removing per-slot submissions is the lever row 202 named, and it scales roughly linearly: -120 cbs bought ~0.035 (row 201), -440 buys ~0.19. The batched walk now runs four positions in ~0.72x of four serial steps -- the first clear win for batching in this campaign -- i.e. ~5.3 tok/s in-process for four slots against ~3.8 serial. GPU busy is unchanged (~300 ms), so the 13.3 tok/s ceiling of row 202 still holds.",
+      "disposition": "Both flags stay opt-in until the served path uses them. Finish direction A: make ds4-server schedule concurrent requests through step_batch so C4 can move; then redirect to the event-tensor-style single-submission step (device-indexed experts, no per-layer host readback) the user asked for.",
+      "status": "MEASURED; prediction realised (improved)",
+      "extends": "rows 114, 130, 201, 202",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

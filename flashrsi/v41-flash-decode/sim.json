@@ -754,6 +754,38 @@
           "scope": "tool"
         }
       ]
+    },
+    {
+      "root_cause": "the batched pass is bound by host encode and drain over ~1184 per-slot submissions, not by GPU",
+      "attempts": [
+        {
+          "action": "DS4_V41_BATCH_ATTN_OUT=1: attention output + HC mix+norm + router logits for all slots in one submission per layer (attention_output_mix_batch)",
+          "rationale": "row 202: GPU is ~29% of the batched pass; attn_out_chain, hc_mix_norm and the router matvec were still per slot (160 a position each)",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "-0.08 to -0.15; cbs 1184 -> ~744",
+            "metric": "batched/serial wall ratio (cache 48)"
+          },
+          "observed": {
+            "baseline": 0.91,
+            "cbs": "1184->744",
+            "delta": -0.19,
+            "gpu": "~300 ms both",
+            "metric": "batched/serial wall ratio",
+            "note": "first flag-on run discarded (cold, encode 8x); row 203",
+            "value": 0.72,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 7
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
     }
   ]
 }
