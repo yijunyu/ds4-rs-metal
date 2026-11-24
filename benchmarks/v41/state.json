@@ -2431,6 +2431,15 @@
       "status": "MEASURED; prediction unrealised (regressed); harness aggregate fixed",
       "extends": "rows 114, 197, 198, 201, 203",
       "date": "2026-11-24"
+    },
+    {
+      "id": "pinned_no_copy_experts_run_within_1_26x_of_the_expert_cache_and_are_bit_identical_so_device_indexed_experts_are_viable_2026_11_24",
+      "finding": "CRSI round 9 step 1 (prediction flashrsi/v41-flash-decode/predictions/round9.md, written before code). New DS4_V41_PIN_WINDOWS=1 adds every no-copy weight window to an MTLResidencySet on the bridge's queue (commit + requestResidency). Single slot, bench/v41_slots.py --slots 1 --tokens 32 --no-warmup, pinned 1019-token prompt, :8017/:8011 booted out 05:42-06:03 (user-approved), lease held, arms in order A1 / B / A2. A = default expert cache (DS4_V41_EXPERT_CACHE=96, slab copies, host-selected). B = DS4_V41_EXPERT_CACHE=0 DS4_V41_MOE_SLAB=0 DS4_V41_PIN_WINDOWS=1 (kernel indexes the experts in the mapped file by id; 5.1 GiB of windows pinned by the end, i.e. the experts actually touched). A1 was cold (page cache emptied by the service churn: prefill 825 s) and is discarded. B: prefill 232.5 s (228 ms a position), decode step(engine) 256.6 ms, 3.897 tok/s. A2: prefill 186.5 s (183 ms a position), step 203.2 ms, 4.92 tok/s. Text identical on all three arms (3ceb315f497c489b, 32 tokens).",
+      "what_it_settles": "Pinned no-copy experts cost 1.25x (prefill) / 1.26x (decode step) of the expert-cache path, against the predicted <= 1.2x -- just outside the prediction, and far from the 3.46x (32x a layer) the unpinned no-copy path measured on UD-IQ1_S. Bit-identical. So device-indexed experts are viable on this export: the host-managed copy is worth ~20% of a step, and an event-tensor step that removes the per-layer selection readback and its submissions (host time is ~60% of a ~200 ms serial step: GPU ~80 ms, rows 131/201) has room to more than repay it. Caveats: one B arm only, B ran between a cold A1 and a warm A2 (order not balanced); the unpinned no-copy arm was not re-measured on this export.",
+      "disposition": "Step 2: with DS4_V41_PIN_WINDOWS + no-copy, the router's selection can stay on the device -- chain router -> routed MoE -> tail in one submission per layer without the host readback, then measure per-step cbs and wall against A. Repeat the A/B with balanced order (A/B/B/A) in the same window.",
+      "status": "MEASURED; prediction partial (1.26x vs <=1.2x; bit-identical)",
+      "extends": "rows 131, 145, 201, 202",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

@@ -818,6 +818,38 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the routed MoE needs the selection on the host because GPU reads of the un-pinned file-backed expert mapping are slow",
+      "attempts": [
+        {
+          "action": "DS4_V41_PIN_WINDOWS=1: pin every no-copy weight window with an MTLResidencySet; run the routed MoE on the no-copy id-indexed path (MOE_SLAB=0, EXPERT_CACHE=0)",
+          "rationale": "the unpinned no-copy path measured 3.46x slower (0.49 GB/s from the mapping); wiring the pages should remove the fault cost and make device-indexed experts viable for an event-tensor step",
+          "predicted": {
+            "direction": "<=",
+            "magnitude": "1.2x (from 3.46x unpinned on IQ1_S)",
+            "metric": "pinned no-copy routed path / expert-cache path, per step"
+          },
+          "observed": {
+            "A2_step_ms": 203.2,
+            "B_step_ms": 256.6,
+            "identical": true,
+            "metric": "step(engine) B/A2",
+            "note": "A1 cold discarded; order A1/B/A2 unbalanced; 5.1 GiB pinned (row 205)",
+            "prefill_ratio": 1.25,
+            "value": 1.26,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 9
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
     }
   ]
 }
