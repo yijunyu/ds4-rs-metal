@@ -272,6 +272,7 @@ def main() -> int:
     aggregates = []
     serving = []
     decode_windows = []
+    sum_window_rates = []
     for b in ok_batches:
         steps = [
             float(x)
@@ -282,10 +283,28 @@ def main() -> int:
         first = min(r["t0"] for r in b["slots"])          # end-to-end serving: request sent
         last = max(r["end"] for r in b["slots"])
         tokens = sum(r["tokens"] for r in b["slots"])
-        # Decode-only aggregate: the windows overlap only if the engine batches.
+        # Decode-only aggregate: generated tokens over the UNION of the slots'
+        # decode windows (row 204). With a serialising worker the windows are
+        # disjoint and the union is their sum, so this equals the old
+        # sum(tok)/sum(window). With a batching worker the windows overlap; the
+        # old formula then reported the PER-REQUEST rate, which falls as the
+        # batch grows -- the opposite of the docstring's claim -- so the union
+        # is the denominator that measures what the slots deliver together.
         windows = [(r["end"] - (r["first"] or r["end"]), r["tokens"] - 1) for r in b["slots"]]
         decode_windows.append([round(w, 2) for w, _ in windows])
-        aggregates.append(sum(n for _, n in windows) / sum(w for w, _ in windows))
+        spans = sorted((r["first"] or r["end"], r["end"]) for r in b["slots"])
+        union, cur_s, cur_e = 0.0, None, None
+        for s, e in spans:
+            if cur_e is None or s > cur_e:
+                if cur_e is not None:
+                    union += cur_e - cur_s
+                cur_s, cur_e = s, e
+            else:
+                cur_e = max(cur_e, e)
+        if cur_e is not None:
+            union += cur_e - cur_s
+        aggregates.append(sum(n for _, n in windows) / union)
+        sum_window_rates.append(sum(n for _, n in windows) / sum(w for w, _ in windows))
         serving.append(tokens / (last - first))
 
     hashes = {r["sha256"] for b in ok_batches for r in b["slots"]}
@@ -298,6 +317,8 @@ def main() -> int:
         "per_slot_tok_s_median": round(statistics.median(per_slot), 3),
         "aggregate_tok_s_median": round(statistics.median(aggregates), 3),
         "aggregate_tok_s": [round(x, 3) for x in aggregates],
+        "aggregate_sum_window_tok_s": [round(x, 3) for x in sum_window_rates],
+        "serve_batch": os.environ.get("DS4_V41_SERVE_BATCH") == "1",
         "serving_tok_s_incl_prefill": [round(x, 3) for x in serving],
         "decode_windows_s": decode_windows,
         "slot_timeline": [

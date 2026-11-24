@@ -455,12 +455,58 @@ pub fn run_with_shutdown(cfg: Config, handle: ServerHandle) -> anyhow::Result<()
 
     // Worker loop: process inference serially on this (Metal) thread. Poll the
     // channel with a timeout so shutdown is observed even when idle.
+    // CRSI round 8 (`DS4_V41_SERVE_BATCH=1`): streaming /v1/completions jobs that
+    // arrive together are decoded in one shared pass. After the first such job the
+    // worker waits up to `DS4_V41_SERVE_BATCH_WAIT_MS` (default 500) for up to three
+    // more; anything else that arrives meanwhile is kept, in order, for after.
+    let serve_batch = std::env::var("DS4_V41_SERVE_BATCH").as_deref() == Ok("1");
+    let gather = std::time::Duration::from_millis(
+        std::env::var("DS4_V41_SERVE_BATCH_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(500),
+    );
+    let mut pending: std::collections::VecDeque<Job> = std::collections::VecDeque::new();
     loop {
         if handle.should_stop() {
             break;
         }
-        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+        let next = match pending.pop_front() {
+            Some(j) => Ok(j),
+            None => rx.recv_timeout(std::time::Duration::from_millis(100)),
+        };
+        match next {
             Ok(mut job) => {
+                #[cfg(feature = "metal")]
+                {
+                    if let (true, AnyRunner::Ds41(r)) = (serve_batch, &runner) {
+                        if is_stream_completion(&job.req) {
+                            let mut batch = vec![job];
+                            let deadline = std::time::Instant::now() + gather;
+                            while batch.len() < 4 {
+                                let now = std::time::Instant::now();
+                                if now >= deadline {
+                                    break;
+                                }
+                                match rx.recv_timeout(deadline - now) {
+                                    Ok(j) if is_stream_completion(&j.req) => batch.push(j),
+                                    Ok(j) => pending.push_back(j),
+                                    Err(_) => break,
+                                }
+                            }
+                            if batch.len() > 1 {
+                                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    serve_completions_batch(batch, r, &vocab, &st, cfg.ctx)
+                                }));
+                                if r.is_err() {
+                                    eprintln!("ds4-server: a batched request PANICKED -- connections dropped, server still serving");
+                                }
+                                continue;
+                            }
+                            job = batch.pop().expect("one job");
+                        }
+                    }
+                }
                 // Stop the queue pinger BEFORE any real output: KeepAlive::stop joins its
                 // thread, so the two can never interleave writes on the same socket.
                 if let Some(ka) = job.ka.as_mut() {
@@ -500,6 +546,89 @@ pub fn run_with_shutdown(cfg: Config, handle: ServerHandle) -> anyhow::Result<()
     let _ = acceptor.join();
     eprintln!("ds4-server: stopped");
     Ok(())
+}
+
+/// A streaming `/v1/completions` request: the one shape the batched worker serves.
+fn is_stream_completion(req: &http::Request) -> bool {
+    req.method == "POST"
+        && req.path == "/v1/completions"
+        && serde_json::from_slice::<Value>(&req.body)
+            .ok()
+            .and_then(|v| v.get("stream").and_then(|b| b.as_bool()))
+            .unwrap_or(false)
+}
+
+/// Serve streaming completions together through `generate_ds41_batch`. Each job
+/// keeps its own socket and SSE framing, written exactly as `handle_completions`
+/// writes it. No keepalive pinger runs during the batch's prefill: every client of
+/// this path must tolerate a silent prefill of up to N prompts.
+#[cfg(feature = "metal")]
+fn serve_completions_batch(
+    jobs: Vec<Job>,
+    runner: &crate::backend::V41DecodeRunner,
+    vocab: &Vocab,
+    st: &SpecialTokens,
+    ctx: u32,
+) {
+    let mut reqs = Vec::with_capacity(jobs.len());
+    let mut live: Vec<Job> = Vec::with_capacity(jobs.len());
+    for mut job in jobs {
+        if let Some(ka) = job.ka.as_mut() {
+            ka.stop();
+        }
+        let parsed = serde_json::from_slice::<Value>(&job.req.body)
+            .map_err(|e| format!("invalid JSON: {e}"))
+            .and_then(|v| openai::parse_completion_request(&v, ctx));
+        match parsed {
+            Ok((g, _)) => {
+                if !job.sse_open && http::write_sse_headers(&mut job.stream).is_err() {
+                    continue;
+                }
+                reqs.push(g);
+                live.push(job);
+            }
+            Err(e) => {
+                let _ = http::write_json(&mut job.stream, 400, &err_body(&e));
+            }
+        }
+    }
+    if live.is_empty() {
+        return;
+    }
+    let mut emits: Vec<_> = live
+        .iter_mut()
+        .map(|job| {
+            let id = openai::gen_id();
+            let created = openai::now_secs();
+            let stream = &mut job.stream;
+            move |ev: GenEvent| -> std::io::Result<()> {
+                match ev {
+                    GenEvent::Content(t) => http::write_sse_data(
+                        stream,
+                        &openai::text_completion_chunk(&id, created, model_id(), &t, None),
+                    ),
+                    GenEvent::Done { finish_reason, .. } => {
+                        http::write_sse_data(
+                            stream,
+                            &openai::text_completion_chunk(&id, created, model_id(), "", Some(&finish_reason)),
+                        )?;
+                        http::write_sse_data(stream, "[DONE]")
+                    }
+                    GenEvent::Error(e) => {
+                        http::write_sse_data(stream, &err_body(&e))?;
+                        http::write_sse_data(stream, "[DONE]")
+                    }
+                    _ => Ok(()),
+                }
+            }
+        })
+        .collect();
+    let results = crate::gen::generate_ds41_batch(runner, vocab, st, &reqs, &mut emits);
+    for (i, r) in results.iter().enumerate() {
+        if let Err(e) = r {
+            eprintln!("ds4-server: batched request {i}: connection error: {e}");
+        }
+    }
 }
 
 fn err_body(msg: &str) -> String {

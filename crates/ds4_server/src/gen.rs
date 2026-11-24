@@ -2309,3 +2309,206 @@ fn safe_tail(s: &str) -> usize {
     }
     0
 }
+
+
+/// Serve several DeepSeek-V4.1 requests in ONE decode loop (CRSI round 8,
+/// `DS4_V41_SERVE_BATCH=1`). Each request gets its own session on its own
+/// device slot and is prefilled on its own; while every live request sits at
+/// the same position they decode through `V41DecodeSession::step_batch`, one
+/// shared pass a token. Requests whose prompts differ in length cannot share a
+/// position, so they decode one after another instead (still correct, no
+/// batching). Returns one result per request, in order.
+#[cfg(feature = "metal")]
+pub fn generate_ds41_batch<F>(
+    runner: &V41DecodeRunner,
+    vocab: &Vocab,
+    st: &SpecialTokens,
+    reqs: &[GenReq],
+    emits: &mut [F],
+) -> Vec<std::io::Result<()>>
+where
+    F: FnMut(GenEvent) -> std::io::Result<()>,
+{
+    let n = reqs.len();
+    let profile = std::env::var("DS4_SERVER_PROFILE").ok().as_deref() == Some("1");
+    let mut results: Vec<Option<std::io::Result<()>>> = (0..n).map(|_| None).collect();
+    let mut prompts = Vec::with_capacity(n);
+    let mut tokenize_us = Vec::with_capacity(n);
+    for r in reqs {
+        let t0 = Instant::now();
+        let msgs: Vec<ChatMessage> = r
+            .messages
+            .iter()
+            .map(|(role, c)| ChatMessage { role, content: c })
+            .collect();
+        let p = vocab.build_chat_prompt(st, &msgs, r.think, r.tools.as_deref());
+        observe_prompt_prefix(&p);
+        prompts.push(p);
+        tokenize_us.push(t0.elapsed().as_micros());
+    }
+    let mut sessions = Vec::with_capacity(n);
+    for i in 0..n {
+        match V41DecodeSession::with_slot(runner, i) {
+            Ok(s) => sessions.push(s),
+            Err(e) => {
+                // A slot that cannot open fails every request: the batch shares a runner.
+                for (j, emit) in emits.iter_mut().enumerate() {
+                    results[j] = Some(emit(GenEvent::Error(format!("deepseek-v4.1 batch session {i}: {e}"))));
+                }
+                return results.into_iter().map(|r| r.unwrap()).collect();
+            }
+        }
+    }
+    let mut prefill_us = vec![0u128; n];
+    let mut live = vec![true; n];
+    for i in 0..n {
+        let t1 = Instant::now();
+        let r = sessions[i].prefill(&prompts[i]);
+        prefill_us[i] = t1.elapsed().as_micros();
+        let err = match r {
+            Err(e) => Some(format!("deepseek-v4.1 prefill: {e}")),
+            Ok(_) => logits_fault(sessions[i].logits()).map(|why| format!("deepseek-v4.1 prefill fault: {why}")),
+        };
+        if let Some(msg) = err {
+            results[i] = Some(emits[i](GenEvent::Error(msg)));
+            live[i] = false;
+            continue;
+        }
+        if let Err(e) = emits[i](GenEvent::Prefilled { prompt_tokens: prompts[i].len() }) {
+            results[i] = Some(Err(e));
+            live[i] = false;
+        }
+    }
+
+    let mut rngs: Vec<SampleRng> = reqs.iter().map(|r| SampleRng::new(r.seed)).collect();
+    let mut sinks: Vec<_> = emits
+        .iter_mut()
+        .zip(reqs)
+        .map(|(emit, r)| TokenSink {
+            detok: StreamingDecoder::new(vocab),
+            splitter: ThinkSplitter::new(r.think.enabled()),
+            scanner: ToolScanner::new(r.tools.is_some()),
+            content_acc: String::new(),
+            completion_tokens: 0,
+            finish: "length".to_string(),
+            eos: st.eos,
+            turn_end: -1,
+            stop: &r.stop,
+            emit,
+        })
+        .collect();
+    let (mut t_step, mut t_sample, mut t_emit) = (vec![0u128; n], vec![0u128; n], vec![0u128; n]);
+    let same_len = prompts.iter().all(|p| p.len() == prompts[0].len());
+    let mut batched_steps = 0usize;
+    loop {
+        // Choose each live request's next token; drop the ones that finish.
+        let mut toks: Vec<(usize, i32)> = Vec::new();
+        for i in 0..n {
+            if !live[i] {
+                continue;
+            }
+            if sinks[i].completion_tokens >= reqs[i].max_tokens as usize {
+                live[i] = false;
+                continue;
+            }
+            if let Some(why) = logits_fault(sessions[i].logits()) {
+                let done = sinks[i].completion_tokens;
+                results[i] = Some((sinks[i].emit)(GenEvent::Error(format!(
+                    "deepseek-v4.1 decode fault after {done} tokens: {why}"
+                ))));
+                live[i] = false;
+                continue;
+            }
+            let ts = Instant::now();
+            let tok = sample(sessions[i].logits(), &reqs[i].params, &mut rngs[i]);
+            t_sample[i] += ts.elapsed().as_micros();
+            if tok == st.eos {
+                sinks[i].finish = "stop".to_string();
+                live[i] = false;
+                continue;
+            }
+            let ts = Instant::now();
+            match sinks[i].handle_token(tok) {
+                Ok(true) => {
+                    live[i] = false;
+                    continue;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    results[i] = Some(Err(e));
+                    live[i] = false;
+                    continue;
+                }
+            }
+            t_emit[i] += ts.elapsed().as_micros();
+            toks.push((i, tok));
+        }
+        if toks.is_empty() {
+            break;
+        }
+        let ts = Instant::now();
+        let step_err: Option<String> = if same_len && toks.len() > 1 {
+            let want: Vec<usize> = toks.iter().map(|(i, _)| *i).collect();
+            let tokens: Vec<i32> = toks.iter().map(|(_, t)| *t).collect();
+            let mut refs: Vec<&mut V41DecodeSession> = sessions
+                .iter_mut()
+                .enumerate()
+                .filter(|(i, _)| want.contains(i))
+                .map(|(_, s)| s)
+                .collect();
+            batched_steps += 1;
+            V41DecodeSession::step_batch(&mut refs, &tokens).err().map(|e| e.to_string())
+        } else {
+            let mut err = None;
+            for (i, tok) in &toks {
+                if let Err(e) = sessions[*i].step(*tok) {
+                    err = Some(e.to_string());
+                    break;
+                }
+            }
+            err
+        };
+        let el = ts.elapsed().as_micros();
+        for (i, _) in &toks {
+            t_step[*i] += el;
+        }
+        if let Some(e) = step_err {
+            for (i, _) in &toks {
+                results[*i] = Some((sinks[*i].emit)(GenEvent::Error(format!("deepseek-v4.1 decode step: {e}"))));
+                live[*i] = false;
+            }
+        }
+    }
+    eprintln!(
+        "ds4-batch: {n} requests, {batched_steps} shared steps, prompts {:?}",
+        prompts.iter().map(|p| p.len()).collect::<Vec<_>>()
+    );
+    for i in 0..n {
+        if results[i].is_some() {
+            continue;
+        }
+        let sink = &mut sinks[i];
+        let r = (|| {
+            sink.flush_tail()?;
+            sink.resolve_tools()?;
+            emit_profile(
+                profile,
+                "ok",
+                prompts[i].len(),
+                sink.completion_tokens,
+                tokenize_us[i],
+                prefill_us[i],
+                t_step[i],
+                t_sample[i],
+                t_emit[i],
+            );
+            (sink.emit)(GenEvent::Done {
+                finish_reason: sink.finish.clone(),
+                prompt_tokens: prompts[i].len(),
+                completion_tokens: sink.completion_tokens,
+            })
+        })();
+        results[i] = Some(r);
+    }
+    results.into_iter().map(|r| r.unwrap()).collect()
+}
