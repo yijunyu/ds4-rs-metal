@@ -1042,6 +1042,29 @@
           },
           "source": "prospective",
           "scope": "tool"
+        },
+        {
+          "action": "serve C4 with D (trio + MERGE + PHASE_ATTN_OUT + PHASE_ATTN_HEADS)",
+          "rationale": "rows 210/211: 119 submissions and ~143 ms a step in-process",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5",
+            "metric": "C4 served with D"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "warm-up prefill did not finish within the 50 min cap on a cold page cache; no measurement (row 212)",
+            "value": null,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

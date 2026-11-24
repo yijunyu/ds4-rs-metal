@@ -2494,6 +2494,15 @@
       "status": "MEASURED; noisy host; prediction realised on the D side",
       "extends": "rows 207, 209, 210",
       "date": "2026-11-24"
+    },
+    {
+      "id": "round12_c4_with_the_chain_flags_aborted_cold_warm_up_did_not_finish_in_50_min_2026_11_24",
+      "finding": "Round 12 (prediction flashrsi/v41-flash-decode/predictions/round12.md): pinned C4 run with D (trio + MERGE + PHASE_ATTN_OUT + PHASE_ATTN_HEADS), :8017/:8011 booted out 14:13-15:04 (user-approved), lease held, host load 2-6. The bench command was capped at 50 min (to stay inside the REPL's 2 h limit, row 211) and the run was killed at the cap: the warm-up request had not finished its 1019-token prefill (ds4-server log: listening, 5.1 GiB of windows pinned, no ds4-profile line). The peer lane had aborted its own run at 14:12 for the same reason (cold page cache); m1u showed 3758 free pages and 2.62 M file-backed pages afterwards.",
+      "what_it_settles": "Nothing about D's served KPI: no measurement was taken. Operationally, a cold page cache makes the first prefill on the pinned no-copy path take > 50 min (GPU page faults on the file-backed mapping; row on DS4_V41_PREFAULT measured 0.78 GB/s faulting vs 7.3-7.9 GB/s pread), so a window has to warm the Coder shards with a sequential read before the run.",
+      "disposition": "Rerun round 12 with an explicit warm step (sequential read of the six Coder shards, or DS4_V41_PREFAULT=1) inside the window, and keep the 50 min cap.",
+      "status": "ABORTED (cold cache); no measurement",
+      "extends": "rows 209, 211",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
