@@ -2458,6 +2458,15 @@
       "status": "MEASURED; prediction realised (improved)",
       "extends": "rows 201, 202, 205, 206",
       "date": "2026-11-24"
+    },
+    {
+      "id": "the_round_9_trio_lifts_served_c4_from_4_69_to_5_28_tok_s_2026_11_24",
+      "finding": "CRSI round 10 (prediction flashrsi/v41-flash-decode/predictions/round10.md, written before measurement). Pinned C4 protocol (bench/v41_slots.py --slots 4 --json --dry-run: 1019+128, ctx 262144, warm-up discarded, union-of-windows aggregate), serial worker in both arms, :8017/:8011 booted out 08:20-09:05 (user-approved), lease held, quiet host (load 2.3-2.5, 97% memory free). TRIO (DS4_V41_EXPERT_CACHE=0 DS4_V41_MOE_SLAB=0 DS4_V41_PIN_WINDOWS=1 DS4_V41_DEVICE_ROUTE=1): C4 5.279, per-slot 5.914, decode windows 20.0/21.6/21.8/32.8 s, median chunk gap 0.141-0.143 s, step(engine) 170.0/156.3/168.2/256.1 ms by request, serving incl. prefill 0.646. BASE (expert cache 96): C4 4.689, per-slot 5.015, windows 26.2/32.6/25.0/24.7 s, step 204.1/194.7/192.3/254.2 ms, serving 0.516. In both arms the last-served request's step was ~255 ms (cause unknown, present in both). The per-slot output hashes were cut off in this session's capture, so byte-identity across the four slots is NOT re-confirmed here (it was confirmed in-process on every arm of rows 205-207).",
+      "what_it_settles": "Prediction (trio C4 4.9-5.6, +8-20%) realised: +12.6% on the served KPI, the best C4 this campaign has measured on the pinned protocol (previous best served C4 4.447-4.689). The event-tensor direction's first two steps carry through to serving: pinned device-indexed experts plus the device-side route. Target 17.5 remains 3.3x away; the ceiling argument of row 202 (GPU ~75 ms a token) still bounds a serial single-slot path at ~13 tok/s.",
+      "disposition": "Make the trio the served default only after a run that captures the four slots' output hashes (byte-identity) -- rerun with the full JSON kept. Then step 3: chain project/attention/output/mix into the per-layer buffer (231 -> ~40-50 submissions a token).",
+      "status": "MEASURED; prediction realised (improved); byte-identity capture missing",
+      "extends": "rows 197, 204, 205, 206, 207",
+      "date": "2026-11-24"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

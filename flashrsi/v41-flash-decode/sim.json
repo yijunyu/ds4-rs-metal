@@ -915,6 +915,35 @@
           },
           "source": "prospective",
           "scope": "tool"
+        },
+        {
+          "action": "serve with the round 9 trio: EXPERT_CACHE=0 MOE_SLAB=0 PIN_WINDOWS=1 DEVICE_ROUTE=1",
+          "rationale": "row 207: -80 submissions and 0.907x step in-process; the served KPI should follow",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "4.9-5.6 (+8-20%)",
+            "metric": "C4 served (pinned protocol)"
+          },
+          "observed": {
+            "baseline": 4.689,
+            "delta": "+12.6%",
+            "metric": "C4",
+            "note": "slot hashes not captured this run (row 208)",
+            "per_slot": [
+              5.914,
+              5.015
+            ],
+            "value": 5.279,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 10
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
