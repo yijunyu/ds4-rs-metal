@@ -94,17 +94,23 @@ def one_slot(idx: int, prompt: str, max_tokens: int, barrier, results: list) -> 
         text = []
         stamps = []  # one perf_counter per text chunk (row 198: locate stalls)
         first = None
+        done = False
+        server_errors = []
         for raw in resp:
             line = raw.decode(errors="replace").strip()
             if not line.startswith("data:"):
                 continue
             payload = line[5:].strip()
             if payload == "[DONE]":
+                done = True
                 break
             try:
                 chunk = json.loads(payload)
             except json.JSONDecodeError:
                 continue
+            if isinstance(chunk, dict) and chunk.get("error"):
+                # ds4-server sends GenEvent::Error as a data frame, then [DONE].
+                server_errors.append(chunk["error"])
             piece = chunk.get("choices", [{}])[0].get("text") or ""
             if piece:
                 now = time.perf_counter()
@@ -115,6 +121,12 @@ def one_slot(idx: int, prompt: str, max_tokens: int, barrier, results: list) -> 
         end = time.perf_counter()
         conn.close()
         body = "".join(text)
+        if server_errors:
+            raise RuntimeError(f"server error frame: {server_errors[0]!r}")
+        if not done:
+            # The connection closed before [DONE]: the server died or dropped us.
+            # Round 5's "empty" slot was this -- the server was killed while it queued.
+            raise RuntimeError(f"stream ended without [DONE] after {len(stamps)} chunks")
         if first is None or not body:
             # Row 197: a slot that streams no text (sha e3b0c442...) once counted
             # 127 tokens over a 0.0 s window and inflated the aggregate to 6.751.
