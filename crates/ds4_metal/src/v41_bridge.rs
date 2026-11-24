@@ -12009,6 +12009,7 @@ impl V41Bridge {
     /// when `n_tokens > 1`; at `n_tokens == 1` it is the flat list it has always
     /// been, so production is unaffected.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn encode_routed_moe_n(
         &self,
         cb: &metal::CommandBufferRef,
@@ -12026,6 +12027,100 @@ impl V41Bridge {
         clamp: f32,
         tail: Option<MoeTail<'_>>,
         n_tokens: u32,
+    ) -> Result<RoutedMoeBuffers> {
+        self.encode_routed_moe_core(
+            cb, quant, gate, up, down, selected, layer, x, route_weights, mid_dim, out_dim,
+            n_total_expert, clamp, tail, n_tokens, None,
+        )
+    }
+
+    /// The router (logits matvec + selection) and the routed MoE (+ its chained
+    /// tail) in ONE command buffer, the MoE reading the selection from the
+    /// router's device buffers (CRSI round 9 step 2, `DS4_V41_DEVICE_ROUTE=1`).
+    /// One commit and one wait where the per-stage walk pays three (logits,
+    /// router, MoE). Needs the no-copy expert arm. Returns the selection (read
+    /// after the wait, for taps) and the MoE result.
+    #[allow(clippy::too_many_arguments)]
+    pub fn router_then_routed_moe(
+        &self,
+        ffn_norm: &[f32],
+        gate_inp: &[u8],
+        gate_kind: PlainWeight,
+        n_expert: u32,
+        bias: &[f32],
+        n_expert_used: u32,
+        expert_weight_scale: f32,
+        quant: MoeExpertQuant,
+        gate: ExpertSpan<'_>,
+        up: ExpertSpan<'_>,
+        down: ExpertSpan<'_>,
+        layer: u32,
+        mid_dim: u32,
+        out_dim: u32,
+        clamp: f32,
+        tail: Option<MoeTail<'_>>,
+    ) -> Result<(RouterSelection, RoutedMoe)> {
+        let cb_owned = self.command_buffer_at("routed_moe").to_owned();
+        let cb: &metal::CommandBufferRef = &cb_owned;
+        let rb = self.encode_router_select(
+            cb,
+            &[],
+            bias,
+            n_expert_used,
+            expert_weight_scale,
+            Some(RouterLogits {
+                weight: gate_inp,
+                kind: gate_kind,
+                in_dim: ffn_norm.len() as u32,
+                n_expert,
+                x: ffn_norm,
+                x_dev: None,
+            }),
+        )?;
+        // Placeholders with the right lengths: on the device-route arm the kernel
+        // reads ids and weights from `rb`, never from these.
+        let ids = vec![0i32; n_expert_used as usize];
+        let w = vec![0f32; n_expert_used as usize];
+        let mb = self.encode_routed_moe_core(
+            cb, quant, gate, up, down, &ids, layer, ffn_norm, &w, mid_dim, out_dim, n_expert,
+            clamp, tail, 1, Some((&rb.selected, &rb.weights)),
+        )?;
+        cb.commit();
+        self.wait_and_charge_gpu(cb);
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the router + routed MoE command buffer failed");
+        }
+        self.wait_deferred();
+        let t0 = std::time::Instant::now();
+        let (sel, n1) = rb.read_back_counted();
+        let (moe, n2) = mb.read_back_counted();
+        self.charge_readback(n1 + n2, t0.elapsed().as_nanos() as u64);
+        Ok((sel, moe))
+    }
+
+    fn encode_routed_moe_core(
+        &self,
+        cb: &metal::CommandBufferRef,
+        quant: MoeExpertQuant,
+        gate: ExpertSpan<'_>,
+        up: ExpertSpan<'_>,
+        down: ExpertSpan<'_>,
+        selected: &[i32],
+        layer: u32,
+        x: &[f32],
+        route_weights: &[f32],
+        mid_dim: u32,
+        out_dim: u32,
+        n_total_expert: u32,
+        clamp: f32,
+        tail: Option<MoeTail<'_>>,
+        n_tokens: u32,
+        // CRSI round 9 step 2: the router's own device buffers (selected ids,
+        // route weights). With these the kernel reads the selection where the
+        // router wrote it, so nothing crosses the host between router and MoE.
+        // Only the no-copy arm can take them: the slab and the expert cache both
+        // need the ids on the host to know what to copy.
+        dev_route: Option<(&metal::Buffer, &metal::Buffer)>,
     ) -> Result<RoutedMoeBuffers> {
         let n_tokens = n_tokens as usize;
         if n_tokens == 0 {
@@ -12524,17 +12619,29 @@ impl V41Bridge {
             (x.len() * 4) as u64,
             shared,
         );
-        let wbuf = self.counted_buffer_with_data(
-            route_weights.as_ptr() as *const _,
-            (route_weights.len() * 4) as u64,
-            shared,
-        );
-        let ids_for_kernel: &[i32] = if slab { &slab_ids } else { selected };
-        let idbuf = self.counted_buffer_with_data(
-            ids_for_kernel.as_ptr() as *const _,
-            (ids_for_kernel.len() * 4) as u64,
-            shared,
-        );
+        if dev_route.is_some() && (slab || cache_slots.is_some()) {
+            bail!(
+                "routed MoE: device-side route ids need the no-copy arm \
+                 (DS4_V41_MOE_SLAB=0 and DS4_V41_EXPERT_CACHE=0)"
+            );
+        }
+        let (wbuf, idbuf) = match dev_route {
+            Some((ids, weights)) => (weights.clone(), ids.clone()),
+            None => {
+                let wbuf = self.counted_buffer_with_data(
+                    route_weights.as_ptr() as *const _,
+                    (route_weights.len() * 4) as u64,
+                    shared,
+                );
+                let ids_for_kernel: &[i32] = if slab { &slab_ids } else { selected };
+                let idbuf = self.counted_buffer_with_data(
+                    ids_for_kernel.as_ptr() as *const _,
+                    (ids_for_kernel.len() * 4) as u64,
+                    shared,
+                );
+                (wbuf, idbuf)
+            }
+        };
         // `[token][expert][mid]` for gate/up/mid, `[token][out]` for the
         // projection. The kernels stride all of these by the token axis
         // themselves (`i12`/`token`), so only the ALLOCATION grows here.

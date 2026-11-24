@@ -1120,7 +1120,16 @@ pub fn decode_step<T: StepTap>(
         // is the only consumer of the logits, so the submission between them
         // bought nothing. When the router itself rode in the OUTPUT chain's buffer,
         // the selection is already in hand and nothing is submitted here at all.
-        let logits_sep = if route_chained {
+        // CRSI round 9 step 2 (opt-in, DS4_V41_DEVICE_ROUTE=1): the router and the
+        // routed MoE share ONE submission below (`router_then_routed_moe`), the MoE
+        // reading the selection from the router's device buffers. Only on the
+        // no-copy expert arm, which is the one that needs no host ids.
+        let device_route = std::env::var("DS4_V41_DEVICE_ROUTE").as_deref() == Ok("1")
+            && !route_chained
+            && sel_chained.is_none()
+            && std::env::var("DS4_V41_EXPERT_CACHE").as_deref() == Ok("0")
+            && std::env::var("DS4_V41_MOE_SLAB").as_deref() == Ok("0");
+        let logits_sep = if route_chained || device_route {
             Vec::new()
         } else {
             bridge.matmul_plain(gate_inp, gate_kind, d, n_expert, &ffn_norm)?
@@ -1131,6 +1140,14 @@ pub fn decode_step<T: StepTap>(
         let sel_was_chained = sel_chained.is_some();
         let sel_handle = match sel_chained {
             Some(s) => s,
+            // Selected later, in the MoE's own submission; the host never needs it
+            // before then on this arm (only diagnostics read `sel` below).
+            None if device_route => RouterSelectionHandle::Ready(crate::v41_bridge::RouterSelection {
+                probs: Vec::new(),
+                selected: Vec::new(),
+                weights: Vec::new(),
+                logits: None,
+            }),
             None => {
                 // The single-token walk keeps its own buffer per stage: there is
                 // no second slot to share one with, so it opens `"router"` and
@@ -1365,7 +1382,48 @@ pub fn decode_step<T: StepTap>(
         // outputs are read after the MoE's. Composing encodes shortens the submission
         // queue; it never lets a host read run ahead of the GPU work that produces it.
         //
-        let routed: RoutedMoe = if cpu_moe {
+        let routed: RoutedMoe = if device_route {
+            if cpu_moe {
+                bail!("layer {il}: DS4_V41_DEVICE_ROUTE has no CPU routed-MoE arm");
+            }
+            let (_sel_dev, moe) = bridge.router_then_routed_moe(
+                &ffn_norm,
+                gate_inp,
+                gate_kind,
+                n_expert,
+                &exp_bias,
+                used,
+                EXPERT_WEIGHT_SCALE,
+                quant,
+                espan("ffn_gate_exps.weight")?,
+                espan("ffn_up_exps.weight")?,
+                espan("ffn_down_exps.weight")?,
+                il,
+                ff,
+                d,
+                SWIGLU_CLAMP_EXP,
+                if chained {
+                    Some(MoeTail {
+                        shexp: SharedExpertWeights {
+                            gate: gw,
+                            gate_kind: gk,
+                            up: uw,
+                            up_kind: uk,
+                            down: dw,
+                            down_kind: dk,
+                        },
+                        after_attn: &after_attn,
+                        ffn_split: &ffn_split,
+                        n_hc: hc,
+                        n_ff: ff,
+                        shexp_clamp: SWIGLU_CLAMP_EXP,
+                    })
+                } else {
+                    None
+                },
+            )?;
+            moe
+        } else if cpu_moe {
             eprintln!(
                 "ds4-server: V4.1 layer {il}: CPU routed-MoE fallback for IQ1_M \
                  (slow correctness bridge, not a serving path)"
