@@ -544,8 +544,13 @@ impl<'a> V41DecodeSession<'a> {
         // overwrites the prefix's oldest rows. Put the snapshot's rings back
         // before decoding, and drop the key-cache mirror so its row count is
         // rebuilt from the cloned host cache.
-        self.runner.bridge.window_restore(self.slot, &snap.rings)?;
+        //
+        // Order matters: reset_session_mirrors drops this slot's window rings
+        // as well as its key caches (42adf2b), so it must run BEFORE the
+        // restore. The other order discarded the restored rings at once and
+        // the next step re-uploaded the stale host template instead.
         self.runner.bridge.reset_session_mirrors(self.slot);
+        self.runner.bridge.window_restore(self.slot, &snap.rings)?;
         for t in &snap.tokens {
             self.engram.rows_for(*t)?;
         }
