@@ -2566,6 +2566,15 @@
       "status": "MEASURED; no C4 number",
       "extends": "rows 205, 206, 217, 218",
       "date": "2026-11-25"
+    },
+    {
+      "id": "round15_pin_expert_windows_regresses_prefill_1174s_then_raw_heads_command_buffer_fails_2026_11_25",
+      "finding": "CRSI round 15 (prediction round15.md). New opt-in DS4_V41_PIN_EXPERTS=1 adds each routed-expert tensor window to the PIN_WINDOWS MTLResidencySet when first built. Window 17:13-17:36Z, :8017/:8011 booted out (user-approved), lease held. Prewarm 72.44 GB in 107.3 s. Two single-slot served runs (bench/v41_slots.py --slots 1), trio + PIN_EXPERTS=1, separate server starts. Run a: the pin log climbed to 66.1 GiB (5.1 non-expert + ~61 GiB experts) without an error line; warm-up prefill 1174.5 s (step 176 ms); the timed request then failed: 'deepseek-v4.1 prefill: the raw-heads attention command buffer failed'. Run b (fresh server, page cache warm): pinned to 66.1 GiB within seconds and the first request failed with the same command buffer error after 19 s. vm_stat after a: wired 4.71 M pages (75 GB), free 90 k.",
+      "what_it_settles": "Pinning the expert windows does not stop the stall and breaks the run: prefill is 3.8x slower than round 13's 307 s, and with ~71 GB wired in one residency set the GPU's command buffers fail (an over-committed residency set, as in the GLM ring-pin note). Prediction refuted on both counts. GPU-side soft-fault churn of unpinned expert windows is not fixed by wiring them all.",
+      "disposition": "Keep DS4_V41_PIN_EXPERTS off (opt-in, evidence kept). Next: measure the GPU working-set budget (device.recommendedMaxWorkingSetSize / currentAllocatedSize) at startup, and test raising iogpu.wired_limit_mb (needs the user's sudo) or pinning only a bounded hot subset; the stall cause remains open.",
+      "status": "MEASURED; regressed, no C4 number",
+      "extends": "rows 218, 219",
+      "date": "2026-11-25"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

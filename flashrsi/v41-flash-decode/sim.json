@@ -1256,6 +1256,34 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "routed-expert windows are GPU soft-faulted and the wired set churns, stalling the served prefill",
+      "attempts": [
+        {
+          "action": "DS4_V41_PIN_EXPERTS=1: add every routed-expert tensor window to the PIN_WINDOWS residency set when first built",
+          "rationale": "row 219 showed flat pageins with file-backed pages falling and wired pages churning; wiring the 66 GB expert windows once should stop GPU soft faults",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "< 400 s both runs, byte-identical",
+            "metric": "warm-up prefill s (single slot, twice)"
+          },
+          "observed": {
+            "delta": "+867 vs row 218's 307 s; run b failed in 19 s: raw-heads attention command buffer failed",
+            "metric": "warm-up prefill s",
+            "value": 1174.5,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 15
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

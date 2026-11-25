@@ -12222,10 +12222,21 @@ impl V41Bridge {
                 fresh()
             } else {
                 let mut cache = self.windows.lock().unwrap();
-                cache
-                    .entry((unsafe { sp.bytes.as_ptr().add(base) } as usize, span))
-                    .or_insert_with(fresh)
-                    .clone()
+                let key = (unsafe { sp.bytes.as_ptr().add(base) } as usize, span);
+                if !cache.contains_key(&key) {
+                    let win = fresh();
+                    // CRSI round 15 (DS4_V41_PIN_EXPERTS=1): PIN_WINDOWS pins only the
+                    // ~5 GiB of non-expert windows, so the 66 GB of routed-expert
+                    // windows stay soft-faulted by the GPU and the wired set churns
+                    // (row 219: file-backed 73 -> 20 GB with flat pageins). Pin each
+                    // expert tensor's window into the same residency set when it is
+                    // first built.
+                    if std::env::var("DS4_V41_PIN_EXPERTS").as_deref() == Ok("1") {
+                        self.pin_resident(&win);
+                    }
+                    cache.insert(key, win);
+                }
+                cache[&key].clone()
             };
             Ok((buf, (off - base) as u64))
         };
