@@ -1284,6 +1284,34 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the served prefill stalls when the 72 GB decode working set does not fit beside other tenants' memory",
+      "attempts": [
+        {
+          "action": "diagnostic: two single-slot trio runs with a 20 s sampler of the server footprint and vm_stat; cb_error_text names failed command buffers",
+          "rationale": "rows 218-220 disagree (307 s, never, 1174 s); 35 GB of anon memory sat beside the working set and its owner was unknown",
+          "predicted": {
+            "direction": "high",
+            "magnitude": ">= 25 GB; stalled run shows file-backed < 50 GB with rising pageins",
+            "metric": "ds4-server phys footprint during prefill"
+          },
+          "observed": {
+            "delta": "both runs stalled > 25 min; anon 28 GB + compressor 24 GB belong to a 29 GB ComfyUI started 14:02Z, between the last good window and the first stalled one",
+            "metric": "ds4-server phys footprint",
+            "value": "0.8-2.8 GB",
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 16
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

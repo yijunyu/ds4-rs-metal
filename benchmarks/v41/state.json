@@ -2575,6 +2575,15 @@
       "status": "MEASURED; regressed, no C4 number",
       "extends": "rows 218, 219",
       "date": "2026-11-25"
+    },
+    {
+      "id": "round16_stall_cause_is_a_29gb_comfyui_tenant_started_14_02z_not_our_footprint_2026_11_25",
+      "finding": "CRSI round 16 (prediction round16.md), diagnostic. Window 19:15-20:05Z, :8017/:8011 booted out (user-approved), lease held. Prewarm 72.44 GB in 11.4 s (already cached). Two single-slot served runs, trio without PIN_EXPERTS, separate server starts, 20 s external sampler. Both warm-up requests unanswered at the 25 min cap. ds4-server phys footprint 0.8 -> 2.8 GB (vmmap: IOAccelerator 0.67 GB, MALLOC 0.6 GB; mapped file 170.3 GB virtual). Box: wired swung 2.9 <-> 40-57 GB, file-backed 85 <-> 29-45 GB, free 0.1-11 GB, anonymous 26-35 GB and the compressor 20.7-24.4 GB throughout -- none of it ours. Pageins over 25 min: run a 1.86 M pages (30 GB), run b 0.32 M (5.3 GB). top -o mem: a ComfyUI Python (pid 66161, 127.0.0.1:8188, /Volumes/Data/h3/comfyui, not under launchd) at 29 GB footprint, started 2026-11-25 14:02:55Z -- after row 218's window (13:03-13:32Z, prefill 307 s) and before round 14's (14:27Z), the first of four stalled windows. Spotlight mds_stores at 215% CPU, indexing enabled on /Volumes/Data.",
+      "what_it_settles": "The stall since row 219 is host memory pressure from another tenant, not the engine and not our footprint: ~29 GB of ComfyUI plus ~24 GB compressed leaves less than the 72 GB decode working set, so the GPU's wired set of no-copy expert windows is repeatedly torn down (wired -> 2.9 GB) and rebuilt. Prediction: 'our footprint >= 25 GB' refuted; 'memory pressure' supported with a different owner. Row 220's pin failure is the same pressure seen as a failed command buffer.",
+      "disposition": "A measurement window must also free the ComfyUI tenant (user approval needed; it is not one of the listed services) and ideally pause Spotlight on /Volumes/Data. Then rerun the single-slot check (two prefills < 400 s) and round 14 (trio vs D).",
+      "status": "MEASURED; diagnostic, no C4 number",
+      "extends": "rows 218, 219, 220",
+      "date": "2026-11-25"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

@@ -6870,7 +6870,7 @@ impl V41Bridge {
         self.wait_and_charge_gpu(cb);
         self.wait_deferred();
         if cb.status() == metal::MTLCommandBufferStatus::Error {
-            bail!("the raw-heads attention command buffer failed");
+            bail!("the raw-heads attention command buffer failed: {}", cb_error_text(cb));
         }
         let mut got = vec![0.0f32; out_len];
         unsafe {
@@ -6905,7 +6905,7 @@ impl V41Bridge {
         cb.commit();
         self.wait_and_charge_gpu(cb);
         if cb.status() == metal::MTLCommandBufferStatus::Error {
-            bail!("the raw-heads attention command buffer failed");
+            bail!("the raw-heads attention command buffer failed: {}", cb_error_text(cb));
         }
         let mut got = vec![0.0f32; out_len];
         unsafe {
@@ -13270,4 +13270,30 @@ fn bf16_bytes_to_f32_bytes(weight: &[u8], in_dim: u32, out_dim: u32) -> Result<V
         out[4 * i..4 * i + 4].copy_from_slice(&((bits as u32) << 16).to_le_bytes());
     }
     Ok(out)
+}
+
+
+/// The command buffer's NSError as text (domain, code, description), so a failed
+/// buffer says WHY it failed -- out of memory, a timeout, a page fault -- rather
+/// than only that it did (round 15 saw a bare failure after pinning 66 GiB).
+pub(crate) fn cb_error_text(cb: &metal::CommandBufferRef) -> String {
+    use metal::foreign_types::ForeignTypeRef;
+    use objc::runtime::Object;
+    use objc::{msg_send, sel, sel_impl};
+    unsafe {
+        let cbp = cb.as_ptr() as *mut Object;
+        let err: *mut Object = msg_send![cbp, error];
+        if err.is_null() {
+            return "no NSError".into();
+        }
+        let code: isize = msg_send![err, code];
+        let desc: *mut Object = msg_send![err, description];
+        let s = if desc.is_null() {
+            String::new()
+        } else {
+            let c: *const std::os::raw::c_char = msg_send![desc, UTF8String];
+            if c.is_null() { String::new() } else { std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned() }
+        };
+        format!("code {code}: {s}")
+    }
 }
