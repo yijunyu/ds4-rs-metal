@@ -1,108 +1,156 @@
 #!/usr/bin/env python3
-"""Pre-warm the export's page cache before a measurement.
+"""Make one prompt's decode working set resident in the page cache.
 
-The phase on this machine is page-cache residency (flashrsi history iter 54):
-only ~41% of the 182.7 GB export is resident, the pinned protocol uses the
-memcpy slab path (DS4_V41_SLAB_PREAD=0), and an uncached read runs 178 MB/s
-against 19.6 GB/s cached -- a ~100x term that dwarfs every 5-25% kernel lever.
+The six-shard Coder IQ2_XXS export is ~170 GB and the page cache holds ~104 GB,
+so neither a sequential cat nor a prefill leaves a predictable set resident
+(rows 212-217). A greedy decode of a fixed prompt routes to a fixed set of
+experts, though, and DS4_V41_DUMP_ROUTE writes it out ("pos,layer[,slot],ids").
+This reads exactly that: every non-expert tensor in full, plus, for each routed
+(layer, expert), its slice of ffn_gate_exps / ffn_up_exps / ffn_down_exps,
+with pread in file order.
 
-A single sequential pass warms a region durably, so this reads the shards and
-reports the observed throughput. Run it before an A/B session and the arm order
-stops being confounded with cache luck.
+  python3 bench/v41_prewarm.py [--routes FILE] [--snapshot FILE] [--dry-run]
 
-  python3 bench/v41_prewarm.py            # all shards, MB/s per shard
-  python3 bench/v41_prewarm.py --check    # report without reading (residency probe)
-
-Note: warming 182.7 GB of a 137 GB machine is not fully possible -- the page
-cache is smaller than the working set, so a full pass evicts its own start. The
-figures below are therefore per-shard and printed as measured; treat a shard
-that reads at >1 GB/s as warm and a shard near 178 MB/s as cold.
+Measured layout (2026-11-25): experts 66.0 GB, per_layer_token_embd 110.6 GB
+(indexed by token id), everything else ~6 GB. The embedding table is what made
+a whole-file cat useless: it fills the cache with rows no prompt uses.
 """
-import argparse
-import os
-import time
+import argparse, os, struct, sys, time
 from pathlib import Path
 
-MODEL = Path(os.environ.get("DS4_V41_MODEL", "/Volumes/Data/coder/IQ2_XXS"))
-CHUNK = 1 << 20
+TYPE_SIZE = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 
 
-def shards() -> list[Path]:
-    return sorted(MODEL.glob("*.gguf"))
+def read_str(f):
+    (n,) = struct.unpack("<Q", f.read(8))
+    return f.read(n).decode("utf-8", "replace")
 
 
-def read_shard(path: Path, check: bool) -> tuple[float, float]:
-    """Read (or sample) one shard; return (bytes, MB/s)."""
-    size = path.stat().st_size
-    if check:
-        # Sample the head, middle and tail: one page each is enough to tell a
-        # fully-cold shard (it will block) from a warm one.
-        total, t0 = 0, time.time()
-        with path.open("rb") as f:
-            for off in (0, size // 2, max(0, size - CHUNK)):
-                f.seek(off)
-                total += len(f.read(CHUNK))
-        dt = max(time.time() - t0, 1e-6)
-        # Report the sampled bytes, not the shard size: the caller prints GiB and
-        # a 3 MiB sample against a 110 GiB shard would read as "0.00 GiB".
-        return total, total / dt / 1e6
-
-    total, t0 = 0, time.time()
-    with path.open("rb") as f:
-        while True:
-            b = f.read(CHUNK * 8)
-            if not b:
-                break
-            total += len(b)
-    dt = max(time.time() - t0, 1e-6)
-    return total, total / dt / 1e6
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--check", action="store_true", help="residency probe, do not warm")
-    args = ap.parse_args()
-
-    ss = shards()
-    if not ss:
-        raise SystemExit(f"no .gguf shards under {MODEL} (set DS4_V41_MODEL)")
-    grand = sum(s.stat().st_size for s in ss)
-    print(f"prewarm: {len(ss)} shards, {grand / 2**30:.1f} GiB at {MODEL}")
-    print(f"prewarm: total RAM is smaller than the working set; report is per-shard\n")
-
-    cold, partial = [], []
-    for s in ss:
-        n, mbs = read_shard(s, args.check)
-        # Measured regimes on this machine (history iter 54): a fully-cold region
-        # reads ~178 MB/s, a partially-cached one ~5 GB/s, a hot one ~19 GB/s.
-        # "warm" only above 12 GB/s; 1-12 GB/s is partial and is where the phase
-        # lives, so it must not be reported as warm.
-        if mbs > 12000:
-            ver = "warm"
-        elif mbs > 1000:
-            ver = "PARTIAL"
+def skip_value(f, t):
+    if t in TYPE_SIZE:
+        return f.read(TYPE_SIZE[t])
+    if t == 8:
+        return read_str(f)
+    if t == 9:
+        (it,) = struct.unpack("<I", f.read(4))
+        (n,) = struct.unpack("<Q", f.read(8))
+        if it in TYPE_SIZE:
+            f.seek(TYPE_SIZE[it] * n, 1)
         else:
-            ver = "COLD"
-        print(f"  {s.name[-24:]}: {n / 2**20:6.1f} MiB  {mbs:8.1f} MB/s  {ver}", flush=True)
-        if mbs <= 1000:
-            cold.append(s.name)
-        elif mbs <= 12000:
-            partial.append(s.name)
+            for _ in range(n):
+                skip_value(f, it)
+        return None
+    raise ValueError(f"gguf: unknown kv type {t}")
 
-    print()
-    what = "check" if args.check else "prewarm"
-    print(f"{what}: {len(ss) - len(cold) - len(partial)} warm, "
-          f"{len(partial)} partial, {len(cold)} cold")
-    if cold:
-        print(f"{what}: COLD shards: {cold}")
-    if partial:
-        # Partial is the dangerous case: it reads fast enough to look fine yet
-        # still faults a real fraction of its pages, which is the phase.
-        print(f"{what}: partial shards still faulting pages: {partial}")
-    if not cold and not partial:
-        print(f"{what}: all shards read fully warm; safe to compare arms")
-    return 0
+
+def tensors(path):
+    """[(name, abs_offset)] plus the data end, for one shard."""
+    with open(path, "rb") as f:
+        if f.read(4) != b"GGUF":
+            raise ValueError(f"{path}: not GGUF")
+        (_ver,) = struct.unpack("<I", f.read(4))
+        n_t, n_kv = struct.unpack("<QQ", f.read(16))
+        align = 32
+        for _ in range(n_kv):
+            k = read_str(f)
+            (t,) = struct.unpack("<I", f.read(4))
+            v = skip_value(f, t)
+            if k == "general.alignment" and t == 4:
+                (align,) = struct.unpack("<I", v)
+        info = []
+        for _ in range(n_t):
+            name = read_str(f)
+            (nd,) = struct.unpack("<I", f.read(4))
+            f.seek(8 * nd, 1)
+            _ty, off = struct.unpack("<IQ", f.read(12))
+            info.append((name, off))
+        base = (f.tell() + align - 1) // align * align
+    size = os.path.getsize(path)
+    info.sort(key=lambda x: x[1])
+    out = []
+    for i, (name, off) in enumerate(info):
+        end = info[i + 1][1] if i + 1 < len(info) else size - base
+        out.append((name, base + off, end - off))
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default="/Volumes/Data/coder/IQ2_XXS")
+    ap.add_argument("--routes", help="DS4_V41_DUMP_ROUTE file; without it every expert is read")
+    ap.add_argument("--snapshot", help="DS4_V41_PREFIX_DISK snapshot: its prompt tokens pick the per-token rows")
+    ap.add_argument("--vocab", type=int, default=129280)
+    ap.add_argument("--extra-tokens", type=int, default=0, help="also read rows 0..N-1 (cheap insurance)")
+    ap.add_argument("--n-expert", type=int, default=256)
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+
+    want = set()
+    for line in (open(a.routes) if a.routes else []):
+        p = line.strip().split(",")
+        if len(p) < 3:
+            continue
+        layer = int(p[1])
+        ids = p[3:] if len(p) > 3 and len(p) - 3 in (6, 8) and len(p) - 2 not in (6, 8) else p[2:]
+        for e in ids:
+            if e.strip():
+                want.add((layer, int(e)))
+    per_layer = {}
+    for l, e in want:
+        per_layer.setdefault(l, set()).add(e)
+
+    toks = set(range(a.extra_tokens))
+    if a.snapshot:
+        with open(a.snapshot, "rb") as f:
+            if f.read(8) != b"V41SNAP1":
+                raise SystemExit(f"{a.snapshot}: not a V4.1 prefill snapshot")
+            (n,) = struct.unpack("<Q", f.read(8))
+            toks.update(struct.unpack(f"<{n}i", f.read(4 * n)))
+
+    plan = []  # (path, offset, length)
+    dense = experts = rows = 0
+    for shard in sorted(Path(a.model).glob("*.gguf")):
+        for name, off, ln in tensors(shard):
+            if "_exps." in name:
+                layer = int(name.split(".")[1])
+                sl = ln // a.n_expert
+                chosen = per_layer.get(layer, ()) if a.routes else range(a.n_expert)
+                if not a.routes:
+                    plan.append((shard, off, ln))
+                    experts += ln
+                    continue
+                for e in sorted(chosen):
+                    plan.append((shard, off + e * sl, sl))
+                    experts += sl
+            elif name == "per_layer_token_embd.weight":
+                # 110 GB indexed by token id; one prompt needs ~1k rows of it.
+                rl = ln // a.vocab
+                for t in sorted(toks):
+                    plan.append((shard, off + t * rl, rl))
+                    rows += rl
+            else:
+                plan.append((shard, off, ln))
+                dense += ln
+    print(f"prewarm: {'all experts' if not a.routes else f'{len(want)} (layer, expert) pairs'}; "
+          f"dense {dense / 1e9:.2f} GB + experts {experts / 1e9:.2f} GB + "
+          f"{len(toks)} per-token rows {rows / 1e9:.2f} GB", file=sys.stderr)
+    if a.dry_run:
+        return
+    t = time.perf_counter()
+    plan.sort(key=lambda x: (str(x[0]), x[1]))
+    chunk = 64 << 20
+    fds = {}
+    for path, off, ln in plan:
+        fd = fds.setdefault(path, os.open(path, os.O_RDONLY))
+        end = off + ln
+        while off < end:
+            n = min(chunk, end - off)
+            os.pread(fd, n, off)
+            off += n
+    dt = time.perf_counter() - t
+    tot = dense + experts + rows
+    print(f"prewarm: read {tot / 1e9:.2f} GB in {dt:.1f} s ({tot / 1e9 / dt:.2f} GB/s)", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
