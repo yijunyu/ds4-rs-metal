@@ -1231,6 +1231,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "round 14: prewarm, then trio and D back to back on row 209's protocol",
+          "rationale": "decide whether D's in-process gain survives the served path",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "trio 5.8-6.5, D >= trio x 1.08, byte-identical",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "both warm-ups stalled after a successful prewarm (D prefill 2055 s); pageins flat, wired set churning: GPU-side faulting of unpinned expert windows, not disk; predictions unmeasured",
+            "value": null,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 14
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

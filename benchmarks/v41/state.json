@@ -2557,6 +2557,15 @@
       "status": "MEASURED; byte-identical; noisy host",
       "extends": "rows 209, 210, 211, 217",
       "date": "2026-11-25"
+    },
+    {
+      "id": "round14_trio_vs_d_both_warm_ups_stalled_after_prewarm_gpu_side_residency_churn_not_disk_2026_11_25",
+      "finding": "CRSI round 14 (prediction round14.md). Window 14:27-15:39Z, :8017/:8011 booted out (user-approved), lease held, load 1.9-5.4 at arm start. bench/v41_prewarm.py: 72.44 GB in 42.7 s (1.70 GB/s, mostly already cached). Arm trio: the warm-up request had not answered at the 35 min cap (no profile line). Arm D: warm-up prefill 2054.7 s and its one decode step 2013 ms; no measured slot finished in 35 min. During D at 8-9 min: ds4-server 68% CPU; file-backed pages fell from 4.49 M (73.6 GB, right after prewarm) to 1.19-1.29 M (19-21 GB) while pageins rose by only 161 pages in 20 s; wired pages 3.56-3.61 M (57-58 GB) and moving both ways within 30 s; anonymous 2.19 M (35 GB); free 1.1 M. Samples: 608 of 714 main-thread samples in waitUntilCompleted under router_then_routed_moe, 69 under attention_output_then_after_attention.",
+      "what_it_settles": "Round 13's 307 s prefill did not reproduce 70 min later with the same prewarm on a quieter host, so a resident page cache is necessary but not sufficient. The stall is not disk reads (pageins flat) but the GPU waiting while file-backed pages move into and out of the wired state: the unpinned routed-expert windows (PIN_WINDOWS only pins the 5.1 GiB of non-expert windows) are GPU-faulted page by page and the wired set churns. Both predictions of round 14 are unmeasured; no trio-vs-D verdict.",
+      "disposition": "Pin the routed-expert windows too (residency set over the 66 GB of expert windows, made resident once before the first request), so the GPU never soft-faults them; check the GPU wired limit (iogpu.wired_limit_mb is 0 = default) against 66 + 6 GB. Rerun round 14 only after a single-slot check shows the warm-up prefill under 400 s twice in a row.",
+      "status": "MEASURED; no C4 number",
+      "extends": "rows 205, 206, 217, 218",
+      "date": "2026-11-25"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
