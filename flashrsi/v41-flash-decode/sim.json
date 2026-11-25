@@ -1139,6 +1139,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "warm the page cache inside the window (sequential cat of the six shards) and rerun round 12 (D) with the disk snapshot",
+          "rationale": "row 214: decode was fault-bound on a cold cache; a sequential read runs at pread speed",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5 tok/s, byte-identical",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "cat 170 GB in 10.1 min; warm-up step 2.6 s; first measured slot still never completed, CPU <1% for 40 min: a wait, not a fault; prediction unrealised",
+            "value": null,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

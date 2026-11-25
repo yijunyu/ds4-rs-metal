@@ -2521,6 +2521,15 @@
       "status": "MEASURED; feature works; C4 still unmeasured",
       "extends": "rows 208, 209, 212, 213",
       "date": "2026-11-25"
+    },
+    {
+      "id": "round12_rerun3_warm_cache_and_disk_snapshot_first_c4_slot_still_never_completes_2026_11_25",
+      "finding": "Window 07:49-08:49Z, :8017/:8011 booted out (user-approved), lease held. Warm step: sequential cat of all six Coder shards (170 GB) in 10.1 min (~4.7 GB/s). Then pinned four-slot C4 with D + DS4_V41_PREFIX_CACHE=1 + DS4_V41_PREFIX_DISK: the warm-up adopted the disk snapshot (prefill 3.2 ms) and decoded its token in 2.6 s; the first measured slot adopted the in-memory copy of the same snapshot and then produced no completion in the 50 min cap. ds4-server CPU 81.6% at 5 min, then 0.6-9.3% for the remaining 40 min; load 11-17 at bench start (other tenants). Afterwards, by the user's relayed request, the lease was released first and :8017/:8011 kept down for 20 min for the max-rs lane's starting held-out (its v41_coder_round.py began 08:54:49Z), then restored at 09:09:44Z while that run was still measuring.",
+      "what_it_settles": "Warming the page cache did not unblock the four-slot D run, so the row 214 reading (cold decode faults alone) is incomplete: with the cache warm the server sits at <1% CPU for 40 min on the first measured slot, which looks like a wait that is never satisfied rather than a slow fault. Not yet separated: (a) the chain flags (MERGE/PHASE_*) on a second session in the same server, (b) a session adopted from a snapshot, (c) four concurrent connections. Single-slot D (rows 210/211/214) and four-slot trio without the snapshot (rows 208/209) both complete.",
+      "disposition": "Short isolating windows (<=15 min each, 8 tokens a slot): trio + disk snapshot at four slots, then D at two sequential single-slot requests; sample the stuck process for an MTLSharedEvent / signal wait. Fix before any further C4 run with D.",
+      "status": "MEASURED; no C4 number; hang suspected",
+      "extends": "rows 208, 209, 213, 214",
+      "date": "2026-11-25"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

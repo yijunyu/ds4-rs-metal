@@ -35,3 +35,14 @@ prefilling. The KPI counts decode windows only, so this does not change what
 C4 measures. Predictions: all four slots byte-identical to b3d28506bea89b19
 (the snapshot round trip is exact); C4 6.5-7.5 tok/s; the run finishes in
 < 15 min.
+
+## Rerun 3 (written 2026-11-25, BEFORE measurement)
+
+Row 214: the disk snapshot removes the prefill, but decode is fault-bound on a
+cold page cache (one step 419 s, CPU idle). Rerun 3 adds a warm step inside the
+window, before the server starts: sequential cat of shard 6 (103 GB) then
+shards 1-5 (67 GB), so the non-expert tensors and part of the experts are
+resident. Predictions: the cat runs at >= 5 GB/s (< 35 min); C4 6.5-7.5 tok/s;
+four slots byte-identical to b3d28506bea89b19. If the first slot still stalls,
+the ~110 GB of cache cannot hold the decode's hot set and the protocol needs
+a smaller footprint (expert-cache slab) rather than warming.
