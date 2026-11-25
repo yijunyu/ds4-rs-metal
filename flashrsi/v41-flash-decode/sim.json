@@ -1116,6 +1116,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "persist the pinned prompt's V41PrefillSnapshot to disk (DS4_V41_PREFIX_DISK) and rerun round 12 (D) with it",
+          "rationale": "row 213 showed the stall is the cold per-position prefill; a fresh server that adopts a saved snapshot never prefills",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5 tok/s, byte-identical, run < 15 min",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "prefill removed (3.2 ms for 1019 tokens); decode is also fault-bound on a cold cache (one warm-up step 419 s, CPU idle), no slot finished in 50 min; C4 prediction unrealised",
+            "value": null,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

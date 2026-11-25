@@ -428,6 +428,58 @@ pub struct V41State {
 }
 
 impl V41State {
+    /// Serialise every field, for a prefill snapshot kept on disk. The format is
+    /// private to `V41PrefillSnapshot::save`/`load`: little-endian u64 counts
+    /// and lengths, then raw f32/i32 values.
+    pub fn write_parts(&self, w: &mut dyn std::io::Write) -> std::io::Result<()> {
+        for rows in [&self.window, &self.compressed, &self.index_cache, &self.prev_kv, &self.prev_score] {
+            snap_io::put_u64(w, rows.len() as u64)?;
+            for r in rows.iter() {
+                snap_io::put_f32s(w, r)?;
+            }
+        }
+        snap_io::put_u64(w, self.selected_comp.len() as u64)?;
+        for v in &self.selected_comp {
+            w.write_all(&v.to_le_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// The inverse of `write_parts`, checked against `shape`'s fixed-size
+    /// fields so a snapshot from another export fails here rather than in a
+    /// kernel.
+    pub fn read_parts(r: &mut dyn std::io::Read, shape: &V41Shape) -> Result<Self> {
+        let template = Self::new(shape);
+        let mut vv = |r: &mut dyn std::io::Read, want: &Vec<Vec<f32>>, fixed: bool, what: &str| -> Result<Vec<Vec<f32>>> {
+            let n = snap_io::get_u64(r)? as usize;
+            if n != want.len() {
+                bail!("prefill snapshot: {what} has {n} entries, this export wants {}", want.len());
+            }
+            let mut out = Vec::with_capacity(n);
+            for t in want.iter() {
+                let v = snap_io::get_f32s(r)?;
+                if fixed && v.len() != t.len() {
+                    bail!("prefill snapshot: {what} row of {} values, this export wants {}", v.len(), t.len());
+                }
+                out.push(v);
+            }
+            Ok(out)
+        };
+        let window = vv(r, &template.window, true, "window")?;
+        let compressed = vv(r, &template.compressed, false, "compressed")?;
+        let index_cache = vv(r, &template.index_cache, false, "index_cache")?;
+        let prev_kv = vv(r, &template.prev_kv, true, "prev_kv")?;
+        let prev_score = vv(r, &template.prev_score, true, "prev_score")?;
+        let n = snap_io::get_u64(r)? as usize;
+        let mut selected_comp = Vec::with_capacity(n);
+        for _ in 0..n {
+            let mut b = [0u8; 4];
+            r.read_exact(&mut b)?;
+            selected_comp.push(i32::from_le_bytes(b));
+        }
+        Ok(Self { window, compressed, index_cache, prev_kv, prev_score, selected_comp })
+    }
+
     pub fn new(shape: &V41Shape) -> Self {
         let hd = shape.head_dim as usize;
         Self {
@@ -2766,4 +2818,38 @@ pub fn decode_step_batch<T: StepTap>(
         outs.push(out);
     }
     Ok((outs, reports))
+}
+
+/// Little-endian primitives for the on-disk prefill snapshot.
+pub(crate) mod snap_io {
+    use std::io::{Read, Result, Write};
+
+    pub fn put_u64(w: &mut dyn Write, v: u64) -> Result<()> {
+        w.write_all(&v.to_le_bytes())
+    }
+
+    pub fn get_u64(r: &mut dyn Read) -> Result<u64> {
+        let mut b = [0u8; 8];
+        r.read_exact(&mut b)?;
+        Ok(u64::from_le_bytes(b))
+    }
+
+    pub fn put_f32s(w: &mut dyn Write, v: &[f32]) -> Result<()> {
+        put_u64(w, v.len() as u64)?;
+        let mut buf = Vec::with_capacity(v.len() * 4);
+        for x in v {
+            buf.extend_from_slice(&x.to_le_bytes());
+        }
+        w.write_all(&buf)
+    }
+
+    pub fn get_f32s(r: &mut dyn Read) -> Result<Vec<f32>> {
+        let n = get_u64(r)? as usize;
+        if n > (1usize << 34) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "prefill snapshot: implausible length"));
+        }
+        let mut buf = vec![0u8; n * 4];
+        r.read_exact(&mut buf)?;
+        Ok(buf.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
+    }
 }

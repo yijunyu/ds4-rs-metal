@@ -2512,6 +2512,15 @@
       "status": "MEASURED; no C4 number; cause found",
       "extends": "rows 208, 209, 211, 212",
       "date": "2026-11-24"
+    },
+    {
+      "id": "prefix_snapshot_on_disk_removes_the_cold_prefill_but_cold_decode_faults_still_block_four_slot_c4_2026_11_25",
+      "finding": "New serving feature DS4_V41_PREFIX_DISK=<dir> (with DS4_V41_PREFIX_CACHE=1): a full-prompt V41PrefillSnapshot (V41State, position, logits, device rings) is written once after a real prefill and loaded by a fresh server for the same token sequence. Three windows, :8017/:8011 booted out (user-approved), lease held. (1) 23:48-23:56, single slot, 8 tokens, D config: prefill 469 s (page cache part-warm from the previous runs), snapshot saved to /Volumes/Data/coder/v41-prefix (28 MB, 0.06 s), decode step 139.7 ms, text 4900c760c4857073. (2) 23:57-00:47, pinned four-slot C4 with D + disk snapshot: the warm-up loaded the snapshot, prefilled 0 tokens and decoded its token in 1.8 s (3.7 s request); the first measured slot adopted the prefix and then produced no completion in the 50 min cap. (3) 00:47-00:58, the same with 8 tokens a slot: the warm-up's single decode step took 419 s; ds4-server at 0.2-3.7% CPU throughout; two samples have the main thread in waitUntilCompleted under router_then_routed_moe and attention_output_then_after_attention, i.e. the GPU waiting on page faults for weights.",
+      "what_it_settles": "The disk snapshot works: a fresh server skips the per-position prefill entirely (prefill 3.2 ms for 1019 tokens). It does not make the four-slot run measurable, because DECODE is also fault-bound on a cold page cache: between windows the restored services (llama-server holds ~70 GB) evict the Coder export, and the first decode steps then run at minutes per token with the CPU idle. The served C4 number is therefore a function of page-cache state the protocol never pinned; rows 208/209 measured it warm. Byte-identity of a disk-adopted decode is not yet verified (no slot finished).",
+      "disposition": "Keep DS4_V41_PREFIX_DISK (off by default; a serving convenience with no effect on the KPI's decode windows). Next window: pin the cache before measuring -- read the six shards sequentially with pread speed (cat > /dev/null, ~7 GB/s, ~25 min for 170 GB, and the last ~100 GB stay resident) or extend DS4_V41_PREFAULT to the routed-expert windows -- then rerun round 12 with the disk snapshot.",
+      "status": "MEASURED; feature works; C4 still unmeasured",
+      "extends": "rows 208, 209, 212, 213",
+      "date": "2026-11-25"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

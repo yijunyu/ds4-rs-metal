@@ -23,3 +23,15 @@ DS4_V41_PREFAULT=1 (pread each window once at 7.3-7.9 GB/s before the GPU
 sees it) to the same D config; no code change. Same predictions as above:
 byte-identical, C4 6.5-7.5 tok/s. Additional: the warm-up completes inside
 the 50 min cap; if it does not, PREFAULT is not the bottleneck of the cold path.
+
+## Rerun 2 (written 2026-11-24 23:57, BEFORE measurement)
+
+Cause found (row 213): the per-position prefill on a cold page cache, not the
+step. New serving feature DS4_V41_PREFIX_DISK (with DS4_V41_PREFIX_CACHE=1): a
+full-prompt V41PrefillSnapshot saved to /Volumes/Data/coder/v41-prefix by one
+single-slot run (23:48-23:56, prefill 469 s, 28 MB) is loaded by the fresh
+server, so the warm-up and the four slots adopt the prefix instead of
+prefilling. The KPI counts decode windows only, so this does not change what
+C4 measures. Predictions: all four slots byte-identical to b3d28506bea89b19
+(the snapshot round trip is exact); C4 6.5-7.5 tok/s; the run finishes in
+< 15 min.

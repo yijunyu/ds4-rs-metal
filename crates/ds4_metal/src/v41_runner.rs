@@ -250,6 +250,78 @@ pub struct V41PrefillSnapshot {
     rings: Vec<Option<Vec<f32>>>,
 }
 
+const SNAP_MAGIC: &[u8; 8] = b"V41SNAP1";
+
+impl V41PrefillSnapshot {
+    pub fn tokens(&self) -> &[i32] {
+        &self.tokens
+    }
+
+    /// Write the snapshot to `path` (via a temporary file and a rename, so a
+    /// reader never sees a half-written one). The file is only meaningful for
+    /// the export that produced it; `load` checks the shape-fixed fields.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        use crate::v41_step::snap_io::{put_f32s, put_u64};
+        use std::io::Write;
+        let tmp = path.with_extension("tmp");
+        {
+            let f = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+            let mut w = std::io::BufWriter::new(f);
+            w.write_all(SNAP_MAGIC)?;
+            put_u64(&mut w, self.tokens.len() as u64)?;
+            for t in &self.tokens {
+                w.write_all(&t.to_le_bytes())?;
+            }
+            put_u64(&mut w, self.pos as u64)?;
+            put_f32s(&mut w, &self.logits)?;
+            self.state.write_parts(&mut w)?;
+            put_u64(&mut w, self.rings.len() as u64)?;
+            for ring in &self.rings {
+                match ring {
+                    Some(v) => {
+                        w.write_all(&[1u8])?;
+                        put_f32s(&mut w, v)?;
+                    }
+                    None => w.write_all(&[0u8])?,
+                }
+            }
+            w.flush()?;
+        }
+        std::fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))?;
+        Ok(())
+    }
+
+    pub fn load(path: &Path, shape: &V41Shape) -> Result<Self> {
+        use crate::v41_step::snap_io::{get_f32s, get_u64};
+        use std::io::Read;
+        let f = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+        let mut r = std::io::BufReader::new(f);
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic)?;
+        if &magic != SNAP_MAGIC {
+            bail!("{}: not a V4.1 prefill snapshot", path.display());
+        }
+        let n = get_u64(&mut r)? as usize;
+        let mut tokens = Vec::with_capacity(n);
+        for _ in 0..n {
+            let mut b = [0u8; 4];
+            r.read_exact(&mut b)?;
+            tokens.push(i32::from_le_bytes(b));
+        }
+        let pos = get_u64(&mut r)? as u32;
+        let logits = get_f32s(&mut r)?;
+        let state = V41State::read_parts(&mut r, shape)?;
+        let nr = get_u64(&mut r)? as usize;
+        let mut rings = Vec::with_capacity(nr);
+        for _ in 0..nr {
+            let mut b = [0u8; 1];
+            r.read_exact(&mut b)?;
+            rings.push(if b[0] == 1 { Some(get_f32s(&mut r)?) } else { None });
+        }
+        Ok(Self { tokens, state, pos, logits, rings })
+    }
+}
+
 /// One conversation's worth of state.
 pub struct V41DecodeSession<'a> {
     runner: &'a V41DecodeRunner,
@@ -482,6 +554,12 @@ impl<'a> V41DecodeSession<'a> {
 
     pub fn logits(&self) -> &[f32] {
         &self.logits
+    }
+
+    /// Load a snapshot written by `V41PrefillSnapshot::save`, checked against
+    /// this session's export shape.
+    pub fn load_snapshot(&self, path: &Path) -> Result<V41PrefillSnapshot> {
+        V41PrefillSnapshot::load(path, &self.runner.shape)
     }
 
     /// Positions consumed so far, which is also the next position's index.

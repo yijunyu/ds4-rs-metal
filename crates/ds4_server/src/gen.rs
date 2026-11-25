@@ -192,6 +192,23 @@ struct V41PrefixEntry {
     content_snap: V41PrefillSnapshot,
 }
 
+/// Where `DS4_V41_PREFIX_DISK` keeps the snapshot for `prompt`, or None when
+/// the variable is unset. Named by an FNV-1a hash of the token ids.
+#[cfg(feature = "metal")]
+fn v41_disk_snapshot_path(prompt: &[i32]) -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("DS4_V41_PREFIX_DISK")?;
+    let mut h: u64 = 0xcbf29ce484222325;
+    for t in prompt {
+        for b in t.to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    let dir = std::path::PathBuf::from(dir);
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join(format!("v41-prefix-{h:016x}-{}.snap", prompt.len())))
+}
+
 #[cfg(feature = "metal")]
 static V41_PREFIX_CACHE: std::sync::Mutex<Option<V41PrefixEntry>> = std::sync::Mutex::new(None);
 
@@ -732,6 +749,28 @@ where
                     None
                 }
             });
+        // A miss in memory may still be a hit on disk: `DS4_V41_PREFIX_DISK=<dir>`
+        // keeps full-prompt snapshots across server restarts, so a fresh
+        // server's first request for a known prompt skips the per-position
+        // prefill (seconds per token on a cold page cache, rows 212/213). The
+        // directory is per export: a snapshot is only checked against the
+        // export's shape, not its weights.
+        let hit = hit.or_else(|| {
+            let path = v41_disk_snapshot_path(&prompt)?;
+            match session.load_snapshot(&path) {
+                Ok(s) if s.tokens() == prompt.as_slice() => {
+                    eprintln!("ds4-prefix: loaded {} ({} tokens) from disk", path.display(), prompt.len());
+                    Some((s, true))
+                }
+                Ok(_) => None,
+                Err(e) => {
+                    if path.exists() {
+                        eprintln!("ds4-prefix: ignoring {}: {e}", path.display());
+                    }
+                    None
+                }
+            }
+        });
         if let Some((snap, is_full)) = hit {
             if let Err(err) = session.adopt(&snap) {
                 return emit(GenEvent::Error(format!("deepseek-v4.1 prefix reuse: {err}")));
@@ -739,6 +778,18 @@ where
             reused = session.position() as usize;
             have_full = is_full;
             have_content = !is_full;
+            if is_full {
+                // Seed memory too, so the next exact repeat does not reread the file.
+                let mut lock = V41_PREFIX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if lock.is_none() {
+                    *lock = Some(V41PrefixEntry {
+                        full: prompt.clone(),
+                        full_snap: snap.clone(),
+                        content: Vec::new(),
+                        content_snap: snap,
+                    });
+                }
+            }
         }
     }
     let t1 = Instant::now();
@@ -768,7 +819,20 @@ where
         let full_snap = if have_full {
             lock.as_ref().map(|e| e.full_snap.clone())
         } else {
-            Some(session.snapshot(&prompt))
+            let s = session.snapshot(&prompt);
+            if let Some(path) = v41_disk_snapshot_path(&prompt) {
+                let t = Instant::now();
+                match s.save(&path) {
+                    Ok(()) => eprintln!(
+                        "ds4-prefix: saved {} ({} tokens) in {:.2} s",
+                        path.display(),
+                        prompt.len(),
+                        t.elapsed().as_secs_f64()
+                    ),
+                    Err(e) => eprintln!("ds4-prefix: could not save {}: {e}", path.display()),
+                }
+            }
+            Some(s)
         };
         match (full_snap, content_snap) {
             (Some(full_snap), Some(content_snap)) => {
