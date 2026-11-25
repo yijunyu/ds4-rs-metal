@@ -1208,6 +1208,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "prewarm only the 72 GB working set (experts, dense tensors, the prompt's per_layer_token_embd rows) with bench/v41_prewarm.py, then round 12's D run on row 209's protocol",
+          "rationale": "the 110.6 GB per-token embedding table filled the 104 GB cache under a whole-file cat; the real working set fits",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5 tok/s, step 130-150 ms, prefill <=400 s, byte-identical",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "served path restored: prefill 307 s, steps 142-199 ms, byte-identical b3d28506bea89b19; C4 below prediction, load 9-22; GPU probe not wedged",
+            "value": 5.564,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 13
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

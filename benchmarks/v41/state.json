@@ -2548,6 +2548,15 @@
       "status": "MEASURED; no C4 number",
       "extends": "rows 209, 214, 216",
       "date": "2026-11-25"
+    },
+    {
+      "id": "round13_prewarming_the_72_gb_working_set_restores_the_served_path_d_c4_5_564_byte_identical_2026_11_25",
+      "finding": "CRSI round 13 (prediction round13.md). Window 13:03-13:32Z, :8017/:8011 booted out (user-approved), lease held. Host NOT quiet: load 22.6 at start, 9-20 during. Before it, a GPU health probe (probe_the_n_row_project_against_n_single_rows) read N=1 0.182 ms / N=4 0.495 ms GPU against 0.183 / 0.494 ms on 2026-11-24, so in-memory GPU compute is not wedged. bench/v41_prewarm.py read every expert (66.04 GB), every dense tensor (6.08 GB) and the prompt's 375 per-token embedding rows (0.32 GB): 72.44 GB in 184.6 s (0.39 GB/s, under load). Then pinned four-slot C4 with D on row 209's protocol (no prefix cache): warm-up prefill 307 s, step 141.7 ms; four slots prefilled 181-413 s each, decode steps 162.7-198.9 ms (gap medians 0.143-0.167 s); decode windows 25.51 / 21.51 / 20.85 / 23.43 s; C4 5.564, per slot 5.706; all four slots b3d28506bea89b19. 25.0 min.",
+      "what_it_settles": "The page cache was the cause of rows 212-217: once the real working set (experts + dense + the prompt's embedding rows, 72 GB) is resident, the per-position prefill and the decode return to row 209's range and the served text is byte-identical. The GPU is not wedged. Of round 13's predictions, the step and the byte-identity were realised, the prefill was close (307 s vs <=400 s), the prewarm was slower than predicted (185 s vs <3 min, at load 22), and C4 was not (5.564 vs 6.5-7.5). D does not beat the trio on the served path in this window: gap medians 0.143-0.167 s against the trio's 0.141-0.142 s (row 209), under heavier load. The in-process gain of rows 210/211 (~143 vs ~170 ms) is not visible here.",
+      "disposition": "Make bench/v41_prewarm.py the protocol's warm step (it replaces 'one warm-up discarded' as the cache condition). Rerun trio vs D back to back in one prewarmed, quiet window before keeping D. Tell the max-rs lane its cold-prefill failures are the same cache effect, not a wedged GPU.",
+      "status": "MEASURED; byte-identical; noisy host",
+      "extends": "rows 209, 210, 211, 217",
+      "date": "2026-11-25"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
