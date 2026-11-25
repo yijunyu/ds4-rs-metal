@@ -2530,6 +2530,24 @@
       "status": "MEASURED; no C4 number; hang suspected",
       "extends": "rows 208, 209, 213, 214",
       "date": "2026-11-25"
+    },
+    {
+      "id": "round12d_isolation_no_hang_adopted_sessions_step_at_2_s_both_trio_and_d_2026_11_25",
+      "finding": "Round 12d (prediction round12d.md). Window 10:55-11:07Z, :8017/:8011 booted out (user-approved), lease held, load 2.8. Binary 79e913f. cat of shards 1-5 then 6 in 0.41 min. Arm T (trio, four slots, 8 tokens, DS4_V41_PREFIX_CACHE=1 + disk snapshot): completed in 10.8 min; warm-up step 575 s, then four sequential slots each adopting the snapshot at step 1.98-2.80 s; C4 0.399; all four slots 4900c760c4857073. Arm S (D, one slot, two sequential runs after the warm-up, three adopts in one server): completed in 1.0 min; steps 2.09 / 1.98 / 2.76 s; text 4900c760c4857073.",
+      "what_it_settles": "There is no hang. Rows 214/215's 'stalled' runs were this ~2 s step after an adopt, times 4 x 128 tokens, plus a minutes-long first step. The prediction (T completes, S hangs) is half wrong: both complete, and the chain flags make no difference. The adopted text equals the text after a real prefill (4900c760c4857073, row 214 run 1), so the disk snapshot with the 79e913f order fix is exact. The ~2 s step (vs ~140 ms after a real prefill in the same configuration) is not explained yet.",
+      "disposition": "Do not use the snapshot path for the KPI; run D on row 209's protocol (no prefix cache).",
+      "status": "MEASURED; prediction half unrealised",
+      "extends": "rows 209, 214, 215",
+      "date": "2026-11-25"
+    },
+    {
+      "id": "round12_rerun4_row209_protocol_with_d_warm_up_prefill_took_2715_s_c4_unmeasured_2026_11_25",
+      "finding": "Window 11:08-11:58Z, :8017/:8011 booted out (user-approved), lease held, load 3.5-4.1, nothing else large resident. cat of shards 1-5 then 6 in 0.40 min. Pinned four-slot C4 with D on row 209's protocol (no prefix cache, no snapshot). The warm-up request's 1019-token prefill took 2715 s and its one decode step 2199 ms; the 50 min cap ended the run before any measured slot finished. At the end: 104 GB of file-backed pages, 97% memory reported free, wired 2.8 GB. After the window, by the user's relayed request, the lease was released and :8017/:8011 left DOWN until the max-rs lane's loop logs a newer 'lease released'.",
+      "what_it_settles": "The same protocol gave a 360 s warm-up and a 141 ms step on 2026-11-24 09:23 (row 209), and a 469 s prefill with a 140 ms step on 2026-11-24 23:48 (row 214), but 2715 s and 2.2 s today. The 170 GB export does not fit the ~104 GB page cache, so the order of a sequential cat cannot make it resident, and the per-position prefill and decode run at whatever hit rate the cache happens to give. Served C4 on this export is not reproducible from window to window.",
+      "disposition": "Stop spending stop windows on served C4 until the working set fits: either make the hot set explicit (read only the routed experts this prompt uses, or a smaller-footprint export), or record the step time with a warm, verified cache state as the measurement condition. Discuss with the user before the next window.",
+      "status": "MEASURED; no C4 number",
+      "extends": "rows 209, 214, 216",
+      "date": "2026-11-25"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

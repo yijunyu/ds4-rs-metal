@@ -1162,6 +1162,52 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "isolate the four-slot stall: trio four slots and D one slot x two runs, both on the disk snapshot",
+          "rationale": "separate the chain flags, the adopt path and concurrency",
+          "predicted": {
+            "direction": "n/a",
+            "magnitude": "T completes, S hangs",
+            "metric": "completion"
+          },
+          "observed": {
+            "metric": "completion",
+            "note": "no hang; chain flags irrelevant; adopted text exact; prediction half unrealised",
+            "value": "both complete at ~2 s a step after adopt",
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "rerun round 12 (D) on row 209's protocol after a sequential cat of the shards",
+          "rationale": "row 209 ran without the prefix cache and completed",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5 tok/s, byte-identical, < 25 min",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "warm-up prefill 2715 s, step 2.2 s; the 170 GB export does not fit the 104 GB cache; prediction unrealised",
+            "value": null,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

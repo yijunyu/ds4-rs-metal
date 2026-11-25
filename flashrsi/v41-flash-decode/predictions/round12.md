@@ -46,3 +46,12 @@ resident. Predictions: the cat runs at >= 5 GB/s (< 35 min); C4 6.5-7.5 tok/s;
 four slots byte-identical to b3d28506bea89b19. If the first slot still stalls,
 the ~110 GB of cache cannot hold the decode's hot set and the protocol needs
 a smaller footprint (expert-cache slab) rather than warming.
+
+## Rerun 4 (written 2026-11-25 11:08Z, BEFORE measurement)
+
+Round 12d (row 216): with the disk snapshot every step after an adopt runs at
+~2 s (trio and D alike), against ~140 ms after a real prefill; the earlier
+"hangs" were this. Row 209 ran with no prefix cache (each slot prefilled,
+~180 s). Rerun 4 = row 209's protocol exactly with D: no DS4_V41_PREFIX_CACHE,
+no disk snapshot, plus a sequential cat of the shards first. Prediction:
+byte-identical b3d28506bea89b19 on all four slots; C4 6.5-7.5 tok/s; < 25 min.
