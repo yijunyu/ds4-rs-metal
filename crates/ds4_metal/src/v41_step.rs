@@ -2080,15 +2080,26 @@ pub fn decode_step_batch<T: StepTap>(
             && !cpu_moe
             && !batch_out
             && phase_on(PHASE_MOE_TAIL);
+        // DS4_V41_BATCH_CHAIN_PROJ=1 (opt-in, needs BATCH_PROJ=1 and
+        // BATCH_CHAIN=1): let chain_a run on the layers where the N-row project
+        // left its buffer open (batch_project_open). That buffer is handed to
+        // slot 0 as its project's `cb`, so the chain_a stash makes it the
+        // carrier and every slot's deferred attention + output chain encodes
+        // into it; the layer commits it once before chain_b. The engram
+        // exclusion does not apply there: on that arm every slot's engram
+        // matvec (and its wait) runs in the pre-pass BEFORE the buffer is
+        // opened, so no wait falls while the carrier holds uploads.
+        let chain_proj = batch_project_open
+            && std::env::var("DS4_V41_BATCH_CHAIN_PROJ").as_deref() == Ok("1");
         let chain_a = chain_b
             && !capture
             && attn_chained
             && gather_chained
             && !batch_project
-            && !batch_project_open
+            && (!batch_project_open || chain_proj)
             && phase_on(crate::v41_bridge::PHASE_PROJECT)
             && hck == PlainWeight::F32
-            && !(engram_layer(il) && !need_host);
+            && (chain_proj || !(engram_layer(il) && !need_host));
         chained_a_layers += chain_a as u32;
         chained_b_layers += chain_b as u32;
         // Per slot, in slot order: what the deferred attention needs.
