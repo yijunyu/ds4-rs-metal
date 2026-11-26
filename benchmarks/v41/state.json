@@ -2647,6 +2647,15 @@
       "status": "MEASURED; C4 7.836 new best (host busy)",
       "extends": "rows 209, 227",
       "date": "2026-11-26"
+    },
+    {
+      "id": "round24_batch_chain_proj_c4_8_908_byte_identical_shexp_n_gpu_minus_10ms_no_wall_effect_2026_11_26",
+      "finding": "CRSI round 24 (prediction round24.md). Two levers from parallel worktrees: 6ed9fb8 DS4_V41_BATCH_CHAIN_PROJ (chain_a rides the batched open project), merge 2fc042f DS4_V41_CHAIN_B_SHEXP_N (shared expert + add + round + hc_expand for all slots once inside chain_b's buffer). Two windows 20:04-20:11Z and 20:11-20:17Z, :8017/:8011 booted out (user-approved), lease held, load 5-9. 2-minute snapshot loop, four slots, D + PIN_EXPERTS + SERVE_BATCH + BATCH_PROJ + BATCH_CHAIN + COST, ABBA. Window 1: base 7.701 / 7.789 (step 514/509 ms, cbs 332, GPU 292); +CHAIN_PROJ 8.884 / 8.575 (446/462 ms, cbs 236, GPU 283, chain_a 32 layers; attn_out_chain n128 -> n32, wall 132 -> 35 ms). Window 2 (all with CHAIN_PROJ): base 8.800 / 8.830 (450/449 ms, GPU 283); +SHEXP_N 8.821 / 8.908 (449/445 ms, GPU 273; routed_moe GPU 140 -> 130, wall 188 -> 177). All arms byte-identical b3d28506bea89b19.",
+      "what_it_settles": "New best C4 8.908 (CHAIN_PROJ + SHEXP_N), byte-identical; CHAIN_PROJ alone is +13% (7.75 -> 8.73 median) by removing 96 per-slot commits. SHEXP_N removes 10 ms of GPU (routed_moe 140 -> 130) but no wall time (+0.5%, within noise): the MoE buffer's wall is not bound by its GPU work. Step 445 ms against 273 ms GPU, so ~170 ms a step is still submission/latency; 17.5 needs 229 ms. Predictions: (a) C4 ~9, cbs <= 250 -- realised (8.73, 236); (b) routed_moe GPU <= 105 -- not realised (130); (a)+(b) >= 10 -- not realised.",
+      "disposition": "Keep both flags. The routed_moe site now dominates: wall 177 / GPU 130 ms for n40 -- 4.4 ms a layer of wall for 3.3 ms GPU; the routed experts are read per slot (each slot's own 6 experts). Next: expert-grouped routed MoE across slots (one dispatch over the union of the slots' experts, each expert's weights read once), and cut the remaining 236 cbs toward one per layer (event-tensor step 3).",
+      "status": "MEASURED; C4 8.908 new best",
+      "extends": "rows 228",
+      "date": "2026-11-26"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

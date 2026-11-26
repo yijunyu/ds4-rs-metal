@@ -1476,6 +1476,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "DS4_V41_BATCH_CHAIN_PROJ (chain_a carries the batched project) and DS4_V41_CHAIN_B_SHEXP_N (shared expert + tail N-column in chain_b), parallel worktrees, ABBA",
+          "rationale": "row 228: chain_a was off under BATCH_PROJ (attn_out_chain 126 ms wall) and chain_b's per-slot shexp raised routed_moe GPU 97 -> 140 ms",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "(a) ~9, cbs <= 250; (b) routed_moe GPU <= 105; both >= 10",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+1.07 vs 7.836; (a) 8.73 median, cbs 236; (b) GPU -10 ms, wall +0.5%",
+            "metric": "C4",
+            "value": 8.908,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 24
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
