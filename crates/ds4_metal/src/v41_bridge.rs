@@ -7841,7 +7841,12 @@ impl V41Bridge {
             )?),
         };
         let want_host_on_attn = crate::v41_step::host_settle_on_attention(il, pos);
-        let want_host = router_bufs.is_none() || want_host_on_attn;
+        // DS4_V41_BATCH_CHAIN: the batched walk asks for the five vectors to stay on
+        // the device even without a chained router, so every slot's output chain
+        // can ride one carrier that the walk commits once at the layer boundary.
+        // Only the commit moves; the encoded kernels are the same either way.
+        let defer = after_attn_deferred();
+        let want_host = !defer && (router_bufs.is_none() || want_host_on_attn);
         // When the caller chained the router in, the selection is its whole product and
         // the five f32 vectors below have no consumer: the caller takes them for
         // `tap.see` and drops them in the same breath. Read back only when nothing
@@ -11192,6 +11197,33 @@ pub const PHASE_FLAGS: [&str; 10] = [
 /// text). See `benchmarks/v41/chain_arm.json`. Leaving a 2.5x regression on by
 /// default is not defensible, so the chain is opt-in until someone prices a version
 /// of it that pays.
+thread_local! {
+    static DEFER_AFTER_ATTN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the current thread is inside [`with_after_attn_deferred`].
+fn after_attn_deferred() -> bool {
+    DEFER_AFTER_ATTN.with(|c| c.get())
+}
+
+/// Run `f` with `attention_output_then_after_attention` told NOT to commit and read
+/// back on its fused arm: it returns the read handle and the still-open buffer, as
+/// it does when the router is chained in. Used only by the batched walk under
+/// `DS4_V41_BATCH_CHAIN=1`, which commits that buffer once for all slots and reads
+/// the handles after its single wait. The flag is cleared on every exit, panics
+/// included, so no other caller can observe it.
+pub fn with_after_attn_deferred<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEFER_AFTER_ATTN.with(|c| c.set(false));
+        }
+    }
+    DEFER_AFTER_ATTN.with(|c| c.set(true));
+    let _reset = Reset;
+    f()
+}
+
 pub fn phase_on(flag: &str) -> bool {
     debug_assert!(
         PHASE_FLAGS.contains(&flag),
@@ -12215,6 +12247,85 @@ impl V41Bridge {
         let (moe, n2) = mb.read_back_counted();
         self.charge_readback(n1 + n2, t0.elapsed().as_nanos() as u64);
         Ok((sel, moe))
+    }
+
+    /// `router_then_routed_moe` for N slots at one position, in ONE command buffer
+    /// (`DS4_V41_BATCH_CHAIN=1`, batched walk only).
+    ///
+    /// Per slot it encodes exactly what `router_then_routed_moe` encodes -- the
+    /// router (logits matvec + selection) from that slot's `ffn_norm`, then the
+    /// routed MoE reading the selection from the router's device buffers, with
+    /// that slot's own chained tail -- one slot after another into the same
+    /// buffer. Every slot gets its own uploads and output buffers, and nothing
+    /// waits between the encodes, so the upload pool's cursors are not reset
+    /// under a pending read. One commit and one wait where the per-slot walk
+    /// pays N (or 3N without DEVICE_ROUTE). Results are in slot order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn router_then_routed_moe_n(
+        &self,
+        slots: Vec<(&[f32], Option<MoeTail<'_>>)>,
+        gate_inp: &[u8],
+        gate_kind: PlainWeight,
+        n_expert: u32,
+        bias: &[f32],
+        n_expert_used: u32,
+        expert_weight_scale: f32,
+        quant: MoeExpertQuant,
+        gate: ExpertSpan<'_>,
+        up: ExpertSpan<'_>,
+        down: ExpertSpan<'_>,
+        layer: u32,
+        mid_dim: u32,
+        out_dim: u32,
+        clamp: f32,
+    ) -> Result<Vec<(RouterSelection, RoutedMoe)>> {
+        if slots.is_empty() {
+            bail!("router + routed MoE batch: zero slots");
+        }
+        let cb_owned = self.command_buffer_at("routed_moe").to_owned();
+        let cb: &metal::CommandBufferRef = &cb_owned;
+        let mut bufs = Vec::with_capacity(slots.len());
+        for (ffn_norm, tail) in slots {
+            let rb = self.encode_router_select(
+                cb,
+                &[],
+                bias,
+                n_expert_used,
+                expert_weight_scale,
+                Some(RouterLogits {
+                    weight: gate_inp,
+                    kind: gate_kind,
+                    in_dim: ffn_norm.len() as u32,
+                    n_expert,
+                    x: ffn_norm,
+                    x_dev: None,
+                }),
+            )?;
+            let ids = vec![0i32; n_expert_used as usize];
+            let w = vec![0f32; n_expert_used as usize];
+            let mb = self.encode_routed_moe_core(
+                cb, quant, gate, up, down, &ids, layer, ffn_norm, &w, mid_dim, out_dim, n_expert,
+                clamp, tail, 1, Some((&rb.selected, &rb.weights)),
+            )?;
+            bufs.push((rb, mb));
+        }
+        cb.commit();
+        self.wait_and_charge_gpu(cb);
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the batched router + routed MoE command buffer failed (layer {layer})");
+        }
+        self.wait_deferred();
+        let t0 = std::time::Instant::now();
+        let mut n = 0usize;
+        let mut out = Vec::with_capacity(bufs.len());
+        for (rb, mb) in bufs.iter() {
+            let (sel, n1) = rb.read_back_counted();
+            let (moe, n2) = mb.read_back_counted();
+            n += n1 + n2;
+            out.push((sel, moe));
+        }
+        self.charge_readback(n, t0.elapsed().as_nanos() as u64);
+        Ok(out)
     }
 
     fn encode_routed_moe_core(
