@@ -1305,6 +1305,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "A/B in one window: expert-cache path vs trio + DS4_V41_PIN_EXPERTS=1, 4-minute arms read from per-step cost lines",
+          "rationale": "row 223 put 85 ms a layer between commit and completion of the routed MoE on unpinned whole-tensor no-copy windows",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "A <= 15; B <= 10 or a named residency error",
+            "metric": "routed_moe wall ms a layer"
+          },
+          "observed": {
+            "delta": "B 8x better than 85; no failure without the tenant",
+            "metric": "routed_moe wall ms a layer",
+            "value": "A 45-48, B 7-11",
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 19
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     },

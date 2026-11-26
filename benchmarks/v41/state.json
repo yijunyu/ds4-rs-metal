@@ -2602,6 +2602,15 @@
       "status": "MEASURED; diagnostic, no C4 number",
       "extends": "rows 205, 219-222",
       "date": "2026-11-26"
+    },
+    {
+      "id": "round19_pin_experts_cuts_routed_moe_85_to_10ms_a_layer_without_pressure_cache_path_45ms_2026_11_26",
+      "finding": "CRSI round 19 (prediction round19.md). Window 09:38-09:47Z, :8017/:8011 booted out (user-approved), lease held, host load ~10 (other sessions), no memory tenant above 2 GB. Prewarm 72.44 GB in 22.7 s. Two 4-minute single-slot served arms, read from DS4_V41_COST per-step lines during the prefill. A (expert cache: PIN_WINDOWS=1, EXPERT_CACHE default 72 slots, MOE_SLAB on): routed_moe n=40 1811-1916 ms a step (45-48 ms a layer) for 37 ms of GPU; cbs 306; hits 194-235 / misses 5-46 a step; 85 steps in 4 min; GPU active 41-46%. B (trio + PIN_EXPERTS=1): pinned to 66 GiB with no command-buffer failure; routed_moe 278-455 ms a step (7-11 ms a layer) for 71-165 ms of GPU; cbs 226; 152 steps in 4 min including the pinning; GPU active 61% but at the 389 MHz floor. B's last full step: ~0.91 s wall for ~149 ms GPU, where every other site's wall is 3-10x its GPU time (attn_project 189/32, attention 127/15, attn_out_chain 93/16, indexer_score 81/2, hc_mix_norm 78/7 ms).",
+      "what_it_settles": "Pinning the expert windows removes most of the routed-MoE stall when the box is not under memory pressure (85 -> ~10 ms a layer, 8x); row 220's failure was the 29 GB tenant. The expert-cache path is 4-5x better than unpinned no-copy but 4x worse than pinned. What is left is a per-command-buffer latency of ~3 ms over GPU time across all 226 buffers a step, with the GPU clock at its floor, so the submission count (D: 119) now matters more than kernel time. Prediction A (<= 15 ms a layer) not realised; prediction B (<= 10 ms a layer) realised at the edge.",
+      "disposition": "Next window: the full single-slot prefill and then C4 with D + PIN_EXPERTS=1 (D's 119 submissions a token against the trio's 226), byte-identity checked. Then event-tensor step 3 (one submission a layer).",
+      "status": "MEASURED; partial prefill, no C4 number",
+      "extends": "rows 205, 220, 223",
+      "date": "2026-11-26"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
