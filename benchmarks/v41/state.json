@@ -2620,6 +2620,15 @@
       "status": "MEASURED; C4 5.868 (below best 6.244)",
       "extends": "rows 204, 209, 218, 224",
       "date": "2026-11-26"
+    },
+    {
+      "id": "round21_serve_batch_with_d_pin_experts_c4_5_952_batched_step_666ms_4_75x_single_2026_11_26",
+      "finding": "CRSI round 21 (prediction round21.md). Window 17:13-17:29Z, :8017/:8011 booted out (user-approved), lease held. Prewarm 72.44 GB in 9.4 s. Pinned C4, D + PIN_EXPERTS=1 + DS4_V41_SERVE_BATCH=1. Warm-up prefill 214.0 s (step 259 ms). ds4-batch: 4 requests, 128 shared steps; per-slot prefills 197.3/164.0/151.5/146.1 s, run serially before the batch; shared decode step(engine) 665.97 ms; one 85.35 s decode window for all four slots; C4 5.952, per-slot 1.502; byte-identical b3d28506bea89b19 across the four slots.",
+      "what_it_settles": "With the expert-window stall gone, served batching works and is exact. But a four-slot shared step costs 666 ms, 4.75x the 140 ms single-stream step of row 225, so the four slots share nothing: the batched step is four serial slot steps plus overhead. C4 is 5.95 either way (serial 5.87). Prediction (>= 8.0) not realised. The way past one stream's rate is a step whose cost does not scale with the slot count -- expert-grouped MoE and batched matmuls that read each weight once for all slots (direction B) -- or a cheaper single-slot step (event tensor, one submission a layer).",
+      "disposition": "Next: one window with DS4_V41_COST=1 under SERVE_BATCH to split the 666 ms into GPU time and submission wait per site. If GPU time scales 4x, the kernels read weights per slot and direction B (shared weight reads) is the lever; if wall >> GPU, the submissions are.",
+      "status": "MEASURED; C4 5.952 (below best 6.244)",
+      "extends": "rows 204, 225",
+      "date": "2026-11-26"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
