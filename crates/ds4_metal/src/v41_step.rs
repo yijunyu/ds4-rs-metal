@@ -1558,27 +1558,7 @@ pub fn decode_step<T: StepTap>(
         );
     }
     tap.see(pos, N_LAYER, Stage::Logits, &out)?;
-    if std::env::var("DS4_V41_COST").as_deref() == Ok("1") {
-        let c = bridge.cost();
-        let mut rows: Vec<(&str, u64, u64, u64, u64)> = (0..c.by_site.len())
-            .filter(|&i| c.by_site[i].1 > 0 || c.by_site_ns[i] > 0)
-            .map(|i| (c.by_site[i].0, c.by_site[i].1, c.by_site_ns[i], c.by_site_gpu_ns[i], c.by_site_dispatch[i]))
-            .collect();
-        rows.sort_by(|a, b| b.2.cmp(&a.2));
-        let (spans, taken, declined) = bridge.pread_stats();
-        eprintln!(
-            "ds4-cost-pread: spans={spans} taken={taken} declined={declined}"
-        );
-        eprintln!(
-            "ds4-cost: cbs={} host_charges={} gpu_ms={:.1} out_alloc={} recycled={} pool_keys={} pool_bufs={} pool_mib={:.1} expert_hits={} misses={}",
-            c.command_buffers, c.host_charges, c.gpu_ns as f64 / 1e6,
-            c.out_alloc_bytes, c.out_recycled, c.out_pool_keys, c.out_pool_buffers,
-            c.out_pool_bytes as f64 / (1024.0 * 1024.0), c.expert_hits, c.expert_misses
-        );
-        for (name, n, ns, gpu, disp) in rows {
-            eprintln!("ds4-cost-site: {name} n={n} ms={:.2} gpu_ms={:.2} disp={disp}", ns as f64 / 1e6, gpu as f64 / 1e6);
-        }
-    }
+    print_cost(bridge);
     Ok((out, report))
 }
 
@@ -2817,6 +2797,7 @@ pub fn decode_step_batch<T: StepTap>(
         tap.see(pos, N_LAYER, Stage::Logits, &out)?;
         outs.push(out);
     }
+    print_cost(bridge);
     Ok((outs, reports))
 }
 
@@ -2851,5 +2832,32 @@ pub(crate) mod snap_io {
         let mut buf = vec![0u8; n * 4];
         r.read_exact(&mut buf)?;
         Ok(buf.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
+    }
+}
+
+/// One step's DS4_V41_COST lines (per-site wall, GPU and dispatch counts),
+/// shared by the single-token and the batched walk.
+fn print_cost(bridge: &V41Bridge) {
+    if std::env::var("DS4_V41_COST").as_deref() != Ok("1") {
+        return;
+    }
+    let c = bridge.cost();
+    let mut rows: Vec<(&str, u64, u64, u64, u64)> = (0..c.by_site.len())
+        .filter(|&i| c.by_site[i].1 > 0 || c.by_site_ns[i] > 0)
+        .map(|i| (c.by_site[i].0, c.by_site[i].1, c.by_site_ns[i], c.by_site_gpu_ns[i], c.by_site_dispatch[i]))
+        .collect();
+    rows.sort_by(|a, b| b.2.cmp(&a.2));
+    let (spans, taken, declined) = bridge.pread_stats();
+    eprintln!(
+        "ds4-cost-pread: spans={spans} taken={taken} declined={declined}"
+    );
+    eprintln!(
+        "ds4-cost: cbs={} host_charges={} gpu_ms={:.1} out_alloc={} recycled={} pool_keys={} pool_bufs={} pool_mib={:.1} expert_hits={} misses={}",
+        c.command_buffers, c.host_charges, c.gpu_ns as f64 / 1e6,
+        c.out_alloc_bytes, c.out_recycled, c.out_pool_keys, c.out_pool_buffers,
+        c.out_pool_bytes as f64 / (1024.0 * 1024.0), c.expert_hits, c.expert_misses
+    );
+    for (name, n, ns, gpu, disp) in rows {
+        eprintln!("ds4-cost-site: {name} n={n} ms={:.2} gpu_ms={:.2} disp={disp}", ns as f64 / 1e6, gpu as f64 / 1e6);
     }
 }

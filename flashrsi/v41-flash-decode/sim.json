@@ -1430,6 +1430,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "diagnostic: per-site cost lines for the batched walk (print_cost) and a snapshot-adopting batch path for 2-minute arms",
+          "rationale": "row 226's 666 ms shared step had to be split into GPU time and submission wait per site",
+          "predicted": {
+            "direction": "~4x",
+            "magnitude": "attn_project and routed_moe 3-5x; total >= 3x",
+            "metric": "batched/single GPU ms per site"
+          },
+          "observed": {
+            "delta": "weights are read per slot in the projections; batched walk loses D chaining",
+            "metric": "batched/single GPU ms",
+            "value": "total 303/79 = 3.8x; attn_project 3.9x; routed_moe 2.8x; cbs 876 vs 119",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 22
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

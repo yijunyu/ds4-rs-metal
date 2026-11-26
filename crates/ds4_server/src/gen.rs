@@ -2427,7 +2427,24 @@ where
     let mut live = vec![true; n];
     for i in 0..n {
         let t1 = Instant::now();
-        let r = sessions[i].prefill(&prompts[i]);
+        // DS4_V41_PREFIX_DISK: a known prompt adopts its full-prompt snapshot
+        // instead of the per-position prefill, as the single-request path does.
+        // Only an exact full-prompt match is taken, so the state is the one a
+        // prefill of these tokens leaves (the served text is checked to be
+        // byte-identical by the bench).
+        let disk = v41_disk_snapshot_path(&prompts[i]).and_then(|path| {
+            match sessions[i].load_snapshot(&path) {
+                Ok(s) if s.tokens() == prompts[i].as_slice() => Some((path, s)),
+                _ => None,
+            }
+        });
+        let r = match disk {
+            Some((path, snap)) => {
+                eprintln!("ds4-prefix: batch session {i} adopted {} ({} tokens) from disk", path.display(), prompts[i].len());
+                sessions[i].adopt(&snap)
+            }
+            None => sessions[i].prefill(&prompts[i]).map(|_| ()),
+        };
         prefill_us[i] = t1.elapsed().as_micros();
         let err = match r {
             Err(e) => Some(format!("deepseek-v4.1 prefill: {e}")),

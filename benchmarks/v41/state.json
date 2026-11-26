@@ -2629,6 +2629,15 @@
       "status": "MEASURED; C4 5.952 (below best 6.244)",
       "extends": "rows 204, 225",
       "date": "2026-11-26"
+    },
+    {
+      "id": "round22_batched_step_gpu_303ms_3_8x_single_attn_project_reads_weights_per_slot_876_cbs_2026_11_26",
+      "finding": "CRSI round 22 (prediction round22.md), diagnostic. Two short windows 17:43-17:46Z and 17:47-17:49Z, :8017/:8011 booted out (user-approved), lease held. New: the SERVE_BATCH path adopts the DS4_V41_PREFIX_DISK snapshot on an exact full-prompt match (gen.rs), so each arm runs in ~2 min; the batched walk now prints DS4_V41_COST lines (print_cost shared with the single walk). D + PIN_EXPERTS + COST=1 + PREFIX_CACHE=1 + PREFIX_DISK. Single slot: 6.869 tok/s, step 144.2 ms, per step cbs 119, gpu 79 ms (routed_moe wall 58.4 / gpu 35.0; attn_project 53.3 / 34.2). Four slots batched: C4 6.029 (first window 5.877), shared step 657 ms, per step cbs 876, gpu 303 ms: attn_project n160 wall 204 / gpu 133 (5456 dispatches), routed_moe n160 wall 155 / gpu 97 (320 dispatches), matvec_f32 66 / 3, router 60 / 14, attn_out_chain 36 / 20, shexp 27 / 15. Byte-identical b3d28506bea89b19 in all arms, with the adopted snapshot.",
+      "what_it_settles": "The batched step's GPU time is 3.8x the single step's (303 vs 79 ms): attn_project 3.9x, so the attention projections read every weight once per slot. routed_moe is 2.8x; its dispatches already merge (320 vs 840). The batched walk also loses D's chaining: 876 command buffers a step against 119, 7.4x. Wall/GPU is 2.2 batched against 1.8 single. Two levers bound the four-slot step, and both are needed for 17.5 (a step <= 229 ms): (1) N-column projections that read each weight once for all slots (attn_project 133 -> ~40 ms GPU); (2) the batched walk's submissions brought to D's count. Prediction realised except routed_moe (2.8x, just below 3-5x).",
+      "disposition": "Next: make attn_project in decode_step_batch one N-column matmul per weight (the encode_matvec_args_n path) instead of N matvecs, byte identity checked, in the 2-minute snapshot loop. Then chain the batched walk's submissions.",
+      "status": "MEASURED; diagnostic, C4 6.029",
+      "extends": "rows 202, 225, 226",
+      "date": "2026-11-26"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
