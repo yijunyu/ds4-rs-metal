@@ -12282,6 +12282,18 @@ impl V41Bridge {
         if slots.is_empty() {
             bail!("router + routed MoE batch: zero slots");
         }
+        // DS4_V41_CHAIN_B_SHEXP_N=1: the shared expert and the MoE tail once for
+        // all N slots instead of once per slot. See `router_then_routed_moe_n_wide`
+        // for when it applies and why it is bit-identical; when it does not apply
+        // this falls through to the per-slot encode below, unchanged.
+        if std::env::var("DS4_V41_CHAIN_B_SHEXP_N").as_deref() == Ok("1")
+            && Self::chain_b_shexp_n_applies(&slots)
+        {
+            return self.router_then_routed_moe_n_wide(
+                slots, gate_inp, gate_kind, n_expert, bias, n_expert_used, expert_weight_scale,
+                quant, gate, up, down, layer, mid_dim, out_dim, clamp,
+            );
+        }
         let cb_owned = self.command_buffer_at("routed_moe").to_owned();
         let cb: &metal::CommandBufferRef = &cb_owned;
         let mut bufs = Vec::with_capacity(slots.len());
@@ -12322,6 +12334,221 @@ impl V41Bridge {
             let (sel, n1) = rb.read_back_counted();
             let (moe, n2) = mb.read_back_counted();
             n += n1 + n2;
+            out.push((sel, moe));
+        }
+        self.charge_readback(n, t0.elapsed().as_nanos() as u64);
+        Ok(out)
+    }
+
+    /// Whether `DS4_V41_CHAIN_B_SHEXP_N=1` can take these slots: more than one,
+    /// every slot chained a tail, all tails share one set of shared-expert weights
+    /// and scalars, `n_hc == 4`, and all three shared-expert matvecs are on an arm
+    /// whose grid-y token axis computes each column exactly as the one-token launch
+    /// does (Q5_K, Q6_K, F32, BF16 -- the same set `encode_shared_expert_n` admits).
+    /// `DS4_V41_Q5K_TOK=1` swaps Q5_K's N > 1 launch for a different kernel, so it
+    /// is excluded rather than assumed identical.
+    fn chain_b_shexp_n_applies(slots: &[(&[f32], Option<MoeTail<'_>>)]) -> bool {
+        if slots.len() < 2 {
+            return false;
+        }
+        if std::env::var("DS4_V41_Q5K_TOK").as_deref() == Ok("1") {
+            return false;
+        }
+        let Some(t0) = slots[0].1 else { return false };
+        let has_axis = |k: PlainWeight| {
+            matches!(
+                k,
+                PlainWeight::Q5_K | PlainWeight::Q6_K | PlainWeight::F32 | PlainWeight::BF16
+            )
+        };
+        let w0 = t0.shexp;
+        if t0.n_hc != 4
+            || !(has_axis(w0.gate_kind) && has_axis(w0.up_kind) && has_axis(w0.down_kind))
+        {
+            return false;
+        }
+        let same = |a: &[u8], b: &[u8]| a.as_ptr() == b.as_ptr() && a.len() == b.len();
+        let in_dim = slots[0].0.len();
+        slots.iter().all(|(x, t)| match t {
+            None => false,
+            Some(t) => {
+                x.len() == in_dim
+                    && t.n_hc == t0.n_hc
+                    && t.n_ff == t0.n_ff
+                    && t.shexp_clamp.to_bits() == t0.shexp_clamp.to_bits()
+                    && same(t.shexp.gate, w0.gate)
+                    && same(t.shexp.up, w0.up)
+                    && same(t.shexp.down, w0.down)
+                    && t.shexp.gate_kind == w0.gate_kind
+                    && t.shexp.up_kind == w0.up_kind
+                    && t.shexp.down_kind == w0.down_kind
+            }
+        })
+    }
+
+    /// `router_then_routed_moe_n` with the shared expert and the MoE tail
+    /// encoded ONCE for all N slots (`DS4_V41_CHAIN_B_SHEXP_N=1`).
+    ///
+    /// Per slot it still encodes the router and the routed MoE exactly as the
+    /// per-slot arm does, but with no tail. Then, in the same command buffer:
+    ///
+    /// - the shared expert over the N `ffn_norm` rows stacked in slot order,
+    ///   through `encode_shared_expert_n` -- the encoder the old batched path's
+    ///   `shared_expert_n` uses. Its matvecs are the per-slot arm's kernels with
+    ///   the token on grid y: each threadgroup reads only its own column's input
+    ///   slice and writes only its own output row, so every column's reduction
+    ///   order is the one-token launch's (gated bit-for-bit in
+    ///   `tests/v41_shexp_token_axis.rs`, `v41_q5k_matvec_token_axis.rs` and
+    ///   `v41_f32_matvec_token_axis.rs`). The SwiGLU and BF16 rounds are flat.
+    /// - one `kernel_add2_f32` per slot (routed + shared into a stacked block),
+    ///   bound at that slot's offset: the same elementwise add.
+    /// - one BF16 round over the N blocks and one `kernel_dsv4_hc_expand4` with
+    ///   `n_tokens = N` over stacked residuals and splits, as
+    ///   `round_then_expand_n` does (gated in `tests/v41_hc_expand_token_axis.rs`).
+    #[allow(clippy::too_many_arguments)]
+    fn router_then_routed_moe_n_wide(
+        &self,
+        slots: Vec<(&[f32], Option<MoeTail<'_>>)>,
+        gate_inp: &[u8],
+        gate_kind: PlainWeight,
+        n_expert: u32,
+        bias: &[f32],
+        n_expert_used: u32,
+        expert_weight_scale: f32,
+        quant: MoeExpertQuant,
+        gate: ExpertSpan<'_>,
+        up: ExpertSpan<'_>,
+        down: ExpertSpan<'_>,
+        layer: u32,
+        mid_dim: u32,
+        out_dim: u32,
+        clamp: f32,
+    ) -> Result<Vec<(RouterSelection, RoutedMoe)>> {
+        let n_slots = slots.len();
+        let t0 = slots[0].1.expect("chain_b_shexp_n_applies checked every tail");
+        let n_hc = t0.n_hc;
+        let d = out_dim as usize;
+        let hc_values = (n_hc * out_dim) as usize;
+        let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
+        let in_dim = slots[0].0.len();
+        let mut x_all: Vec<f32> = Vec::with_capacity(n_slots * in_dim);
+        let mut resid_all: Vec<f32> = Vec::with_capacity(n_slots * hc_values);
+        let mut split_all: Vec<f32> = Vec::with_capacity(n_slots * mix_hc);
+        for (x, t) in slots.iter() {
+            let t = t.expect("chain_b_shexp_n_applies checked every tail");
+            if t.after_attn.len() != hc_values {
+                bail!("moe tail: {} residual floats for {n_hc} x {out_dim}", t.after_attn.len());
+            }
+            if t.ffn_split.len() != mix_hc {
+                bail!("moe tail: {} split floats for a {mix_hc}-wide row", t.ffn_split.len());
+            }
+            x_all.extend_from_slice(x);
+            resid_all.extend_from_slice(t.after_attn);
+            split_all.extend_from_slice(t.ffn_split);
+        }
+
+        let cb_owned = self.command_buffer_at("routed_moe").to_owned();
+        let cb: &metal::CommandBufferRef = &cb_owned;
+        let mut bufs = Vec::with_capacity(n_slots);
+        for (ffn_norm, _) in slots.iter() {
+            let ffn_norm: &[f32] = ffn_norm;
+            let rb = self.encode_router_select(
+                cb,
+                &[],
+                bias,
+                n_expert_used,
+                expert_weight_scale,
+                Some(RouterLogits {
+                    weight: gate_inp,
+                    kind: gate_kind,
+                    in_dim: ffn_norm.len() as u32,
+                    n_expert,
+                    x: ffn_norm,
+                    x_dev: None,
+                }),
+            )?;
+            let ids = vec![0i32; n_expert_used as usize];
+            let w = vec![0f32; n_expert_used as usize];
+            let mb = self.encode_routed_moe_core(
+                cb, quant, gate, up, down, &ids, layer, ffn_norm, &w, mid_dim, out_dim, n_expert,
+                clamp, None, 1, Some((&rb.selected, &rb.weights)),
+            )?;
+            bufs.push((rb, mb));
+        }
+
+        let shared = MTLResourceOptions::StorageModeShared;
+        let mkf = |v: &[f32]| {
+            self.counted_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
+        };
+        let xbuf = mkf(&x_all);
+        let shbuf = self.encode_shared_expert_n(
+            cb,
+            &xbuf,
+            x_all.len(),
+            t0.shexp.gate,
+            t0.shexp.gate_kind,
+            t0.shexp.up,
+            t0.shexp.up_kind,
+            t0.shexp.down,
+            t0.shexp.down_kind,
+            out_dim,
+            t0.n_ff,
+            t0.shexp_clamp,
+            n_slots as u32,
+        )?;
+        let blockbuf = self.out_buffer((n_slots * d * 4) as u64, shared);
+        {
+            // routed + shared -> block, per slot, at that slot's row of the
+            // stacked shared output and block. `encode_add2`'s dispatch with
+            // offsets on the bindings.
+            let pso = self.pipeline("kernel_add2_f32")?;
+            let width = pso.max_total_threads_per_threadgroup().min(256);
+            let groups = (out_dim as u64 + width - 1) / width;
+            for (i, (_, mb)) in bufs.iter().enumerate() {
+                let off = (i * d * 4) as u64;
+                let enc = cb.new_compute_command_encoder();
+                self.set_pipeline(enc, &pso);
+                enc.set_bytes(0, 4, &out_dim as *const u32 as *const _);
+                enc.set_buffer(1, Some(&mb.out), 0);
+                enc.set_buffer(2, Some(&shbuf), off);
+                enc.set_buffer(3, Some(&blockbuf), off);
+                self.counted_dispatch(enc, MTLSize::new(groups, 1, 1), MTLSize::new(width, 1, 1));
+                enc.end_encoding();
+            }
+        }
+        self.encode_bf16(cb, &blockbuf, (n_slots * d) as u64)?;
+        let rbuf = mkf(&resid_all);
+        let spbuf = mkf(&split_all);
+        let residbuf = self.out_buffer((n_slots * hc_values * 4) as u64, shared);
+        self.encode_hc_expand_n(
+            cb, &blockbuf, &rbuf, &spbuf, &residbuf, out_dim, n_hc, true, n_slots as u32,
+        )?;
+        cb.commit();
+        self.wait_and_charge_gpu(cb);
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the batched router + routed MoE + wide shared expert command buffer failed (layer {layer})");
+        }
+        self.wait_deferred();
+        let t0 = std::time::Instant::now();
+        let read = |b: &metal::Buffer, off: usize, len: usize| {
+            let mut v = vec![0.0f32; len];
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    (b.contents() as *const f32).add(off),
+                    v.as_mut_ptr(),
+                    len,
+                );
+            }
+            v
+        };
+        let mut n = 0usize;
+        let mut out = Vec::with_capacity(n_slots);
+        for (i, (rb, mb)) in bufs.iter().enumerate() {
+            let (sel, n1) = rb.read_back_counted();
+            let (mut moe, n2) = mb.read_back_counted();
+            moe.tail = Some((read(&blockbuf, i * d, d), read(&residbuf, i * hc_values, hc_values)));
+            moe.shared = Some(read(&shbuf, i * d, d));
+            n += n1 + n2 + (d + hc_values + d) * 4;
             out.push((sel, moe));
         }
         self.charge_readback(n, t0.elapsed().as_nanos() as u64);
