@@ -2611,6 +2611,15 @@
       "status": "MEASURED; partial prefill, no C4 number",
       "extends": "rows 205, 220, 223",
       "date": "2026-11-26"
+    },
+    {
+      "id": "round20_d_pin_experts_prefill_144s_c4_5_868_byte_identical_serial_slots_degrade_2026_11_26",
+      "finding": "CRSI round 20 (prediction round20.md). Host rebooted at ~16:35Z; /Volumes/Data was not mounted after the reboot (so :8017/:8011 could not start); mounted with diskutil mount disk8s1 and services restored, then the window 16:57-17:12Z with :8017/:8011 booted out (user-approved), lease held, no tenant above 4 GB. Prewarm 72.44 GB in 10.1 s (warm from :8017's own load). Pinned four-slot C4, row 209 protocol (serial worker, no prefix cache), D + DS4_V41_PIN_EXPERTS=1. Warm-up prefill 144.1 s (0.14 s a position; row 218's best was 307 s, rows 219-222 never finished). C4 5.868 tok/s, per-slot median 6.164, all four slots byte-identical b3d28506bea89b19. Slot prefills 142.1/141.2/159.2/207.3 s; decode step(engine) 140.3/139.8/184.1/210.9 ms; decode windows 17.99/17.92/23.61/27.05 s; no stalls.",
+      "what_it_settles": "PIN_EXPERTS makes the served path reproducible and fast to prefill: 1019 tokens in 144 s against 307 s at best and 'never' in four windows. The first two slots decode at ~140 ms a step (7.1 tok/s), better than row 209's ~152 ms; the last two slow to 184 and 211 ms, which pulls C4 below row 209 (5.868 vs 6.244). Under the serial worker C4 is bounded by one stream's step, so 17.5 needs slots to decode together.",
+      "disposition": "Keep PIN_EXPERTS=1 in the served config. Next: (1) find why serial slots 3-4 slow by 30-50% (growing residency set, the pool's out_alloc, or host load) -- the cost lines per slot will tell; (2) re-test DS4_V41_SERVE_BATCH=1 (row 204 regressed under the old stall) with D + PIN_EXPERTS, which is the only route past one stream's step.",
+      "status": "MEASURED; C4 5.868 (below best 6.244)",
+      "extends": "rows 204, 209, 218, 224",
+      "date": "2026-11-26"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

@@ -1328,6 +1328,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "served C4 with D + DS4_V41_PIN_EXPERTS=1 on the row 209 protocol",
+          "rationale": "row 224 showed PIN_EXPERTS cuts the routed-MoE wait 85 -> 10 ms a layer; D halves submissions",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-8.5, prefill < 900 s, byte-identical",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "-0.376 vs 6.244; prefill 144 s (realised); slots 3-4 step 184/211 ms vs 140",
+            "metric": "C4",
+            "value": 5.868,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 20
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     },
