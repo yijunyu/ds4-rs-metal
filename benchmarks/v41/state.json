@@ -2638,6 +2638,15 @@
       "status": "MEASURED; diagnostic, C4 6.029",
       "extends": "rows 202, 225, 226",
       "date": "2026-11-26"
+    },
+    {
+      "id": "round23_batch_chain_plus_batch_proj_c4_7_836_byte_identical_new_best_2026_11_26",
+      "finding": "CRSI round 23 (prediction round23.md). Two opt-in levers built in parallel worktrees and merged (620472f DS4_V41_BATCH_PROJ, ed8283f DS4_V41_BATCH_CHAIN, merge 09cf052: the deferred router yields to chain_b, chain_a yields to the open batched project). Window 19:08-19:20Z, :8017/:8011 booted out (user-approved), lease held; the HOST WAS BUSY with other sessions (load 25 falling to 4 over the window), so arms ran ABBA-style. 2-minute snapshot loop, D + PIN_EXPERTS + SERVE_BATCH + PREFIX_DISK + COST, four slots. C4 (step ms, cbs, GPU ms): base 3.397 (1168, 876, 303; load 25) and 5.861 (676, 876, 302; load 4); L1 BATCH_PROJ 6.381 (621, 612, 280); L2 BATCH_CHAIN 7.740 (512, 239, 291) and 7.067 (560); L1+L2 7.836 (506, 332, 291) and 7.689 (515). Every arm byte-identical b3d28506bea89b19. Under L2: chain_a 39 layers, chain_b 40; routed_moe n40 wall 187 / GPU 140 (router + shexp + tail now per slot inside it, up from 97); attn_project n67 GPU 116. Under L1+L2 chain_a is off (it yields to the open project), so attn_out_chain is n128 wall 126 / GPU 72 and cbs 332.",
+      "what_it_settles": "New best C4 7.836, byte-identical (+25% over row 209's 6.244). Chaining the batched walk's submissions (876 -> 239) is the larger lever; shared projections cut attn_project GPU 133 -> 60 ms. GPU per step is still ~291 ms, so the step's floor is ~13.7 tok/s even with no submission overhead; 17.5 needs GPU <= 229 ms. Two regressions inside the win: chain_b's per-slot shared expert and tail put routed_moe GPU up 97 -> 140 ms, and in L1+L2 the attention chains are per slot again (126 ms wall) because chain_a yields to the batched project. Predictions: L1 6.9-7.2 got 6.38 (partial); L2 7.7-8.9 got 7.07-7.74 (edge); L1+L2 >= 10 got 7.8 (not realised).",
+      "disposition": "Next, in parallel worktrees: (a) let chain_a carry the batched open project (one carrier: N-column project + all slots' attention + output chains), so L1+L2 keeps chain_a; (b) chain_b's shared expert and MoE tail as N-column (shared_expert_n inside the MoE command buffer) to win back the 43 ms of GPU. Then measure in a quiet window.",
+      "status": "MEASURED; C4 7.836 new best (host busy)",
+      "extends": "rows 209, 227",
+      "date": "2026-11-26"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

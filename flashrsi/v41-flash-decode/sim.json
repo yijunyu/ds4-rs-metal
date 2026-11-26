@@ -1453,6 +1453,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "DS4_V41_BATCH_PROJ (N-column projections + batched router logits) and DS4_V41_BATCH_CHAIN (one submission per layer phase for all slots), built in parallel worktrees, merged, ABBA-measured",
+          "rationale": "row 227: projections read weights per slot (GPU 133 vs 34 ms) and the batched walk lost D's chaining (876 vs 119 cbs)",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "L1 6.9-7.2; L2 7.7-8.9; L1+L2 >= 10; byte-identical",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+1.59 vs 6.244 best; L1 6.38, L2 7.07-7.74, L1+L2 7.69-7.84; GPU 291 ms floor",
+            "metric": "C4",
+            "value": 7.836,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 23
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
