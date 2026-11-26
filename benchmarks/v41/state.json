@@ -2584,6 +2584,15 @@
       "status": "MEASURED; diagnostic, no C4 number",
       "extends": "rows 218, 219, 220",
       "date": "2026-11-25"
+    },
+    {
+      "id": "round17_no_tenant_no_pressure_and_the_single_slot_prefill_still_stalls_2026_11_26",
+      "finding": "CRSI round 17 (prediction round17.md). After a host reboot, ComfyUI gone, Spotlight indexing on /Volumes/Data disabled (mdutil -i off). Window 08:22-09:18Z, :8017/:8011 booted out (user-approved), lease held. Top tenants before the run: mds_stores 1.5 GB, Virtualization 1.2 GB. Prewarm 72.44 GB in 73.1 s. Two single-slot served runs, trio, separate server starts, 20 s sampler. Both warm-up requests unanswered at the 25 min cap. Run a: free 40-47 GB throughout, anonymous 8-11 GB, compressor 5 GB, file-backed 50-70 GB, wired only 15-33 GB and oscillating, pageins 0.38 M pages (6 GB) over 25 min. Between runs file-backed fell to 7.9 GB (cache dropped); run b re-read 5.4 M pages (88 GB) and then behaved like run a (wired 25-40 GB). git diff 689e30b (row 209, trio C4 6.244) .. 2e5bc89 (row 212, the first stall) touches nothing under crates/ or bench/; the export files are unchanged since 2026-11-03.",
+      "what_it_settles": "Row 221's tenant explanation is refuted as the whole cause: with 40 GB free, no tenant above 2 GB, and the cache warm, the served single-slot prefill still does not finish in 25 min. The engine code on the default path is the same as at row 209, so the change since 2026-11-24 ~10Z is environmental or in GPU state, not in our code.",
+      "disposition": "Next window: a 10-minute diagnostic only -- sudo powermetrics gpu_power (GPU active residency and frequency) plus a process sample during the stall, to tell a GPU that is grinding from a GPU that is idle while the host waits. Compare with the in-process step bench (row 211, 143 ms a step) in the same window.",
+      "status": "MEASURED; no C4 number",
+      "extends": "rows 209, 212, 219-221",
+      "date": "2026-11-26"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",

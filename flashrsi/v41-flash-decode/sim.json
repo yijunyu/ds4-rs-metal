@@ -1310,6 +1310,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "remove the 29 GB ComfyUI tenant and Spotlight indexing, then two single-slot trio runs with the sampler",
+          "rationale": "row 221 found a 29 GB tenant started between the last good and the first stalled window",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "< 400 s in both runs",
+            "metric": "warm-up prefill s"
+          },
+          "observed": {
+            "delta": "40 GB free, no tenant > 2 GB; still stalled",
+            "metric": "warm-up prefill s",
+            "value": ">1500 (both unanswered)",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 17
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
