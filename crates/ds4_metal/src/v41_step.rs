@@ -1696,6 +1696,9 @@ pub fn decode_step_batch<T: StepTap>(
         pre[0] = 1.0;
     }
 
+    // DS4_V41_BATCH_CHAIN: how many layers took each chained phase this step,
+    // printed with the DS4_V41_COST lines so an arm that never switched shows.
+    let (mut chained_a_layers, mut chained_b_layers) = (0u32, 0u32);
     for il in 0..N_LAYER {
         // Everything below that depends only on `il` and `pos` is decided once
         // for the layer: all N slots sit at the same position and read the same
@@ -1985,6 +1988,59 @@ pub fn decode_step_batch<T: StepTap>(
             }
         }
         let mut carrier: Option<metal::CommandBuffer> = None;
+        // DS4_V41_BATCH_CHAIN=1 (opt-in): bring D's submission chaining to the
+        // batched walk, one submission per layer phase for ALL slots.
+        //
+        // `chain_b`: the router + routed MoE + MoE tail of every slot in ONE
+        // command buffer (`router_then_routed_moe_n`), which is what the single
+        // walk's DEVICE_ROUTE arm runs per token, slot after slot. Same condition
+        // as the single walk's `device_route` (plus the tail it chains), so the
+        // per-slot kernels are the single walk's under D. Replaces, per layer, N
+        // logits matvecs, N routers, N routed MoEs, the batched shared expert and
+        // the batched tail.
+        //
+        // `chain_a`: every slot's project + attention + output chain in ONE
+        // carrier, committed once at the layer boundary. The output chain is told
+        // not to commit (`with_after_attn_deferred`) and hands back its read
+        // handle; the five vectors are read after the layer's single wait, which
+        // `chain_b` is the only consumer of (hence chain_a needs chain_b). The
+        // attention of every slot is encoded AFTER the slot loop, so on a layer
+        // whose project or compressor/indexer settle on the host (and so wait,
+        // which resets the upload pool) no upload of an uncommitted buffer is
+        // live across those waits. On a non-settling layer the projects ride the
+        // carrier too. Not taken on an engram layer that does not settle (the
+        // engram matvec waits between slots while the carrier holds a project),
+        // nor when capturing (taps would see the deferred, empty vectors).
+        let batch_chain = n_tokens > 1
+            && std::env::var("DS4_V41_BATCH_CHAIN").as_deref() == Ok("1");
+        let chain_b = batch_chain
+            && std::env::var("DS4_V41_DEVICE_ROUTE").as_deref() == Ok("1")
+            && std::env::var("DS4_V41_EXPERT_CACHE").as_deref() == Ok("0")
+            && std::env::var("DS4_V41_MOE_SLAB").as_deref() == Ok("0")
+            && !route_chained
+            && !router_after_chained
+            && !cpu_moe
+            && !batch_out
+            && phase_on(PHASE_MOE_TAIL);
+        let chain_a = chain_b
+            && !capture
+            && attn_chained
+            && gather_chained
+            && !batch_project
+            && phase_on(crate::v41_bridge::PHASE_PROJECT)
+            && hck == PlainWeight::F32
+            && !(engram_layer(il) && !need_host);
+        chained_a_layers += chain_a as u32;
+        chained_b_layers += chain_b as u32;
+        // Per slot, in slot order: what the deferred attention needs.
+        let mut chain_stash: Vec<(
+            Vec<f32>,
+            Vec<f32>,
+            metal::Buffer,
+            metal::Buffer,
+            metal::Buffer,
+            Option<metal::CommandBuffer>,
+        )> = Vec::new();
         for i in 0..n_tokens {
             let slot = slot_of[i];
             let state = &mut *states[i];
@@ -2318,6 +2374,16 @@ pub fn decode_step_batch<T: StepTap>(
                 out_stash.push((heads, residual.clone(), attn_split.clone(), proj.split_dev.clone()));
                 continue;
             }
+            if chain_a {
+                // The attention and output chain run after the loop. A project
+                // that encoded into a buffer and left it open (no host read)
+                // becomes the carrier, so the next slot's project rides it.
+                if let Some(cb) = proj.cb.as_ref() {
+                    carrier = Some(cb.clone());
+                }
+                chain_stash.push((residual, attn_split, window_dev, proj.q, proj.split_dev, proj.cb));
+                continue;
+            }
             let mut proj_cb = proj.cb;
             let (low, block, after_attn, ffn_split, ffn_norm, sel_chained, attn_after, chain_cb) =
                 bridge.attention_output_then_after_attention(
@@ -2370,7 +2436,7 @@ pub fn decode_step_batch<T: StepTap>(
             tap.see(pos, il, Stage::FfnSplit, &ffn_split)?;
             tap.see(pos, il, Stage::FfnNorm, &ffn_norm)?;
 
-            let logits_sep = if route_chained {
+            let logits_sep = if route_chained || chain_b {
                 Vec::new()
             } else {
                 bridge.matmul_plain(gate_inp, gate_kind, d, n_expert, &ffn_norm)?
@@ -2378,6 +2444,14 @@ pub fn decode_step_batch<T: StepTap>(
             let sel_was_chained = sel_chained.is_some();
             let sel_handle = match sel_chained {
                 Some(s) => s,
+                // DS4_V41_BATCH_CHAIN: selected in phase B, in the MoE's own
+                // submission, as the single walk's DEVICE_ROUTE arm does.
+                None if chain_b => RouterSelectionHandle::Ready(crate::v41_bridge::RouterSelection {
+                    probs: Vec::new(),
+                    selected: Vec::new(),
+                    weights: Vec::new(),
+                    logits: None,
+                }),
                 None => {
                     // The router rides in the layer's carrier when this slot has
                     // one, and opens `"router"` when it does not. It does NOT
@@ -2446,6 +2520,85 @@ pub fn decode_step_batch<T: StepTap>(
                 sel_was_chained,
                 logits_sep,
             });
+        }
+
+        if chain_a {
+            for (i, (residual, attn_split, window_dev, q_dev, split_dev, proj_cb)) in
+                chain_stash.drain(..).enumerate()
+            {
+                let state: &V41State = &*states[i];
+                let attended = n_comp.min(512);
+                let n_raw = (pos + 1).min(128);
+                let raw_start = (pos + 1 - n_raw) % 128;
+                let attn_decode = AttentionDecode {
+                    q: &[],
+                    q_dev: Some(&q_dev),
+                    raw_kv: &[],
+                    raw_kv_dev: Some(&window_dev),
+                    n_raw,
+                    raw_cap: 128,
+                    raw_start,
+                    comp_kv: &[],
+                    sinks: &sinks,
+                    n_head,
+                    head_dim,
+                    round: true,
+                    gather: if n_comp != 0 {
+                        Some(GatherKv {
+                            source: &state.compressed[own],
+                            ids: &state.selected_comp[..attended as usize],
+                            source_rows: n_comp,
+                        })
+                    } else {
+                        None
+                    },
+                };
+                // The project's open buffer when it left one (it IS the carrier),
+                // else the carrier an earlier slot's output chain opened, else
+                // none and the output chain opens it.
+                let cb_in = proj_cb.or_else(|| carrier.clone());
+                let mut heads: Vec<f32> = Vec::new();
+                let (low, block, after_attn, ffn_split, ffn_norm, _sel, attn_after, chain_cb) =
+                    crate::v41_bridge::with_after_attn_deferred(|| {
+                        bridge.attention_output_then_after_attention(
+                            &mut heads, head_dim, n_head, pos, il, ratio != 0, low_arm, bw, bk,
+                            shape.n_out_group * shape.n_lora_o, d, &residual, &attn_split, fw, fk,
+                            &hc_ffn_scale, &hc_ffn_base, &ffn_norm_w, d, hc, SINKHORN_ITERS,
+                            HC_EPS, eps, Some(attn_decode), None, Some(&split_dev), cb_in,
+                        )
+                    })?;
+                let cb = chain_cb.with_context(|| {
+                    format!("DS4_V41_BATCH_CHAIN: layer {il} slot {}: the output chain handed no buffer back", slot_of[i])
+                })?;
+                if attn_after.is_none() {
+                    bail!(
+                        "DS4_V41_BATCH_CHAIN: layer {il} slot {}: the output chain settled on the host",
+                        slot_of[i]
+                    );
+                }
+                tap.see(pos, il, Stage::AttnLow, &low)?;
+                tap.see(pos, il, Stage::Block, &block)?;
+                tap.see(pos, il, Stage::AfterAttn, &after_attn)?;
+                tap.see(pos, il, Stage::FfnSplit, &ffn_split)?;
+                tap.see(pos, il, Stage::FfnNorm, &ffn_norm)?;
+                phase_a_cbs.push(cb.clone());
+                carrier = Some(cb);
+                phase_a.push(SlotPhaseA {
+                    block,
+                    after_attn,
+                    ffn_split,
+                    ffn_norm,
+                    sel_handle: RouterSelectionHandle::Ready(crate::v41_bridge::RouterSelection {
+                        probs: Vec::new(),
+                        selected: Vec::new(),
+                        weights: Vec::new(),
+                        logits: None,
+                    }),
+                    attn_after,
+                    sel_was_chained: false,
+                    logits_sep: Vec::new(),
+                });
+            }
         }
 
         if batch_out {
@@ -2587,7 +2740,7 @@ pub fn decode_step_batch<T: StepTap>(
             // between slots at one position. It is checked here, once per slot,
             // exactly where the one-pass version checked it.
             let tail_ok = attn_after.is_none() && !after_attn.is_empty() && !ffn_split.is_empty();
-            if !tail_ok && attn_after.is_some() {
+            if !tail_ok && attn_after.is_some() && !chain_a {
                 bail!(
                     "decode_step_batch: layer {il}, position {pos}: the attention did not \
                      settle on the host (attn_after handle present, after_attn {} floats, \
@@ -2619,6 +2772,68 @@ pub fn decode_step_batch<T: StepTap>(
         //
         // The norms are stacked contiguously in slot order, which is what the
         // per-token strides require.
+// DS4_V41_BATCH_CHAIN: the router, routed MoE and tail of every slot in ONE
+        // submission. Consumes `slots_b`, so the shared-expert batch and the
+        // per-slot loop below see no slots and `pending_tail` stays empty.
+        if chain_b && !slots_b.is_empty() {
+            let shexp = SharedExpertWeights {
+                gate: gw,
+                gate_kind: gk,
+                up: uw,
+                up_kind: uk,
+                down: dw,
+                down_kind: dk,
+            };
+            let inputs: Vec<(&[f32], Option<MoeTail<'_>>)> = slots_b
+                .iter()
+                .map(|sb| {
+                    (
+                        sb.ffn_norm.as_slice(),
+                        Some(MoeTail {
+                            shexp,
+                            after_attn: &sb.after_attn,
+                            ffn_split: &sb.ffn_split,
+                            n_hc: hc,
+                            n_ff: ff,
+                            shexp_clamp: SWIGLU_CLAMP_EXP,
+                        }),
+                    )
+                })
+                .collect();
+            let outs = bridge.router_then_routed_moe_n(
+                inputs, gate_inp, gate_kind, n_expert, &exp_bias, used, EXPERT_WEIGHT_SCALE, quant,
+                span_gate, span_up, span_down, il, ff, d, SWIGLU_CLAMP_EXP,
+            )?;
+            for (i, (sb, (sel, routed))) in slots_b.iter().zip(outs).enumerate() {
+                let slot = slot_of[i];
+                if std::env::var("DS4_V41_SEL_DEBUG").is_ok() {
+                    eprintln!(
+                        "ds4-seldebug: pos={pos} layer={il} slot={slot} batch_chain selected={:?} weights={:?}",
+                        sel.selected, sel.weights,
+                    );
+                }
+                tap.see(pos, il, Stage::RouteLogits, sel.logits.as_deref().unwrap_or(&[]))?;
+                if let Ok(path) = std::env::var("DS4_V41_DUMP_ROUTE") {
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                        let ids: Vec<String> = sel.selected.iter().map(|e| e.to_string()).collect();
+                        let _ = writeln!(f, "{pos},{il},{slot},{}", ids.join(","));
+                    }
+                }
+                let shared = routed.shared.clone().unwrap_or_default();
+                tap.see(pos, il, Stage::MoeShared, &shared)?;
+                tap.see(pos, il, Stage::MoeRouted, &routed.out)?;
+                let (moe_block, next_residual) = routed.tail.clone().with_context(|| {
+                    format!("DS4_V41_BATCH_CHAIN: layer {il} slot {slot}: the chained MoE tail came back empty")
+                })?;
+                tap.see(pos, il, Stage::MoeBlock, &moe_block)?;
+                residuals[i] = next_residual;
+                *pres[i] = sb.ffn_split[..hc as usize].to_vec();
+                tap.see(pos, il, Stage::Residual, &residuals[i])?;
+                reports[i].fused_attn_output = fused_attn_output;
+            }
+            slots_b.clear();
+        }
         let shared_wide: Option<Vec<f32>> = if slots_b.len() > 1 {
             let mut stacked: Vec<f32> = Vec::with_capacity(slots_b.len() * d as usize);
             for s in slots_b.iter() {
@@ -2796,6 +3011,11 @@ pub fn decode_step_batch<T: StepTap>(
         }
         tap.see(pos, N_LAYER, Stage::Logits, &out)?;
         outs.push(out);
+    }
+    if std::env::var("DS4_V41_COST").as_deref() == Ok("1") {
+        eprintln!(
+            "ds4-cost-batch: slots={n_tokens} batch_chain_a_layers={chained_a_layers} batch_chain_b_layers={chained_b_layers}"
+        );
     }
     print_cost(bridge);
     Ok((outs, reports))
