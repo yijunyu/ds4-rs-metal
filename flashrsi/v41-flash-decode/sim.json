@@ -1282,6 +1282,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "diagnostic: powermetrics GPU residency + per-site cost lines + sample during the stalled single-slot prefill",
+          "rationale": "row 222 removed tenants and memory pressure; need to tell a grinding GPU from an idle GPU the host waits on",
+          "predicted": {
+            "direction": "low",
+            "magnitude": "< 30%",
+            "metric": "GPU HW active residency during stall"
+          },
+          "observed": {
+            "delta": "routed_moe 85-92 ms wall a layer vs 1.1 ms GPU",
+            "metric": "GPU HW active residency",
+            "value": "19.6-27.5%",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 18
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     },

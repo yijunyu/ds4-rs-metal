@@ -2593,6 +2593,15 @@
       "status": "MEASURED; no C4 number",
       "extends": "rows 209, 212, 219-221",
       "date": "2026-11-26"
+    },
+    {
+      "id": "round18_gpu_idle_78pct_routed_moe_85ms_wall_per_layer_vs_1ms_gpu_commit_to_start_residency_2026_11_26",
+      "finding": "CRSI round 18 (prediction round18.md), diagnostic. Window 09:22-09:35Z, :8017/:8011 booted out (user-approved), lease held, no tenant above 2 GB. Prewarm 72.44 GB in 22.9 s. One single-slot served run, trio + DS4_V41_COST=1, stopped at ~12 min. powermetrics gpu_power at ~4 and ~8 min: GPU HW active residency 19.6-27.5%, active frequency 642-729 MHz (mostly the 648 MHz state), GPU power 0.37-0.60 W. Per-step cost lines during the prefill: cbs=226, gpu_ms 103-112 a step; routed_moe n=40 ms=3382-3666 with gpu_ms=42-43, i.e. ~85-92 ms wall a layer against ~1.1 ms of GPU execution; every other site < 0.25 s a step. A 3 s sample: 916 of 1242 main-thread samples in waitUntilCompleted under router_then_routed_moe. wired 26-35 GB, file-backed 75-84 GB, pageins +53 k pages in 4 min.",
+      "what_it_settles": "The served prefill is ~4 s a position because each routed-MoE command buffer spends ~85 ms between commit and completion while the GPU executes ~1 ms of it and sits 78% idle. It is not compute, not disk and not memory pressure; it is the per-command-buffer cost of making the three whole-tensor no-copy expert windows (~2.6 GB of file-backed pages a layer) resident, and it matches the 85.75 ms a layer the MOE_PREFETCH note measured earlier. Prediction (GPU active < 30%) realised.",
+      "disposition": "Test, with 4-minute arms read from the per-step cost lines rather than full prefills: (1) the expert-cache path (DS4_V41_EXPERT_CACHE on: selected experts copied into GPU-owned buffers, no no-copy expert windows); (2) PIN_EXPERTS with the NSError now printed. Keep whichever has routed_moe wall near its gpu_ms.",
+      "status": "MEASURED; diagnostic, no C4 number",
+      "extends": "rows 205, 219-222",
+      "date": "2026-11-26"
     }
   ],
   "note": "Warm served decode on UD-IQ1_S: 16 generated tokens after three 16-token warm-ups, eight measured runs, 5-token prompt, greedy. Target is the stock-llama.cpp reference above, not a same-harness measurement.",
