@@ -1914,9 +1914,25 @@ pub fn decode_step_batch<T: StepTap>(
         // q_a / q_b / kv streamed once for all N rows. Only the host-readback
         // form exists, so it is taken only where the per-slot call would read
         // back anyway (need_host).
+        // CRSI round 23, lever 1 (opt-in, DS4_V41_BATCH_PROJ=1): shared weight
+        // reads on the served config. It turns on the host-readback batch above
+        // AND its chained twin below, which is the arm config D takes on the 32
+        // layers that do not settle on the host (DS4_V41_MERGE=1 with the fused
+        // output chain and chained heads). There the per-slot walk opens one
+        // "attn_project" buffer per slot and streams q_a / q_b / kv once per
+        // slot; the twin encodes every slot's mix+norm and ONE N-row projection
+        // into a single buffer that it hands, still open, to slot 0's output
+        // chain -- the buffer slot 0 would have opened itself. Slots 1.. get the
+        // carrier exactly as the per-slot project's Passenger arm returns it
+        // (None when there is no open carrier, so their output chain opens its
+        // own). Every slot's inputs are its own host residual/gates and its own
+        // window, so moving their projection ahead of slot 0's attention changes
+        // no value; the N-row kernels are the single-row kernels on the grid-y
+        // token axis (gated 0 differ).
+        let batch_proj = n_tokens > 1 && std::env::var("DS4_V41_BATCH_PROJ").as_deref() == Ok("1");
         let batch_project = n_tokens > 1
             && need_host
-            && std::env::var("DS4_V41_BATCH_PROJECT").as_deref() == Ok("1")
+            && (std::env::var("DS4_V41_BATCH_PROJECT").as_deref() == Ok("1") || batch_proj)
             && phase_on(crate::v41_bridge::PHASE_PROJECT)
             && hck == PlainWeight::F32
             // Only arms with a gated token axis; a Q8_0 projection layer keeps
@@ -1924,6 +1940,19 @@ pub fn decode_step_batch<T: StepTap>(
             && [qak, qbk, kvk].iter().all(|k| {
                 matches!(k, PlainWeight::Q5_K | PlainWeight::Q6_K | PlainWeight::Q8_0 | PlainWeight::F32 | PlainWeight::BF16)
             });
+        // The chained twin: only where the per-slot project would take its
+        // chained arm (PHASE_PROJECT on, F32 mix) AND the attention rides the
+        // output chain's buffer (attn_chained), so nothing reads q on the host
+        // between the project and the commit of the buffer that carries it.
+        let batch_project_open = batch_proj
+            && !need_host
+            && attn_chained
+            && phase_on(crate::v41_bridge::PHASE_PROJECT)
+            && hck == PlainWeight::F32
+            && [qak, qbk, kvk].iter().all(|k| {
+                matches!(k, PlainWeight::Q5_K | PlainWeight::Q6_K | PlainWeight::Q8_0 | PlainWeight::F32 | PlainWeight::BF16)
+            });
+        let mut pre_open_cb: Option<metal::CommandBuffer> = None;
         // Round 7 (opt-in, DS4_V41_BATCH_ATTN_OUT=1): the attention output, the
         // HC expand + mix+norm and the router logits for every slot in ONE
         // submission (attention_output_mix_batch). Only on the arm the per-slot
@@ -1944,9 +1973,27 @@ pub fn decode_step_batch<T: StepTap>(
             });
         // Per slot, what the batched output needs: (heads, residual, attn_split, split_dev).
         let mut out_stash: Vec<(Vec<f32>, Vec<f32>, Vec<f32>, metal::Buffer)> = Vec::new();
+        // The same lever's router half (DS4_V41_BATCH_PROJ_ROUTER=0 turns it off
+        // for attribution): where the logits are computed on the host and the
+        // selection is not chained, the per-slot walk pays one "matvec_f32"
+        // submission + wait and one "router" submission + wait per slot. Here
+        // the N ffn_norm rows go through ONE N-row logits matvec (F32/BF16:
+        // the gated grid-y token axis) and the N router selections ride one
+        // passenger buffer, committed with the layer's single wait, the same
+        // encode the own-buffer arm runs.
+        let defer_router = batch_proj
+            && std::env::var("DS4_V41_BATCH_PROJ_ROUTER").as_deref() != Ok("0")
+            && !batch_out
+            && out_fused
+            && attn_chained
+            && !route_chained
+            && !router_after_chained
+            && matches!(gate_kind, PlainWeight::F32 | PlainWeight::BF16);
+        let mut deferred_router: Vec<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>)> =
+            Vec::with_capacity(n_tokens);
         let mut pre_projected: Vec<Option<(Vec<f32>, metal::Buffer, crate::v41_bridge::HcProject)>> =
             (0..n_tokens).map(|_| None).collect();
-        if batch_project {
+        if batch_project || batch_project_open {
             let mut res_after: Vec<Vec<f32>> = Vec::with_capacity(n_tokens);
             let mut wins: Vec<metal::Buffer> = Vec::with_capacity(n_tokens);
             for i in 0..n_tokens {
@@ -1973,12 +2020,23 @@ pub fn decode_step_batch<T: StepTap>(
             let res_refs: Vec<&[f32]> = res_after.iter().map(|v| v.as_slice()).collect();
             let gate_refs: Vec<&[f32]> = pres.iter().map(|v| v.as_slice()).collect();
             let win_refs: Vec<(&metal::Buffer, usize)> = wins.iter().map(|b| (b, window_slot)).collect();
-            let projs = bridge.hc_mix_norm_then_project_batch(
-                &res_refs, &gate_refs, &win_refs, hcw, hck, &hc_attn_scale, &hc_attn_base,
-                &attn_norm_w, hc, SINKHORN_ITERS, HC_EPS, qaw, qak, &attn_q_a_norm_w, qbw, qbk,
-                kvw, kvk, &attn_kv_a_norm_w, d, shape.n_lora_q, n_head, head_dim, pos, ratio != 0,
-                eps, 1,
-            )?;
+            let projs = if batch_project_open {
+                let (projs, cb) = bridge.hc_mix_norm_then_project_batch_open(
+                    &res_refs, &gate_refs, &win_refs, hcw, hck, &hc_attn_scale, &hc_attn_base,
+                    &attn_norm_w, hc, SINKHORN_ITERS, HC_EPS, qaw, qak, &attn_q_a_norm_w, qbw,
+                    qbk, kvw, kvk, &attn_kv_a_norm_w, d, shape.n_lora_q, n_head, head_dim, pos,
+                    ratio != 0, eps, 1,
+                )?;
+                pre_open_cb = Some(cb);
+                projs
+            } else {
+                bridge.hc_mix_norm_then_project_batch(
+                    &res_refs, &gate_refs, &win_refs, hcw, hck, &hc_attn_scale, &hc_attn_base,
+                    &attn_norm_w, hc, SINKHORN_ITERS, HC_EPS, qaw, qak, &attn_q_a_norm_w, qbw,
+                    qbk, kvw, kvk, &attn_kv_a_norm_w, d, shape.n_lora_q, n_head, head_dim, pos,
+                    ratio != 0, eps, 1,
+                )?
+            };
             drop(res_refs);
             for (i, ((r, wb), p)) in res_after.into_iter().zip(wins).zip(projs).enumerate() {
                 pre_projected[i] = Some((r, wb, p));
@@ -1993,8 +2051,15 @@ pub fn decode_step_batch<T: StepTap>(
             // Round 6 step 3: a slot whose mix+project ran in the layer's
             // batched pre-pass takes its residual, window and projection from
             // there; every other slot runs the per-slot code below unchanged.
-            let (mut residual, window_dev, proj) = if let Some(pp) = pre_projected[i].take() {
-                pp
+            let (mut residual, window_dev, proj) = if let Some((r, wb, mut p)) = pre_projected[i].take() {
+                if batch_project_open {
+                    // The buffer the per-slot project would have returned: the
+                    // batched one for the first slot (it opened nothing else,
+                    // carrier is None there), else the open carrier, if any.
+                    debug_assert!(p.cb.is_none());
+                    p.cb = pre_open_cb.take().or_else(|| carrier.clone());
+                }
+                (r, wb, p)
             } else {
             let mut residual = residuals[i].clone();
 
@@ -2370,6 +2435,24 @@ pub fn decode_step_batch<T: StepTap>(
             tap.see(pos, il, Stage::FfnSplit, &ffn_split)?;
             tap.see(pos, il, Stage::FfnNorm, &ffn_norm)?;
 
+            if defer_router {
+                // The logits and the selection run for all slots after this
+                // loop. Only the carrier bookkeeping the per-slot tail does is
+                // kept here, so the layer's commit is unchanged.
+                if sel_chained.is_some() || attn_after.is_some() || ffn_norm.len() != d as usize {
+                    bail!(
+                        "layer {il}: DS4_V41_BATCH_PROJ router arm needs ffn_norm on the host and no \
+                         chained selection ({} norm floats)",
+                        ffn_norm.len()
+                    );
+                }
+                if let Some(cb) = chain_cb.or_else(|| proj_cb.take()) {
+                    phase_a_cbs.push(cb.clone());
+                    carrier = Some(cb);
+                }
+                deferred_router.push((block, after_attn, ffn_split, ffn_norm));
+                continue;
+            }
             let logits_sep = if route_chained {
                 Vec::new()
             } else {
@@ -2448,6 +2531,55 @@ pub fn decode_step_batch<T: StepTap>(
             });
         }
 
+        if !deferred_router.is_empty() {
+            let ne = n_expert as usize;
+            let mut x = Vec::with_capacity(deferred_router.len() * d as usize);
+            for e in &deferred_router {
+                x.extend_from_slice(&e.3);
+            }
+            // A carrier still open here would hold uploads from the pooled
+            // buffers, and the logits matvec's wait below clears the pool's
+            // cursors, so the router's uploads could overwrite them before the
+            // carrier ran. No reachable config leaves one open (the output chain
+            // commits whenever the router is not chained), but settle it first
+            // if one ever is: the values are the same, only the sync is earlier.
+            if let Some(cb) = carrier.take() {
+                cb.commit();
+                bridge.wait_and_charge_gpu(&cb);
+            }
+            let logits_all =
+                bridge.matmul_plain_n(gate_inp, gate_kind, d, n_expert, &x, deferred_router.len() as u32)?;
+            if carrier.is_none() {
+                carrier = Some(bridge.open_command_buffer("router"));
+            }
+            for (i, (block, after_attn, ffn_split, ffn_norm)) in deferred_router.drain(..).enumerate() {
+                let logits_sep = logits_all[i * ne..(i + 1) * ne].to_vec();
+                let (sel_handle, back) = bridge.router_select(
+                    &logits_sep,
+                    &exp_bias,
+                    used,
+                    EXPERT_WEIGHT_SCALE,
+                    None,
+                    match carrier.as_ref() {
+                        Some(c) => carry::Buffers::Passenger(c),
+                        None => carry::Buffers::None,
+                    },
+                )?;
+                if let Some(cb) = back {
+                    carrier = Some(cb);
+                }
+                phase_a.push(SlotPhaseA {
+                    block,
+                    after_attn,
+                    ffn_split,
+                    ffn_norm,
+                    sel_handle,
+                    attn_after: None,
+                    sel_was_chained: false,
+                    logits_sep,
+                });
+            }
+        }
         if batch_out {
             let heads_v: Vec<Vec<f32>> = out_stash.iter().map(|s| s.0.clone()).collect();
             let res_refs: Vec<&[f32]> = out_stash.iter().map(|s| s.1.as_slice()).collect();

@@ -2801,6 +2801,12 @@ impl V41Bridge {
 
     /// A command buffer, counted and ATTRIBUTED. Every call site goes through
     /// this so neither the count nor the attribution can drift from the code.
+    /// `command_buffer_at`, owned, for a walk that fills one buffer with
+    /// several passenger stages and commits it itself.
+    pub fn open_command_buffer(&self, label: &'static str) -> metal::CommandBuffer {
+        self.command_buffer_at(label).to_owned()
+    }
+
     fn command_buffer_at(&self, label: &'static str) -> &metal::CommandBufferRef {
         {
             let now = std::time::Instant::now();
@@ -4573,6 +4579,151 @@ impl V41Bridge {
         kv_format: u32,
     ) -> Result<Vec<HcProject>> {
         let n = residuals_hc.len();
+        let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
+        let cb_owned = self.command_buffer_at("attn_project").to_owned();
+        let cb: &metal::CommandBufferRef = &cb_owned;
+        let (splits, norms, qrbuf, qs, kvs) = self.encode_hc_mix_norm_then_project_batch(
+            cb, residuals_hc, gates, windows, mix_weight, mix_kind, scale, base, norm_weight, n_hc,
+            sinkhorn_iters, hc_eps, q_a, q_a_kind, q_a_norm, q_b, q_b_kind, kv_w, kv_kind, kv_a_norm,
+            n_embd, n_lora_q, n_head, head_dim, pos, compressed, eps, kv_format,
+        )?;
+        cb.commit();
+        self.wait_and_charge_gpu(cb);
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the batched HC mix + attention-project command buffer failed");
+        }
+        let read = |buf: &metal::Buffer, off: usize, len: usize| {
+            let mut v = vec![0.0f32; len];
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    (buf.contents() as *const f32).add(off),
+                    v.as_mut_ptr(),
+                    len,
+                );
+            }
+            v
+        };
+        let mut out = Vec::with_capacity(n);
+        for (i, (q, kv)) in qs.into_iter().zip(kvs).enumerate() {
+            out.push(HcProject {
+                split: read(&splits[i], 0, mix_hc),
+                norm: read(&norms[i], 0, n_embd as usize),
+                qr: read(&qrbuf, i * n_lora_q as usize, n_lora_q as usize),
+                q,
+                kv,
+                split_dev: splits[i].clone(),
+                cb: None,
+                cb_open: None,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The CHAINED form of [`Self::hc_mix_norm_then_project_batch`]
+    /// (`DS4_V41_BATCH_PROJ=1`): the same encode, but the command buffer is
+    /// handed back OPEN and nothing is read back, exactly as
+    /// `hc_mix_norm_then_project` returns with `capture = false` and no
+    /// carrier. Each returned `HcProject` has empty host vectors (the chained
+    /// arm's contract) and `cb: None`; the caller gives the open buffer to the
+    /// slot that would have opened `"attn_project"` itself.
+    ///
+    /// The projection weights are streamed ONCE for all N rows
+    /// (`encode_attention_project_n`), on the grid-y token axis, whose per-row
+    /// arithmetic is the single-row kernel's (gated 0 differ in
+    /// `tests/v41_project_token_axis.rs` and on the model in round 6c).
+    #[allow(clippy::too_many_arguments)]
+    pub fn hc_mix_norm_then_project_batch_open(
+        &self,
+        residuals_hc: &[&[f32]],
+        gates: &[&[f32]],
+        windows: &[(&metal::Buffer, usize)],
+        mix_weight: &[u8],
+        mix_kind: PlainWeight,
+        scale: &[f32],
+        base: &[f32],
+        norm_weight: &[f32],
+        n_hc: u32,
+        sinkhorn_iters: u32,
+        hc_eps: f32,
+        q_a: &[u8],
+        q_a_kind: PlainWeight,
+        q_a_norm: &[f32],
+        q_b: &[u8],
+        q_b_kind: PlainWeight,
+        kv_w: &[u8],
+        kv_kind: PlainWeight,
+        kv_a_norm: &[f32],
+        n_embd: u32,
+        n_lora_q: u32,
+        n_head: u32,
+        head_dim: u32,
+        pos: u32,
+        compressed: bool,
+        eps: f32,
+        kv_format: u32,
+    ) -> Result<(Vec<HcProject>, metal::CommandBuffer)> {
+        let cb_owned = self.command_buffer_at("attn_project").to_owned();
+        let cb: &metal::CommandBufferRef = &cb_owned;
+        let (splits, _norms, _qrbuf, qs, kvs) = self.encode_hc_mix_norm_then_project_batch(
+            cb, residuals_hc, gates, windows, mix_weight, mix_kind, scale, base, norm_weight, n_hc,
+            sinkhorn_iters, hc_eps, q_a, q_a_kind, q_a_norm, q_b, q_b_kind, kv_w, kv_kind, kv_a_norm,
+            n_embd, n_lora_q, n_head, head_dim, pos, compressed, eps, kv_format,
+        )?;
+        let out = qs
+            .into_iter()
+            .zip(kvs)
+            .zip(splits)
+            .map(|((q, kv), split_dev)| HcProject {
+                split: Vec::new(),
+                norm: Vec::new(),
+                qr: Vec::new(),
+                q,
+                kv,
+                split_dev,
+                cb: None,
+                cb_open: None,
+            })
+            .collect();
+        Ok((out, cb_owned))
+    }
+
+    /// The encode both batched mix+project entries share: per slot the
+    /// mix+norm, the N norms stacked, ONE `encode_attention_project_n`, and
+    /// each slot's `q`/`kv` row blitted into a buffer of its own and its `kv`
+    /// row into its window. Returns (splits, norms, stacked qr, qs, kvs).
+    #[allow(clippy::too_many_arguments)]
+    fn encode_hc_mix_norm_then_project_batch(
+        &self,
+        cb: &metal::CommandBufferRef,
+        residuals_hc: &[&[f32]],
+        gates: &[&[f32]],
+        windows: &[(&metal::Buffer, usize)],
+        mix_weight: &[u8],
+        mix_kind: PlainWeight,
+        scale: &[f32],
+        base: &[f32],
+        norm_weight: &[f32],
+        n_hc: u32,
+        sinkhorn_iters: u32,
+        hc_eps: f32,
+        q_a: &[u8],
+        q_a_kind: PlainWeight,
+        q_a_norm: &[f32],
+        q_b: &[u8],
+        q_b_kind: PlainWeight,
+        kv_w: &[u8],
+        kv_kind: PlainWeight,
+        kv_a_norm: &[f32],
+        n_embd: u32,
+        n_lora_q: u32,
+        n_head: u32,
+        head_dim: u32,
+        pos: u32,
+        compressed: bool,
+        eps: f32,
+        kv_format: u32,
+    ) -> Result<(Vec<metal::Buffer>, Vec<metal::Buffer>, metal::Buffer, Vec<metal::Buffer>, Vec<metal::Buffer>)> {
+        let n = residuals_hc.len();
         if n == 0 || gates.len() != n || windows.len() != n {
             bail!(
                 "mix+project batch: {n} residuals, {} gates, {} windows",
@@ -4584,11 +4735,8 @@ impl V41Bridge {
             bail!("mix+project batch: the project is unchained here ({mix_kind:?} mix weight or PHASE_PROJECT off)");
         }
         let hc_values = (n_hc * n_embd) as usize;
-        let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
         let q_dim = (n_head * head_dim) as usize;
         let shared = MTLResourceOptions::StorageModeShared;
-        let cb_owned = self.command_buffer_at("attn_project").to_owned();
-        let cb: &metal::CommandBufferRef = &cb_owned;
 
         let row = n_embd as u64 * 4;
         let stacked = self.out_buffer(row * n as u64, shared);
@@ -4632,36 +4780,7 @@ impl V41Bridge {
             kvs.push(kv);
         }
         blit.end_encoding();
-        cb.commit();
-        self.wait_and_charge_gpu(cb);
-        if cb.status() == metal::MTLCommandBufferStatus::Error {
-            bail!("the batched HC mix + attention-project command buffer failed");
-        }
-        let read = |buf: &metal::Buffer, off: usize, len: usize| {
-            let mut v = vec![0.0f32; len];
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    (buf.contents() as *const f32).add(off),
-                    v.as_mut_ptr(),
-                    len,
-                );
-            }
-            v
-        };
-        let mut out = Vec::with_capacity(n);
-        for (i, (q, kv)) in qs.into_iter().zip(kvs).enumerate() {
-            out.push(HcProject {
-                split: read(&splits[i], 0, mix_hc),
-                norm: read(&norms[i], 0, n_embd as usize),
-                qr: read(&qrbuf, i * n_lora_q as usize, n_lora_q as usize),
-                q,
-                kv,
-                split_dev: splits[i].clone(),
-                cb: None,
-                cb_open: None,
-            });
-        }
-        Ok(out)
+        Ok((splits, norms, qrbuf, qs, kvs))
     }
 
     /// The attention output, the HC expand + mix + norm after it, and the
