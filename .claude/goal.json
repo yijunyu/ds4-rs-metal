@@ -8,7 +8,7 @@
       "campaign": "v41-flash-decode",
       "kpi": {
         "name": "C4 tok/s",
-        "current": "best 8.908 (round 24). Round 30: MERGE_MOE_CB +6.5% (6.66→7.09). Round 31: CHAIN_A_STANDALONE -160 CBs (492→332). Round 32: MERGE_TAIL_CB regressed — catastrophic 100x decode slowdown (step ~26s vs 269ms control). encode_routed_moe_core tail branch incompatible with EXPERT_CACHE=96 merged path. Next: investigate tail encoding overhead.",
+        "current": "best 8.908 (round 24). Round 30: MERGE_MOE_CB +6.5% (6.66→7.09). Round 31: CHAIN_A_STANDALONE -160 CBs (492→332). Round 32: MERGE_TAIL_CB regressed (100x). Round 33: HOST_MOE_TAIL no-effect (byte-identical, +1.3% within noise). CB reduction hitting diminishing returns at 332; next direction: kernel efficiency or host-GPU overlap.",
         "target": "17.5 tok/s",
         "reader": "python3 bench/v41_slots.py --slots 4 --json --dry-run (after python3 bench/v41_prewarm.py)",
         "percent_rule": "best measured C4 / 17.5"
