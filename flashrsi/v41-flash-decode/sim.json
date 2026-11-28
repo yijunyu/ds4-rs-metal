@@ -1501,6 +1501,38 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "eliminate GPU->CPU->GPU round trip between Phase A and Phase B on 32 non-settling layers",
+      "attempts": [
+        {
+          "action": "DS4_V41_CHAIN_AB=1 (merge chain_a + chain_b into one CB per layer on 32 non-settling layers)",
+          "rationale": "32 layers each pay 2 CBs (chain_a + chain_b); merging saves 32 commits = ~48 ms predicted",
+          "predicted": {
+            "cbs": 204,
+            "metric": "C4",
+            "step_ms": 417,
+            "value": 9.75
+          },
+          "observed": {
+            "cbs": 204,
+            "gpu_ms": 260,
+            "hash": "b3d28506bea89b19",
+            "metric": "C4",
+            "step_ms": 481.5,
+            "value": 8.224,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 25
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
