@@ -1,0 +1,44 @@
+{
+  "percent": 50.9,
+  "goals": [
+    {
+      "goal": "CRSI v41-flash-decode: four-slot served decode C4 on the pinned 1019+128 Coder IQ2_XXS protocol reaches 17.5 tok/s, byte-identical",
+      "percent": 50.9,
+      "assessed": "2026-11-28",
+      "campaign": "v41-flash-decode",
+      "kpi": {
+        "name": "C4 tok/s",
+        "current": "best 8.908 (row 229, + BATCH_CHAIN_PROJ + CHAIN_B_SHEXP_N, byte-identical); step 445 ms, GPU 273 ms, 236 cbs. Rounds 27-28: BATCH_ROUTED_MOE fundamentally slow under EXPERT_CACHE (routed_moe_ids_batch n_tokens>1 regression). CB overhead cause exhausted for MoE path.",
+        "target": "17.5 tok/s",
+        "reader": "python3 bench/v41_slots.py --slots 4 --json --dry-run (after python3 bench/v41_prewarm.py)",
+        "percent_rule": "best measured C4 / 17.5"
+      },
+      "milestones": [
+        {
+          "done": true,
+          "what": "Served batching + per-slot submissions (direction A): trio config, C4 4.45 -> 6.24 (rows 204-209)"
+        },
+        {
+          "done": true,
+          "what": "Chain flags on the device route: 231 -> 119 submissions a token (rows 210/211)"
+        },
+        {
+          "done": true,
+          "what": "Reproducible served measurement: PIN_EXPERTS removes the expert-window stall; served prefill 144 s, C4 measured byte-identical (row 225)"
+        },
+        {
+          "done": true,
+          "what": "Served configs measured back to back on a reproducible path: serial D+PIN 5.868 (row 225), batched 5.952 (row 226); batching shares no work"
+        },
+        {
+          "done": false,
+          "what": "Fewer submissions: 876 -> 236 cbs a 4-slot step (rows 228-229); next one submission a layer"
+        },
+        {
+          "done": false,
+          "what": "Direction B: shared projections + shared expert (rows 228-229); BATCH_ROUTED_MOE exhausted (rounds 27-28); next: kernel efficiency or host-GPU overlap"
+        }
+      ]
+    }
+  ]
+}
