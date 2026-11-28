@@ -1531,6 +1531,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "DS4_V41_BATCH_ATTN_SETTLE=1: batch 4 slots' attention into one carrier on 8 settling layers, manual commit+readback, host-side router_select",
+          "rationale": "settling layers pay 4 commits+waits where chain_a gets 1; batching should save 24 CBs and ~30 ms/step",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+0.6",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "CBs 236->194 but median step 0.546 unchanged (0.545 baseline); host matmul_plain router offsets saved commit/wait; measurement polluted by machine stalls",
+            "metric": "C4",
+            "value": 2.865,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 26
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
