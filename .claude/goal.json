@@ -8,7 +8,7 @@
       "campaign": "v41-flash-decode",
       "kpi": {
         "name": "C4 tok/s",
-        "current": "best 8.908 (row 229, + BATCH_CHAIN_PROJ + CHAIN_B_SHEXP_N, byte-identical); step 445 ms, GPU 273 ms, 236 cbs. Rounds 27-28: BATCH_ROUTED_MOE fundamentally slow under EXPERT_CACHE (routed_moe_ids_batch n_tokens>1 regression). CB overhead cause exhausted for MoE path.",
+        "current": "best 8.908 (row 229, + BATCH_CHAIN_PROJ + CHAIN_B_SHEXP_N, byte-identical); step 445 ms, GPU 273 ms, 236 cbs. Rounds 27-28: BATCH_ROUTED_MOE (n_tokens>1 kernel) exhausted. Round 29: MERGE_MOE_CB (1 CB per layer, same kernels) inconclusive due to memory pressure — 4-token byte-identical, CB 592→472, routed_moe wall 781→676ms, but 128-token run invalid (llama-server 33GB tenant). Need clean window.",
         "target": "17.5 tok/s",
         "reader": "python3 bench/v41_slots.py --slots 4 --json --dry-run (after python3 bench/v41_prewarm.py)",
         "percent_rule": "best measured C4 / 17.5"
