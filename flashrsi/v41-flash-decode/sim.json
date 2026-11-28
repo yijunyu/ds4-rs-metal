@@ -1709,6 +1709,28 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "HOST_MOE_TAIL: replace GPU bf16_round+hc_expand with host-side Rust implementation, eliminating 40 moe_tail CBs",
+          "rationale": "moe_tail costs 40 CBs with 1ms GPU and 16ms host overhead; the host can do the same bf16 round + hc_expand in ~50μs",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+0.24",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+1.3% (within noise)",
+            "metric": "C4",
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 33
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

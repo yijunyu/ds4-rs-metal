@@ -3159,14 +3159,26 @@ pub fn decode_step_batch<T: StepTap>(
                 slab_attn.extend_from_slice(a);
                 slab_split.extend_from_slice(s);
             }
-            let (out_blocks, out_resid) = bridge.round_then_expand_n(
-                &slab_block,
-                &slab_attn,
-                &slab_split,
-                d,
-                hc,
-                n_pending as u32,
-            )?;
+            let host_tail = std::env::var("DS4_V41_HOST_MOE_TAIL").as_deref() == Ok("1");
+            let (out_blocks, out_resid) = if host_tail {
+                round_then_expand_n_host(
+                    &slab_block,
+                    &slab_attn,
+                    &slab_split,
+                    d,
+                    hc,
+                    n_pending as u32,
+                )
+            } else {
+                bridge.round_then_expand_n(
+                    &slab_block,
+                    &slab_attn,
+                    &slab_split,
+                    d,
+                    hc,
+                    n_pending as u32,
+                )?
+            };
             // Fan the stacked outputs back out in slot order, and tap each slot
             // at the same stages and in the same order the per-slot code did.
             for (k, (i, _, _, ffn_split)) in pending_tail.iter().enumerate() {
@@ -3268,4 +3280,57 @@ fn print_cost(bridge: &V41Bridge) {
     for (name, n, ns, gpu, disp) in rows {
         eprintln!("ds4-cost-site: {name} n={n} ms={:.2} gpu_ms={:.2} disp={disp}", ns as f64 / 1e6, gpu as f64 / 1e6);
     }
+}
+
+fn bf16_round_host(x: &mut [f32]) {
+    for v in x.iter_mut() {
+        let bits = v.to_bits();
+        let rounded = if (bits & 0x7f80_0000) != 0x7f80_0000 {
+            (bits + 0x7FFF + ((bits >> 16) & 1)) & 0xFFFF_0000
+        } else {
+            bits & 0xFFFF_0000
+        };
+        *v = f32::from_bits(rounded);
+    }
+}
+
+fn round_then_expand_n_host(
+    block: &[f32],
+    residual_hc: &[f32],
+    split: &[f32],
+    n_embd: u32,
+    n_hc: u32,
+    n_tokens: u32,
+) -> (Vec<f32>, Vec<f32>) {
+    let d = n_embd as usize;
+    let hc = n_hc as usize;
+    let n = n_tokens as usize;
+    let mix_hc = 2 * hc + hc * hc;
+
+    let mut rounded = block.to_vec();
+    bf16_round_host(&mut rounded);
+
+    let mut output = vec![0.0f32; d * hc * n];
+    for t in 0..n {
+        let post_base = t * mix_hc + hc;
+        let comb_base = t * mix_hc + 2 * hc;
+        for dd in 0..d {
+            let block_v = rounded[t * d + dd];
+            let r0 = residual_hc[dd + 0 * d + t * hc * d];
+            let r1 = residual_hc[dd + 1 * d + t * hc * d];
+            let r2 = residual_hc[dd + 2 * d + t * hc * d];
+            let r3 = residual_hc[dd + 3 * d + t * hc * d];
+            for dst_hc in 0..hc {
+                let acc = block_v * split[post_base + dst_hc]
+                    + split[comb_base + dst_hc + 0 * hc] * r0
+                    + split[comb_base + dst_hc + 1 * hc] * r1
+                    + split[comb_base + dst_hc + 2 * hc] * r2
+                    + split[comb_base + dst_hc + 3 * hc] * r3;
+                output[dd + dst_hc * d + t * hc * d] = acc;
+            }
+        }
+    }
+    bf16_round_host(&mut output);
+
+    (rounded, output)
 }
