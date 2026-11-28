@@ -1629,6 +1629,30 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "MERGE_MOE_CB: merged 4 per-slot encode_routed_moe into 1 CB per layer. Reduces routed_moe CBs 160→40. Same n_tokens=1 GPU kernels, byte-identical SHA b3d28506bea89b19.",
+          "rationale": "Round 29 hypothesis re-measured on clean machine (no llama-server tenant). 120 fewer CB round-trips reduce host overhead in routed_moe.",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+1.5",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+0.43",
+            "metric": "C4",
+            "note": "A-B-B-A paired: control 6.66±0.03, merge 7.09±0.03. Step 567→526ms (-7.2%). NOTE: baseline regressed from 8.908 (round 24) to 6.66, cause unknown (not code — same v41_step.rs/v41_bridge.rs). The improvement is relative, not absolute. Environment: clean machine, no memory tenants, prewarm on.",
+            "value": 7.09,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 30
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

@@ -2080,6 +2080,10 @@ pub fn decode_step_batch<T: StepTap>(
             && !cpu_moe
             && !batch_out
             && phase_on(PHASE_MOE_TAIL);
+        let merge_moe_cb = !chain_b
+            && !cpu_moe
+            && n_tokens > 1
+            && std::env::var("DS4_V41_MERGE_MOE_CB").as_deref() == Ok("1");
         // DS4_V41_BATCH_CHAIN_PROJ=1 (opt-in, needs BATCH_PROJ=1 and
         // BATCH_CHAIN=1): let chain_a run on the layers where the N-row project
         // left its buffer open (batch_project_open). That buffer is handed to
@@ -2995,6 +2999,34 @@ pub fn decode_step_batch<T: StepTap>(
         };
 
         // PHASE B, PASS 2: the router selection, the routed MoE, and the tail.
+        //
+        // MERGE_MOE_CB: encode all slots' routed MoE into one CB per layer.
+        let merged_moe: Option<Vec<RoutedMoe>> = if merge_moe_cb && !slots_b.is_empty() {
+            use crate::v41_bridge::MergedMoeSlot;
+            let mut routes: Vec<Vec<i32>> = Vec::with_capacity(slots_b.len());
+            for sb in slots_b.iter() {
+                let route: Vec<i32> = if std::env::var("DS4_V41_PIN_ROUTE").as_deref() == Ok("1") {
+                    (0..sb.sel.selected.len() as i32).collect()
+                } else {
+                    sb.sel.selected.clone()
+                };
+                routes.push(route);
+            }
+            let moe_slots: Vec<MergedMoeSlot<'_>> = slots_b.iter().enumerate()
+                .map(|(k, sb)| MergedMoeSlot {
+                    selected: &routes[k],
+                    x: &sb.ffn_norm,
+                    route_weights: &sb.sel.weights,
+                })
+                .collect();
+            Some(bridge.routed_moe_ids_merged(
+                quant, span_gate, span_up, span_down, &moe_slots, il, ff, d, n_expert,
+                SWIGLU_CLAMP_EXP,
+            )?)
+        } else {
+            None
+        };
+
         for (i, sb) in slots_b.into_iter().enumerate() {
             let slot = slot_of[i];
             let mut report = reports[i];
@@ -3009,10 +3041,6 @@ pub fn decode_step_batch<T: StepTap>(
             let logits = sel.logits.clone().unwrap_or(logits_sep);
             tap.see(pos, il, Stage::RouteLogits, &logits)?;
 
-            // Measurement-only: the ROUTED EXPERT IDS, which no `Stage` carries
-            // (`RouteLogits` is the matvec before selection, and `see` takes
-            // f32). Per slot now, with the slot in the row so two tokens at one
-            // position are still distinguishable.
             if let Ok(path) = std::env::var("DS4_V41_DUMP_ROUTE") {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -3034,37 +3062,28 @@ pub fn decode_step_batch<T: StepTap>(
                     .shared_expert(gw, gk, uw, uk, dw, dk, &ffn_norm, d, ff, SWIGLU_CLAMP_EXP)?,
             };
 
-            let route: Vec<i32> = if std::env::var("DS4_V41_PIN_ROUTE").as_deref() == Ok("1") {
-                (0..sel.selected.len() as i32).collect()
-            } else {
-                sel.selected.clone()
-            };
-            let routed: RoutedMoe = if cpu_moe {
+            let routed: RoutedMoe = if let Some(ref m) = merged_moe {
+                m[i].clone()
+            } else if cpu_moe {
                 eprintln!(
                     "ds4-server: V4.1 layer {il}: CPU routed-MoE fallback for IQ1_M \
                      (slow correctness bridge, not a serving path)"
                 );
+                let route: Vec<i32> = if std::env::var("DS4_V41_PIN_ROUTE").as_deref() == Ok("1") {
+                    (0..sel.selected.len() as i32).collect()
+                } else {
+                    sel.selected.clone()
+                };
                 cpu_routed_moe(src, il, &route, &sel.weights, &ffn_norm, ff, d, SWIGLU_CLAMP_EXP)?
             } else {
+                let route: Vec<i32> = if std::env::var("DS4_V41_PIN_ROUTE").as_deref() == Ok("1") {
+                    (0..sel.selected.len() as i32).collect()
+                } else {
+                    sel.selected.clone()
+                };
                 bridge.routed_moe_ids(
-                    quant,
-                    span_gate,
-                    span_up,
-                    span_down,
-                    &route,
-                    il,
-                    &ffn_norm,
-                    &sel.weights,
-                    ff,
-                    d,
-                    n_expert,
-                    SWIGLU_CLAMP_EXP,
-                    // The fused tail kernel takes the shared expert and the
-                    // residual fold as host slices with NO token axis, so a
-                    // batched call cannot carry N different `after_attn`/
-                    // `ffn_split` pairs. The tail is applied per slot below
-                    // instead, with that slot's own vectors -- not dropped.
-                    None,
+                    quant, span_gate, span_up, span_down, &route, il, &ffn_norm,
+                    &sel.weights, ff, d, n_expert, SWIGLU_CLAMP_EXP, None,
                 )?
             };
             let shared = routed.shared.clone().unwrap_or(shared_sep);

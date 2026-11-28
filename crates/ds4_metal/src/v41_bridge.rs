@@ -10939,6 +10939,13 @@ impl MulMvIdArgs {
     }
 }
 
+/// One slot's inputs for `routed_moe_ids_merged`.
+pub struct MergedMoeSlot<'a> {
+    pub selected: &'a [i32],
+    pub x: &'a [f32],
+    pub route_weights: &'a [f32],
+}
+
 /// What the two routed dispatches leave behind.
 ///
 /// On the `slots6` path all four are real: the fused pair kernel writes `gate`
@@ -12011,6 +12018,45 @@ impl V41Bridge {
         let (moe, n) = b.read_back_counted();
         self.charge_readback(n, t0.elapsed().as_nanos() as u64);
         Ok(moe)
+    }
+
+    /// Several slots' routed MoE in ONE command buffer, each at n_tokens=1.
+    #[allow(clippy::too_many_arguments)]
+    pub fn routed_moe_ids_merged(
+        &self,
+        quant: MoeExpertQuant,
+        gate: ExpertSpan<'_>,
+        up: ExpertSpan<'_>,
+        down: ExpertSpan<'_>,
+        slots: &[MergedMoeSlot<'_>],
+        layer: u32,
+        mid_dim: u32,
+        out_dim: u32,
+        n_total_expert: u32,
+        clamp: f32,
+    ) -> Result<Vec<RoutedMoe>> {
+        let cb = self.command_buffer_at("routed_moe");
+        let mut bufs: Vec<RoutedMoeBuffers> = Vec::with_capacity(slots.len());
+        for s in slots {
+            bufs.push(self.encode_routed_moe(
+                cb, quant, gate, up, down, s.selected, layer, s.x, s.route_weights,
+                mid_dim, out_dim, n_total_expert, clamp, None,
+            )?);
+        }
+        cb.commit();
+        self.wait_and_charge_gpu(cb);
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the merged routed MoE command buffer failed");
+        }
+        self.wait_deferred();
+        let mut results: Vec<RoutedMoe> = Vec::with_capacity(bufs.len());
+        for b in &bufs {
+            let t0 = std::time::Instant::now();
+            let (moe, n) = b.read_back_counted();
+            self.charge_readback(n, t0.elapsed().as_nanos() as u64);
+            results.push(moe);
+        }
+        Ok(results)
     }
 
     /// The routed MoE for several tokens at once, each with its OWN experts.
