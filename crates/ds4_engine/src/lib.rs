@@ -56,6 +56,8 @@ pub mod tokenizer;
 #[path = "op_timer.rs"]
 pub mod op_timer;
 
+pub mod kernel_ir;
+
 #[path = "mtp.rs"]
 pub mod mtp;
 

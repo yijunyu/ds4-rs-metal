@@ -93,6 +93,9 @@ pub mod glm5_stream_metal;
 #[cfg(target_os = "macos")]
 pub mod laguna_session;
 
+/// MoE matvec codegen: composable Rust intrinsics → MSL.
+pub mod msl;
+
 /// Build-generated V4.1 Metal source constants.
 #[cfg(target_os = "macos")]
 pub mod v41_source;
