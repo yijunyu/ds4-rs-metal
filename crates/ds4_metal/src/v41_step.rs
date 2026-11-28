@@ -2095,7 +2095,7 @@ pub fn decode_step_batch<T: StepTap>(
         // opened, so no wait falls while the carrier holds uploads.
         let chain_proj = batch_project_open
             && std::env::var("DS4_V41_BATCH_CHAIN_PROJ").as_deref() == Ok("1");
-        let chain_a = chain_b
+        let chain_a = batch_chain
             && !capture
             && attn_chained
             && gather_chained
@@ -2706,13 +2706,25 @@ pub fn decode_step_batch<T: StepTap>(
                 // none and the output chain opens it.
                 let cb_in = proj_cb.or_else(|| carrier.clone());
                 let mut heads: Vec<f32> = Vec::new();
-                let (low, block, after_attn, ffn_split, ffn_norm, _sel, attn_after, chain_cb) =
+                let router_after_in = if !chain_b {
+                    Some(RouterAfter {
+                        gate_inp,
+                        kind: gate_kind,
+                        n_expert,
+                        bias: &exp_bias,
+                        n_expert_used: used,
+                        expert_weight_scale: EXPERT_WEIGHT_SCALE,
+                    })
+                } else {
+                    None
+                };
+                let (low, block, after_attn, ffn_split, ffn_norm, deferred_sel, attn_after, chain_cb) =
                     crate::v41_bridge::with_after_attn_deferred(|| {
                         bridge.attention_output_then_after_attention(
                             &mut heads, head_dim, n_head, pos, il, ratio != 0, low_arm, bw, bk,
                             shape.n_out_group * shape.n_lora_o, d, &residual, &attn_split, fw, fk,
                             &hc_ffn_scale, &hc_ffn_base, &ffn_norm_w, d, hc, SINKHORN_ITERS,
-                            HC_EPS, eps, Some(attn_decode), None, Some(&split_dev), cb_in,
+                            HC_EPS, eps, Some(attn_decode), router_after_in, Some(&split_dev), cb_in,
                         )
                     })?;
                 let cb = chain_cb.with_context(|| {
@@ -2731,17 +2743,29 @@ pub fn decode_step_batch<T: StepTap>(
                 tap.see(pos, il, Stage::FfnNorm, &ffn_norm)?;
                 phase_a_cbs.push(cb.clone());
                 carrier = Some(cb);
+                let sel_handle = if chain_b {
+                    RouterSelectionHandle::Ready(crate::v41_bridge::RouterSelection {
+                        probs: Vec::new(),
+                        selected: Vec::new(),
+                        weights: Vec::new(),
+                        logits: None,
+                    })
+                } else {
+                    deferred_sel.unwrap_or_else(|| RouterSelectionHandle::Ready(
+                        crate::v41_bridge::RouterSelection {
+                            probs: Vec::new(),
+                            selected: Vec::new(),
+                            weights: Vec::new(),
+                            logits: None,
+                        },
+                    ))
+                };
                 phase_a.push(SlotPhaseA {
                     block,
                     after_attn,
                     ffn_split,
                     ffn_norm,
-                    sel_handle: RouterSelectionHandle::Ready(crate::v41_bridge::RouterSelection {
-                        probs: Vec::new(),
-                        selected: Vec::new(),
-                        weights: Vec::new(),
-                        logits: None,
-                    }),
+                    sel_handle,
                     attn_after,
                     sel_was_chained: false,
                     logits_sep: Vec::new(),
@@ -2856,7 +2880,7 @@ pub fn decode_step_batch<T: StepTap>(
             let mut after_attn = pa.after_attn;
             let mut ffn_split = pa.ffn_split;
             let mut ffn_norm = pa.ffn_norm;
-            let attn_after = pa.attn_after;
+            let mut attn_after = pa.attn_after;
             let sel_handle = pa.sel_handle;
 
             // Reading the handle is required on BOTH arms: the settled arm
@@ -2875,6 +2899,7 @@ pub fn decode_step_batch<T: StepTap>(
                         low.len(), pa.block.len(), after_attn.len(), ffn_split.len(), ffn_norm.len()
                     );
                 }
+                attn_after = None;
             }
             let sel = sel_handle.resolve_counted(bridge);
             if std::env::var("DS4_V41_SEL_DEBUG").is_ok() {

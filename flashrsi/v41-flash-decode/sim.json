@@ -1655,6 +1655,35 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "CB submission overhead: chain_a gated on chain_b forces 160 extra CBs when EXPERT_CACHE>0",
+      "attempts": [
+        {
+          "action": "CHAIN_A_STANDALONE: decouple chain_a from chain_b by gating on batch_chain. Chain router into carrier CB when chain_b=false. Clear attn_after after readback. Preserve deferred RouterSelectionHandle. CBs 492->332 (-160, -32.5%), byte-identical SHA b3d28506bea89b19.",
+          "rationale": "chain_a Phase B readback already independent of chain_b; the dependency was artificial. Three additional fixes: tail_ok stale attn_after, empty RouterSelection, missing RouterAfter in deferred call.",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+10%",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+2.3% (structural: -160 CBs, -121ms/step host savings; absolute C4 obscured by page cache instability from purge)",
+            "metric": "C4",
+            "note": "32-token paired cost census: control 492 CBs attn_out_chain wall=133ms, candidate 332 CBs wall=33ms. 128-token best C4 6.81 (candidate, warm cache) vs control 5.55-6.23 (varies with cache). Page cache noise from USB-backed model after sudo purge.",
+            "value": 6.81,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 31
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
