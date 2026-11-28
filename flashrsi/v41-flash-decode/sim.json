@@ -1556,6 +1556,34 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "CB submission overhead in the per-slot MoE path under EXPERT_CACHE > 0",
+      "attempts": [
+        {
+          "action": "DS4_V41_BATCH_ROUTED_MOE=1: batched routed_moe_ids_batch for all slots in one CB per layer",
+          "rationale": "routed_moe_ids_batch exists and encode_routed_moe_core iterates flat selected through slot_for regardless of n_tokens",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+0.8",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "-8.112",
+            "metric": "C4",
+            "value": 0.796,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 27
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
