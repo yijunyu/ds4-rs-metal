@@ -1582,6 +1582,29 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "BATCH_ROUTED_MOE v2: batch routed_moe_ids_batch with tail=None, let pending_tail handle tail processing",
+          "rationale": "Round 27 bug was skipping pending_tail; v2 preserves pending_tail path, only replacing per-slot routed_moe_ids with batch call",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+0.8",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "regressed",
+            "metric": "C4",
+            "value": "unmeasured",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 28
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
