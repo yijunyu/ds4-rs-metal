@@ -1605,6 +1605,30 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "MERGE_MOE_CB: merged 4 per-slot routed_moe encode calls into one CB per layer, reducing routed_moe CBs 160→40. Same n_tokens=1 GPU kernels, identical output on 4-token run.",
+          "rationale": "Each routed_moe CB has 4.88ms wall but only 0.60ms GPU; 88% is host overhead. Merging 4 slots into 1 CB saves 120 CB create+commit+wait cycles.",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+1.5",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "N/A",
+            "metric": "C4",
+            "note": "memory pressure: llama-server 33GB tenant on 128GB host. Control (no merge) C4 2.608 batch 196.3s; merge C4 2.875 batch 178.1s; both 3x slower than baseline C4 8.908. Merge 10% faster than control under same pressure. 4-token correctness: SHA identical. CB reduced 592→472 (cost census). Need clean window to measure.",
+            "value": "inconclusive",
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 29
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
