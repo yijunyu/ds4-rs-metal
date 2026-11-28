@@ -1684,6 +1684,33 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "Per-layer moe_tail CB submission overhead",
+      "attempts": [
+        {
+          "action": "MERGE_TAIL_CB: fold shexp+moe_tail into merged routed_moe CB via MoeTail",
+          "rationale": "Eliminating 80 CBs by encoding their work into the existing routed_moe CB should save ~65ms host overhead",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+1.1",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "N/A",
+            "metric": "C4",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 32
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

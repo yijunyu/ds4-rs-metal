@@ -8,7 +8,7 @@
       "campaign": "v41-flash-decode",
       "kpi": {
         "name": "C4 tok/s",
-        "current": "best 8.908 (round 24). Baseline regression to 6.66 identified as EXPERT_CACHE=96 disabling chain_a/chain_b (not machine issue). Round 30: MERGE_MOE_CB +6.5% (6.66→7.09). Round 31: CHAIN_A_STANDALONE -160 CBs (492→332), best C4 6.81 (page cache degraded from purge; structural improvement confirmed by cost census). Page cache recovery needed for clean absolute measurement.",
+        "current": "best 8.908 (round 24). Round 30: MERGE_MOE_CB +6.5% (6.66→7.09). Round 31: CHAIN_A_STANDALONE -160 CBs (492→332). Round 32: MERGE_TAIL_CB regressed — catastrophic 100x decode slowdown (step ~26s vs 269ms control). encode_routed_moe_core tail branch incompatible with EXPERT_CACHE=96 merged path. Next: investigate tail encoding overhead.",
         "target": "17.5 tok/s",
         "reader": "python3 bench/v41_slots.py --slots 4 --json --dry-run (after python3 bench/v41_prewarm.py)",
         "percent_rule": "best measured C4 / 17.5"
