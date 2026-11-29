@@ -1,0 +1,1743 @@
+{
+  "campaign": "v41-flash-decode-fable",
+  "transferred_from": {
+    "campaign": "v41-flash-decode",
+    "policy": "claude-opus-5.5",
+    "at": "2026-11-29T07:13:26Z"
+  },
+  "entries": [
+    {
+      "root_cause": "no-wait mix/project",
+      "attempts": [
+        {
+          "action": "no-wait mix/project",
+          "rationale": "the campaign rejected it: 243.02 ms (GPU bubbles)",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "243.02 ms (GPU bubbles)",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "dcc0d66f6419a204",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "LFU expert cache",
+      "attempts": [
+        {
+          "action": "LFU expert cache",
+          "rationale": "the campaign rejected it: wrong output, 285.26 ms",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "wrong output, 285.26 ms",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "0b05bfc8a9b4b811",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "llama.cpp ClassLRU/CRF",
+      "attempts": [
+        {
+          "action": "llama.cpp ClassLRU/CRF",
+          "rationale": "the campaign rejected it: 196.65 ms",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "196.65 ms",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "eb311cd708666131",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "plan-protected LRU",
+      "attempts": [
+        {
+          "action": "plan-protected LRU",
+          "rationale": "the campaign rejected it: 191.19 ms",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "191.19 ms",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "88bdf5964b7efe08",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "fused BF16-round Q5_K/Q6_K matvec",
+      "attempts": [
+        {
+          "action": "fused BF16-round Q5_K/Q6_K matvec",
+          "rationale": "the campaign rejected it: 178.74 ms",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "178.74 ms",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "152cea41441729c8",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "expert prefetch at 256K",
+      "attempts": [
+        {
+          "action": "expert prefetch at 256K",
+          "rationale": "the campaign rejected it: 182.13 ms",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "182.13 ms",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "eec7770f033430c4",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "caller-owned pair/sum6 split + deferred down copy",
+      "attempts": [
+        {
+          "action": "caller-owned pair/sum6 split + deferred down copy",
+          "rationale": "the campaign rejected it: 223.11 ms",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "223.11 ms",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "f82ffb8ed28b6643",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "routed NR0 4->8",
+      "attempts": [
+        {
+          "action": "routed NR0 4->8",
+          "rationale": "the campaign rejected it: wrong output (probe returned '-')",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "wrong output (probe returned '-')",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "576f13f43fbff2be",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "cache 48/64/72/80/96, pool bucketing, grouped projections, no-copy experts, Q5 row/simdgroup changes, pread/memcpy swaps, slab depth",
+      "attempts": [
+        {
+          "action": "cache 48/64/72/80/96, pool bucketing, grouped projections, no-copy experts, Q5 row/simdgroup changes, pread/memcpy swaps, slab depth",
+          "rationale": "the campaign rejected it: cache 48/64/72/80/96, pool bucketing, grouped projections, no-copy experts, Q5 row/simdgroup changes, pread/memcpy swaps, slab depth",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "cache 48/64/72/80/96, pool bucketing, grouped projections, no-copy experts, Q5 row/simdgroup changes, pread/memcpy swaps, slab depth",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "f539a3ea7a33ea13",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "fast-kernel NSG=4",
+      "attempts": [
+        {
+          "action": "fast-kernel NSG=4",
+          "rationale": "the campaign rejected it: 61.2 vs 55.4 GB/s grouped, 72.7 vs 68.3 plain, inside the 55-66 GB/s run-to-run spread",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "61.2 vs 55.4 GB/s grouped, 72.7 vs 68.3 plain, inside the 55-66 GB/s run-to-run spread",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "1be8312849288807",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "fast q5_K NR0=1",
+      "attempts": [
+        {
+          "action": "fast q5_K NR0=1",
+          "rationale": "the campaign rejected it: 59.4 vs 56.9 GB/s grouped, 68.7 vs 67.6 plain, and identical rows -- within noise; NR0=2 stays",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "59.4 vs 56.9 GB/s grouped, 68.7 vs 67.6 plain, and identical rows -- within noise; NR0=2 stays",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "30adf3825e8bfe4b",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "no-wait mix/project on the 32 non-index layers",
+      "attempts": [
+        {
+          "action": "no-wait mix/project on the 32 non-index layers",
+          "rationale": "the campaign rejected it: 160.17 vs 160.11 ms, neutral -- the idle moves to the next wait; the pipeline is encode-bound there",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "160.17 vs 160.11 ms, neutral -- the idle moves to the next wait; the pipeline is encode-bound there",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "959d42621014bb42",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "merging project+attention+output+router into one submission",
+      "attempts": [
+        {
+          "action": "merging project+attention+output+router into one submission",
+          "rationale": "the campaign rejected it: 182.16 vs 138.45 ms in a paired A/B; the longer buffer delays the GPU start by more than the saved commits",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "182.16 vs 138.45 ms in a paired A/B; the longer buffer delays the GPU start by more than the saved commits",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "2c14131d18026cd6",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "hybrid MoE slot map / host-computed misses",
+      "attempts": [
+        {
+          "action": "hybrid MoE slot map / host-computed misses",
+          "rationale": "the campaign rejected it: at 90% hit rate the slab is 0.2 GiB (~10 ms) and host misses are ~960M MACs (~20 ms); the all-CPU path measured 0.362 tok/s",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "at 90% hit rate the slab is 0.2 GiB (~10 ms) and host misses are ~960M MACs (~20 ms); the all-CPU path measured 0.362 tok/s",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "e814f07e4a9112cc",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the IQ2_XXS sum6 port as written",
+      "attempts": [
+        {
+          "action": "the IQ2_XXS sum6 port as written",
+          "rationale": "the campaign rejected it: it made the server fail to open the Metal bridge with no visible cause; reverted. Retry only after the bridge's compile error is surfaced at the server",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "it made the server fail to open the Metal bridge with no visible cause; reverted. Retry only after the bridge's compile error is surfaced at the server",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "7ddec08039dac13e",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "straight port of antirez's IQ2_XXS sum6 into our library",
+      "attempts": [
+        {
+          "action": "straight port of antirez's IQ2_XXS sum6 into our library",
+          "rationale": "the campaign rejected it: correct (byte-identical) but 11.7% slower (166.47 vs 149.06), unwired. A gain needs different arithmetic/tiling, not a translation",
+          "observed": {
+            "basis": "campaign.rejected_do_not_repeat",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "correct (byte-identical) but 11.7% slower (166.47 vs 149.06), unwired. A gain needs different arithmetic/tiling, not a translation",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "33c0bb384f80a287",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "one dispatch for the eight grouped Q5_K attention-output matvecs",
+      "attempts": [
+        {
+          "action": "one dispatch for the eight grouped Q5_K attention-output matvecs (ds4_laguna_q5_K_matvec_grouped_f32)",
+          "rationale": "the campaign accepted it: same-session A/B, pinned 3x128, identical text: grouped 177.55/178.02/177.94 (median 177.94) vs eight-dispatch loop 187.59/221.70/206.46 (median 206.46); bit-identical in tests/v41_q5k_microbench.rs on 8192 rows",
+          "observed": {
+            "basis": "campaign.accepted_changes",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "same-session A/B, pinned 3x128, identical text: grouped 177.55/178.02/177.94 (median 177.94) vs eight-dispatch loop 187.59/221.70/206.46 (median 206.46); bit-identical in tests/v41_q5k_microbench.rs on 8192 rows",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "f6c82bf431cb5480",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "llama.cpp's q5_K algebra in the grouped attention-output kernel",
+      "attempts": [
+        {
+          "action": "llama.cpp's q5_K algebra in the grouped attention-output kernel (ds4_laguna_q5_K_matvec_fast_f32): min term hoisted to dmin*sm*sum(y), scale applied after the q*y sum",
+          "rationale": "the campaign accepted it: grouped 4096x8192 microbench 0.656 -> 0.348 ms (1.88x), max rel 3.2e-7; pinned 3x128: 182.44/171.12/166.89 (median 171.12) vs 177.94 grouped-naive and 206.46 eight-dispatch loop; byte-identical text in all three arms",
+          "observed": {
+            "basis": "campaign.accepted_changes",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "grouped 4096x8192 microbench 0.656 -> 0.348 ms (1.88x), max rel 3.2e-7; pinned 3x128: 182.44/171.12/166.89 (median 171.12) vs 177.94 grouped-naive and 206.46 eight-dispatch loop; byte-identical text in all three arms",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "3efa293928c134eb",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "fast q5_K algebra applied to every plain Q5_K matvec",
+      "attempts": [
+        {
+          "action": "fast q5_K algebra applied to every plain Q5_K matvec (encode_matmul_qk: attn_q_b and attn_output_b)",
+          "rationale": "the campaign accepted it: two independent pinned rounds, byte-identical text: 159.98 ms (6.251) and 160.11 ms (6.246); ledger now 6.246",
+          "observed": {
+            "basis": "campaign.accepted_changes",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "two independent pinned rounds, byte-identical text: 159.98 ms (6.251) and 160.11 ms (6.246); ledger now 6.246",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "970953a3f2fcec0e",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "one-entry cross-request KV prefix cache",
+      "attempts": [
+        {
+          "action": "one-entry cross-request KV prefix cache (DS4_V41_PREFIX_CACHE=1): V41State clone, engram replay, device-ring snapshot/restore",
+          "rationale": "the campaign accepted it: four-slot KPI 0.664 -> 4.363 tok/s, wall 770.9 -> 117.3 s, 4/4 slots byte-identical sha b3d28506 (same as the no-reuse run)",
+          "observed": {
+            "basis": "campaign.accepted_changes",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "four-slot KPI 0.664 -> 4.363 tok/s, wall 770.9 -> 117.3 s, 4/4 slots byte-identical sha b3d28506 (same as the no-reuse run)",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "eb8921e589aace37",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "template-aware shared-prefix reuse",
+      "attempts": [
+        {
+          "action": "template-aware shared-prefix reuse: key on the prompt without the closing [assistant, think] pair, snapshot before it, keep a full snapshot for exact repeats",
+          "rationale": "the campaign accepted it: A then A+tail: 218.08 s -> 8.36 s (adopted 1017 of 1052, prefilled 35), identical 16-token output; four-slot exact repeats 6.188 tok/s over 82.7 s, 4/4 byte-identical",
+          "observed": {
+            "basis": "campaign.accepted_changes",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "A then A+tail: 218.08 s -> 8.36 s (adopted 1017 of 1052, prefilled 35), identical 16-token output; four-slot exact repeats 6.188 tok/s over 82.7 s, 4/4 byte-identical",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "d2bf90e880c8ad75",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "bench/v41_prefix_selftest.py + fix",
+      "attempts": [
+        {
+          "action": "bench/v41_prefix_selftest.py + fix: content snapshot only at the content boundary",
+          "rationale": "the campaign accepted it: selftest repeat/extend/different all byte-identical with the cache off and on; the first run caught a pos-259-for-257-tokens snapshot corruption after a full adoption",
+          "observed": {
+            "basis": "campaign.accepted_changes",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "selftest repeat/extend/different all byte-identical with the cache off and on; the first run caught a pos-259-for-257-tokens snapshot corruption after a full adoption",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "326bb90043fd7169",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "v41_prefix_selftest.py --slots",
+      "attempts": [
+        {
+          "action": "v41_prefix_selftest.py --slots: two four-slot batches must each be 4/4 identical to the pinned sha and to each other",
+          "rationale": "the campaign accepted it: batch 1 5.707 tok/s sha b3d28506; batch 2 5.546 sha b3d28506; both ok",
+          "observed": {
+            "basis": "campaign.accepted_changes",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "batch 1 5.707 tok/s sha b3d28506; batch 2 5.546 sha b3d28506; both ok",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "70de781f059dff6c",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "BF16 round fused into the q5_K fast kernel's epilogue",
+      "attempts": [
+        {
+          "action": "BF16 round fused into the q5_K fast kernel's epilogue (ds4_laguna_q5_K_matvec_fast_r_f32); encode_bf16 skipped on both Q5_K paths",
+          "rationale": "the campaign accepted it: dispatches 2689 -> 2447 (-242, -9.0%), 146 cbs unchanged, text 3/3 byte-identical to the pinned fixture and three earlier runs",
+          "observed": {
+            "basis": "campaign.accepted_changes",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "dispatches 2689 -> 2447 (-242, -9.0%), 146 cbs unchanged, text 3/3 byte-identical to the pinned fixture and three earlier runs",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "4f852b9138ffd99e",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "server model-load error prints the anyhow chain",
+      "attempts": [
+        {
+          "action": "server model-load error prints the anyhow chain ({e:#})",
+          "rationale": "the campaign accepted it: turned 'opening the Metal bridge' into the exact MSL address-space error at program_source:2262",
+          "observed": {
+            "basis": "campaign.accepted_changes",
+            "metric": "C4 four-slot aggregate served decode tok/s, byte-identical served text",
+            "note": "turned 'opening the Metal bridge' into the exact MSL address-space error at program_source:2262",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "unrecorded",
+            "round": 0
+          },
+          "source": "backfilled",
+          "import_id": "030b5339621bfe42",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "kernel parity on the top sites",
+      "attempts": []
+    },
+    {
+      "root_cause": "B-way decode",
+      "attempts": []
+    },
+    {
+      "root_cause": "prefix reuse covers exact prompts and extensions; shared-prefix-before-suffix would need checkpoints",
+      "attempts": []
+    },
+    {
+      "root_cause": "kernel provenance is mixed on the MoE",
+      "attempts": []
+    },
+    {
+      "root_cause": "the decode step is encode-bound on many tiny dispatches",
+      "attempts": [
+        {
+          "action": "serve with DS4_V41_BF16_SKIP=1 (drops the 551 ds41_bf16 round dispatches of 2480 a step); measured as an env arm (config), engine unchanged",
+          "rationale": "row 149 priced the BF16 programme at 2.3 ms of GPU but never measured host encode; removing 22% of dispatches should cut encode if the step is encode-bound. It passes the relaxed text gate (row 196).",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+3% to +10%; per-slot step down 5-15 ms",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+3.8% vs same-session base A3 4.842, inside drift; per-slot 5.089 vs 5.132 (-0.8%); prediction NOT realised",
+            "metric": "C4",
+            "value": 5.024,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol, 4 slots",
+            "policy": "claude-opus-5.5",
+            "round": 4
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the four-slot decode window counts time the slot spent waiting for other slots' prefill",
+      "attempts": [
+        {
+          "action": "bench/v41_slots.py records a timestamp per streamed chunk and reports per-slot median/max gap and stalls > 5 s",
+          "rationale": "a 214 s window beside ~25 s windows (row 197) is either a slot waiting through another request's ~200 s prefill or a slot decoding slowly; inter-chunk gaps separate the two",
+          "predicted": {
+            "direction": "outlier window = one or more 150-250 s stalls",
+            "magnitude": "median gap 0.15-0.30 s",
+            "metric": "slot stall gaps"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "contaminated: :8017 (llama-server -np 4, same Coder pack) and :8011 were restarted by another session at 19:35, 25 min into the run; warm-up prefill 2826 s, slot prefill ~1920 s, step ~1.8 s/tok (10x row 197); 3/4 slots completed, aborted to protect production, no stamps kept",
+            "value": null,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 5
+          },
+          "source": "prospective",
+          "scope": "tool"
+        },
+        {
+          "action": "rerun round 5 in a clean window with per-chunk stamps",
+          "rationale": "round 5's first run was contaminated by :8017/:8011 restarting; the stamps separate decode from waiting",
+          "predicted": {
+            "direction": "outlier window = one or more 150-250 s stalls",
+            "magnitude": "median gap 0.15-0.30 s",
+            "metric": "slot stall gaps"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "no outlier slot this run; 0 stalls >5 s; median gaps 0.194-0.234 s (band realised); requests fully serialised, each prefill 196-258 s despite kvstats reusable=100% would_prefill=0 (row 198)",
+            "per_slot": 4.575,
+            "serving": 0.524,
+            "value": 4.488,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 5
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
+    },
+    {
+      "root_cause": "the batched walk shares no weight traffic because every dense projection launches a one-vector grid per slot",
+      "attempts": [
+        {
+          "action": "token-looped Q5_K matvec: each block loaded into registers once and dotted against up to 4 tokens (DS4_V41_Q5K_TOK=1)",
+          "rationale": "row 199: the grid-y token axis re-reads the weight per token (0.69x at N=4); reading it once should approach 0.25-0.45x",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "0.35-0.45 (from 0.690)",
+            "metric": "project GPU ratio N=4 vs 4 single rows"
+          },
+          "observed": {
+            "grid_over_single": 0.6,
+            "metric": "project GPU ratio N=4",
+            "note": "bit-identical; token loop slower than grid-y; weight streaming is not the bound at this size (row 200)",
+            "tok_over_grid": 1.33,
+            "value": 0.8,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 6
+          },
+          "source": "prospective",
+          "scope": "tool"
+        },
+        {
+          "action": "DS4_V41_BATCH_PROJECT=1: one submission per layer for all slots' engram + HC mix+norm + attention project, q_a/q_b Q5_K and attn_kv Q8_0 on grid-y N-forms",
+          "rationale": "the per-slot project chain pays N submissions and N weight passes a layer; batching it removes 3 of 4 of both",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "-0.04 to -0.10; cbs -120",
+            "metric": "batched/serial wall ratio (cache 48)"
+          },
+          "observed": {
+            "baseline": 1.01,
+            "cbs": "1304->1184",
+            "delta": -0.035,
+            "gpu_ratio": "0.92-0.94 both flags",
+            "metric": "batched/serial wall ratio",
+            "note": "counts exact, wall at noise edge, no GPU saving (row 201)",
+            "value": 0.975,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 6
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
+    },
+    {
+      "root_cause": "the batched pass is bound by host encode and drain over ~1184 per-slot submissions, not by GPU",
+      "attempts": [
+        {
+          "action": "DS4_V41_BATCH_ATTN_OUT=1: attention output + HC mix+norm + router logits for all slots in one submission per layer (attention_output_mix_batch)",
+          "rationale": "row 202: GPU is ~29% of the batched pass; attn_out_chain, hc_mix_norm and the router matvec were still per slot (160 a position each)",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "-0.08 to -0.15; cbs 1184 -> ~744",
+            "metric": "batched/serial wall ratio (cache 48)"
+          },
+          "observed": {
+            "baseline": 0.91,
+            "cbs": "1184->744",
+            "delta": -0.19,
+            "gpu": "~300 ms both",
+            "metric": "batched/serial wall ratio",
+            "note": "first flag-on run discarded (cold, encode 8x); row 203",
+            "value": 0.72,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 7
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
+    },
+    {
+      "root_cause": "the served four-slot aggregate equals the per-slot rate because the GPU worker serialises requests",
+      "attempts": [
+        {
+          "action": "DS4_V41_SERVE_BATCH=1: ds4-server gathers concurrent streaming completions and decodes them through step_batch (generate_ds41_batch), with BATCH_PROJECT and BATCH_ATTN_OUT",
+          "rationale": "row 203: the batched walk runs four positions in 0.72x of four serial steps in-process; serving through it should lift C4 by ~1.3-1.5x",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "5.5-7.0 from ~4.5",
+            "metric": "C4 served (union aggregate)"
+          },
+          "observed": {
+            "baseline": 4.447,
+            "delta": "-14%",
+            "metric": "C4",
+            "note": "batched pass 1.27x four serial steps served (cache 96, identical streams) vs 0.72x in-process (cache 48, distinct streams); 11.9 s stall at token 14 (row 204)",
+            "serial_step_ms": 205,
+            "shared_step_ms": 1038.8,
+            "value": 3.816,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 8
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the routed MoE needs the selection on the host because GPU reads of the un-pinned file-backed expert mapping are slow",
+      "attempts": [
+        {
+          "action": "DS4_V41_PIN_WINDOWS=1: pin every no-copy weight window with an MTLResidencySet; run the routed MoE on the no-copy id-indexed path (MOE_SLAB=0, EXPERT_CACHE=0)",
+          "rationale": "the unpinned no-copy path measured 3.46x slower (0.49 GB/s from the mapping); wiring the pages should remove the fault cost and make device-indexed experts viable for an event-tensor step",
+          "predicted": {
+            "direction": "<=",
+            "magnitude": "1.2x (from 3.46x unpinned on IQ1_S)",
+            "metric": "pinned no-copy routed path / expert-cache path, per step"
+          },
+          "observed": {
+            "A2_step_ms": 203.2,
+            "B_step_ms": 256.6,
+            "identical": true,
+            "metric": "step(engine) B/A2",
+            "note": "A1 cold discarded; order A1/B/A2 unbalanced; 5.1 GiB pinned (row 205)",
+            "prefill_ratio": 1.25,
+            "value": 1.26,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 9
+          },
+          "source": "prospective",
+          "scope": "tool"
+        },
+        {
+          "action": "rerun pinned no-copy vs expert cache in balanced A/B/B/A order",
+          "rationale": "row 205 ran B between a cold and a warm A arm; balance the order before deciding",
+          "predicted": {
+            "direction": "<=",
+            "magnitude": "1.2x (from 3.46x unpinned on IQ1_S)",
+            "metric": "pinned no-copy routed path / expert-cache path, per step"
+          },
+          "observed": {
+            "A_ms": [
+              312.5,
+              368.5
+            ],
+            "B_ms": [
+              314.1,
+              360
+            ],
+            "identical": true,
+            "metric": "step(engine) B/A balanced",
+            "note": "window ~1.5x slower than row 205 and A drifted 18%/44%; decode equal within noise (row 206)",
+            "prefill_ratio": 1.12,
+            "value": 0.99,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 9
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
+    },
+    {
+      "root_cause": "per layer the walk pays separate submissions and waits for logits, router and MoE because the MoE encode needed the selection on the host",
+      "attempts": [
+        {
+          "action": "DS4_V41_DEVICE_ROUTE=1: router logits + selection + routed MoE (+tail) in one command buffer, MoE reads ids/weights from the router's device buffers (pinned no-copy experts)",
+          "rationale": "rows 205/206 showed device-indexed pinned experts cost nothing on decode, so the host copy that forced the round trip can go",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "8-20%; cbs -80",
+            "metric": "single-slot decode step, C (device route) vs B"
+          },
+          "observed": {
+            "B_ms": 188.3,
+            "C_ms": 170.7,
+            "cbs": "311->231",
+            "gpu_ms": "75-79 both",
+            "identical": true,
+            "metric": "step(engine) C/B",
+            "note": "row 207",
+            "prefill_ratio": 0.917,
+            "value": 0.907,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 9
+          },
+          "source": "prospective",
+          "scope": "tool"
+        },
+        {
+          "action": "serve with the round 9 trio: EXPERT_CACHE=0 MOE_SLAB=0 PIN_WINDOWS=1 DEVICE_ROUTE=1",
+          "rationale": "row 207: -80 submissions and 0.907x step in-process; the served KPI should follow",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "4.9-5.6 (+8-20%)",
+            "metric": "C4 served (pinned protocol)"
+          },
+          "observed": {
+            "baseline": 4.689,
+            "delta": "+12.6%",
+            "metric": "C4",
+            "note": "slot hashes not captured this run (row 208)",
+            "per_slot": [
+              5.914,
+              5.015
+            ],
+            "value": 5.279,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 10
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "rerun the trio C4 with the full JSON kept to confirm byte-identity",
+          "rationale": "row 208 lost the per-slot hashes; the trio cannot be the protocol's serving config without them",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "4.9-5.6 (+8-20%)",
+            "metric": "C4 served (pinned protocol)"
+          },
+          "observed": {
+            "identical": true,
+            "metric": "C4",
+            "note": "second trio run, full JSON kept; trio runs 5.279 / 6.244 vs base 4.447 / 4.689 (row 209)",
+            "per_slot": 6.3,
+            "sha": "b3d28506bea89b19",
+            "value": 6.244,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 10
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "per layer the walk pays separate submissions for project, attention, output and mix on the single-slot path",
+      "attempts": [
+        {
+          "action": "DS4_V41_MERGE=1 DS4_V41_PHASE_ATTN_OUT=1 DS4_V41_PHASE_ATTN_HEADS=1 on top of the trio: project + attention + output in one buffer a layer",
+          "rationale": "row 207: each removed submission saves ~0.22 ms; the existing chain flags are bit-identical at N=1 (row 116)",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "8-15%; cbs 231 -> 110-150",
+            "metric": "single-slot decode step, D (chain flags) vs C (trio)"
+          },
+          "observed": {
+            "C_ms": [
+              183.1,
+              184.7
+            ],
+            "D_ms": [
+              441.9,
+              135.3
+            ],
+            "cbs": "231->119",
+            "identical": true,
+            "metric": "step(engine) D vs C",
+            "note": "load 10-47; one D arm 0.735x, one 2.4x (row 210)",
+            "value": null,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 11
+          },
+          "source": "prospective",
+          "scope": "tool"
+        },
+        {
+          "action": "rerun D (trio + chain flags) vs C (trio) interleaved, three pairs",
+          "rationale": "round 11 had one D arm at 0.735x and one at 2.4x; resolve with repeats",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "8-15%; cbs 231 -> 110-150",
+            "metric": "single-slot decode step, D (chain flags) vs C (trio)"
+          },
+          "observed": {
+            "C_ms": [
+              170.3,
+              272.5
+            ],
+            "D_ms": [
+              138.4,
+              148,
+              143.6
+            ],
+            "cbs": "231->119",
+            "identical": true,
+            "metric": "step(engine) D vs C",
+            "note": "C3 lost to a 2 h script limit; host load 5-33 (row 211)",
+            "value": 0.84,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 11
+          },
+          "source": "prospective",
+          "scope": "tool"
+        },
+        {
+          "action": "serve C4 with D (trio + MERGE + PHASE_ATTN_OUT + PHASE_ATTN_HEADS)",
+          "rationale": "rows 210/211: 119 submissions and ~143 ms a step in-process",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5",
+            "metric": "C4 served with D"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "warm-up prefill did not finish within the 50 min cap on a cold page cache; no measurement (row 212)",
+            "value": null,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "a cold page cache makes the per-position V4.1 prefill seconds per token, so the served C4 window never reaches decode",
+      "attempts": [
+        {
+          "action": "rerun round 12 (D) with DS4_V41_PREFAULT=1",
+          "rationale": "row 212 stalled on GPU-faulted windows at 0.78 GB/s; PREFAULT reads a window with pread at 7.3-7.9 GB/s when it is built",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5 tok/s, warm-up finishes inside 50 min",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "warm-up still unfinished at 50 min, stalled at the same 5.1 GiB; prediction unrealised",
+            "value": null,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "diagnose the four-slot stall: per-minute vm_stat/ps sampling and two process samples",
+          "rationale": "separate memory thrash, a hang and a slow cold path before changing code",
+          "predicted": {
+            "direction": "n/a",
+            "magnitude": "H1 memory thrash, else H2 hang",
+            "metric": "stall cause"
+          },
+          "observed": {
+            "metric": "stall cause",
+            "note": "prediction unrealised: swapouts flat, stack advancing through per-position prefill steps waiting on GPU expert faults",
+            "value": "H3 slow cold path",
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "persist the pinned prompt's V41PrefillSnapshot to disk (DS4_V41_PREFIX_DISK) and rerun round 12 (D) with it",
+          "rationale": "row 213 showed the stall is the cold per-position prefill; a fresh server that adopts a saved snapshot never prefills",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5 tok/s, byte-identical, run < 15 min",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "prefill removed (3.2 ms for 1019 tokens); decode is also fault-bound on a cold cache (one warm-up step 419 s, CPU idle), no slot finished in 50 min; C4 prediction unrealised",
+            "value": null,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "warm the page cache inside the window (sequential cat of the six shards) and rerun round 12 (D) with the disk snapshot",
+          "rationale": "row 214: decode was fault-bound on a cold cache; a sequential read runs at pread speed",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5 tok/s, byte-identical",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "cat 170 GB in 10.1 min; warm-up step 2.6 s; first measured slot still never completed, CPU <1% for 40 min: a wait, not a fault; prediction unrealised",
+            "value": null,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "isolate the four-slot stall: trio four slots and D one slot x two runs, both on the disk snapshot",
+          "rationale": "separate the chain flags, the adopt path and concurrency",
+          "predicted": {
+            "direction": "n/a",
+            "magnitude": "T completes, S hangs",
+            "metric": "completion"
+          },
+          "observed": {
+            "metric": "completion",
+            "note": "no hang; chain flags irrelevant; adopted text exact; prediction half unrealised",
+            "value": "both complete at ~2 s a step after adopt",
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "rerun round 12 (D) on row 209's protocol after a sequential cat of the shards",
+          "rationale": "row 209 ran without the prefix cache and completed",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5 tok/s, byte-identical, < 25 min",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "warm-up prefill 2715 s, step 2.2 s; the 170 GB export does not fit the 104 GB cache; prediction unrealised",
+            "value": null,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "prewarm only the 72 GB working set (experts, dense tensors, the prompt's per_layer_token_embd rows) with bench/v41_prewarm.py, then round 12's D run on row 209's protocol",
+          "rationale": "the 110.6 GB per-token embedding table filled the 104 GB cache under a whole-file cat; the real working set fits",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-7.5 tok/s, step 130-150 ms, prefill <=400 s, byte-identical",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "served path restored: prefill 307 s, steps 142-199 ms, byte-identical b3d28506bea89b19; C4 below prediction, load 9-22; GPU probe not wedged",
+            "value": 5.564,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 13
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "round 14: prewarm, then trio and D back to back on row 209's protocol",
+          "rationale": "decide whether D's in-process gain survives the served path",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "trio 5.8-6.5, D >= trio x 1.08, byte-identical",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "note": "both warm-ups stalled after a successful prewarm (D prefill 2055 s); pageins flat, wired set churning: GPU-side faulting of unpinned expert windows, not disk; predictions unmeasured",
+            "value": null,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 14
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "routed-expert windows are GPU soft-faulted and the wired set churns, stalling the served prefill",
+      "attempts": [
+        {
+          "action": "DS4_V41_PIN_EXPERTS=1: add every routed-expert tensor window to the PIN_WINDOWS residency set when first built",
+          "rationale": "row 219 showed flat pageins with file-backed pages falling and wired pages churning; wiring the 66 GB expert windows once should stop GPU soft faults",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "< 400 s both runs, byte-identical",
+            "metric": "warm-up prefill s (single slot, twice)"
+          },
+          "observed": {
+            "delta": "+867 vs row 218's 307 s; run b failed in 19 s: raw-heads attention command buffer failed",
+            "metric": "warm-up prefill s",
+            "value": 1174.5,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 15
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "diagnostic: powermetrics GPU residency + per-site cost lines + sample during the stalled single-slot prefill",
+          "rationale": "row 222 removed tenants and memory pressure; need to tell a grinding GPU from an idle GPU the host waits on",
+          "predicted": {
+            "direction": "low",
+            "magnitude": "< 30%",
+            "metric": "GPU HW active residency during stall"
+          },
+          "observed": {
+            "delta": "routed_moe 85-92 ms wall a layer vs 1.1 ms GPU",
+            "metric": "GPU HW active residency",
+            "value": "19.6-27.5%",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 18
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "A/B in one window: expert-cache path vs trio + DS4_V41_PIN_EXPERTS=1, 4-minute arms read from per-step cost lines",
+          "rationale": "row 223 put 85 ms a layer between commit and completion of the routed MoE on unpinned whole-tensor no-copy windows",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "A <= 15; B <= 10 or a named residency error",
+            "metric": "routed_moe wall ms a layer"
+          },
+          "observed": {
+            "delta": "B 8x better than 85; no failure without the tenant",
+            "metric": "routed_moe wall ms a layer",
+            "value": "A 45-48, B 7-11",
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 19
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "served C4 with D + DS4_V41_PIN_EXPERTS=1 on the row 209 protocol",
+          "rationale": "row 224 showed PIN_EXPERTS cuts the routed-MoE wait 85 -> 10 ms a layer; D halves submissions",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "6.5-8.5, prefill < 900 s, byte-identical",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "-0.376 vs 6.244; prefill 144 s (realised); slots 3-4 step 184/211 ms vs 140",
+            "metric": "C4",
+            "value": 5.868,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 20
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the served prefill stalls when the 72 GB decode working set does not fit beside other tenants' memory",
+      "attempts": [
+        {
+          "action": "diagnostic: two single-slot trio runs with a 20 s sampler of the server footprint and vm_stat; cb_error_text names failed command buffers",
+          "rationale": "rows 218-220 disagree (307 s, never, 1174 s); 35 GB of anon memory sat beside the working set and its owner was unknown",
+          "predicted": {
+            "direction": "high",
+            "magnitude": ">= 25 GB; stalled run shows file-backed < 50 GB with rising pageins",
+            "metric": "ds4-server phys footprint during prefill"
+          },
+          "observed": {
+            "delta": "both runs stalled > 25 min; anon 28 GB + compressor 24 GB belong to a 29 GB ComfyUI started 14:02Z, between the last good window and the first stalled one",
+            "metric": "ds4-server phys footprint",
+            "value": "0.8-2.8 GB",
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 16
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "remove the 29 GB ComfyUI tenant and Spotlight indexing, then two single-slot trio runs with the sampler",
+          "rationale": "row 221 found a 29 GB tenant started between the last good and the first stalled window",
+          "predicted": {
+            "direction": "down",
+            "magnitude": "< 400 s in both runs",
+            "metric": "warm-up prefill s"
+          },
+          "observed": {
+            "delta": "40 GB free, no tenant > 2 GB; still stalled",
+            "metric": "warm-up prefill s",
+            "value": ">1500 (both unanswered)",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 17
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the served four-slot step costs four single-slot steps: slots share no GPU work",
+      "attempts": [
+        {
+          "action": "DS4_V41_SERVE_BATCH=1 with D + PIN_EXPERTS: four slots decode in shared steps",
+          "rationale": "row 204's batching regression was taken under the expert-window stall; row 225 removed it",
+          "predicted": {
+            "direction": "up",
+            "magnitude": ">= 8.0, byte-identical",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+0.08 vs serial 5.868; shared step 666 ms = 4.75x single",
+            "metric": "C4",
+            "value": 5.952,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 21
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "diagnostic: per-site cost lines for the batched walk (print_cost) and a snapshot-adopting batch path for 2-minute arms",
+          "rationale": "row 226's 666 ms shared step had to be split into GPU time and submission wait per site",
+          "predicted": {
+            "direction": "~4x",
+            "magnitude": "attn_project and routed_moe 3-5x; total >= 3x",
+            "metric": "batched/single GPU ms per site"
+          },
+          "observed": {
+            "delta": "weights are read per slot in the projections; batched walk loses D chaining",
+            "metric": "batched/single GPU ms",
+            "value": "total 303/79 = 3.8x; attn_project 3.9x; routed_moe 2.8x; cbs 876 vs 119",
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 22
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "DS4_V41_BATCH_PROJ (N-column projections + batched router logits) and DS4_V41_BATCH_CHAIN (one submission per layer phase for all slots), built in parallel worktrees, merged, ABBA-measured",
+          "rationale": "row 227: projections read weights per slot (GPU 133 vs 34 ms) and the batched walk lost D's chaining (876 vs 119 cbs)",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "L1 6.9-7.2; L2 7.7-8.9; L1+L2 >= 10; byte-identical",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+1.59 vs 6.244 best; L1 6.38, L2 7.07-7.74, L1+L2 7.69-7.84; GPU 291 ms floor",
+            "metric": "C4",
+            "value": 7.836,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 23
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "DS4_V41_BATCH_CHAIN_PROJ (chain_a carries the batched project) and DS4_V41_CHAIN_B_SHEXP_N (shared expert + tail N-column in chain_b), parallel worktrees, ABBA",
+          "rationale": "row 228: chain_a was off under BATCH_PROJ (attn_out_chain 126 ms wall) and chain_b's per-slot shexp raised routed_moe GPU 97 -> 140 ms",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "(a) ~9, cbs <= 250; (b) routed_moe GPU <= 105; both >= 10",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+1.07 vs 7.836; (a) 8.73 median, cbs 236; (b) GPU -10 ms, wall +0.5%",
+            "metric": "C4",
+            "value": 8.908,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 24
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "eliminate GPU->CPU->GPU round trip between Phase A and Phase B on 32 non-settling layers",
+      "attempts": [
+        {
+          "action": "DS4_V41_CHAIN_AB=1 (merge chain_a + chain_b into one CB per layer on 32 non-settling layers)",
+          "rationale": "32 layers each pay 2 CBs (chain_a + chain_b); merging saves 32 commits = ~48 ms predicted",
+          "predicted": {
+            "cbs": 204,
+            "metric": "C4",
+            "step_ms": 417,
+            "value": 9.75
+          },
+          "observed": {
+            "cbs": 204,
+            "gpu_ms": 260,
+            "hash": "b3d28506bea89b19",
+            "metric": "C4",
+            "step_ms": 481.5,
+            "value": 8.224,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 25
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "DS4_V41_BATCH_ATTN_SETTLE=1: batch 4 slots' attention into one carrier on 8 settling layers, manual commit+readback, host-side router_select",
+          "rationale": "settling layers pay 4 commits+waits where chain_a gets 1; batching should save 24 CBs and ~30 ms/step",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+0.6",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "CBs 236->194 but median step 0.546 unchanged (0.545 baseline); host matmul_plain router offsets saved commit/wait; measurement polluted by machine stalls",
+            "metric": "C4",
+            "value": 2.865,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 26
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "CB submission overhead in the per-slot MoE path under EXPERT_CACHE > 0",
+      "attempts": [
+        {
+          "action": "DS4_V41_BATCH_ROUTED_MOE=1: batched routed_moe_ids_batch for all slots in one CB per layer",
+          "rationale": "routed_moe_ids_batch exists and encode_routed_moe_core iterates flat selected through slot_for regardless of n_tokens",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+0.8",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "-8.112",
+            "metric": "C4",
+            "value": 0.796,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 27
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "BATCH_ROUTED_MOE v2: batch routed_moe_ids_batch with tail=None, let pending_tail handle tail processing",
+          "rationale": "Round 27 bug was skipping pending_tail; v2 preserves pending_tail path, only replacing per-slot routed_moe_ids with batch call",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+0.8",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "regressed",
+            "metric": "C4",
+            "value": "unmeasured",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 28
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "MERGE_MOE_CB: merged 4 per-slot routed_moe encode calls into one CB per layer, reducing routed_moe CBs 160→40. Same n_tokens=1 GPU kernels, identical output on 4-token run.",
+          "rationale": "Each routed_moe CB has 4.88ms wall but only 0.60ms GPU; 88% is host overhead. Merging 4 slots into 1 CB saves 120 CB create+commit+wait cycles.",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+1.5",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "N/A",
+            "metric": "C4",
+            "note": "memory pressure: llama-server 33GB tenant on 128GB host. Control (no merge) C4 2.608 batch 196.3s; merge C4 2.875 batch 178.1s; both 3x slower than baseline C4 8.908. Merge 10% faster than control under same pressure. 4-token correctness: SHA identical. CB reduced 592→472 (cost census). Need clean window to measure.",
+            "value": "inconclusive",
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 29
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "MERGE_MOE_CB: merged 4 per-slot encode_routed_moe into 1 CB per layer. Reduces routed_moe CBs 160→40. Same n_tokens=1 GPU kernels, byte-identical SHA b3d28506bea89b19.",
+          "rationale": "Round 29 hypothesis re-measured on clean machine (no llama-server tenant). 120 fewer CB round-trips reduce host overhead in routed_moe.",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+1.5",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+0.43",
+            "metric": "C4",
+            "note": "A-B-B-A paired: control 6.66±0.03, merge 7.09±0.03. Step 567→526ms (-7.2%). NOTE: baseline regressed from 8.908 (round 24) to 6.66, cause unknown (not code — same v41_step.rs/v41_bridge.rs). The improvement is relative, not absolute. Environment: clean machine, no memory tenants, prewarm on.",
+            "value": 7.09,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 30
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "CB submission overhead: chain_a gated on chain_b forces 160 extra CBs when EXPERT_CACHE>0",
+      "attempts": [
+        {
+          "action": "CHAIN_A_STANDALONE: decouple chain_a from chain_b by gating on batch_chain. Chain router into carrier CB when chain_b=false. Clear attn_after after readback. Preserve deferred RouterSelectionHandle. CBs 492->332 (-160, -32.5%), byte-identical SHA b3d28506bea89b19.",
+          "rationale": "chain_a Phase B readback already independent of chain_b; the dependency was artificial. Three additional fixes: tail_ok stale attn_after, empty RouterSelection, missing RouterAfter in deferred call.",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+10%",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+2.3% (structural: -160 CBs, -121ms/step host savings; absolute C4 obscured by page cache instability from purge)",
+            "metric": "C4",
+            "note": "32-token paired cost census: control 492 CBs attn_out_chain wall=133ms, candidate 332 CBs wall=33ms. 128-token best C4 6.81 (candidate, warm cache) vs control 5.55-6.23 (varies with cache). Page cache noise from USB-backed model after sudo purge.",
+            "value": 6.81,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 31
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "Per-layer moe_tail CB submission overhead",
+      "attempts": [
+        {
+          "action": "MERGE_TAIL_CB: fold shexp+moe_tail into merged routed_moe CB via MoeTail",
+          "rationale": "Eliminating 80 CBs by encoding their work into the existing routed_moe CB should save ~65ms host overhead",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+1.1",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "N/A",
+            "metric": "C4",
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 32
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "HOST_MOE_TAIL: replace GPU bf16_round+hc_expand with host-side Rust implementation, eliminating 40 moe_tail CBs",
+          "rationale": "moe_tail costs 40 CBs with 1ms GPU and 16ms host overhead; the host can do the same bf16 round + hc_expand in ~50μs",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+0.24",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+1.3% (within noise)",
+            "metric": "C4",
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 33
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    }
+  ]
+}

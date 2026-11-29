@@ -1,0 +1,37 @@
+{
+  "source_campaign": "v41-flash-decode",
+  "target_campaign": "v41-flash-decode-fable",
+  "source_policy": "claude-opus-5.5",
+  "target_policy": "fable-5-2",
+  "created": "2026-11-29T07:13:26Z",
+  "harness": [
+    {
+      "path": "crates/ds4_metal/Cargo.toml",
+      "sha256": "cd456ccc9441686eee2cde86ad16a69b3fc847f3c66de7461513f90c93622c35"
+    },
+    {
+      "path": "crates/ds4_server/Cargo.toml",
+      "sha256": "8294592f6ed4e38be533c2d6852de9e3bd4b5951cd48c7d73bdff010ccc20c31"
+    },
+    {
+      "path": "bench/v41_slots.py",
+      "sha256": "457f87e983fd80815cacfd3278dd2435168c444738ea08efe1f7ee9a430bfdfb"
+    },
+    {
+      "path": "bench/v41_text_gate.py",
+      "sha256": "bfed0333303bf79b3c3415052bced091fc300e5eb7d2174306560e7208da80cd"
+    },
+    {
+      "path": "bench/v41_coder_round.py",
+      "sha256": "3264381677bbadfb3b18c74d9ff256f1d81295820b24201474e49da2a918926b"
+    }
+  ],
+  "memory_attempts": 67,
+  "starting_heldout": null,
+  "conditions": [
+    "cold-start",
+    "harness-transfer",
+    "problem-only",
+    "full-sim"
+  ]
+}

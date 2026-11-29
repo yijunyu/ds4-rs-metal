@@ -4,8 +4,8 @@
   "created": "2026-11-23T13:56:11Z",
   "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
   "harness": [
-    "crates/ds4_metal/ (decode kernels and graph)",
-    "crates/ds4_server/ (serving and slot scheduling)",
+    "crates/ds4_metal/Cargo.toml",
+    "crates/ds4_server/Cargo.toml",
     "bench/v41_slots.py",
     "bench/v41_text_gate.py",
     "bench/v41_coder_round.py"

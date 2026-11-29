@@ -26,8 +26,8 @@
    "kpi": "C4 = four-slot aggregate served decode tok/s (bench/v41_slots.py --slots 4), target 17.5 = the reference llama.cpp b1-7071ba3 four-slot end-to-end on the same export. Gate: served text byte-identical to the base (bench/v41_text_gate.py --full). Secondary: C = single-slot tok/s (bench/v41_coder_round.py), floor 6.20 (met at 6.492).",
    "kpi_reader": "python3 bench/v41_slots.py --slots 4 --json",
    "harness": [
-    "crates/ds4_metal/ (decode kernels and graph)",
-    "crates/ds4_server/ (serving and slot scheduling)",
+    "crates/ds4_metal/Cargo.toml",
+    "crates/ds4_server/Cargo.toml",
     "bench/v41_slots.py",
     "bench/v41_text_gate.py",
     "bench/v41_coder_round.py"
