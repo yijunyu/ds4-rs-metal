@@ -1733,6 +1733,34 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "O_proj weight is read N times per batched step; batching reads it once",
+      "attempts": [
+        {
+          "action": "BATCH_ATTN_OUT: three-phase chain_a reorder for batched O_proj matvec",
+          "rationale": "At 4 slots saves 3x40.4MBx40layers=4.84GB fewer weight reads per step",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "+10.1%",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "0",
+            "metric": "C4",
+            "value": "unmeasured",
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 34
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
