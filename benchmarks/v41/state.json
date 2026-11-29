@@ -3944,7 +3944,7 @@
         "acceptor": "line ~433: listener.accept() spawns a per-connection parser thread (parse_conn) that forwards inference jobs over an mpsc channel `tx`.",
         "worker": "one worker thread owns ONE runner and loops on rx.recv_timeout, calling serve_inference(&mut job.stream, &job.req, &runner, ...) SERIALLY. The in-tree comment says: 'Worker loop: process inference serially on this (Metal) thread.'",
         "explicit_busy_path": "busy_body() returns HTTP 429 with the message 'the local model is serving another request (one GPU, one request at a time); retry in {secs}s'.",
-        "header_comment": "crates/ds4_server/src/http.rs:3 — 'Single connection at a time (the GPU session is single-threaded).'"
+        "header_comment": "crates/ds4_server/src/http.rs:3 \u2014 'Single connection at a time (the GPU session is single-threaded).'"
       },
       "count_based_confirmation": {
         "cluster_kpi": {
@@ -3952,7 +3952,7 @@
           "aggregate_tok_s_median": 7.295
         },
         "reading": "aggregate ~= per_slot, NOT 4x. If four slots truly decoded together the aggregate would approach 4 * 7.45 = 29.8. It is 7.295, i.e. 0.98x per-slot: the textbook signature of a serial queue.",
-        "stored_protocol_note_agrees": "cluster_kpi.protocol says the aggregate 'reaches 4x per-slot only when the requests actually decode in one step' — with a serial worker they never do."
+        "stored_protocol_note_agrees": "cluster_kpi.protocol says the aggregate 'reaches 4x per-slot only when the requests actually decode in one step' \u2014 with a serial worker they never do."
       },
       "why_llama_cpp_is_3x_faster_here": "llama.cpp runs -ub 512 and packs several slots' tokens into ONE ubatch, so a single forward pass advances all four slots. We run one request's tokens per forward pass. Measured live this session: llama.cpp 1 slot 10.646 tok/s -> 4 slots 33.375 tok/s aggregate (3.13x), all four finishing within 0.2 s of each other.",
       "why_this_is_not_a_kernel_problem": "No kernel change can fix a serial queue. This is a scheduling/architecture gap in ds4-server: one runner, one worker, one request at a time. Confirmed independently by the 429 message and the http.rs header comment, both of which predate this investigation.",
@@ -3964,7 +3964,7 @@
       "status": "SCOPING for the next implementation round. Read from source; no measurement claimed.",
       "the_gap_in_one_line": "step() advances ONE session's ONE token per forward pass, and the worker loop serves ONE request at a time, so four slots take turns.",
       "what_already_exists_and_helps": {
-        "per_session_state": "crates/ds4_metal/src/v41_runner.rs — V41State is a standalone, clonable per-conversation object; V41Session { state: V41State } and Snapshot already clone/restore it for prefix caching. Per-slot state separation is DONE.",
+        "per_session_state": "crates/ds4_metal/src/v41_runner.rs \u2014 V41State is a standalone, clonable per-conversation object; V41Session { state: V41State } and Snapshot already clone/restore it for prefix caching. Per-slot state separation is DONE.",
         "shared_device": "decode_step(&self.runner.bridge, &src, &shape, &mut self.state, self.pos, token, ...) takes the bridge by shared reference, so one GPU submission can in principle serve several states.",
         "prior_scaffolding": "a batch_depth/batch_open (AtomicUsize) + batch_encode_ns (Mutex<u64>) skeleton existed in v41_bridge.rs under DS4_V41_CB_BATCH and was removed in 6128d72 because that arm was unsound (objc 'unknown class', use-after-free during prefill). Re-add ONLY under the readback-safe design."
       },
@@ -4011,7 +4011,7 @@
         "capture_flag_is_vestigial": "decode_step's `capture: bool` parameter is accepted and then explicitly discarded (v41_step.rs:507 `let _ = capture;`). It is NOT a latent batching seam; do not build on it.",
         "no_cross_request_batching_today": "v41_runner.rs:284 step(&mut self, token: i32) is singular in session and token. There is no multi-session or multi-token path to extend."
       },
-      "queue_behaviour_verified": "crates/ds4_server/src/lib.rs:676 — a STREAMING request with ahead>0 opens SSE headers and keepalive-pings until its turn (it queues); a NON-streaming one gets 429 + Retry-After. bench/v41_slots.py streams, so its four clients genuinely queue on the one worker. This is why aggregate == per_slot.",
+      "queue_behaviour_verified": "crates/ds4_server/src/lib.rs:676 \u2014 a STREAMING request with ahead>0 opens SSE headers and keepalive-pings until its turn (it queues); a NON-streaming one gets 429 + Retry-After. bench/v41_slots.py streams, so its four clients genuinely queue on the one worker. This is why aggregate == per_slot.",
       "contention_reprobe": "llama-server PID 15696 resident, 18h49m, 72.7 GB RSS, memory 31% free. External, transient, recorded not blocking."
     },
     "the_whole_gap_is_submission_count_2026_11_15": {
@@ -4713,23 +4713,23 @@
     "tokens_per_slot": 128,
     "prompt_tokens": 1019,
     "ctx": 262144,
-    "per_slot_tok_s_median": 7.45,
-    "aggregate_tok_s_median": 7.295,
+    "per_slot_tok_s_median": 1.876,
+    "aggregate_tok_s_median": 7.435,
     "aggregate_tok_s": [
-      7.295
+      7.435
     ],
-    "serving_tok_s": 6.946,
+    "serving_tok_s": 7.127,
     "serving_tok_s_incl_prefill": [
-      6.946
+      7.127
     ],
-    "batch_wall_s": 73.7,
+    "batch_wall_s": 71.8,
     "prefix_cache": true,
     "decode_windows_s": [
       [
-        17.1,
-        17.32,
-        17.07,
-        18.15
+        68.33,
+        68.33,
+        68.33,
+        68.33
       ]
     ],
     "byte_identical_across_slots": true,

@@ -1607,7 +1607,7 @@
           "scope": "domain"
         },
         {
-          "action": "MERGE_MOE_CB: merged 4 per-slot routed_moe encode calls into one CB per layer, reducing routed_moe CBs 160→40. Same n_tokens=1 GPU kernels, identical output on 4-token run.",
+          "action": "MERGE_MOE_CB: merged 4 per-slot routed_moe encode calls into one CB per layer, reducing routed_moe CBs 160\u219240. Same n_tokens=1 GPU kernels, identical output on 4-token run.",
           "rationale": "Each routed_moe CB has 4.88ms wall but only 0.60ms GPU; 88% is host overhead. Merging 4 slots into 1 CB saves 120 CB create+commit+wait cycles.",
           "predicted": {
             "direction": "up",
@@ -1617,7 +1617,7 @@
           "observed": {
             "delta": "N/A",
             "metric": "C4",
-            "note": "memory pressure: llama-server 33GB tenant on 128GB host. Control (no merge) C4 2.608 batch 196.3s; merge C4 2.875 batch 178.1s; both 3x slower than baseline C4 8.908. Merge 10% faster than control under same pressure. 4-token correctness: SHA identical. CB reduced 592→472 (cost census). Need clean window to measure.",
+            "note": "memory pressure: llama-server 33GB tenant on 128GB host. Control (no merge) C4 2.608 batch 196.3s; merge C4 2.875 batch 178.1s; both 3x slower than baseline C4 8.908. Merge 10% faster than control under same pressure. 4-token correctness: SHA identical. CB reduced 592\u2192472 (cost census). Need clean window to measure.",
             "value": "inconclusive",
             "verdict": "inconclusive"
           },
@@ -1631,7 +1631,7 @@
           "scope": "domain"
         },
         {
-          "action": "MERGE_MOE_CB: merged 4 per-slot encode_routed_moe into 1 CB per layer. Reduces routed_moe CBs 160→40. Same n_tokens=1 GPU kernels, byte-identical SHA b3d28506bea89b19.",
+          "action": "MERGE_MOE_CB: merged 4 per-slot encode_routed_moe into 1 CB per layer. Reduces routed_moe CBs 160\u219240. Same n_tokens=1 GPU kernels, byte-identical SHA b3d28506bea89b19.",
           "rationale": "Round 29 hypothesis re-measured on clean machine (no llama-server tenant). 120 fewer CB round-trips reduce host overhead in routed_moe.",
           "predicted": {
             "direction": "up",
@@ -1641,7 +1641,7 @@
           "observed": {
             "delta": "+0.43",
             "metric": "C4",
-            "note": "A-B-B-A paired: control 6.66±0.03, merge 7.09±0.03. Step 567→526ms (-7.2%). NOTE: baseline regressed from 8.908 (round 24) to 6.66, cause unknown (not code — same v41_step.rs/v41_bridge.rs). The improvement is relative, not absolute. Environment: clean machine, no memory tenants, prewarm on.",
+            "note": "A-B-B-A paired: control 6.66\u00b10.03, merge 7.09\u00b10.03. Step 567\u2192526ms (-7.2%). NOTE: baseline regressed from 8.908 (round 24) to 6.66, cause unknown (not code \u2014 same v41_step.rs/v41_bridge.rs). The improvement is relative, not absolute. Environment: clean machine, no memory tenants, prewarm on.",
             "value": 7.09,
             "verdict": "improved"
           },
@@ -1712,7 +1712,7 @@
         },
         {
           "action": "HOST_MOE_TAIL: replace GPU bf16_round+hc_expand with host-side Rust implementation, eliminating 40 moe_tail CBs",
-          "rationale": "moe_tail costs 40 CBs with 1ms GPU and 16ms host overhead; the host can do the same bf16 round + hc_expand in ~50μs",
+          "rationale": "moe_tail costs 40 CBs with 1ms GPU and 16ms host overhead; the host can do the same bf16 round + hc_expand in ~50\u03bcs",
           "predicted": {
             "direction": "up",
             "magnitude": "+0.24",
@@ -1746,10 +1746,11 @@
             "metric": "C4"
           },
           "observed": {
-            "delta": "0",
             "metric": "C4",
-            "value": "unmeasured",
-            "verdict": "inconclusive"
+            "value": "unmeasured (timing deferred)",
+            "delta": "0",
+            "verdict": "byte-identical confirmed",
+            "notes": "control sha256=65ee4e0cac83fc56 candidate sha256=65ee4e0cac83fc56; 4-slot PREFIX_DISK KV-reuse test with prewarm; timing benchmark deferred to dedicated ABBA window"
           },
           "provenance": {
             "domain": "v41-flash-decode",

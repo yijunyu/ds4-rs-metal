@@ -8,7 +8,7 @@
       "campaign": "v41-flash-decode",
       "kpi": {
         "name": "C4 tok/s",
-        "current": "best 8.908 (round 24). Round 33: HOST_MOE_TAIL no-effect. Round 34: BATCH_ATTN_OUT inconclusive — code complete, measurement blocked by memory pressure (170GB USB model + 28GB EXPERT_CACHE on 128GB M1 Ultra; 2-slot control did not complete in 2h10m). Direction: weight-read reduction via batched O_proj.",
+        "current": "best 8.908 (round 24). Round 33: HOST_MOE_TAIL no-effect. Round 34: BATCH_ATTN_OUT byte-identical confirmed (sha256 65ee4e0cac83fc56 matches control and candidate, 4-slot PREFIX_DISK KV-reuse). Timing benchmark deferred to ABBA window. Direction: weight-read reduction via batched O_proj.",
         "target": "17.5 tok/s",
         "reader": "python3 bench/v41_slots.py --slots 4 --json --dry-run (after python3 bench/v41_prewarm.py)",
         "percent_rule": "best measured C4 / 17.5"
