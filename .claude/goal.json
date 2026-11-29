@@ -4,11 +4,11 @@
     {
       "goal": "CRSI v41-flash-decode: four-slot served decode C4 on the pinned 1019+128 Coder IQ2_XXS protocol reaches 17.5 tok/s, byte-identical",
       "percent": 50.9,
-      "assessed": "2026-11-28",
+      "assessed": "2026-11-29",
       "campaign": "v41-flash-decode",
       "kpi": {
         "name": "C4 tok/s",
-        "current": "best 8.908 (round 24). Round 30: MERGE_MOE_CB +6.5% (6.66→7.09). Round 31: CHAIN_A_STANDALONE -160 CBs (492→332). Round 32: MERGE_TAIL_CB regressed (100x). Round 33: HOST_MOE_TAIL no-effect (byte-identical, +1.3% within noise). CB reduction hitting diminishing returns at 332; next direction: kernel efficiency or host-GPU overlap.",
+        "current": "best 8.908 (round 24). Round 33: HOST_MOE_TAIL no-effect. Round 34: BATCH_ATTN_OUT code-complete, measurement deferred (memory pressure: <200 MB free with EXPERT_CACHE=96). Direction: weight-read reduction via batched O_proj.",
         "target": "17.5 tok/s",
         "reader": "python3 bench/v41_slots.py --slots 4 --json --dry-run (after python3 bench/v41_prewarm.py)",
         "percent_rule": "best measured C4 / 17.5"
