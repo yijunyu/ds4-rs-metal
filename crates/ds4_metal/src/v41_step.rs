@@ -2104,6 +2104,9 @@ pub fn decode_step_batch<T: StepTap>(
             && phase_on(crate::v41_bridge::PHASE_PROJECT)
             && hck == PlainWeight::F32
             && (chain_proj || !(engram_layer(il) && !need_host));
+        let batch_attn_out = chain_a
+            && n_tokens > 1
+            && std::env::var("DS4_V41_BATCH_ATTN_OUT").as_deref() == Ok("1");
         chained_a_layers += chain_a as u32;
         chained_b_layers += chain_b as u32;
         // Per slot, in slot order: what the deferred attention needs.
@@ -2670,7 +2673,166 @@ pub fn decode_step_batch<T: StepTap>(
                 });
             }
         }
-        if chain_a {
+        if batch_attn_out {
+            // BATCH_ATTN_OUT: reorder the chain_a encoding so that O_proj runs
+            // as a single N-row matvec (weight read once) instead of per-slot.
+            //
+            // Phase 1: per-slot attention + rope + low-rank → lbufs
+            // Blit: copy lbufs → stacked_low
+            // Phase 2: batched O_proj (encode_matmul_plain_n)
+            // Phase 3: per-slot HC_expand + mix_norm + router
+            //
+            // All in ONE carrier CB, one commit at the layer boundary.
+            let low_dim = (shape.n_out_group * shape.n_lora_o) as usize;
+            let shared = metal::MTLResourceOptions::StorageModeShared;
+            let stash: Vec<_> = chain_stash.drain(..).collect();
+            let n_slots = stash.len();
+
+            // Collect per-slot data we need for phase 3.
+            struct SlotCtx {
+                residual: Vec<f32>,
+                split_dev: metal::Buffer,
+            }
+            let mut lbufs: Vec<metal::Buffer> = Vec::with_capacity(n_slots);
+            let mut slot_ctx: Vec<SlotCtx> = Vec::with_capacity(n_slots);
+
+            // Phase 1: per-slot attention + low-rank into the carrier CB.
+            for (i, (residual, _attn_split, window_dev, q_dev, split_dev, proj_cb)) in
+                stash.into_iter().enumerate()
+            {
+                let state: &V41State = &*states[i];
+                let attended = n_comp.min(512);
+                let n_raw = (pos + 1).min(128);
+                let raw_start = (pos + 1 - n_raw) % 128;
+                let attn_decode = AttentionDecode {
+                    q: &[],
+                    q_dev: Some(&q_dev),
+                    raw_kv: &[],
+                    raw_kv_dev: Some(&window_dev),
+                    n_raw,
+                    raw_cap: 128,
+                    raw_start,
+                    comp_kv: &[],
+                    sinks: &sinks,
+                    n_head,
+                    head_dim,
+                    round: true,
+                    gather: if n_comp != 0 {
+                        Some(GatherKv {
+                            source: &state.compressed[own],
+                            ids: &state.selected_comp[..attended as usize],
+                            source_rows: n_comp,
+                        })
+                    } else {
+                        None
+                    },
+                };
+                // First slot takes the proj CB or existing carrier; later slots
+                // reuse the same carrier since all encode into one CB.
+                if i == 0 {
+                    let cb_in = proj_cb.or_else(|| carrier.take());
+                    let owned = match cb_in {
+                        Some(c) => c,
+                        None => bridge.command_buffer_at("batch_attn_out").to_owned(),
+                    };
+                    carrier = Some(owned);
+                }
+                let cb: &metal::CommandBufferRef = carrier.as_ref().unwrap();
+                let (lbuf, _low_len) = bridge.encode_attention_low_only(
+                    cb, attn_decode, head_dim, n_head, pos, ratio != 0, low_arm,
+                    shape.n_out_group * shape.n_lora_o,
+                )?;
+                lbufs.push(lbuf);
+                slot_ctx.push(SlotCtx { residual, split_dev });
+            }
+
+            let cb: &metal::CommandBufferRef = carrier.as_ref().unwrap();
+
+            // Blit copy: gather per-slot lbufs into one contiguous stacked buffer.
+            let stacked_low = bridge.out_buffer(
+                (n_slots * low_dim * 4) as u64, shared,
+            );
+            let stacked_block = bridge.out_buffer(
+                (n_slots * d as usize * 4) as u64, shared,
+            );
+            let blit = cb.new_blit_command_encoder();
+            for (i, lbuf) in lbufs.iter().enumerate() {
+                blit.copy_from_buffer(
+                    lbuf,
+                    0,
+                    &stacked_low,
+                    (i * low_dim * 4) as u64,
+                    (low_dim * 4) as u64,
+                );
+            }
+            blit.end_encoding();
+
+            // Phase 2: batched O_proj — weight read ONCE for all slots.
+            bridge.encode_matmul_plain_n(
+                cb, bw, bk, low_dim as u32, d, &stacked_low, &stacked_block,
+                true, n_slots as u32,
+            )?;
+
+            // Phase 3: per-slot HC_expand + mix_norm + router from stacked_block.
+            let router_after_in = if !chain_b {
+                Some(RouterAfter {
+                    gate_inp,
+                    kind: gate_kind,
+                    n_expert,
+                    bias: &exp_bias,
+                    n_expert_used: used,
+                    expert_weight_scale: EXPERT_WEIGHT_SCALE,
+                })
+            } else {
+                None
+            };
+            for (i, ctx) in slot_ctx.iter().enumerate() {
+                let bbuf_offset = (i * d as usize * 4) as u64;
+                let cont = bridge.encode_output_continuation(
+                    cb, &stacked_block, bbuf_offset, &ctx.residual, &ctx.split_dev,
+                    fw, &hc_ffn_scale, &hc_ffn_base, &ffn_norm_w,
+                    d, hc, SINKHORN_ITERS, HC_EPS, eps, router_after_in,
+                )?;
+                let mix_hc = 2 * hc as usize + (hc * hc) as usize;
+                let hc_values = (hc * d) as usize;
+                let attn_after = Some(crate::v41_bridge::AttnAfterBuffers::new(
+                    lbufs[i].clone(), low_dim,
+                    stacked_block.clone(), d as usize,
+                    cont.expanded, hc_values,
+                    cont.splitbuf, mix_hc,
+                    cont.obuf, d as usize,
+                ));
+                let deferred_sel = cont.router_bufs.map(|b| b.take_selection());
+                phase_a_cbs.push(carrier.as_ref().unwrap().to_owned());
+                let sel_handle = if chain_b {
+                    RouterSelectionHandle::Ready(crate::v41_bridge::RouterSelection {
+                        probs: Vec::new(),
+                        selected: Vec::new(),
+                        weights: Vec::new(),
+                        logits: None,
+                    })
+                } else {
+                    deferred_sel.unwrap_or_else(|| RouterSelectionHandle::Ready(
+                        crate::v41_bridge::RouterSelection {
+                            probs: Vec::new(),
+                            selected: Vec::new(),
+                            weights: Vec::new(),
+                            logits: None,
+                        },
+                    ))
+                };
+                phase_a.push(SlotPhaseA {
+                    block: Vec::new(),
+                    after_attn: Vec::new(),
+                    ffn_split: Vec::new(),
+                    ffn_norm: Vec::new(),
+                    sel_handle,
+                    attn_after,
+                    sel_was_chained: false,
+                    logits_sep: Vec::new(),
+                });
+            }
+        } else if chain_a {
             for (i, (residual, attn_split, window_dev, q_dev, split_dev, proj_cb)) in
                 chain_stash.drain(..).enumerate()
             {

@@ -2468,7 +2468,7 @@ impl V41Bridge {
         b
     }
 
-    fn out_buffer(&self, len: u64, options: MTLResourceOptions) -> metal::Buffer {
+    pub(crate) fn out_buffer(&self, len: u64, options: MTLResourceOptions) -> metal::Buffer {
         use std::sync::atomic::Ordering::Relaxed;
         let started = std::time::Instant::now();
         let mut recycled = false;
@@ -2807,7 +2807,7 @@ impl V41Bridge {
         self.command_buffer_at(label).to_owned()
     }
 
-    fn command_buffer_at(&self, label: &'static str) -> &metal::CommandBufferRef {
+    pub(crate) fn command_buffer_at(&self, label: &'static str) -> &metal::CommandBufferRef {
         {
             let now = std::time::Instant::now();
             let i = BridgeCost::slot(label);
@@ -3957,7 +3957,7 @@ impl V41Bridge {
     /// REFUSED here rather than approximated -- a wrong-row result is far more
     /// expensive to notice than a bail.
     #[allow(clippy::too_many_arguments)]
-    fn encode_matmul_plain_n(
+    pub(crate) fn encode_matmul_plain_n(
         &self,
         cb: &metal::CommandBufferRef,
         weight: &[u8],
@@ -4129,7 +4129,7 @@ impl V41Bridge {
         let cb = self.command_buffer_at("moe_tail");
         // The round is in place on the block, and the expand reads it after.
         self.encode_bf16(cb, &bbuf, (n_embd as u64) * n_tokens as u64)?;
-        self.encode_hc_expand_n(cb, &bbuf, &rbuf, &sbuf, &obuf, n_embd, n_hc, true, n_tokens)?;
+        self.encode_hc_expand_n(cb, &bbuf, 0, &rbuf, &sbuf, &obuf, n_embd, n_hc, true, n_tokens)?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
         self.wait_deferred();
@@ -4204,7 +4204,7 @@ impl V41Bridge {
         n_hc: u32,
         round: bool,
     ) -> Result<()> {
-        self.encode_hc_expand_n(cb, bbuf, rbuf, sbuf, obuf, n_embd, n_hc, round, 1)
+        self.encode_hc_expand_n(cb, bbuf, 0, rbuf, sbuf, obuf, n_embd, n_hc, round, 1)
     }
 
     /// The same dispatch for N tokens.
@@ -4229,6 +4229,7 @@ impl V41Bridge {
         &self,
         cb: &metal::CommandBufferRef,
         bbuf: &metal::Buffer,
+        bbuf_offset: u64,
         rbuf: &metal::Buffer,
         sbuf: &metal::Buffer,
         obuf: &metal::Buffer,
@@ -4275,13 +4276,13 @@ impl V41Bridge {
             std::mem::size_of::<HcExpandArgs>() as u64,
             &args as *const HcExpandArgs as *const _,
         );
-        enc.set_buffer(1, Some(bbuf), 0);
+        enc.set_buffer(1, Some(bbuf), bbuf_offset);
         enc.set_buffer(2, Some(rbuf), 0);
         enc.set_buffer(3, Some(sbuf), n_hc as u64 * 4);
         enc.set_buffer(4, Some(sbuf), 2 * n_hc as u64 * 4);
         // Buffer 5 is the "add" operand, aliased to the block when
         // `has_add == 0` -- his host binds it rather than leaving it nil.
-        enc.set_buffer(5, Some(bbuf), 0);
+        enc.set_buffer(5, Some(bbuf), bbuf_offset);
         enc.set_buffer(6, Some(obuf), 0);
         self.counted_dispatch(enc, MTLSize::new(n_tg, 1, 1), MTLSize::new(nth, 1, 1));
         enc.end_encoding();
@@ -8036,6 +8037,125 @@ impl V41Bridge {
         Ok((lbuf, bbuf, low_len))
     }
 
+    /// Encode attention decode + inverse rope + low-rank projection, WITHOUT the
+    /// O_proj matvec. Used by BATCH_ATTN_OUT to collect per-slot low buffers
+    /// before a single batched O_proj.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_attention_low_only(
+        &self,
+        cb: &metal::CommandBufferRef,
+        heads_from: AttentionDecode<'_>,
+        head_dim: u32,
+        n_head: u32,
+        pos: u32,
+        compressed: bool,
+        low: AttnOutLow<'_>,
+        b_in: u32,
+    ) -> Result<(metal::Buffer, usize)> {
+        let (hbuf, heads_len) = self.encode_attention_decode_heads(
+            cb,
+            heads_from.q,
+            heads_from.q_dev,
+            heads_from.raw_kv,
+            heads_from.raw_kv_dev,
+            heads_from.n_raw,
+            heads_from.raw_cap,
+            heads_from.raw_start,
+            heads_from.comp_kv,
+            heads_from.sinks,
+            heads_from.n_head,
+            heads_from.head_dim,
+            heads_from.round,
+            heads_from.gather,
+        )?;
+        let args = Self::rope_args(heads_len, head_dim, n_head, pos, compressed, true)?;
+        let low_len = match low {
+            AttnOutLow::FusedQ8 { n_groups, rank, .. } => (n_groups * rank) as usize,
+            AttnOutLow::Grouped { groups, rank, .. } => (groups * rank) as usize,
+        };
+        if low_len != b_in as usize {
+            bail!("attention_low_only: low projection makes {low_len}, not {b_in}");
+        }
+        let shared = MTLResourceOptions::StorageModeShared;
+        let lbuf = self.out_buffer((low_len * 4) as u64, shared);
+        self.encode_rope(cb, &hbuf, &args, n_head)?;
+        match low {
+            AttnOutLow::FusedQ8 { weight, group_dim, rank, n_groups } => self
+                .encode_attn_out_low_q8(cb, weight, group_dim, rank, n_groups, &hbuf, &lbuf, true)?,
+            AttnOutLow::Grouped { weight, ty, groups, group_dim, rank } => self
+                .encode_matmul_qk_grouped(cb, weight, ty, groups, group_dim, rank, &hbuf, &lbuf, true)?,
+        }
+        Ok((lbuf, low_len))
+    }
+
+    /// Encode HC expand (from a block at an offset) + mix_norm + router.
+    /// The second half of `attention_output_then_after_attention`, for use with
+    /// BATCH_ATTN_OUT after the batched O_proj has written a stacked block buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_output_continuation(
+        &self,
+        cb: &metal::CommandBufferRef,
+        bbuf: &metal::Buffer,
+        bbuf_offset: u64,
+        residual_hc: &[f32],
+        split_dev: &metal::Buffer,
+        mix_weight: &[u8],
+        scale: &[f32],
+        base: &[f32],
+        norm_weight: &[f32],
+        n_embd: u32,
+        n_hc: u32,
+        sinkhorn_iters: u32,
+        hc_eps: f32,
+        norm_eps: f32,
+        router_after: Option<RouterAfter<'_>>,
+    ) -> Result<OutputContinuationBuffers> {
+        let hc_values = (n_hc * n_embd) as usize;
+        let shared = MTLResourceOptions::StorageModeShared;
+        let rbuf = self.counted_buffer_with_data(
+            residual_hc.as_ptr() as *const _,
+            (residual_hc.len() * 4) as u64,
+            shared,
+        );
+        let expanded = self.out_buffer((hc_values * 4) as u64, shared);
+        self.encode_hc_expand_n(
+            cb, bbuf, bbuf_offset, &rbuf, split_dev, &expanded, n_embd, n_hc, true, 1,
+        )?;
+        let (splitbuf, obuf) = self.encode_hc_mix_norm(
+            cb, &expanded, hc_values, mix_weight, scale, base,
+            &[], norm_weight, n_embd, n_hc, sinkhorn_iters, hc_eps, norm_eps,
+            true, Some(split_dev),
+        )?;
+        let router_bufs = match router_after {
+            None => None,
+            Some(r) => Some(self.encode_router_select(
+                cb,
+                &[],
+                r.bias,
+                r.n_expert_used,
+                r.expert_weight_scale,
+                Some(RouterLogits {
+                    weight: r.gate_inp,
+                    kind: r.kind,
+                    in_dim: n_embd,
+                    n_expert: r.n_expert,
+                    x: &[],
+                    x_dev: Some(&obuf),
+                }),
+            )?),
+        };
+        let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
+        Ok(OutputContinuationBuffers {
+            expanded,
+            after_len: hc_values,
+            splitbuf,
+            split_len: mix_hc,
+            obuf,
+            norm_len: n_embd as usize,
+            router_bufs,
+        })
+    }
+
     pub fn attention_output_chain(
         &self,
         heads: &mut [f32],
@@ -10992,6 +11112,17 @@ pub struct RoutedMoe {
 /// buffers so a caller that chained more work behind them can read them after ITS OWN
 /// submission instead of forcing a submission here.
 ///
+/// Buffers returned by `encode_output_continuation` for the BATCH_ATTN_OUT path.
+pub struct OutputContinuationBuffers {
+    pub expanded: metal::Buffer,
+    pub after_len: usize,
+    pub splitbuf: metal::Buffer,
+    pub split_len: usize,
+    pub obuf: metal::Buffer,
+    pub norm_len: usize,
+    pub router_bufs: Option<RouterBuffers>,
+}
+
 /// The vectors are `(low, block, after_attn, ffn_split, ffn_norm)` and they are exactly
 /// what the committing path copies into `Vec`s. This exists only so the copy can be
 /// deferred past the caller's commit; the bytes read are the same bytes.
@@ -11009,6 +11140,16 @@ pub struct AttnAfterBuffers {
 }
 
 impl AttnAfterBuffers {
+    pub fn new(
+        low: metal::Buffer, low_len: usize,
+        block: metal::Buffer, block_len: usize,
+        after: metal::Buffer, after_len: usize,
+        split: metal::Buffer, split_len: usize,
+        norm: metal::Buffer, norm_len: usize,
+    ) -> Self {
+        Self { low, low_len, block, block_len, after, after_len, split, split_len, norm, norm_len }
+    }
+
     /// Copy the five device buffers into host vectors.
     ///
     /// Only valid once the command buffer that wrote them has completed. The caller owns
@@ -12567,7 +12708,7 @@ impl V41Bridge {
         let spbuf = mkf(&split_all);
         let residbuf = self.out_buffer((n_slots * hc_values * 4) as u64, shared);
         self.encode_hc_expand_n(
-            cb, &blockbuf, &rbuf, &spbuf, &residbuf, out_dim, n_hc, true, n_slots as u32,
+            cb, &blockbuf, 0, &rbuf, &spbuf, &residbuf, out_dim, n_hc, true, n_slots as u32,
         )?;
         cb.commit();
         self.wait_and_charge_gpu(cb);
