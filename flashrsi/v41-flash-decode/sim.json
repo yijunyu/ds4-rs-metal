@@ -1747,10 +1747,10 @@
           },
           "observed": {
             "metric": "C4",
-            "value": "unmeasured (timing deferred)",
+            "value": "inconclusive",
             "delta": "0",
-            "verdict": "byte-identical confirmed",
-            "notes": "control sha256=65ee4e0cac83fc56 candidate sha256=65ee4e0cac83fc56; 4-slot PREFIX_DISK KV-reuse test with prewarm; timing benchmark deferred to dedicated ABBA window"
+            "verdict": "inconclusive",
+            "notes": "AB timing (not ABBA): control A C4=0.781 (batch_wall=4647s, warmup=1236s), candidate B C4=0.512 (batch_wall=11024s, warmup=3196s). B 34% slower but page cache ordering bias dominates: B warmup 2.6x A (cache evicted by A's server), B gap_median 3-5x A (USB expert stalls). Both sha256=b3d28506bea89b19 byte-identical. Needs ABBA pairing or concurrent measurement to isolate optimization effect."
           },
           "provenance": {
             "domain": "v41-flash-decode",
