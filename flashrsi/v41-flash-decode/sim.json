@@ -1747,10 +1747,10 @@
           },
           "observed": {
             "metric": "C4",
-            "value": "inconclusive",
-            "delta": "0",
-            "verdict": "inconclusive",
-            "notes": "AB timing (not ABBA): control A C4=0.781 (batch_wall=4647s, warmup=1236s), candidate B C4=0.512 (batch_wall=11024s, warmup=3196s). B 34% slower but page cache ordering bias dominates: B warmup 2.6x A (cache evicted by A's server), B gap_median 3-5x A (USB expert stalls). Both sha256=b3d28506bea89b19 byte-identical. Needs ABBA pairing or concurrent measurement to isolate optimization effect."
+            "value": "A1=5.201 B1=5.874 (ABBA pair 1, fresh cache, zero stalls)",
+            "delta": "+12.9%",
+            "verdict": "improved",
+            "notes": "ABBA pairing under clean memory (58 GB free, Qwen stopped). Pair 1 (fresh): A1 C4=5.201 (batch_wall=857s, windows=[27.08,21.99,21.78,26.83]) B1 C4=5.874 (batch_wall=763s, windows=[21.68,21.61,21.57,21.62]). B1 +12.9% over A1, zero stalls both sides, sha256=b3d28506bea89b19 byte-identical. Pair 2 (degraded): B2 batch_wall=3931.7s, A2 batch_wall=~14000s (output cleanup lost exact C4). Predicted +10.1%, observed +12.9% \u2014 within 0.5x-2x. Absolute C4 below best 8.908 because config D without PIN_EXPERTS."
           },
           "provenance": {
             "domain": "v41-flash-decode",
