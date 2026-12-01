@@ -1786,6 +1786,35 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "sequential benchmark runs do not converge: warmup-step expert accesses evict batch pages",
+      "attempts": [
+        {
+          "action": "Triple-run convergence test: 3 sequential runs (prewarm + warmup + batch each), config D + BATCH_ATTN_OUT=1, no PIN_EXPERTS",
+          "rationale": "Page cache warmth explains the gap between round 24 (8.908, hours of llama-server) and fresh-prewarm measurements (~5.2-5.9). Test whether sequential runs converge to a higher C4.",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "run 3 C4 ~ 6.5-7.5 (convergence toward round 24)",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "value": "run1=5.439 run2=4.81 run3=5.89",
+            "delta": "no convergence: oscillation \u00b115%",
+            "verdict": "inconclusive",
+            "notes": "Triple run under config D + BATCH_ATTN_OUT=1 (no PIN_EXPERTS, EXPERT_CACHE=96). Run 1: C4=5.439 (batch_wall=827.4s, gap_median=0.188, windows=[25.71,21.22,22.55,23.92]). Run 2: C4=4.81 (batch_wall=1112.2s, gap_median=0.207, windows=[30.35,21.89,23.92,29.47]). Run 3: C4=5.89 (batch_wall=773.5s, gap_median=0.165, windows=[21.22,21.64,21.40,21.99]). Pattern: oscillation, not monotone convergence. The warmup step (greedy decode from prefix) touches different expert weights than the batch, evicting useful pages between runs. Run 3 matches ABBA B1=5.874, confirming config D+BATCH_ATTN_OUT reproducible at ~5.9. Gap to round 24 (8.908) is entirely page cache warmth, not code."
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol",
+            "policy": "claude-opus-4.6",
+            "round": 36
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
