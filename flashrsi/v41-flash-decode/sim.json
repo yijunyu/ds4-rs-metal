@@ -1760,6 +1760,30 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "PIN_EXPERTS + config D + BATCH_ATTN_OUT=1 absolute C4 measurement",
+          "rationale": "Round 34 ABBA showed +12.9% relative effect. Measuring absolute C4 with PIN_EXPERTS to see if best 8.908 is beaten.",
+          "predicted": {
+            "direction": "up",
+            "magnitude": "~10.1 (8.908 x 1.129)",
+            "metric": "C4"
+          },
+          "observed": {
+            "metric": "C4",
+            "value": 4.739,
+            "delta": "-46.8% vs best 8.908",
+            "verdict": "inconclusive",
+            "notes": "C4=4.739 (batch_wall=988.8s, windows=[27.87,27.65,29.02,22.67], gap_median=0.209, zero stalls, sha256=b3d28506bea89b19). PIN_EXPERTS pins 28GB expert cache, squeezing USB page cache. gap_median 0.209 vs ABBA B1 0.168 (no PIN_EXPERTS). Round 24's 8.908 required hours of warm cache from llama-server (memory note); conditions not comparable. BATCH_ATTN_OUT relative +12.9% from ABBA remains valid."
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-4.6",
+            "round": 35
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
