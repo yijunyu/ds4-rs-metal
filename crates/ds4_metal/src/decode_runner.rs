@@ -239,6 +239,20 @@ impl DecodeRunner {
         }
         dispatcher.set_model_path(path);
         dispatcher.load_expert_weights(&gguf, views.bytes.as_ref(), manifest.n_layers)?;
+        // THE EXPERT PAGES ARE THE PHASE, AND THIS WARMER NEVER RAN ONE. The
+        // runner loaded the experts and went straight to `warm_up_cold_start`,
+        // a throwaway prefill against mmap-backed expert tensors that fault in
+        // during the token loop: @3000 the decode read 6000 s across four
+        // probes with every other switch pinned (page warm via dd, the lease,
+        // DS4_PIN_WEIGHTS). `warm_up_expert_pages` walks every gate/up/down
+        // tensor through its StorageModeShared contents pointer -- the pages the
+        // kernels actually touch, not the export's file pages -- and is the
+        // engine's own recipe ("run once after load_expert_weights, before any
+        // timed bench"). Best-effort, like the cold-start warm.
+        if std::env::var("DS4_WARM_EXPERTS").ok().as_deref() != Some("0") {
+            let touched = dispatcher.warm_up_expert_pages();
+            eprintln!("decode_runner: warmed {touched} expert bytes before the first prefill");
+        }
 
         let runner = Self {
             manifest,

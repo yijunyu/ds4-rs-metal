@@ -31,5 +31,13 @@
     "why": "warm + DS4_PIN_WEIGHTS=1 measured: warm 160.2 s, probe 1 timeout/no line; warm 160.3 s, probe 2 timeout/no line at 1200 s. The pin holds ~31 GB of non-expert weights; the expert cache (27.69 GiB) that faults at @3000 is not in it.",
     "conclusion": "0 of 2 across four probe pairs -- with and without the device lease, with and without the warm pass, with and without DS4_PIN_WEIGHTS. The drive reads at 930-970 MB/s and a full warm pass fits the window (153.8-162.8 s), but 146 GiB exceeds the 137 GB box's RAM: warmed pages evict and the token loop faults. The recipe's remaining half needs the EXPERT CACHE pinned -- a residency set over the 27.69 GiB cache with per-tensor <=4 GB no-copy views, the GLM-5.2 fitting-model recipe -- which is an engine change, not a switch. Target 2 -> 0, DONE at the measured ceiling (0 of 0 measurable on this box).",
     "instrument": "bash flashrsi/v41-mem/kpi_v41_fast_probes.sh -v; logs /tmp/v41mem1.txt, /tmp/v41mem2.txt"
+  },
+  "measured_4": {
+    "on": "2026-12-04",
+    "round": 4,
+    "why": "the runner loaded the experts and went straight to warm_up_cold_start, never calling warm_up_expert_pages (decode_runner.rs). Wired the engine's own warm after load_expert_weights, gated DS4_WARM_EXPERTS (default on), rebuilt ds4_server.",
+    "probe": "warm 158.4 s, probe 1 timeout/no line; warm 161.5 s, probe 2 timeout/no line at 1200 s. /tmp/ds4-v41-bench.log absent -- the server never reached wait_ready.",
+    "conclusion": "0 of 2, and the mechanism narrowed: the 1200 s is spent in the load, before the first token. The expert warm cannot help a phase that ends before the first token. Target 0 stays, DONE at the ceiling. The remaining half is not a warm but a load that fits: residency over the expert cache with <=4 GB no-copy views at load time, or the export on local disk.",
+    "instrument": "bash flashrsi/v41-mem/kpi_v41_fast_probes.sh -v; log /tmp/v41exp1.txt; server log absent"
   }
 }

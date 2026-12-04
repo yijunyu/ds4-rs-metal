@@ -123,6 +123,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the engine's own expert warm was wired into the runner -- decode_runner.rs called load_expert_weights and went straight to the cold-start prefill, never warm_up_expert_pages -- and the probe under the rebuilt server still printed no line at 1200 s, with the bench's server log ABSENT: the server never reached wait_ready, so the phase is the load itself, not the tokens",
+      "attempts": [
+        {
+          "action": "edit",
+          "rationale": "the recipe's first half done properly (the pages the kernels touch, via StorageModeShared contents, not the export's file pages) still does not print a prefill line, and the missing log proves the stall is before the first token. The expert cache is not merely cold -- the load is the phase",
+          "predicted": {
+            "detail": "written before the edit: warm_up_expert_pages exists and is documented to run after load_expert_weights; the runner never called it. Predicted: the warm runs (bytes printed), and the probe is fast only if the fault term was the expert pages rather than the load; the campaign closes at 0 if the load is the phase.",
+            "direction": "up",
+            "magnitude": "+0",
+            "metric": "consecutive probes under 150 s"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "0 of 2: warm 158.4/161.5 s, both probes timeout/no line at 1200 s, and /tmp/ds4-v41-bench.log does not exist -- the server never reached wait_ready, so the 1200 s was spent in the load. The engine warm is wired and builds; it cannot help a phase that ends before the first token. Target 0 stays, DONE at the ceiling.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the warm is useless: it is wired and prints its byte count on a run that reaches the server; what it cannot do is start a server the load itself does not finish",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged -- engine edit builds",
+              "target_value": 0
+            },
+            "metric": "consecutive probes under 150 s",
+            "value": 0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-mem",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 4
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
