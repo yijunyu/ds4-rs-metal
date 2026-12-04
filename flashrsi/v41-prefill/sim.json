@@ -164,6 +164,88 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the coder round hard-codes the expert slot count -- \"DS4_V41_EXPERT_CACHE\": os.environ.get(\"DS4_V41_EXPERT_CACHE\", \"96\") -- and the reader and the budget campaign passed DS4_SSD_CACHE_GB, which nothing reads. Every 4/8/12 GB run was the same 96 slots/layer: the flat band 337-397 ms/token was the plan's 10-20% drift alone, and the budget lever was never swept",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "a found defect in the measurement, not in the engine: the campaign's budget lever was DS4_SSD_CACHE_GB while the coder round pins the slot count, so every 'GB' point was the same 96 slots and the band was drift. The number recorded is the run's, with its label corrected",
+          "predicted": {
+            "detail": "written before the run: the band is 337-397 ms/token; a fresh run lands in it. Predicted: in-band, READY -- and the stage table present only if DS4_CHUNK_KPROF reaches the server",
+            "direction": "flat",
+            "magnitude": "+159..223",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+0.4",
+            "detail": "396.6 ms/token (404113.7 ms / 1019), fresh in the round's own log, but at 96 slots/layer: the label '8 GB' was mine, not the run's. The coder round overwrites the slot count and ignores DS4_SSD_CACHE_GB, so the earlier 4/8/12 GB points were all 96 slots and their spread was drift. No CHUNK_KPROF lines either -- the profiler's gate is DS4_CHUNK_KPROF and it was set, but the run's round log has none: the profiler likely needs the chunk path's own trigger, next round's probe.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the budget does not matter: it was never changed. The real knob is DS4_V41_EXPERT_CACHE (slots/layer), and round 6 sweeps that",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": 159.4,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 5
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the budget is not the prefill's term on either knob: DS4_V41_EXPERT_CACHE=8 built 13 slots/layer x 43 (7.5 GB) and the prefill read 403.0 ms/token (153.0 saved) against 396.6 at 96 slots -- the difference is the plan's drift, and the earlier '4/8/12 GB' points never moved the lever at all",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "the real slot-count knob changed 96 -> 13 and the prefill did not move (396.6 -> 403.0 ms/token, drift): the budget is not the prefill's term on either knob. The reader now passes the slot count it is asked for, not the unread GB. Target 409 stands, 9 ms/token short at the machine's spread; the stage split is still unmeasured and the profiler's trigger is the next probe",
+          "predicted": {
+            "detail": "written before the run: if the prefill fills the expert cache cold, 13 slots/layer (7.5 GB) should fill far faster than 96 and the prefill should drop well below 396 ms/token. Predicted: a visible saving if the budget is the term; the recorded 153.0 is the answer if it is not.",
+            "direction": "down",
+            "magnitude": "+<153",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "-6.4",
+            "detail": "403.0 ms/token at 13 slots/layer (7.5 GB) vs 396.6 at 96 slots -- no saving from the smaller cache, and the budget lever is closed on the knob the round actually reads. The prefill at 1019 tokens is 397-403 ms/token (153-159 saved) and the gate needs 148: ~9 ms/token short, at the machine's own spread. No CHUNK_KPROF lines in the round's log even with DS4_CHUNK_KPROF=1: the stage split at this prompt is still unmeasured, and the profiler's trigger is the next probe. Target 409 stands, READY.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the cache is irrelevant everywhere: at 96 vs 13 slots the prefill is unchanged; the decode's per-token streaming cost is a different measurement",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": 153.0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 6
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

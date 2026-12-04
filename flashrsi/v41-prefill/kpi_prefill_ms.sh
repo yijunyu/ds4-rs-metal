@@ -31,7 +31,11 @@ env = {
     "DS4_V41_MODEL": GGUF,
     "DS4_V41_BIN": str(DS4 / "target/release/ds4-server"),
     "DS4_SSD_STREAM": "1",
-    "DS4_SSD_CACHE_GB": os.environ.get("DS4_SSD_CACHE_GB", "8"),
+    # THE CODER ROUND READS THE SLOT COUNT, NOT A GIGABYTE BUDGET: it pins
+    # DS4_V41_EXPERT_CACHE itself (default 96) and ignores DS4_SSD_CACHE_GB,
+    # which is why every 'GB' point in the budget campaign measured the same 96
+    # slots. The reader passes the slot count it is asked for, and says which.
+    "DS4_V41_EXPERT_CACHE": os.environ.get("V41_EXPERT_CACHE", "96"),
 }
 r = subprocess.run(
     ["timeout", str(CAP), "python3", "bench/v41_coder_round.py", "--runs", "1", "--dry-run"],
