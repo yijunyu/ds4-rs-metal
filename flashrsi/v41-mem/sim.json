@@ -41,6 +41,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the pre-warm is real and measured -- 153.8 / 162.8 s for a full sequential pass, matching dd's 930-970 MB/s -- but the probe still printed no line inside its 1200 s cap: 146 GiB exceeds the 137 GB box's RAM, so the warmed pages evict and the token loop faults exactly as before. Warming the page cache is not the recipe on this box",
+      "attempts": [
+        {
+          "action": "edit",
+          "rationale": "the reader now warms the export before the clock starts (DS4_V41_WARM=1, V41_PROBE_CAP for the probe). Measured: warm 153.8/162.8 s, probe timeout/no line twice. The warm half is necessary but not sufficient -- the working set must be pinned, not merely warmed",
+          "predicted": {
+            "detail": "written before the edit, with the drive measured first: dd reads 930-970 MB/s, so a 146 GiB pass is ~155 s. Predicted: the warm pass completes inside the window; the probe is fast ONLY if the working set fits residency -- and 146 GiB does not fit 137 GB, so the prediction is 0 of 2 with the warm and probe times measured separately, unless the drive is faster than the plan’s ~178 MB/s benchmark suggested.",
+            "direction": "flat",
+            "magnitude": "+0",
+            "metric": "consecutive probes under 150 s"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "warm 153.8 s, probe 1 timeout/no line; warm 162.8 s, probe 2 timeout/no line (1200 s cap). The drive is ~5x the plan’s cold benchmark, the warm pass fits the window, and the probe is still slow: eviction, not bandwidth. 0 of 2, target 2, READY; the recipe’s remaining half is residency -- pin the expert cache (27.69 GiB) with a residency set + <=4 GB no-copy views, the GLM-5.2 fitting-model recipe",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that warming is useless: it is measured at 153.8/162.8 s and it is necessary; what it does not do on this box is keep 146 GiB resident",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged -- reader and reader-only edit",
+              "target_value": 2
+            },
+            "metric": "consecutive probes under 150 s",
+            "value": 0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-mem",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 2
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

@@ -29,7 +29,26 @@ import subprocess, re, sys, pathlib
 DS4 = pathlib.Path("/Users/yijun/ds4-rs-metal")
 GGUF = "/Volumes/T7 Shield/LLMs/DeepSeek-V4-Flash-MXFP4.gguf"
 PROBES = 2
-CAP = 3000
+CAP = int(__import__("os").environ.get("V41_PROBE_CAP", "3000"))
+
+# THE WARM PASS IS THE RECIPE'S FIRST HALF. The phase is the page cache (the
+# plan says so: a cold slab reads at disk speed and faults inside the token
+# loop). This volume measured 930-970 MB/s with dd on 2026-12-04, so a 146 GiB
+# sequential pass is ~160 s -- inside the probe window, before the clock starts.
+# DS4_V41_WARM=0 turns it off (the i9 negative: warming did not reliably
+# produce a fast phase at the plan's ~178 MB/s; this drive is faster, and the
+# measurement is what decides, not the precedent).
+WARM = __import__("os").environ.get("DS4_V41_WARM", "1") != "0"
+
+
+def warm():
+    if not WARM:
+        return 0.0
+    t0 = __import__("time").time()
+    with open(GGUF, "rb", buffering=0) as f:
+        while f.read(1 << 20):
+            pass
+    return __import__("time").time() - t0
 
 
 def probe():
@@ -49,6 +68,8 @@ fast = 0
 streak = 0
 detail = []
 for i in range(PROBES):
+    w = warm()
+    detail.append(f"warm {w:.1f} s")
     s = probe()
     if s is None:
         detail.append(f"probe {i + 1}: timeout/no line")
