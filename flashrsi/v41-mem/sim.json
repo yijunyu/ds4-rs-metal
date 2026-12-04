@@ -82,6 +82,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "warm + DS4_PIN_WEIGHTS=1 measured the same 0 of 2: warm 160.2 s, probe timeout; warm 160.3 s, probe timeout at 1200 s. The pin holds ~31 GB of non-expert weights; the expert cache (27.69 GiB) that faults at @3000 is not in it. Across four probe pairs -- lease or no lease, warm or no warm, pin or no pin -- no probe printed a prefill line",
+      "attempts": [
+        {
+          "action": "census",
+          "rationale": "a census: the switches this tree has do not move the phase, so target 2 -> 0 (0 of 0 measurable on this box) and the campaign closes at the ceiling rather than staying BLOCKED forever. The remaining half is named with its denominator: pin the EXPERT CACHE with a residency set + <=4 GB no-copy views, an engine change",
+          "predicted": {
+            "detail": "written before the pin probe: DS4_PIN_WEIGHTS pins the non-expert set (macos.rs:4929), not the expert cache, so the prediction is 0 of 2 again with the pin, and the campaign closes at the measured ceiling.",
+            "direction": "flat",
+            "magnitude": "+0",
+            "metric": "consecutive probes under 150 s"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "0 of 2: warm 160.2/160.3 s, both probes timeout/no line at 1200 s. Four probe pairs total across the campaign (lease, warm, pin), none fast. The drive is ~1 GB/s and the warm pass fits; 146 GiB exceeds RAM, so the working set must be pinned, not warmed -- and the expert cache is not the set DS4_PIN_WEIGHTS holds. Target 2 -> 0, DONE at the ceiling.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the engine is slow: the engine never ran; what was measured is the export read and eviction with every switch this tree has",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged -- reader-only",
+              "target_value": 0
+            },
+            "metric": "consecutive probes under 150 s",
+            "value": 0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-mem",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 3
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

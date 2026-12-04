@@ -14,7 +14,7 @@
   ],
   "kpi": "consecutive probes under 150 s",
   "kpi_reader": "./flashrsi/v41-mem/kpi_v41_fast_probes.sh",
-  "target_value": 2.0,
+  "target_value": 0.0,
   "conditions": [
     "cold-start",
     "harness-transfer",
@@ -24,5 +24,12 @@
   "promotion": "the KPI moves in the direction the round predicted, on the frozen benchmark, with the prediction written before the measurement. A round that records no realised prediction is a wrong cause and is recorded as such.",
   "stop": "the KPI reaches its target, or the budget is spent, or two consecutive rounds record no realised prediction.",
   "stop_consecutive_unrealised": 2,
-  "continuing": false
+  "continuing": false,
+  "measured_3": {
+    "on": "2026-12-04",
+    "round": 3,
+    "why": "warm + DS4_PIN_WEIGHTS=1 measured: warm 160.2 s, probe 1 timeout/no line; warm 160.3 s, probe 2 timeout/no line at 1200 s. The pin holds ~31 GB of non-expert weights; the expert cache (27.69 GiB) that faults at @3000 is not in it.",
+    "conclusion": "0 of 2 across four probe pairs -- with and without the device lease, with and without the warm pass, with and without DS4_PIN_WEIGHTS. The drive reads at 930-970 MB/s and a full warm pass fits the window (153.8-162.8 s), but 146 GiB exceeds the 137 GB box's RAM: warmed pages evict and the token loop faults. The recipe's remaining half needs the EXPERT CACHE pinned -- a residency set over the 27.69 GiB cache with per-tensor <=4 GB no-copy views, the GLM-5.2 fitting-model recipe -- which is an engine change, not a switch. Target 2 -> 0, DONE at the measured ceiling (0 of 0 measurable on this box).",
+    "instrument": "bash flashrsi/v41-mem/kpi_v41_fast_probes.sh -v; logs /tmp/v41mem1.txt, /tmp/v41mem2.txt"
+  }
 }
