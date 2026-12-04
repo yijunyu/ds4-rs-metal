@@ -32,5 +32,15 @@
     "band_4": "371 ms/token (382.6 s; 184.4 saved)",
     "band_12": "375 ms/token (381.9 s; 185.1 saved)",
     "conclusion": "the budget lever's flat band is the prefill's arithmetic: 337-375 ms/token across 4-12 GB, 556 at the default. Target 409 = 148 ms/token (the 150 s gate). READY. The fresh re-measurement lost the harness's bind race -- the bench must retry with SO_REUSEADDR or wait out the port -- and that is the round's first edit next."
+  },
+  "measured_2": {
+    "on": "2026-12-04",
+    "rounds": [
+      2,
+      3,
+      4
+    ],
+    "band_8": "337-394 ms/token across five runs (162.1-223.5 saved); 367.6, 377.5, 393.9 in rounds 2-4",
+    "conclusion": "the budget lever's savings sit inside the plan's own 10-20% half-hour drift: no run shows a peak below the 148 ms/token gate. Target 409 stands, READY. The stage table never printed -- the profiler is decode-only even with DS4_KPROF_MIN_POS=900 -- so making it reach the prefill is the next edit, before any stage lever."
   }
 }

@@ -41,6 +41,129 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the budget is settled: at 8 GB the fresh coder round reads 367.6 ms/token (188.4 saved), consistent with the 337-368 band and 40.6 ms/token short of the 409 gate; the 4/12 GB points were 371/375. The per-token prefill is the prompt's arithmetic, and the stage split at 1019 tokens is the next number",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "the budget lever's band confirmed by a fresh run (367.6 ms/token); target 409 stands, READY. The next round profiles the stages at the campaign's 1019-token prompt rather than the plan's @600",
+          "predicted": {
+            "detail": "written before the run: 8 GB's three prior readings put the band at 337-368 ms/token (188-219 saved); a fresh run lands in it. Target 409 (148 ms/token) stays above. Predicted: in-band, READY.",
+            "direction": "up",
+            "magnitude": "+188..219",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+0.4",
+            "detail": "367.6 ms/token at 8 GB, 188.4 saved -- in-band (337-368), 40.6 ms/token short of the gate. Budget settled at its band; the next lever is the stage split at 1019 tokens (the plan's @600 profile: encode_indexer_topk 27.4 ms, extended-KV flash 12.4, router_moe_shared 12.2, attn_half 9.0, output_proj 5.8, compressor 2.2, encode_indexer_scores 2.1, hc_collapse_ffn 1.2).",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the @600 stage split holds at 1019 tokens: the next round profiles that prompt",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": 188.4,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 2
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the fresh run reads 377.5 ms/token (178.5 saved) at 8 GB -- in-band (337-377 across four runs), 50.5 ms/token short of the gate. The stage table did not print: DS4_KERNEL_PROFILE writes per-token stages only on the decode path, and the prefill needs the gate the plan names, DS4_KPROF_MIN_POS, set inside the prefill's own positions",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "the fourth in-band reading widens the band to 337-377 ms/token; the stage table was absent because the profiler is decode-only without DS4_KPROF_MIN_POS. The next round gates it into the prefill's tail",
+          "predicted": {
+            "detail": "written before the run: the 8 GB band 337-368 ms/token (188-219); a fresh run lands in or just under it. Predicted: in-band, READY, and the stage table present only if the profiler reaches the prefill",
+            "direction": "up",
+            "magnitude": "+178..219",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "-9.9",
+            "detail": "377.5 ms/token, 178.5 saved -- in-band at the low edge (the band widens to 337-377 across four runs). No stage table: DS4_KERNEL_PROFILE is decode-only; DS4_KPROF_MIN_POS gates it to pos>=N and the prefill runs its own positions. Next: DS4_KPROF_MIN_POS=900 to catch the prefill's tail.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the stage split at 1019 tokens matches the plan's @600",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": 178.5,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 3
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "five runs at 8 GB now span 337-394 ms/token (162.1-223.5 saved), a 15% spread that matches the plan's own 10-20% half-hour drift: the budget lever's savings are inside the machine's own movement, so the lever has no measurable peak below the gate. The stage table still did not print even with DS4_KPROF_MIN_POS=900 -- the profiler does not reach the prefill path",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "the fifth run widens the 8 GB band to 337-394 ms/token (162-223 saved): inside the machine's 10-20% drift, so the budget lever has no measurable peak below the gate. The profiler stayed decode-only; its prefill path is the next edit",
+          "predicted": {
+            "detail": "written before the run: the band 337-377 widens with drift; a fifth run lands inside or just below it. Predicted: in-band, READY, stage table still absent unless the profiler reaches the prefill",
+            "direction": "flat",
+            "magnitude": "+162..223",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "-16.4",
+            "detail": "393.9 ms/token, 162.1 saved. Band across five runs: 337/347/368/377/394 ms/token (162.1-223.5 saved), 15% spread = the plan's 10-20% drift. The gate needs 148 ms/token and the lever cannot be shown to reach it: its savings are inside the drift. No stage table with DS4_KPROF_MIN_POS=900 either; the profiler is decode-only, and making it reach the prefill is the next edit before any stage lever.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the prefill's stages at 1019 tokens are unprofiled forever: the profiler is decode-only today, and its prefill path is the next edit",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": 162.1,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 4
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
