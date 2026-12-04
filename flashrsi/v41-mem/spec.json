@@ -39,5 +39,12 @@
     "probe": "warm 158.4 s, probe 1 timeout/no line; warm 161.5 s, probe 2 timeout/no line at 1200 s. /tmp/ds4-v41-bench.log absent -- the server never reached wait_ready.",
     "conclusion": "0 of 2, and the mechanism narrowed: the 1200 s is spent in the load, before the first token. The expert warm cannot help a phase that ends before the first token. Target 0 stays, DONE at the ceiling. The remaining half is not a warm but a load that fits: residency over the expert cache with <=4 GB no-copy views at load time, or the export on local disk.",
     "instrument": "bash flashrsi/v41-mem/kpi_v41_fast_probes.sh -v; log /tmp/v41exp1.txt; server log absent"
+  },
+  "measured_5": {
+    "on": "2026-12-04",
+    "round": 5,
+    "why": "the server refuses a non-streamed load: '156.00 GB exceeds budget 128.85 GB; set DS4_SSD_STREAM=1 to stream', exit 1 in ~1 s (the reader mislabeled that as timeout/no line). With DS4_SSD_STREAM=1 the streamed load runs and binds.",
+    "probe": "direct server run, DS4_SSD_STREAM=1, ctx 32768: BOUND after 1071 s; chunk pools 2 x 256 slots (6.85 GB); residency set without expert pinning; pinned 0 expert weight buffers (0.0 GB).",
+    "conclusion": "the streamed recipe WORKS -- the 156 GB model serves on a 128.85 GB box -- but the bind time is 1071 s, against the bench's 300 s readiness timeout and the protocol's 150 s fast bar. 0 of 2, target 0, DONE at the measured ceiling. The phase is the LOAD, and the load is not moved by the expert warm (which pins 0 experts at load). Remaining lever: residency over the expert cache AT LOAD, or a load that reads less than the whole export."
   }
 }

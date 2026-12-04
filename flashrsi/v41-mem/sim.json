@@ -164,6 +164,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the server refuses a non-streamed load (156.00 GB > 128.85 GB budget) and exits in 1 s -- which the reader was mislabeling as a timeout; with DS4_SSD_STREAM=1 the streamed load binds after 1071 s (chunk pools 2 x 256 slots, 6.85 GB; residency set without expert pinning; pinned 0 expert weight buffers). The load is the phase: 1071 s against the protocol's 150 s fast bar and the bench's 300 s readiness timeout",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "the measurement separates the two questions the campaign conflated: the load now streams (a real recipe win -- the 156 GB model serves on a 128.85 GB box) but the bind time is 1071 s, far above both the bench's 300 s readiness gate and the protocol's 150 s fast bar. The remaining work is the LOAD, not the token loop",
+          "predicted": {
+            "detail": "written before the streamed bind run: DS4_SSD_STREAM=1 is the server‘s own recipe and it binds or the refusal sentence is the reading. Predicted: binds, but slowly -- the export streams at ~1 GB/s and the 156 GB working set exceeds RAM, so the bind is minutes, not under 150 s. Target 2 stays, 0 of 2, and the campaign‘s next lever is the load.",
+            "direction": "up",
+            "magnitude": "+0",
+            "metric": "consecutive probes under 150 s"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "BOUND after 1071 s: stream chunk pools 2x256 slots (6.85 GB), residency set without expert pinning, pinned 0 expert weight buffers. Non-streamed load refuses in 1 s with 156.00 GB > 128.85 GB budget -- the reader had been calling that a timeout. The load is the phase, measured: 1071 s vs the 150 s bar and the bench‘s 300 s readiness timeout. 0 of 2, target 2, READY/ceiling 0.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the token loop is slow: the server bound and was killed before a single timed token; what is measured is the load",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged -- probe only",
+              "target_value": 0
+            },
+            "metric": "consecutive probes under 150 s",
+            "value": 0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-mem",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 5
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
