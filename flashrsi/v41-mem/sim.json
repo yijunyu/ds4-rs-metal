@@ -205,6 +205,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the load is fixed -- bind 15 s, prefill passes once the missing f16 KV store shim is compiled in (it went to the wrong worktree first, then a cached bridge hid it until build.rs was touched) -- and the KPI's failure is now its real terms: the coder round's 1019-token prefill is 567 s (streaming the 39.7 GB expert cache cold) against the 150 s gate, and the decode step is 784.82 ms/token against C's 136.41 ms",
+      "attempts": [
+        {
+          "action": "edit",
+          "rationale": "warm_experts 949.4 s -> 0 ms under streaming (lazy cache), bind 949.7 -> 15 s, and the f16 KV store shim added to the bridge (preload symbol not found -> pipeline loaded, prefill passes). The round's measurements: warm-up 528.26 s, run 1 667.5 s with prefill 566997.9 ms, step 784.82 ms. Both the gate and C remain unmet, now for measured reasons",
+          "predicted": {
+            "detail": "written before the coder round: the direct bench passes (5-token prompt, 38 s warm-up) and the coder round is the KPI context (1019 tokens). Predicted: prefill dominates at 1019 tokens because the streamed cache is cold; gate 0 of 2 unless the cache holds the working set, and the decode step is measured separately.",
+            "direction": "up",
+            "magnitude": "+0",
+            "metric": "consecutive probes under 150 s"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "the load gate moved: bind 15 s (was 949.7 s; warm_experts 949.4 s -> 0 ms lazy), f16 KV store shim compiled in, prefill passes (warm-up 528.26 s, run 1 667.5 s, prefill 566997.9 ms at 1019 tokens). KPI (probes under 150 s) still 0 of 2: 567 s prefill against 150. Decode step 784.82 ms vs C 136.41 ms.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the engine is at C: the decode step is 784.82 ms and the target 136.41; what is measured is that prefill now runs and the load no longer holds it",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "engine builds green",
+              "target_value": 2
+            },
+            "metric": "consecutive probes under 150 s",
+            "value": 0,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-mem",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 6
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

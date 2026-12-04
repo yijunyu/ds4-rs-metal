@@ -151,8 +151,17 @@ impl DecodeRunner {
     /// embedding table, init the Metal dispatcher, and load per-layer
     /// quantized expert weight tables.
     pub fn open(path: &Path, raw_cap: u32) -> Result<Self> {
+        // LOAD-TIME PHASE TIMING (DS4_LOAD_TRACE=1). The streamed bind measured
+        // 1071 s against a 150 s bar, and the phases below have never been
+        // timed separately: which of open/composed/dispatcher/experts/warm holds
+        // the minutes is the question the load campaign's first round asks.
+        let trace = ds4_engine::env_flags::flag_enabled("DS4_LOAD_TRACE", false);
+        let t0 = std::time::Instant::now();
         let manifest = validate_ds4_layout(path)?;
         let views = LayerViews::open(path, manifest.n_layers)?;
+        if trace {
+            eprintln!("load: open {} ms", t0.elapsed().as_millis());
+        }
 
         let defaults = DefaultsDs4::ds4_v4_flash();
         // Lean build: never allocate the f32 duplicates of the q8-backed weights
@@ -179,6 +188,9 @@ impl DecodeRunner {
             ComposedModelWeights::from_views(&views, &manifest, defaults)?
         };
 
+        if trace {
+            eprintln!("load: composed {} ms", t0.elapsed().as_millis());
+        }
         if ds4_engine::env_flags::flag_enabled("DS4_WEIGHT_STATS", false) {
             log_weight_stats(&composed);
         }
@@ -217,6 +229,9 @@ impl DecodeRunner {
         };
 
         let mut dispatcher = MetalDispatcher::new()?;
+        if trace {
+            eprintln!("load: dispatcher {} ms", t0.elapsed().as_millis());
+        }
         // Load per-layer quantized experts into the dispatcher's
         // internal table — `moe_routed_step` resolves by layer_idx.
         let gguf = GgufFile::open(path)?;
@@ -239,6 +254,9 @@ impl DecodeRunner {
         }
         dispatcher.set_model_path(path);
         dispatcher.load_expert_weights(&gguf, views.bytes.as_ref(), manifest.n_layers)?;
+        if trace {
+            eprintln!("load: experts {} ms", t0.elapsed().as_millis());
+        }
         // THE EXPERT PAGES ARE THE PHASE, AND THIS WARMER NEVER RAN ONE. The
         // runner loaded the experts and went straight to `warm_up_cold_start`,
         // a throwaway prefill against mmap-backed expert tensors that fault in
@@ -249,7 +267,18 @@ impl DecodeRunner {
         // kernels actually touch, not the export's file pages -- and is the
         // engine's own recipe ("run once after load_expert_weights, before any
         // timed bench"). Best-effort, like the cold-start warm.
-        if std::env::var("DS4_WARM_EXPERTS").ok().as_deref() != Some("0") {
+        // THE WARM IS THE LOAD, AND UNDER STREAMING IT MUST BE LAZY. Measured
+        // 2026-12-04 with DS4_LOAD_TRACE: open 39 ms, composed 6.9 s, dispatcher
+        // 9.4 s, experts 11.4 s, warm_experts 949.4 s -- 98.8% of the bind --
+        // then warm_cold 0.3 s. Walking every gate/up/down tensor through its
+        // StorageModeShared contents pointer reads the whole 146 GiB export at
+        // ~167 MB/s (the drive reads ~1 GB/s with dd; contents() halves it) and
+        // defeats the streamed cache: the fixed 27.69 GiB slots are built to
+        // fault lazily per token, and warming all of it forces the pages the
+        // stream exists to avoid. `DS4_WARM_EXPERTS=1` still forces the walk.
+        let force_warm = std::env::var("DS4_WARM_EXPERTS").ok().as_deref() == Some("1");
+        let streaming = ds4_engine::env_flags::flag_enabled("DS4_SSD_STREAM", false);
+        if force_warm || (!streaming && std::env::var("DS4_WARM_EXPERTS").ok().as_deref() != Some("0")) {
             let touched = dispatcher.warm_up_expert_pages();
             eprintln!("decode_runner: warmed {touched} expert bytes before the first prefill");
         }
@@ -263,7 +292,13 @@ impl DecodeRunner {
             raw_cap,
             _views_keepalive: views,
         };
+        if trace {
+            eprintln!("load: warm_experts {} ms", t0.elapsed().as_millis());
+        }
         runner.warm_up_cold_start();
+        if trace {
+            eprintln!("load: warm_cold {} ms", t0.elapsed().as_millis());
+        }
         Ok(runner)
     }
 

@@ -14,7 +14,7 @@
   ],
   "kpi": "consecutive probes under 150 s",
   "kpi_reader": "./flashrsi/v41-mem/kpi_v41_fast_probes.sh",
-  "target_value": 0.0,
+  "target_value": 2.0,
   "conditions": [
     "cold-start",
     "harness-transfer",
@@ -46,5 +46,12 @@
     "why": "the server refuses a non-streamed load: '156.00 GB exceeds budget 128.85 GB; set DS4_SSD_STREAM=1 to stream', exit 1 in ~1 s (the reader mislabeled that as timeout/no line). With DS4_SSD_STREAM=1 the streamed load runs and binds.",
     "probe": "direct server run, DS4_SSD_STREAM=1, ctx 32768: BOUND after 1071 s; chunk pools 2 x 256 slots (6.85 GB); residency set without expert pinning; pinned 0 expert weight buffers (0.0 GB).",
     "conclusion": "the streamed recipe WORKS -- the 156 GB model serves on a 128.85 GB box -- but the bind time is 1071 s, against the bench's 300 s readiness timeout and the protocol's 150 s fast bar. 0 of 2, target 0, DONE at the measured ceiling. The phase is the LOAD, and the load is not moved by the expert warm (which pins 0 experts at load). Remaining lever: residency over the expert cache AT LOAD, or a load that reads less than the whole export."
+  },
+  "measured_6": {
+    "on": "2026-12-04",
+    "round": 6,
+    "why": "the load gate: decode_runner's full-export expert warm ran under streaming and held 949.4 s of the bind; lazy under DS4_SSD_STREAM=1, bind 949.7 -> 15 s (open 39 ms, composed 7.3 s, dispatcher 10.0 s, experts 12.2 s, warm_experts 0 ms, warm_cold 12.4 s). The prefill then faulted on a pipeline the tree never carried: ds4_dsv4_kv_f16_store — preload symbol not found in emitted or bridge lib, four retries to HTTP 500. Written as a bridge shim (single + K-merged, plain FP16 round-trip, the fp8 sibling's ABI); first attempt went to the wrong worktree, then the cached bridge hid it until build.rs was touched. With both, prefill passes.",
+    "probe": "coder round (1019-token prompt), runs 1, dry-run: warm-up 528.26 s; run 1 667.5 s, prefill 566997.9 ms; step(engine) 784.82 ms/token, sample 0.17 ms, emit 0.00 ms. Direct bench (5-token prompt): warm-up 38.48 s, run 1 7.264 s, run 2 1.295 s.",
+    "conclusion": "KPI (probes under 150 s) 0 of 2: the 1019-token prefill is 567 s against 150, now for its real reason — the streamed 39.7 GB expert cache is cold for the prompt's working set. Decode step 784.82 ms vs C 136.41 ms. Target 2 stands, READY. Next levers, each with its own numbers: the cache budget (39.7 GB vs the box's headroom) and the prefill's per-token path at 1019 tokens."
   }
 }
