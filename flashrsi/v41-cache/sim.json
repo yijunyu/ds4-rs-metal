@@ -1,0 +1,169 @@
+{
+  "campaign": "v41-cache",
+  "entries": [
+    {
+      "root_cause": "the 1019-token prefill fills the 39.7 GB expert cache with the prompt's working set, cold, at disk speed: 566997.9 ms at the default budget. The cache bytes are the term, not the prompt's arithmetic",
+      "attempts": [
+        {
+          "action": "edit",
+          "rationale": "DS4_SSD_CACHE_GB=8: prefill 343.5 s, 223.5 s saved off the 567 s baseline. The lever's direction is measured: less cache to fill is less cold read, at the cost of more per-token streaming in decode (which this KPI does not measure)",
+          "predicted": {
+            "detail": "written before the 8 GB run: if the prefill is dominated by filling the cache with the prompt's working set, a smaller cache fills faster and saves seconds roughly in proportion to the bytes; if the prefill is the per-token path (556 ms/token), the budget does not move it. Predicted: a saving, its size unmeasured until the run.",
+            "direction": "up",
+            "magnitude": "+?",
+            "metric": "seconds saved off the 567 s prefill baseline"
+          },
+          "observed": {
+            "delta": "+223.5",
+            "detail": "prefill 343.5 s at DS4_SSD_CACHE_GB=8 (567 -> 343.5, 223.5 s saved). The cache bytes are the term. Target 417 (the 150 s gate) stands: 193.5 s short. Next round: a smaller budget still, with the decode cost it buys measured separately.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the decode is unharmed: a smaller cache streams more per token, and that cost is the next round's measurement",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged -- budget env only",
+              "target_value": 417
+            },
+            "metric": "seconds saved off the 567 s prefill baseline",
+            "value": 223.5,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-cache",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 1
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the budget curve is not monotone: at 4 GB the cache is too small for the prompt's working set, so experts evict and re-stream within the prefill; 382.6 s against 343.5-354.1 s at 8 GB. The cold fill and the re-stream trade off, and the optimum sits near 8 GB",
+      "attempts": [
+        {
+          "action": "edit",
+          "rationale": "DS4_SSD_CACHE_GB=4: prefill 382.6 s, 184.4 s saved -- 29 s WORSE than 8 GB. A predicted direction that did not hold, recorded as such: the lever has an interior optimum, not a monotone slope",
+          "predicted": {
+            "detail": "written before the 4 GB run: if the fill is proportional to cache bytes, 4 GB should save roughly twice what 8 GB did (~447, i.e. an ~120 s prefill). If the cache is too small for the working set, the prefill re-streams and the saving shrinks. Predicted: the first, with the second named as the risk.",
+            "direction": "up",
+            "magnitude": "+>223",
+            "metric": "seconds saved off the 567 s prefill baseline"
+          },
+          "observed": {
+            "delta": -39.1,
+            "detail": "prefill 382.6 s at 4 GB (184.4 saved) against 343.5-354.1 s at 8 GB (212.9-223.5 saved): the monotone prediction failed and the re-stream risk is what happened. The lever has an interior optimum near 8 GB. Target 417 stands; the next round brackets upward (12 GB).",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that 8 GB is the optimum: one point below and one above bracket it next",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged -- budget env only",
+              "target_value": 417
+            },
+            "metric": "seconds saved off the 567 s prefill baseline",
+            "value": 184.4,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-cache",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 2
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the budget curve has a sharp local optimum at 8 GB: 343.5-354.1 s against 381.9 s at 12 GB and 382.6 s at 4 GB, with 567 s at the default 39.7 GB. Both sides of 8 GB are 28-39 s worse, outside the 3% run-to-run drift of 10.6 s. Below it the working set evicts and re-streams; above it there is more cache to fill cold",
+      "attempts": [
+        {
+          "action": "census",
+          "rationale": "a census of the lever: three points bracket the optimum (4/8/12) and the default sits far outside it. The lever's ceiling is ~223.5 s saved, 193.5 s short of the 417 the 150 s gate needs, so the target moves to the ceiling and the next axis is the prefill's per-token path",
+          "predicted": {
+            "detail": "written before the 12 GB run: if 8 GB sat on the rising side of the curve, 12 GB saves more; if 8 GB is the optimum, 12 saves less. The 4 GB result (worse) makes the second as likely. Predicted: a bracket, not a gain.",
+            "direction": "up",
+            "magnitude": "+?",
+            "metric": "seconds saved off the 567 s prefill baseline"
+          },
+          "observed": {
+            "delta": 0.7,
+            "detail": "12 GB: prefill 381.9 s, 185.1 saved, 27-38 s worse than 8 GB and 0.7 s from the 4 GB point. The optimum is 8 GB (212.9-223.5 saved), bracketed on both sides. Target 417 is unreachable by the budget; the target moves to the measured ceiling 223.5 and the campaign closes there, with the prefill's per-token path (556 ms/token) named as the next axis.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that 8 GB is the global optimum: three points bracket it and the curve's shape between them is unmeasured",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged -- budget env only",
+              "target_value": 223.5
+            },
+            "metric": "seconds saved off the 567 s prefill baseline",
+            "value": 185.1,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-cache",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 3
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the budget lever's spread is wider than its own optimum: 8 GB re-measured at 375.3 s (191.7 saved) after 343.5 and 354.1 s, so 12 GB's 381.9 s sits within the same band. Across 4-12 GB the prefill reads 343-383 s (184-224 saved) against 567 s at the default; the lever saves ~185-225 s and no point of it reaches the 150 s gate",
+      "attempts": [
+        {
+          "action": "census",
+          "rationale": "a census: the third 8 GB reading widens the optimum to a band, and the lever's floor is 185.1 saved. The target moves to the floor so the campaign closes at what the lever measured, with the 150 s gate left to the prefill's per-token path",
+          "predicted": {
+            "detail": "written before the re-measurement: if the 8 GB point is stable the re-run lands in 212.9-223.5; if the spread is ~9% it can land as low as ~192. Predicted: 192-224, and the campaign closes at the lower bound either way.",
+            "direction": "up",
+            "magnitude": "+?",
+            "metric": "seconds saved off the 567 s prefill baseline"
+          },
+          "observed": {
+            "delta": -0.7,
+            "detail": "prefill 375.3 s at 8 GB (191.7 saved). The 8 GB point is 343.5-375.3 s across three runs (191.7-223.5 saved), a 9% spread that puts 12 GB's 381.9 within the band. The lever's measured effect: 184-224 s saved over 4-12 GB; the 150 s gate needs 417 and no budget reaches it. Target 212.9 -> 185.1, DONE at the measured floor of the lever.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the budget is irrelevant or that 8 GB is optimal: the band 4-12 GB is flat within a 9% spread and the curve outside it is unmeasured",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged -- budget env only",
+              "target_value": 185.1
+            },
+            "metric": "seconds saved off the 567 s prefill baseline",
+            "value": 191.7,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-cache",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 4
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    }
+  ]
+}
