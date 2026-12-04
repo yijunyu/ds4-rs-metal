@@ -1,0 +1,28 @@
+{
+  "campaign": "v41-mem",
+  "source_policy": "deepseek/deepseek-v4.1-flash-1017",
+  "created": "2026-12-04T09:31:08Z",
+  "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+  "harness": [
+    "bench/v41_coder_round.py",
+    "bench/v41_served_bench.py",
+    "crates/ds4_metal/src/glm5_stream_metal.rs",
+    "crates/ds4_metal/src/deferred.rs",
+    "flashrsi/v41-mem/kpi_v41_fast_probes.sh",
+    "flashrsi/v41-mem/spec.json",
+    "flashrsi/v41-mem/sim.json"
+  ],
+  "kpi": "consecutive probes under 150 s",
+  "kpi_reader": "./flashrsi/v41-mem/kpi_v41_fast_probes.sh",
+  "target_value": 2.0,
+  "conditions": [
+    "cold-start",
+    "harness-transfer",
+    "problem-only",
+    "full-sim"
+  ],
+  "promotion": "the KPI moves in the direction the round predicted, on the frozen benchmark, with the prediction written before the measurement. A round that records no realised prediction is a wrong cause and is recorded as such.",
+  "stop": "the KPI reaches its target, or the budget is spent, or two consecutive rounds record no realised prediction.",
+  "stop_consecutive_unrealised": 2,
+  "continuing": false
+}

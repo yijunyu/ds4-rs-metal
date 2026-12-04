@@ -1,44 +1,91 @@
 {
- "version": 1,
- "note": "Goals are LOCAL to this repository. Declares the V4.1 Flash served-decode campaign as a CRSI source run. Nothing here owns a path in ~/yijunyu.github.io (the local-mind-catalog campaign's).",
- "loops": [
-  {
-   "campaign": "v41-flash-decode",
-   "session": "ds4-rs v41 lane (main session in /Users/yijun/ds4-rs-metal, branch v41-flash)",
-   "worktree": "/Users/yijun/ds4-rs-metal",
-   "active": true,
-   "owned": [
-    "crates/ds4_metal/",
-    "crates/ds4_engine/",
-    "crates/ds4_server/",
-    "bench/v41_*",
-    "benchmarks/v41/",
-    "docs/HANDOFF_DS4_V41.md",
-    "flashrsi/"
-   ],
-   "shared": [],
-   "read_only": [],
-   "landing": "branch v41-flash, committed locally; push only when the user authorises it",
-   "conflict": null,
-   "policy": "claude-opus-5.5",
-   "policy_source": "the main ds4-rs session that declared this charter on 2026-11-23 (model id claude-opus-5-5). Rounds 1-124 in flashrsi/history.jsonl carry no policy and enter the SIM only as backfilled attempts.",
-   "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
-   "kpi": "C4 = four-slot aggregate served decode tok/s (bench/v41_slots.py --slots 4), target 17.5 = the reference llama.cpp b1-7071ba3 four-slot end-to-end on the same export. Gate: served text byte-identical to the base (bench/v41_text_gate.py --full). Secondary: C = single-slot tok/s (bench/v41_coder_round.py), floor 6.20 (met at 6.492).",
-   "kpi_reader": "python3 bench/v41_slots.py --slots 4 --json",
-   "harness": [
-    "crates/ds4_metal/Cargo.toml",
-    "crates/ds4_server/Cargo.toml",
-    "bench/v41_slots.py",
-    "bench/v41_text_gate.py",
-    "bench/v41_coder_round.py"
-   ],
-   "sim": "flashrsi/v41-flash-decode/sim.json",
-   "device": {
-    "host": "ultrahub",
-    "slots": 1,
-    "purpose": "one GPU benchmark at a time; never beside the catalog lane's measurements; :8017 production stays up unless the user approves a stop window in that session"
-   },
-   "standing": "C 6.492/6.20 MET (single slot); C4 6.946/17.5 (four-slot); text gate verified to catch gross errors but insensitive to BF16 rounding at 64 and 128 tokens (rows 195-196)"
-  }
- ]
+  "version": 1,
+  "note": "Goals are LOCAL to this repository. Declares the V4.1 Flash served-decode campaign as a CRSI source run. Nothing here owns a path in ~/yijunyu.github.io (the local-mind-catalog campaign's).",
+  "loops": [
+    {
+      "campaign": "v41-mem",
+      "session": "v41-mem",
+      "worktree": "/Users/yijun/ds4-rs-metal",
+      "current_worktree": "/Users/yijun/ds4-rs-metal",
+      "shares_worktree": {
+        "with": [
+          "v41-flash-decode"
+        ],
+        "lease": "two lanes name ~/ds4-rs-metal and only one runs a loop at a time. v41-mem holds it while a crsi round is open: it edits crates/ds4_metal/src/ (the residency path) and bench/v41_served_bench.py, and leaves benchmarks/tilecov/feedback.db alone.",
+        "declared": "2026-12-04"
+      },
+      "active": true,
+      "owned": [
+        "flashrsi/v41-mem/"
+      ],
+      "shared": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/ds4_metal/",
+        "bench/"
+      ],
+      "read_only": [],
+      "landing": "pr-per-iteration",
+      "conflict": null,
+      "policy": "deepseek/deepseek-v4.1-flash-1017",
+      "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+      "kpi_deterministic": true,
+      "harness": [
+        "bench/v41_coder_round.py",
+        "bench/v41_served_bench.py",
+        "crates/ds4_metal/src/glm5_stream_metal.rs",
+        "crates/ds4_metal/src/deferred.rs",
+        "flashrsi/v41-mem/kpi_v41_fast_probes.sh",
+        "flashrsi/v41-mem/spec.json",
+        "flashrsi/v41-mem/sim.json"
+      ],
+      "sim": "flashrsi/v41-mem/sim.json",
+      "continued_from": "v41-flash-decode",
+      "policy_source": "opened 2026-12-04 on the mechanism v41-flash-decode's two probes measured: 6000 s across two windows, empty logs, still in warm-up. The phase is the 182.7 GB export read on /Volumes/T7 Shield with DS4_V41_SLAB_PREAD=0 and the swap it drives (1195 -> 1572 MB used in one probe); the engine never ran. docs/DS4_FULL_RESIDENCY_PLAN.md (convergence-wt) names the fix: GPU-residency -- one resident command buffer per token carrying the compressor flash + comp rows, per-tensor <=4 GB no-copy views and a residency set -- and records step 2 as EXHAUSTED for @3000, so the first round measures the baseline the protocol needs (two probes under 150 s) before any edit.",
+      "worktree_note": "This registry is the engine's; convergence-wt's owns the tilers family and the docs the plan lives in.",
+      "device": {
+        "host": "ultrahub",
+        "slots": 1,
+        "purpose": "one leased slot while a round is open; released after it measures"
+      }
+    },
+    {
+      "campaign": "v41-flash-decode",
+      "session": "ds4-rs v41 lane (main session in /Users/yijun/ds4-rs-metal, branch v41-flash)",
+      "worktree": "/Users/yijun/ds4-rs-metal",
+      "active": true,
+      "owned": [
+        "crates/ds4_metal/",
+        "crates/ds4_engine/",
+        "crates/ds4_server/",
+        "bench/v41_*",
+        "benchmarks/v41/",
+        "docs/HANDOFF_DS4_V41.md",
+        "flashrsi/"
+      ],
+      "shared": [],
+      "read_only": [],
+      "landing": "branch v41-flash, committed locally; push only when the user authorises it",
+      "conflict": null,
+      "policy": "claude-opus-5.5",
+      "policy_source": "the main ds4-rs session that declared this charter on 2026-11-23 (model id claude-opus-5-5). Rounds 1-124 in flashrsi/history.jsonl carry no policy and enter the SIM only as backfilled attempts.",
+      "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+      "kpi": "C4 = four-slot aggregate served decode tok/s (bench/v41_slots.py --slots 4), target 17.5 = the reference llama.cpp b1-7071ba3 four-slot end-to-end on the same export. Gate: served text byte-identical to the base (bench/v41_text_gate.py --full). Secondary: C = single-slot tok/s (bench/v41_coder_round.py), floor 6.20 (met at 6.492).",
+      "kpi_reader": "python3 bench/v41_slots.py --slots 4 --json",
+      "harness": [
+        "crates/ds4_metal/Cargo.toml",
+        "crates/ds4_server/Cargo.toml",
+        "bench/v41_slots.py",
+        "bench/v41_text_gate.py",
+        "bench/v41_coder_round.py"
+      ],
+      "sim": "flashrsi/v41-flash-decode/sim.json",
+      "device": {
+        "host": "ultrahub",
+        "slots": 1,
+        "purpose": "one GPU benchmark at a time; never beside the catalog lane's measurements; :8017 production stays up unless the user approves a stop window in that session"
+      },
+      "standing": "C 6.492/6.20 MET (single slot); C4 6.946/17.5 (four-slot); text gate verified to catch gross errors but insensitive to BF16 rounding at 64 and 128 tokens (rows 195-196)"
+    }
+  ]
 }
