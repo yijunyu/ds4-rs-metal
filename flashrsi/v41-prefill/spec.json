@@ -1,0 +1,36 @@
+{
+  "campaign": "v41-prefill",
+  "source_policy": "deepseek/deepseek-v4.1-flash-1017",
+  "created": "2026-12-04T21:16:07Z",
+  "benchmark": "v41 served decode, 1019-token prompt",
+  "harness": [
+    "bench/v41_coder_round.py",
+    "crates/ds4_metal/src/glm5_stream_metal.rs",
+    "crates/ds4_metal/src/deferred.rs",
+    "flashrsi/v41-prefill/kpi_prefill_ms.sh",
+    "flashrsi/v41-prefill/spec.json",
+    "flashrsi/v41-prefill/sim.json"
+  ],
+  "kpi": "prefill ms per token saved off 556",
+  "kpi_reader": "./flashrsi/v41-prefill/kpi_prefill_ms.sh",
+  "target_value": 409.0,
+  "conditions": [
+    "cold-start",
+    "harness-transfer",
+    "problem-only",
+    "full-sim"
+  ],
+  "promotion": "the KPI moves in the direction the round predicted, on the frozen benchmark, with the prediction written before the measurement. A round that records no realised prediction is a wrong cause and is recorded as such.",
+  "stop": "the KPI reaches its target, or the budget is spent, or two consecutive rounds record no realised prediction.",
+  "stop_consecutive_unrealised": 2,
+  "continuing": false,
+  "measured_1": {
+    "on": "2026-12-04",
+    "round": 1,
+    "baseline": "556 ms/token (566997.9 ms / 1019) at the default 39.7 GB budget",
+    "band_8": "337-368 ms/token (343.5/354.1/375.3 s over three coder rounds; 188-219 saved)",
+    "band_4": "371 ms/token (382.6 s; 184.4 saved)",
+    "band_12": "375 ms/token (381.9 s; 185.1 saved)",
+    "conclusion": "the budget lever's flat band is the prefill's arithmetic: 337-375 ms/token across 4-12 GB, 556 at the default. Target 409 = 148 ms/token (the 150 s gate). READY. The fresh re-measurement lost the harness's bind race -- the bench must retry with SO_REUSEADDR or wait out the port -- and that is the round's first edit next."
+  }
+}

@@ -3,6 +3,101 @@
   "note": "Goals are LOCAL to this repository. Declares the V4.1 Flash served-decode campaign as a CRSI source run. Nothing here owns a path in ~/yijunyu.github.io (the local-mind-catalog campaign's).",
   "loops": [
     {
+      "campaign": "v41-prefill",
+      "session": "v41-prefill",
+      "worktree": "/Users/yijun/ds4-rs-metal",
+      "current_worktree": "/Users/yijun/ds4-rs-metal",
+      "shares_worktree": {
+        "with": [
+          "v41-cache",
+          "v41-flash-decode",
+          "v41-mem"
+        ],
+        "lease": "two lanes name ~/ds4-rs-metal and only one runs a loop at a time. v41-prefill holds it while a crsi round is open: it edits the prefill path (crates/ds4_metal src/, bench profile hooks) and its reader, and leaves benchmarks/tilecov/feedback.db alone.",
+        "declared": "2026-12-04"
+      },
+      "active": true,
+      "owned": [
+        "flashrsi/v41-prefill/"
+      ],
+      "shared": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/ds4_metal/",
+        "bench/"
+      ],
+      "read_only": [],
+      "landing": "pr-per-iteration",
+      "conflict": null,
+      "policy": "deepseek/deepseek-v4.1-flash-1017",
+      "benchmark": "v41 served decode, 1019-token prompt",
+      "kpi_deterministic": true,
+      "harness": [
+        "bench/v41_coder_round.py",
+        "crates/ds4_metal/src/glm5_stream_metal.rs",
+        "crates/ds4_metal/src/deferred.rs",
+        "flashrsi/v41-prefill/kpi_prefill_ms.sh",
+        "flashrsi/v41-prefill/spec.json",
+        "flashrsi/v41-prefill/sim.json"
+      ],
+      "sim": "flashrsi/v41-prefill/sim.json",
+      "continued_from": "v41-cache",
+      "policy_source": "opened 2026-12-04 on the number every budget measurement pointed at: the 1019-token prefill is 566997.9 ms, 556 ms per token, and the cache budget moves it only 184-224 s. The per-token path is the prompt's arithmetic -- the extended-KV flash over ~n_raw+top_k rows plus the indexer scoring and the MoE -- and the profile (DS4_KERNEL_PROFILE) splits it per stage. The KPI is ms per token saved off 556; the 150 s gate is 409 saved.",
+      "worktree_note": "The engine is here; its records and the load plan stay in convergence-wt.",
+      "device": {
+        "host": "ultrahub",
+        "slots": 1,
+        "purpose": "one leased slot while a round is open"
+      }
+    },
+    {
+      "campaign": "v41-cache",
+      "session": "v41-cache",
+      "worktree": "/Users/yijun/ds4-rs-metal",
+      "current_worktree": "/Users/yijun/ds4-rs-metal",
+      "shares_worktree": {
+        "with": [
+          "v41-flash-decode",
+          "v41-mem"
+        ],
+        "lease": "two lanes name ~/ds4-rs-metal and only one runs a loop at a time. v41-cache holds it while a crsi round is open: it edits the expert-cache budget path (crates/ds4_metal src/macos.rs, DS4_SSD_CACHE_GB) and its reader, and leaves benchmarks/tilecov/feedback.db alone.",
+        "declared": "2026-12-04"
+      },
+      "active": true,
+      "owned": [
+        "flashrsi/v41-cache/"
+      ],
+      "shared": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/ds4_metal/",
+        "bench/"
+      ],
+      "read_only": [],
+      "landing": "pr-per-iteration",
+      "conflict": null,
+      "policy": "deepseek/deepseek-v4.1-flash-1017",
+      "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+      "kpi_deterministic": true,
+      "harness": [
+        "bench/v41_coder_round.py",
+        "bench/v41_served_bench.py",
+        "crates/ds4_metal/src/macos.rs",
+        "flashrsi/v41-cache/kpi_prefill_s.sh",
+        "flashrsi/v41-cache/spec.json",
+        "flashrsi/v41-cache/sim.json"
+      ],
+      "sim": "flashrsi/v41-cache/sim.json",
+      "continued_from": "v41-mem",
+      "policy_source": "opened 2026-12-04 on the number the load campaign's measurement produced: with the load gate fixed, the coder round's 1019-token prefill is 566997.9 ms -- 567 s against the protocol's 150 s gate -- while the expert cache is 69 slots/layer x 43 layers (39.7 GB) streamed from a 146 GiB export. The prefill fills that cache with the prompt's working set, cold, at disk speed. The lever is the budget (DS4_SSD_CACHE_GB): smaller is less to fill, larger is less to re-stream per token.",
+      "worktree_note": "The engine is here; the load campaign's plan and records stay in convergence-wt.",
+      "device": {
+        "host": "ultrahub",
+        "slots": 1,
+        "purpose": "one leased slot while a round is open"
+      }
+    },
+    {
       "campaign": "v41-mem",
       "session": "v41-mem",
       "worktree": "/Users/yijun/ds4-rs-metal",

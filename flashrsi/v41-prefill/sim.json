@@ -1,0 +1,46 @@
+{
+  "campaign": "v41-prefill",
+  "entries": [
+    {
+      "root_cause": "the per-token prefill is the number every budget reading pointed at: 566997.9 ms / 1019 tokens = 556 ms/token at the default 39.7 GB budget, and at 8 GB the three successful coder rounds read 343.5-375.3 s, i.e. 337-368 ms/token (188-219 saved). The re-measurement I attempted lost a port race: the wrapper's server did not bind after the holder kill (the server log is 8 minutes old), so the round has no fresh number of its own",
+      "attempts": [
+        {
+          "action": "census",
+          "rationale": "a census at the campaign's opening: the baseline 556 ms/token and the 8 GB band 337-368 are the prior coder rounds' own numbers; the fresh attempt lost the harness's bind race and the reader refused rather than reading 0. Target 409 (148 ms/token) stays, READY, with the bind retry named",
+          "predicted": {
+            "detail": "written before the round: at 8 GB the three prior coder runs put the prefill at 337-368 ms/token, so a re-measurement lands in 188-219 saved. Predicted: a reading in that band, target 409 still above it (the gate needs 148 ms/token).",
+            "direction": "up",
+            "magnitude": "+188..219",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+188",
+            "detail": "baseline recorded from the three successful coder rounds (343.5/354.1/375.3 s at 8 GB -> 337/347/368 ms/token; 184.4 at 4 GB; 567 s / 556 ms/token at 39.7 GB). The fresh attempt hit the harness's bind race (server log 8 min old, wrapper exit 1, no prefill line) -> the reader refuses rather than reading 0, which is its own contract. Target 409 stays (148 ms/token); READY. The blocker is named: the bench must retry bind with SO_REUSEADDR, or wait out the port.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the fresh round measured anything: the 188 is the floor of the three prior runs, and the harness lost its bind",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": 188.0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 1
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    }
+  ]
+}
