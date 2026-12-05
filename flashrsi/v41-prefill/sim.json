@@ -246,6 +246,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "DS4_CHUNK_KPROF=1 takes effect -- the prefill slows from 397 to 629.5 ms/token, the per-stage commit_wait the profiler documents -- and no [CHUNK_KPROF] line appears: the profiler runs and its dump never does. The dump is a single call at the end of one chunk entry (single_buffer_encoder.rs:6214); the coder round's prefill evidently returns through a different path",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "the gate fired (evidence: 397 -> 629.5 ms/token, the documented serialization) and the dump did not: the profiler's call site is on a chunk entry this round does not return through. Profiling is diagnostic; the recorded number is its overhead, and the next edit moves the dump to the shared exit",
+          "predicted": {
+            "detail": "written before the run: with the gate set the profiler serializes the prefill, so the reading must be SLOWER than 397 ms/token -- that is the evidence the gate fired -- and the stage table appears only if the dump's own call site is reached. Predicted: slower, and the table present or absent as a separate fact.",
+            "direction": "down",
+            "magnitude": "+?",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "-226.5",
+            "detail": "629.5 ms/token with DS4_CHUNK_KPROF=1 (vs 397 ungated): the gate is live, the serialization is the proof, and the table is still absent. The dump sits at the end of one chunk entry that this prefill does not return through. Profiling is diagnostic-only -- the number is recorded as the profiler's overhead, not a lever. Target 409 stands, READY; next edit: dump where the chunk prefill actually returns (or move the dump to the shared exit).",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that 629.5 is a performance point: it is the profiler's own cost, and the ungated prefill remains 397-403 ms/token",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": -73.5,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 7
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

@@ -54,6 +54,7 @@ if not ms:
 per_tok = float(ms[-1]) / TOKENS
 verbose = "-v" in sys.argv[1:]
 if verbose:
-    print(f"prefill {per_tok:.1f} ms/token (budget {env['DS4_SSD_CACHE_GB']} GB)", file=sys.stderr)
+    print(f"prefill {per_tok:.1f} ms/token ({env['DS4_V41_EXPERT_CACHE']} slots/layer)",
+          file=sys.stderr)
 print(f"{BASE_MS - per_tok:.1f}")
 PY
