@@ -50,7 +50,7 @@ def measure(args: argparse.Namespace, extra: dict[str, str]) -> tuple[float, lis
             "DS4_V41_WARMUP_TOKENS": "1",
             "DS4_V41_WARMUP_PASSES": "1",
             "DS4_V41_RUNS": str(args.runs),
-            "DS4_V41_SLAB_PREAD": "0",
+            "DS4_V41_SLAB_PREAD": os.environ.get("DS4_V41_SLAB_PREAD", "0"),
             # Protocol amendment 2026-11-12 (owner-approved): 96 slots, measured
             # 151.70 ms against 163.78 for 72 in a same-session A/B. Override
             # with DS4_V41_EXPERT_CACHE if the machine is memory-tight.
@@ -109,7 +109,7 @@ def main() -> int:
             "DS4_V41_WARMUP_TOKENS": "1",
             "DS4_V41_WARMUP_PASSES": "1",
             "DS4_V41_RUNS": "0",
-            "DS4_V41_SLAB_PREAD": "0",
+            "DS4_V41_SLAB_PREAD": os.environ.get("DS4_V41_SLAB_PREAD", "0"),
             "DS4_V41_EXPERT_CACHE": os.environ.get("DS4_V41_EXPERT_CACHE", "96"),
             "DS4_V41_CTX": "262144",
             "DS4_V41_LOG": str(LOG),
