@@ -369,6 +369,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the coder round's prefill is per-token because the chunked prefill's MoE engine (encode_moe_chain_mm_qx_k_auto) has no MXFP4 mul_mm_id kernel and bails ('prefill fault ... unsupported quant MXFP4 -- retry via per-token'); per-token streaming reads the whole ~156 GB expert set once per prefill at 271 MB/s, ~30% of the T7's sequential rate. The pread/memcpy knob of the hypothesis does not reach this model's path",
+      "attempts": [
+        {
+          "action": "probe: ABBA of DS4_V41_SLAB_PREAD 0/1/1/0 on the 1019-token --probe prefill (bench made env-overridable, default unchanged), disk counter sampled every 10 s",
+          "rationale": "round 8 put the instrumented stages at 0.09% of the prefill, so the wall is the expert streaming; the coder round pinned pread off and the engine records pread ~3x faster than faulting cold pages. The ABBA showed the knob unreachable and the logs named the real cause",
+          "predicted": {
+            "detail": "written before the ABBA (commit 8de0b27/30ab0e2): pread arms 20-50% faster than memcpy arms on the cold 1019-token probe prefill; falsified by a pair difference inside the 15% drift or a pread counter showing the path declined",
+            "direction": "up",
+            "magnitude": "+80",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "ABBA A1 629.9 s / B1 574.5 s / B2 killed by an outside SIGTERM / A2 634.4 s. Structurally falsified: the MXFP4 model runs the generic SSD-stream ExpertCache, which preads unconditionally (DS4_GGUF_PATH set by the server); DS4_V41_SLAB_PREAD only reaches v41_bridge, never entered. Found instead: every arm logs 'prefill fault (mm_id MoE chain: unsupported quant MXFP4) -- retry via per-token' -- the chunked prefill bails on MXFP4 and the prefill runs per token, reading 167.7 GB from the T7 in 634 s (271 MB/s, ~30% of the drive). Also: the server uses 69 slots/layer from DS4_SSD_CACHE_GB; the '96 slots' labels of rounds 5-8 are 69.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "not run",
+              "not_claimed": "that B1's 8.8% is pread: the knob is a no-op on this path, so it is drift",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "bench edit only (env-overridable default 0)",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": -64.3,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 10
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
