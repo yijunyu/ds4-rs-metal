@@ -41,3 +41,37 @@ ONCE per chunk instead of once per token.
 - falsifiers: a further unsupported-quant fault on the chunked path (then the
   round is inconclusive on speed and names the next gap); prefill > 260 s;
   a token mismatch against the per-token path.
+
+
+## Observed (2026-12-05 21:40-22:14Z)
+
+Kernel: the shim compiles (offline xcrun metal on the generated bridge source:
+0 errors, both symbols present) after two fixes found on the way -- a new shim
+file does not re-run build.rs (touch it), and the chain also looks up the _f16
+variant for the down projection (added). tests/mxfp4_mm_id_oracle.rs against
+the CPU dequant oracle, K=40 positions x 6 experts, real tensors:
+  layer 0: rel_l2 3.489e-4, worst position 3.741e-4, nonzero 163840/163840
+  layer 5: rel_l2 3.441e-4, worst position 3.730e-4, nonzero 163840/163840
+(run with DS4_SSD_STREAM=1 DS4_SSD_STUB=0 DS4_SSD_CACHE_GB=1).
+
+End to end, same server binary, same 1019-token prompt, greedy, 32 tokens:
+| path | first token | text | request (prefill + 32 decode) |
+|---|---|---|---|
+| per-token (DS4_PREFILL_PERTOKEN=1) | " to" | " to the ice sheets themselves had moved across the whole landscape, ..." | 634.6 s |
+| chunked (new MXFP4 mm_id) | " sheet" | " sheetsheetsheet..." x32 | 320.8 s |
+
+The MXFP4 prefill fault is gone and the chunked path runs (2 chunks x 43
+layer pool fills; after the first layer the fills run at 20-28 GB/s, i.e. from
+page cache), about 2x faster end to end -- but its output is WRONG from the
+first token. The mm_id kernel matches the oracle, so another stage of the
+chunked prefill is wrong for this model (candidates, unmeasured: half
+staging of the routed mid, the attention/compressor/indexer chunk kernels at
+this geometry, the hash-routed layers).
+
+GATE FAILED: no KPI is read from a wrong output. The mapping is now opt-in
+(DS4_MXFP4_MM_ID=1); by default the bail keeps the correct per-token
+fallback, so serving is unchanged from before the round.
+Verdict: inconclusive on speed (the ~2x is not admissible), correctness
+failure on the chunked path. Next: localise the first diverging layer
+(per-layer chunk-vs-per-token diff; DS4_CHUNK_HALF_CHECK / attn_split_probe
+capture points already exist).

@@ -16762,6 +16762,20 @@ impl<'a> BatchScope<'a> {
                 GgmlType::Q2_K => ("ds4_kernel_mul_mm_id_q2_K_f32", 256, 84),
                 GgmlType::Q4_K => ("ds4_kernel_mul_mm_id_q4_K_f32", 256, 144),
                 GgmlType::IQ2_XXS => ("ds4_kernel_mul_mm_id_iq2_xxs_f32", 256, 66),
+                // 32 values in a 17-byte block (E8M0 exponent + 16 nibble bytes);
+                // the kernel is the bridge shim dsv4_mul_mm_id_mxfp4_f32.metal and
+                // matches the CPU dequant oracle (tests/mxfp4_mm_id_oracle.rs,
+                // rel L2 3.4e-4). OPT-IN ONLY: with it, the chunked prefill of
+                // DeepSeek-V4-Flash-MXFP4 runs ~2x faster but serves garbage
+                // (first token " sheet" vs the per-token path's " to", then a
+                // repeat loop; v41-prefill round 11), so some other stage of the
+                // chunked path is wrong for this model. Without the flag the bail
+                // below keeps the correct per-token fallback.
+                GgmlType::MXFP4
+                    if std::env::var("DS4_MXFP4_MM_ID").ok().as_deref() == Some("1") =>
+                {
+                    ("ds4_kernel_mul_mm_id_mxfp4_f32", 32, 17)
+                }
                 other => anyhow::bail!("mm_id MoE chain: unsupported quant {:?}", other),
             })
         }

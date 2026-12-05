@@ -410,6 +410,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the chunked prefill has no MXFP4 mul_mm_id, so the MXFP4 prefill is per-token; with the kernel added the chunked path runs but another of its stages is wrong for this model (first greedy token differs from the per-token path)",
+      "attempts": [
+        {
+          "action": "edit: bridge shim dsv4_mul_mm_id_mxfp4_f32.metal (f32 and f16-rhs instantiations of kernel_mul_mm_id with an MXFP4 block decode), kinfo mapping (opt-in DS4_MXFP4_MM_ID=1), registry names, and tests/mxfp4_mm_id_oracle.rs; end-to-end chunked vs per-token greedy comparison",
+          "rationale": "round 10's logs showed every MXFP4 prefill faulting on the mm_id quant table and falling back to per-token streaming at 271 MB/s; the chunk pool machinery that reads each layer once per chunk already existed",
+          "predicted": {
+            "detail": "written before code (a69968b): with an MXFP4 mm_id the chunked prefill runs and reads each layer's experts once per chunk; prefill <= 260 s; gates first: compile, no MXFP4 fault, greedy tokens match the per-token path",
+            "direction": "up",
+            "magnitude": "+300",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "kernel matches the CPU dequant oracle (rel L2 3.4e-4, layers 0 and 5, K=40); the MXFP4 fault is gone and the chunked prefill runs ~2x faster end to end (320.8 s vs 634.6 s for prefill + 32 tokens), but its greedy output is wrong from the first token (' sheet' x32 vs the per-token path's ' to the ice sheets themselves had moved ...'). Correctness gate failed, so no KPI is read; the mapping is opt-in (DS4_MXFP4_MM_ID=1) and the default keeps the per-token fallback. Another stage of the chunked path is wrong for this model.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "not run",
+              "not_claimed": "any speedup: a wrong output is not a measurement; the 2x is recorded as a lead only",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "new oracle test passes; server builds",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": -64.3,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 11
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

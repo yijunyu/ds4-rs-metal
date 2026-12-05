@@ -1043,6 +1043,8 @@ mod tests {
         "ds4_kernel_mul_mm_id_map0_ne20_5",
         "ds4_kernel_mul_mm_id_map0_ne20_6",
         "ds4_kernel_mul_mm_id_map0_ne20_8",
+        "ds4_kernel_mul_mm_id_mxfp4_f16",
+        "ds4_kernel_mul_mm_id_mxfp4_f32",
         "ds4_kernel_mul_mm_id_q2_K_f16",
         "ds4_kernel_mul_mm_id_q2_K_f32",
         "ds4_kernel_mul_mm_id_q4_K_f16",
