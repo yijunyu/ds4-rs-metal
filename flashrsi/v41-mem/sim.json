@@ -287,6 +287,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the probe is measurable and far from the bar: warm-up 732.6 s, run 1184.4 s, prefill 1031331.3 ms (1012 ms/token) under DS4_SSD_STREAM=1 -- 1990 s against a 150 s gate, 13x over. The reader's two timeouts were the cap, not a hang: its 137 s warm pass contends with the server's 182.7 GB export read. This is the export-read phase the campaign names, and it is the same streaming path the prefill stage table (438 ms = 0.09%) excluded",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "the probe is measurable (1990 s, prefill 1031 s) and 13x over the 150 s bar; the earlier timeouts were the reader's warm pass contending with the export read. The phase is the residency plan's own territory, and the prefill stage table already excludes it",
+          "predicted": {
+            "detail": "written before the run: the warm pass fits 137 s and the probe's own clock can fit 150 s only if the page cache holds the export. Predicted: a single probe with its output captured shows either a prefill line inside the cap or a stall; this run is the first to answer.",
+            "direction": "up",
+            "magnitude": "+>0",
+            "metric": "consecutive fast probes (under 150 s)"
+          },
+          "observed": {
+            "delta": "0",
+            "detail": "one probe, no reader warm pass: completes in 1990.6 s (warm-up 732.6 s + run 1184.4 s), prefill=1031331.3 ms = 1012 ms/token under DS4_SSD_STREAM=1. The bar is 150 s: 13x short. The reader's earlier 3000 s timeouts were its warm pass contending with the export read, not a hang. 0/2 stands, READY. The phase is the 182.7 GB export read at DS4_V41_SLAB_PREAD=0; the lever is the residency plan's GPU-resident path (step 2 recorded EXHAUSTED at @3000 in the v41 context), so a target move needs the protocol's own bar change or a recipe that makes the phase unmeasurable -- not a round.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the export read is 1012 ms/token at every prompt: this is the 1019-token prefill under DS4_SSD_STREAM=1; the ungated non-stream round measured 397-403",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served probe",
+              "suite": "unchanged",
+              "target_value": 2
+            },
+            "metric": "consecutive fast probes (under 150 s)",
+            "value": 0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-mem",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 7
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
