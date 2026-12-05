@@ -328,6 +328,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the ungated prefill reads 789.4 ms/token (96 slots) where the same reader read 397-403 earlier today: a 2x swing, beyond the plan's 10-20% drift. No ds4 daemon is running and memory is 93% free; the difference is the page cache -- the free space fell from ~29 GB to 17 GB and the export stream (182.7 GB) no longer fits, so the prefill reads at disk speed. This is the streaming path the stage table excluded (438 ms = 0.09%): the phase is not a stable instrument, and the earlier 153 values were fast-phase readings",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "the ungated re-measure landed in the slow phase (789.4 ms/token): no daemon, 93% free RAM, 17 GB disk, so the export stream no longer fits the cache. Recorded as measured; the band is phase-dependent beyond the plan's drift, and the engine binary is unchanged",
+          "predicted": {
+            "detail": "written before the run: a re-measure of the ungated value to restore the KPI after round 8's gated -72. Predicted: in the 337-397 band if the machine is in its warm phase; a fast-phase reading.",
+            "direction": "flat",
+            "magnitude": "+150..230",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "-386.4",
+            "detail": "789.4 ms/token (96 slots) -- slower than the 556 baseline and 2x the morning's 397-403. Not my edits (all new code is behind the gate): no ds4 daemon, 93% free RAM, 17 GB disk with the 182.7 GB export no longer cacheable. The prefill reads at disk speed, the phase the stage table measured at 0.09% and the residency probes measured at 1012 ms/token. So the campaign's band is phase-dependent beyond the plan's stated drift, and this round's value is the slow phase's, recorded as measured. Target 409 stands, READY.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the engine regressed: the same binary read 397-403 this morning; the difference is the page cache, not the code",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": -233.4,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 9
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

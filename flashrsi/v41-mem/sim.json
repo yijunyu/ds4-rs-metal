@@ -328,6 +328,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the probe is measurable at 1990.6 s, prefill 1031331.3 ms (1012 ms/token) under DS4_SSD_STREAM=1, 13x over the 150 s bar; the reader's earlier 3000 s timeouts were its warm pass contending with the export read",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "measured probe vs the bar",
+          "predicted": {
+            "detail": "predicted before the run",
+            "direction": "up",
+            "magnitude": "+>0",
+            "metric": "consecutive fast probes (under 150 s)"
+          },
+          "observed": {
+            "delta": "0",
+            "detail": "one probe completes in 1990.6 s (warm-up 732.6 + run 1184.4), prefill 1012 ms/token under DS4_SSD_STREAM=1; the bar is 150 s, 13x short; the earlier timeouts were the warm pass contending with the export read. 0/2 stands, READY.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the export read is 1012 ms/token at every prompt",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "unchanged",
+              "target_value": 2
+            },
+            "metric": "consecutive fast probes (under 150 s)",
+            "value": 0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-mem",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 7
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
