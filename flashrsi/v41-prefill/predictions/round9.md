@@ -23,5 +23,8 @@ taken > 0 and declined small; an arm with taken = 0 is unarmed, not a result.
 - magnitude: pread arms 20-50% faster than memcpy arms on the probe prefill,
   i.e. from ~400 ms/token to ~200-320; in KPI terms +80..+200 ms/token saved
   on top of the ~155 now (reading 235-355 against target 409).
+- recorded magnitude (signed, checkable -- meta review 2026-12-05: six
+  earlier v41-prefill ranges like "+188..219" could not be checked): "+80",
+  the floor of the band.
 - falsifier: the pair difference inside the 15% drift band, or the pread
   counter showing the path declined (then the cause is not the copy).
