@@ -380,8 +380,28 @@ pub fn run_with_shutdown(cfg: Config, handle: ServerHandle) -> anyhow::Result<()
         st.eos
     );
 
-    let listener = TcpListener::bind((cfg.host.as_str(), cfg.port))
-        .map_err(|e| anyhow::anyhow!("ds4-server: bind {}:{}: {e}", cfg.host, cfg.port))?;
+    // A PREVIOUS LISTENER'S SOCKET CAN LINGER IN TIME_WAIT. A bench that kills
+    // its holder then starts us loses the bind race (EADDRINUSE) and the round
+    // reads no line -- measured 2026-12-04: the v41-prefill re-measurement
+    // burned 490 s and the wrapper's server never bound, its log 8 minutes old.
+    // Retry for up to 5 s rather than losing the measurement; the port is ours
+    // or it is not, and 5 s is longer than any TIME_WAIT we create.
+    let mut attempt = 0u32;
+    let listener = loop {
+        match TcpListener::bind((cfg.host.as_str(), cfg.port)) {
+            Ok(l) => break l,
+            Err(e) if attempt < 5 => {
+                attempt += 1;
+                eprintln!("ds4-server: bind {}:{} busy ({e}); retry {attempt}/5",
+                    cfg.host, cfg.port);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            Err(e) => {
+                return Err(anyhow::anyhow!(
+                    "ds4-server: bind {}:{}: {e}", cfg.host, cfg.port))
+            }
+        }
+    };
     // Non-blocking accept so the worker loop can poll the shutdown flag.
     listener.set_nonblocking(true).ok();
 
