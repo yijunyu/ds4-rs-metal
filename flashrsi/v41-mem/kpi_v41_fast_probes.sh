@@ -56,7 +56,15 @@ def probe():
         ["timeout", str(CAP), "python3", "bench/v41_coder_round.py",
          "--runs", "1", "--dry-run"],
         capture_output=True, text=True, cwd=DS4,
-        env={**__import__("os").environ, "DS4_GGUF": GGUF},
+        # THE BENCH READS DS4_V41_MODEL, NOT DS4_GGUF. The reader was setting
+        # only the server's variable, so every probe loaded the bench's DEFAULT
+        # model -- a different cache budget (69 slots/layer, 39.7 GB) that never
+        # bound -- while the direct run of the model we measured bound at 15 s.
+        env={**__import__("os").environ,
+             "DS4_GGUF": GGUF,
+             "DS4_V41_MODEL": GGUF,
+             "DS4_V41_BIN": str(DS4 / "target/release/ds4-server"),
+             "DS4_SSD_STREAM": "1"},
     )
     m = re.search(r"prefill[^\n]*?([0-9]+(?:\.[0-9]+)?)\s*s", r.stdout + r.stderr)
     if r.returncode == 124 or not m:
@@ -88,7 +96,8 @@ if verbose:
           file=sys.stderr)
     for d in detail:
         print(f"    {d}", file=sys.stderr)
-if fast == 0 and all("timeout" in d for d in detail):
+probe_lines = [d for d in detail if d.startswith("probe")]
+if fast == 0 and probe_lines and all("timeout" in d for d in probe_lines):
     print("v41-mem: both probes timed out; the phase is not measured", file=sys.stderr)
     sys.exit(2)
 print(streak)

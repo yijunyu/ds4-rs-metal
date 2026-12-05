@@ -246,6 +246,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "both probes time out at their 3000 s cap with no prefill line, after a warm pass that fits the window (137 s): the run is broken and unmeasured, not a zero. The reader's own guard was inverted -- it scanned the warm lines too, so two timeouts printed 'streak 0' and exited 0 instead of exiting 2 -- and is now fixed to judge only probe lines. The next diagnostic is one probe with its output captured, to see whether the coder round's --dry-run path emits a prefill line at all",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "both probes time out with no line after a warm pass that fits the window: the run is broken, and the reader's guard mis-scored that as streak 0. The guard is fixed; the next round captures one probe's output to find the stall",
+          "predicted": {
+            "detail": "written before the run: with the warm pass at ~137 s the probe's own clock can fit 150 s if the page cache holds. Predicted: one or both probes under 150 s if the warm pass does its job; otherwise the probe is unmeasured and the campaign stays at 0.",
+            "direction": "up",
+            "magnitude": "+>0",
+            "metric": "consecutive fast probes (under 150 s)"
+          },
+          "observed": {
+            "delta": "0",
+            "detail": "probe 1 and probe 2: timeout/no line at the 3000 s cap, after warm passes of 137.4 and 138.4 s. The run is broken, not fast and not slow: no prefill line appeared. The reader's guard was inverted (warm lines poisoned the all-timeout check) and is fixed to exit 2 in this case. 0/2 stands, READY; the next diagnostic captures one probe's stdout to see where the coder round's --dry-run path stalls.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that the phase is slow: nothing was measured, the probe printed no line",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served probe",
+              "suite": "unchanged",
+              "target_value": 2
+            },
+            "metric": "consecutive fast probes (under 150 s)",
+            "value": 0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-mem",
+            "benchmark": "v41 served decode, 1019-token prompt, 128 generated",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 6
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
