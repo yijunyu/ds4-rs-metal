@@ -5620,6 +5620,9 @@ impl<'a> SingleBufferEncoder<'a> {
         if n_layers == 0 || k_positions == 0 {
             return Ok(());
         }
+        if chunk_kprof_on() {
+            eprintln!("[CHUNK_KPROF] entry prefill_chunk k_positions={k_positions} start={chunk_start}");
+        }
         // Scope the antirez single-encoder to this chunk prefill only (no-op unless
         // DS4_CHUNK_SHARED_ENC=1). Ends the shared encoder + deactivates on drop so
         // the following decode chain keeps its own encoder handling.
@@ -5721,6 +5724,17 @@ impl<'a> SingleBufferEncoder<'a> {
 
         // ── Phase A: hash prefix per-token → stacked residual. ──
         let kprof = chunk_kprof_on();
+        // Fires on EVERY exit of prefill_chunk, Ok or Err: the tail call alone
+        // was silent because the fault path returns before it.
+        struct KProfDrop(bool);
+        impl Drop for KProfDrop {
+            fn drop(&mut self) {
+                if self.0 {
+                    chunk_kprof_dump();
+                }
+            }
+        }
+        let _kprof_drop = KProfDrop(kprof);
         let kprof_ta = std::time::Instant::now();
         // DS4_CHUNK_PHASE_A_BATCH: fold the per-token hash layers L0..n_hash into the
         // K-batched Phase B (chunk_layer with K-batched hash routing) instead of

@@ -287,6 +287,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the dump now fires (a drop guard on prefill_chunk, since the fault path returned before the tail call) and shows four stages totalling 438378us against the round's own 484 s prefill: the instrumented stages are 0.09% of it, and the dispatch counter reads the process-global 1.2M rather than per stage. The prefill's wall is outside the instrumented path -- the SSD/expert streaming and the per-token loop -- so attn_half's 47.7% is a share of the wrong 438 ms",
+      "attempts": [
+        {
+          "action": "probe",
+          "rationale": "the stage table finally prints (drop guard on every exit) and it measures 0.09% of the prefill: the instrumented encoder stages are not where the wall is. That moves the prefill's lever to the streaming path, which is v41-mem's measured territory",
+          "predicted": {
+            "detail": "written before the run: the guard forces the dump on every exit, so the four stages print; the question was whether they explain the prefill. Predicted: the table appears, and its share of 484 s is the finding either way.",
+            "direction": "down",
+            "magnitude": "+?",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "-225",
+            "detail": "484 ms/token gated (the profiler's own serialization). The stage table exists for the first time: 0_phaseA 50719us, 1_attn_half 209128us (47.7%), 2_attn_core 42377us, 3_output_proj 136154us, cumulative 438378us. Against the round's ~484 s prefill that is 0.09%: the cost is outside the instrumented stages, in the streaming/per-token path. The per-stage dispatch deltas are unusable (process-global 1.2M). Target 409 stands, READY; the next lever is v41-mem's territory -- the expert streaming under the prefill.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "check_loop_surfaces.py exit 0",
+              "not_claimed": "that attn_half is not a cost: it is 47.7% of the 438 ms instrumented, not of the 484 s prefill",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "unchanged",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": -72.0,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 8
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
