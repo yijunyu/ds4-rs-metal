@@ -1,6 +1,7 @@
 {
   "reviewed_through": 20,
   "idle_go": {
-    "v41-flash-decode": 5
+    "v41-flash-decode": 5,
+    "v41-prefill": 1
   }
 }
