@@ -194,3 +194,70 @@ double buffer with one-layer lookahead should approach 100%, and a stable exact
 repeat what this campaign has already paid for three times**: duty cycle and pool
 fill were each named and then falsified, and the 4.5x chunk lever was named and
 retracted before any measurement at all.
+
+---
+
+# Round 40: it was I/O all along -- a synchronous `madvise` on the main thread
+
+**Six structural candidates measured ~0.** I/O duty cycle, expert pool fill,
+prefetch join, pool mutex, the router flatten, the drain plus pair loop. That run
+of near-zeros was the signal to stop reading the code to guess the hotspot and
+sample the process instead.
+
+`/usr/bin/sample` on the live server, during prefill. Main thread, 9,097 samples:
+
+| top-of-stack symbol | samples |
+|---|---|
+| **`madvise`** | **7,923 (87%)** |
+| `pread` | 908 |
+| `iokit_user_client_trap` | 807 |
+
+A direct call, no intermediate frame:
+
+```
+prefill -> prefill_chunk -> chunk_layer -> encode_ffn_chain_k -> madvise
+```
+
+Three sites at 3,251 / 2,870 / 1,802 samples -- **exactly the three tensors**
+`gate`, `up`, `down`.
+
+## The site, `deferred.rs:11597-11607`
+
+```rust
+// Prefetch next MoE layer's expert spans while this layer's GPU
+// work runs -- fill_layer is page-fault bound, so ASYNC readahead
+// of L+1 turns the next refill into warm-page memcpy.
+for t in [&next.gate, &next.up, &next.down] {
+    libc::madvise(t.mmap_ptr, t.mmap_len, libc::MADV_WILLNEED);
+}
+```
+
+**The comment says async. On macOS `MADV_WILLNEED` is synchronous** -- it blocks
+until the pages are resident. So the intent, *fire-and-forget prefetch of L+1
+while L's GPU work runs*, is in fact *block the main thread for the full read of
+3.42 GB*. 3.42 GB at ~490 MB/s is **7.0 s a layer**, against a measured **6.9 s**.
+
+And `chunk_pool_bind` four lines above **already spawns a background prefetch of
+L+1**, so the madvise duplicates it -- synchronously, on the critical path.
+
+## Two of my own conclusions are now wrong
+
+- **The campaign's original "I/O-bound at ~490 MB/s" was RIGHT**, and round 31's
+  "NOT I/O-bound" overturn was **WRONG** -- but for a mechanism neither side had.
+  `io busy` wraps `pread_span` only, and `pread` holds 908 samples against
+  madvise's 7,923. **The instrument could not see the I/O it was built to measure.**
+- **Round 39's "the 6.9-vs-7.0 s agreement was coincidence" is RETRACTED.** It was
+  the real signal. I had measured the wrong wait twice -- join 0.0 s, mutex 0.0 s --
+  and concluded against the number instead of against my instrument.
+
+The join's 0.0 s now makes sense rather than being a puzzle: by the time the
+background prefetch is joined, the pages are already warm, **because the main
+thread has already paid for them.**
+
+## Not yet claimed
+
+That removing it is a win. The comment says async, the platform says sync, and the
+duplication is visible in the source -- but **no A/B has been run**, and this
+campaign has twice had a lever read off a comment and then retracted. The fix is
+*nameable*, and that is all it is until measured: move the madvise off the main
+thread, or drop it and let the prefetch thread do the work it already does.

@@ -1634,6 +1634,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "six structural candidates in a row measured ~0 against a stage that is 99.6% host, which is the signature of guessing the hotspot from code structure rather than measuring it",
+      "attempts": [
+        {
+          "action": "change the method: sample the live process and read the main threads call tree directly",
+          "rationale": "a sampling profiler needs no code change, no rebuild and no bet on a candidate, and it names the frame instead of confirming or denying a guess",
+          "predicted": {
+            "detail": "written and committed BEFORE sampling (round40.md): after six structural candidates measured ~0, replace the METHOD rather than the candidate -- sample the live process and read the main threads call tree, no code change and no rebuild. Predicted the SHAPE first because a name was what I had been wrong about six times: the hottest single symbol takes 0.50 of main-thread samples, band 0.35-1.00. Named guesses ranked and registered so they could be wrong: Metal no-copy buffer creation/residency, then CPU dequant, then encoder management -- with the falsifier note that a hottest symbol outside all guesses was EXPECTED and that the prediction that mattered was the concentration, not the name",
+            "direction": "flat",
+            "magnitude": "0.50",
+            "metric": "share of main-thread samples under the hottest single symbol"
+          },
+          "observed": {
+            "delta": "0.87",
+            "detail": "SHAPE PREDICTED, NAME WRONG, EXACTLY AS REGISTERED. madvise holds 7923 of the main threads 9097 samples = 0.87, inside the 0.35-1.00 band. The call tree is a direct line with no intermediate frame: main -> run_with_shutdown -> handle_completions -> collect -> generate -> DecodeSession::prefill -> prefill_chunk -> chunk_layer -> encode_ffn_chain_k -> madvise. Three madvise sites at 3251, 2870 and 1802 samples -- exactly the three tensors gate, up, down. THE SITE, deferred.rs:11597-11607: after chunk_pool_bind(layer_idx), the code madvises the NEXT layers three expert spans with MADV_WILLNEED, and its own comment calls that ASYNC readahead. On macOS MADV_WILLNEED is SYNCHRONOUS -- it blocks until the pages are resident -- so the intent fire-and-forget prefetch of L+1 while Ls GPU work runs is in fact block the main thread for the full read of 3.42 GB. 3.42 GB at ~490 MB/s is 7.0 s a layer against a measured 6.9 s a layer.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THIS REVERSES MY OWN REVERSAL. The campaigns original I/O-bound at 490 MB/s reading was RIGHT and my round 31 NOT I/O-bound overturn was WRONG -- but for a mechanism neither side had: the I/O is a synchronous madvise on the main thread, which no I/O instrument in this engine counts, because io busy wraps pread_span only and pread holds just 908 samples against madvises 7923. ALSO RETRACTED: round 39s verdict that the 6.9-vs-7.0 s agreement was coincidence. It was the real signal; I had measured the wrong wait twice (join 0.0 s, mutex 0.0 s) and concluded against the number instead of against my instrument. And the join measured 0.0 s for a REASON that now makes sense: by the time the background prefetch is joined the pages are already warm, because the main thread has already paid for them -- chunk_pool_bind at 11593 already spawns that prefetch, so the madvise DUPLICATES it synchronously. NOT YET CLAIMED: that removing it is a win. The comment says async, the platform says sync, and the duplication is visible in the source -- but no A/B has been run, and this campaign has had a lever read off a comment and retracted twice. The fix is nameable and that is all: move the madvise off the main thread, or drop it and let the existing prefetch thread do the work it already does.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "/usr/bin/sample on the live server during prefill; no code change, no rebuild",
+              "target_value": 324
+            },
+            "metric": "share of main-thread samples under the hottest single symbol",
+            "value": 0.87,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 40
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
