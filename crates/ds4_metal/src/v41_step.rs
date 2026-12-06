@@ -960,35 +960,69 @@ pub fn decode_step<T: StepTap>(
                 (iq, iw)
             };
             let key_dev = bridge.sync_key_cache(slot, own, &state.index_cache[own], idx_dim)?;
-            let scores = bridge.indexer_score_one_dev(
-                &iq,
-                &iw,
-                &state.index_cache[own],
-                &key_dev,
-                n_comp,
-                idx_heads,
-                idx_dim,
-                1.0 / 64.0,
-                if idx_chained {
-                    Some(IndexerChain {
-                        q_weight: iqw,
-                        q_kind: iqk,
-                        qr: &qr,
-                        qr_dim: shape.n_lora_q,
-                        w_weight: ipw,
-                        w_kind: ipk,
-                        norm: &norm,
-                        norm_dim: d,
-                        pos,
-                        compressed: ratio != 0,
-                        quant_format: 2,
-                    })
-                } else {
-                    None
-                },
-            )?;
+            let (scores, fused_ids) = if std::env::var("DS4_V41_INDEXER_TOPK_FUSED").as_deref() == Ok("1") {
+                bridge.indexer_select_one_dev(
+                    &iq,
+                    &iw,
+                    &state.index_cache[own],
+                    &key_dev,
+                    n_comp,
+                    idx_heads,
+                    idx_dim,
+                    1.0 / 64.0,
+                    if idx_chained {
+                        Some(IndexerChain {
+                            q_weight: iqw,
+                            q_kind: iqk,
+                            qr: &qr,
+                            qr_dim: shape.n_lora_q,
+                            w_weight: ipw,
+                            w_kind: ipk,
+                            norm: &norm,
+                            norm_dim: d,
+                            pos,
+                            compressed: ratio != 0,
+                            quant_format: 2,
+                        })
+                    } else {
+                        None
+                    },
+                    n_comp.min(512),
+                )?
+            } else {
+                (bridge.indexer_score_one_dev(
+                    &iq,
+                    &iw,
+                    &state.index_cache[own],
+                    &key_dev,
+                    n_comp,
+                    idx_heads,
+                    idx_dim,
+                    1.0 / 64.0,
+                    if idx_chained {
+                        Some(IndexerChain {
+                            q_weight: iqw,
+                            q_kind: iqk,
+                            qr: &qr,
+                            qr_dim: shape.n_lora_q,
+                            w_weight: ipw,
+                            w_kind: ipk,
+                            norm: &norm,
+                            norm_dim: d,
+                            pos,
+                            compressed: ratio != 0,
+                            quant_format: 2,
+                        })
+                    } else {
+                        None
+                    },
+                )?, None)
+            };
             tap.see(pos, il, Stage::IndexScores, &scores)?;
-            state.selected_comp = bridge.indexer_topk(&scores, n_comp.min(512))?;
+            state.selected_comp = match fused_ids {
+                Some(ids) => ids,
+                None => bridge.indexer_topk(&scores, n_comp.min(512))?,
+            };
         }
 
         // The gather and the attention in ONE command buffer. The gathered
@@ -2430,35 +2464,69 @@ pub fn decode_step_batch<T: StepTap>(
                     (iq, iw)
                 };
                 let key_dev = bridge.sync_key_cache(slot, own, &state.index_cache[own], idx_dim)?;
-                let scores = bridge.indexer_score_one_dev(
-                    &iq,
-                    &iw,
-                    &state.index_cache[own],
-                    &key_dev,
-                    n_comp,
-                    idx_heads,
-                    idx_dim,
-                    1.0 / 64.0,
-                    if idx_chained {
-                        Some(IndexerChain {
-                            q_weight: &iqw,
-                            q_kind: iqk,
-                            qr: &qr,
-                            qr_dim: shape.n_lora_q,
-                            w_weight: &ipw,
-                            w_kind: ipk,
-                            norm: &norm,
-                            norm_dim: d,
-                            pos,
-                            compressed: ratio != 0,
-                            quant_format: 2,
-                        })
-                    } else {
-                        None
-                    },
-                )?;
+                let (scores, fused_ids) = if std::env::var("DS4_V41_INDEXER_TOPK_FUSED").as_deref() == Ok("1") {
+                    bridge.indexer_select_one_dev(
+                        &iq,
+                        &iw,
+                        &state.index_cache[own],
+                        &key_dev,
+                        n_comp,
+                        idx_heads,
+                        idx_dim,
+                        1.0 / 64.0,
+                        if idx_chained {
+                            Some(IndexerChain {
+                                q_weight: &iqw,
+                                q_kind: iqk,
+                                qr: &qr,
+                                qr_dim: shape.n_lora_q,
+                                w_weight: &ipw,
+                                w_kind: ipk,
+                                norm: &norm,
+                                norm_dim: d,
+                                pos,
+                                compressed: ratio != 0,
+                                quant_format: 2,
+                            })
+                        } else {
+                            None
+                        },
+                        n_comp.min(512),
+                    )?
+                } else {
+                    (bridge.indexer_score_one_dev(
+                        &iq,
+                        &iw,
+                        &state.index_cache[own],
+                        &key_dev,
+                        n_comp,
+                        idx_heads,
+                        idx_dim,
+                        1.0 / 64.0,
+                        if idx_chained {
+                            Some(IndexerChain {
+                                q_weight: &iqw,
+                                q_kind: iqk,
+                                qr: &qr,
+                                qr_dim: shape.n_lora_q,
+                                w_weight: &ipw,
+                                w_kind: ipk,
+                                norm: &norm,
+                                norm_dim: d,
+                                pos,
+                                compressed: ratio != 0,
+                                quant_format: 2,
+                            })
+                        } else {
+                            None
+                        },
+                    )?, None)
+                };
                 tap.see(pos, il, Stage::IndexScores, &scores)?;
-                state.selected_comp = bridge.indexer_topk(&scores, n_comp.min(512))?;
+                state.selected_comp = match fused_ids {
+                    Some(ids) => ids,
+                    None => bridge.indexer_topk(&scores, n_comp.min(512))?,
+                };
             }
 
             let attended = n_comp.min(512);

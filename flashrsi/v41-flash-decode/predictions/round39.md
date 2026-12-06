@@ -36,3 +36,22 @@ the four host topks. Gate behind DS4_V41_BATCH_INDEXER=1; default off until meas
 - falsifiers: indexer_score wall drops < 10 ms (the latency is not per-CB but per
   host stage, e.g. sync_key_cache uploads); C4 gain < +2% on two clean pairs;
   any sha change (the batching reordered something it must not).
+
+## Addendum before measuring (23:36Z) -- the action is narrowed, prediction re-sized
+Batching the indexer across slots needs phase A split around the indexer (each slot's
+compressor appends to index_cache before its own score, and the score feeds the same
+slot's attention), which is a restructure. This round takes the separable half first:
+DS4_V41_INDEXER_TOPK_FUSED=1 encodes the top-k argsort into the indexer score's own
+command buffer, reading the score buffer on the device (v41_bridge.rs
+encode_argsort_block / indexer_select_one_dev; both v41_step.rs call sites). That
+removes the 32 per-slot-per-layer "indexer_topk" submissions and their score
+re-uploads; the 20 router top-k submissions are untouched.
+Re-sized prediction (replaces the one above for this round):
+- indexer_topk CBs 52 -> 20 per call, cbs/call 235 -> ~203; its wall 16.4 -> ~6 ms.
+- step 460 -> ~450 ms/call: C4 8.60 -> ~8.75-8.85 (+1.5..+3%); NOT a new best alone.
+- byte identity b3d28506bea89b19 (same kernel, same input values).
+- falsifiers: cbs/call does not drop by ~32 (the flag did not switch the path);
+  indexer_score wall grows by more than the topk saving (the fused sort serialises
+  behind the score); any sha change.
+Binary for both arms: scratch copy ds4-server-r39 (the parallel session rebuilds
+target/release), arms differ only by the env flag.

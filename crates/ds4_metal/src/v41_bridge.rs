@@ -10641,7 +10641,8 @@ impl V41Bridge {
         scale: f32,
         chain: Option<IndexerChain<'_>>,
     ) -> Result<Vec<f32>> {
-        self.indexer_score_one_with_key(q, weights, key_cache, None, n_rows, n_head, head_dim, scale, chain)
+        self.indexer_score_one_with_key(q, weights, key_cache, None, n_rows, n_head, head_dim, scale, chain, None)
+            .map(|(s, _)| s)
     }
 
     pub fn indexer_score_one_dev(
@@ -10656,7 +10657,29 @@ impl V41Bridge {
         scale: f32,
         chain: Option<IndexerChain<'_>>,
     ) -> Result<Vec<f32>> {
-        self.indexer_score_one_with_key(q, weights, key_cache, Some(key_dev), n_rows, n_head, head_dim, scale, chain)
+        self.indexer_score_one_with_key(q, weights, key_cache, Some(key_dev), n_rows, n_head, head_dim, scale, chain, None)
+            .map(|(s, _)| s)
+    }
+
+    /// [`Self::indexer_score_one_dev`] plus the top-`top` selection in the SAME
+    /// command buffer (DS4_V41_INDEXER_TOPK_FUSED=1). The indices are None when
+    /// the shape needs the multi-block sort; the caller then calls
+    /// [`Self::indexer_topk`] on the returned scores.
+    #[allow(clippy::too_many_arguments)]
+    pub fn indexer_select_one_dev(
+        &self,
+        q: &[f32],
+        weights: &[f32],
+        key_cache: &[f32],
+        key_dev: &metal::Buffer,
+        n_rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        scale: f32,
+        chain: Option<IndexerChain<'_>>,
+        top: u32,
+    ) -> Result<(Vec<f32>, Option<Vec<i32>>)> {
+        self.indexer_score_one_with_key(q, weights, key_cache, Some(key_dev), n_rows, n_head, head_dim, scale, chain, Some(top))
     }
 
     /// Allocate (and on first use fill from the host ring) one layer's device
@@ -10883,7 +10906,8 @@ impl V41Bridge {
         head_dim: u32,
         scale: f32,
         chain: Option<IndexerChain<'_>>,
-    ) -> Result<Vec<f32>> {
+        fuse_top: Option<u32>,
+    ) -> Result<(Vec<f32>, Option<Vec<i32>>)> {
         if chain.is_none() && q.len() != (n_head * head_dim) as usize {
             bail!("indexer score: {} q floats for {n_head} x {head_dim}", q.len());
         }
@@ -10976,6 +11000,15 @@ impl V41Bridge {
         enc.set_threadgroup_memory_length(0, (head_dim as u64 + 4) * 4);
         self.counted_dispatch(enc, MTLSize::new(n_rows as u64, 1, 1), MTLSize::new(32, 4, 1));
         enc.end_encoding();
+        // DS4_V41_INDEXER_TOPK_FUSED: the top-k argsort rides in the score's own
+        // command buffer, reading the score buffer on the device, instead of a
+        // second submission that re-uploads the scores from the host. Same
+        // kernel, same input values, so the same indices. Only the single-block
+        // shape is fused; a wider one returns None and the caller sorts as before.
+        let top_buf = match fuse_top {
+            Some(top) => self.encode_argsort_block(cb, &sbuf, n_rows, top)?.map(|b| (b, top)),
+            None => None,
+        };
         cb.commit();
         self.wait_and_charge_gpu(&cb);
         self.wait_deferred();
@@ -10990,7 +11023,70 @@ impl V41Bridge {
                 n_rows as usize,
             );
         }
-        Ok(got)
+        let ids = top_buf.map(|(b, top)| {
+            let mut ids = vec![0i32; top as usize];
+            unsafe {
+                std::ptr::copy_nonoverlapping(b.contents() as *const i32, ids.as_mut_ptr(), ids.len());
+            }
+            ids
+        });
+        Ok((got, ids))
+    }
+
+    /// Encode one block of the descending argsort over a DEVICE score buffer into
+    /// `cb`. None when `n` needs more than one threadgroup (the caller then
+    /// falls back to [`Self::indexer_topk`]).
+    fn encode_argsort_block(
+        &self,
+        cb: &metal::CommandBufferRef,
+        sbuf: &metal::Buffer,
+        n: u32,
+        top: u32,
+    ) -> Result<Option<metal::Buffer>> {
+        if top == 0 || top > n {
+            bail!("fused top-k: {top} of {n}");
+        }
+        let argsort = self.pipeline("kernel_argsort_f32_i32_desc")?;
+        let max_threads = argsort.max_total_threads_per_threadgroup() as u64;
+        let mut nth = 1u64;
+        while nth < n as u64 {
+            nth *= 2;
+        }
+        if nth > max_threads {
+            return Ok(None);
+        }
+        let row_bytes = n as u64 * 4;
+        let args = ArgsortArgs {
+            ne00: n as i32,
+            ne01: 1,
+            ne02: 1,
+            ne03: 1,
+            nb00: 4,
+            nb01: row_bytes,
+            nb02: row_bytes,
+            nb03: row_bytes,
+            ne0: top as i32,
+            ne1: 1,
+            ne2: 1,
+            ne3: 1,
+            top_k: top as i32,
+            causal_start: 0,
+            causal_ratio: 0,
+        };
+        let obuf = self.out_buffer(top as u64 * 4, MTLResourceOptions::StorageModeShared);
+        let enc = cb.new_compute_command_encoder();
+        self.set_pipeline(enc, &argsort);
+        enc.set_bytes(
+            0,
+            std::mem::size_of::<ArgsortArgs>() as u64,
+            &args as *const ArgsortArgs as *const _,
+        );
+        enc.set_buffer(1, Some(sbuf), 0);
+        enc.set_buffer(2, Some(&obuf), 0);
+        enc.set_threadgroup_memory_length(0, (nth * 8 + 15) & !15u64);
+        self.counted_dispatch(enc, MTLSize::new(1, 1, 1), MTLSize::new(nth, 1, 1));
+        enc.end_encoding();
+        Ok(Some(obuf))
     }
 }
 
