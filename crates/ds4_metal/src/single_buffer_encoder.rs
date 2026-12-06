@@ -93,6 +93,14 @@ thread_local! {
     // Per-stage compute-dispatch count (Task 0 follow-up: localize the ~5x-antirez
     // per-layer dispatch density). Tracks the delta of macos::dispatch_count() between
     // chunk_kprof_add calls. Dumped alongside the time breakdown.
+    /// GPU-BUSY micros per stage, beside the WALL micros in CHUNK_KPROF.
+    ///
+    /// The wall bucket times a span that ends in a commit+wait, so it includes CPU
+    /// encode and commit/queue overhead -- `commit_wait_gpu_us`'s own doc says as much
+    /// ("the per-position-commit_wait wall timers lied"). wall - gpu is therefore the
+    /// host-side cost of a stage, which is the quantity this split exists to read.
+    static CHUNK_KPROF_GPU: std::cell::RefCell<std::collections::BTreeMap<&'static str, u128>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
     static CHUNK_KPROF_DISP: std::cell::RefCell<std::collections::BTreeMap<&'static str, u64>> =
         std::cell::RefCell::new(std::collections::BTreeMap::new());
     static CHUNK_KPROF_LAST_DISP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -282,6 +290,9 @@ pub(crate) fn resid_cap_pos_ok() -> bool {
         t < 0 || t == ATTN_CAP_CUR.with(|c| c.get())
     })
 }
+fn chunk_kprof_add_gpu(stage: &'static str, us: u128) {
+    CHUNK_KPROF_GPU.with(|m| *m.borrow_mut().entry(stage).or_insert(0) += us);
+}
 fn chunk_kprof_add(stage: &'static str, us: u128) {
     CHUNK_KPROF.with(|m| *m.borrow_mut().entry(stage).or_insert(0) += us);
     // Snapshot the dispatch-count delta for this stage.
@@ -294,14 +305,20 @@ fn chunk_kprof_dump() {
     CHUNK_KPROF.with(|m| {
         let m = m.borrow();
         let disp = CHUNK_KPROF_DISP.with(|d| d.borrow().clone());
+        let gpu = CHUNK_KPROF_GPU.with(|d| d.borrow().clone());
         let total: u128 = m.values().sum();
         let disp_total: u64 = disp.values().sum();
         eprintln!("[CHUNK_KPROF] cumulative total={total}us  dispatches={disp_total}");
         for (k, v) in m.iter() {
+            let g = gpu.get(k).copied().unwrap_or(0);
             eprintln!(
-                "[CHUNK_KPROF]   {k:>16}: {v:>10}us  {:5.1}%   disp={:>6}",
+                "[CHUNK_KPROF]   {k:>16}: {v:>10}us  {:5.1}%   disp={:>6}   gpu={:>10}us \
+                 ({:5.1}% of stage, host {:>10}us)",
                 *v as f64 / total.max(1) as f64 * 100.0,
                 disp.get(k).copied().unwrap_or(0),
+                g,
+                g as f64 / (*v).max(1) as f64 * 100.0,
+                v.saturating_sub(g),
             );
         }
     });
@@ -5311,7 +5328,7 @@ impl<'a> SingleBufferEncoder<'a> {
             scope.copy_buf_into(&half.q_heads_k, &dbg_q, 0);
         }
         if kprof {
-            scope.commit_wait_stage("kprof_half");
+            chunk_kprof_add_gpu("1_attn_half", scope.commit_wait_gpu_us());
             chunk_kprof_add("1_attn_half", kprof_t.elapsed().as_micros());
             kprof_t = std::time::Instant::now();
         }
@@ -5411,7 +5428,7 @@ impl<'a> SingleBufferEncoder<'a> {
         };
 
         if kprof {
-            scope.commit_wait_stage("kprof_core");
+            chunk_kprof_add_gpu("2_attn_core", scope.commit_wait_gpu_us());
             chunk_kprof_add("2_attn_core", kprof_t.elapsed().as_micros());
             kprof_t = std::time::Instant::now();
         }
@@ -5459,7 +5476,7 @@ impl<'a> SingleBufferEncoder<'a> {
             scope.copy_buf_into(&heads_k, &dbg_h, 0);
         }
         if kprof {
-            scope.commit_wait_stage("kprof_output");
+            chunk_kprof_add_gpu("3_output_proj", scope.commit_wait_gpu_us());
             chunk_kprof_add("3_output_proj", kprof_t.elapsed().as_micros());
             kprof_t = std::time::Instant::now();
         }
@@ -5531,7 +5548,7 @@ impl<'a> SingleBufferEncoder<'a> {
             hash_route,
         )?;
         if kprof {
-            scope.commit_wait_stage("kprof_ffn");
+            chunk_kprof_add_gpu("4_ffn_moe", scope.commit_wait_gpu_us());
             chunk_kprof_add("4_ffn_moe", kprof_t.elapsed().as_micros());
         }
 
