@@ -1593,6 +1593,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the stage is 99.6% host but the join measured 0.0s, and the pool mutex -- held by the prefetch thread for the whole of its fill -- was the one remaining untimed wait in chunk_pool_bind",
+      "attempts": [
+        {
+          "action": "time the pool.lock() acquisition beside the join, under the same proven flag",
+          "rationale": "acquisition sits after the join and before t0, a second gap invisible to both ends of the existing instrument, and 6.9s a layer matched 3.42 GB at 490 MB/s to two figures",
+          "predicted": {
+            "detail": "written before measuring (round39.md): the join measured 0.0s over 86 binds yet the stage spends ~6.9s a layer, and 3.42 GB at ~490 MB/s is 7.0s a layer, so the main thread looked like it still paced with the prefetchs disk read. chunk_pool_bind acquires pool.lock() right after the join and the prefetch thread holds that same mutex for the whole of its fill, with acquisition sitting after the join and before t0 -- a second gap invisible to both ends of the existing instrument. Predicted lock-wait at 0.80 of 4_ffn_moe wall, band 0.50-1.00, AND registered in advance that the 6.9 vs 7.0 match might be coincidence",
+            "direction": "flat",
+            "magnitude": "0.80",
+            "metric": "summed pool.lock() acquisition as a fraction of 4_ffn_moe wall"
+          },
+          "observed": {
+            "delta": "0.000",
+            "detail": "FALSIFIED: lock-wait 0.0s, 0ms a bind, over binds=43 then binds=86. The main thread waits on NEITHER the join nor the mutex, and the 6.9s-vs-7.0s agreement was the coincidence I registered as possible. Hit rate replicates at 49% then 50%, a third and fourth point at exactly one half. THE ROUNDS REAL YIELD IS A DISPATCH COUNT THAT KILLED MY OWN PRE-REGISTERED ROUND 40: the kprof line reads 4_ffn_moe 259.44s, 96.7% of the run, disp=1330, gpu 1.01s = 0.4% of stage, host 258.43s = 99.6%. I had registered round 40s arithmetic as 6108 (expert,token) pairs a layer and 262644 dispatches a pass; the whole stage issues 1330. The pair loop does NOT dispatch per pair -- the mm_id path batches by expert. So 258.43s of host over 1330 dispatches is ~194ms of host time AROUND each dispatch, and since a dispatch encode is microseconds, the host time is not in dispatch encoding at all.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "The 99.6%-host figure now replicates across three independent runs (99.4%, 93.3-95.9%, 99.6%), so the GPU/host split is settled. What is NOT claimed is any mechanism: four places are now measured and all four are small -- GPU 1.01s, synchronous fill 23.1s, prefetch join 0.0s, pool mutex 0.0s. FOUR mechanisms have now been named and falsified in this campaign: duty cycle, pool fill, prefetch join, pool mutex, plus the 4.5x chunk lever retracted before measurement and the flatten_router_output_k candidate killed by a defaulting flag before it was claimed. The pattern is itself the finding: this engines host time is repeatedly NOT where the code structure suggests, and every structural candidate so far has measured near zero. Round 40 must now start from the 1330 dispatches and ~194ms around each, not from a loop count -- and my own pre-registration demanded exactly that check (cnt summing to K x top-6 and not something else, because a derived denominator was already wrong for ten rounds). The check fired on my own candidate before it cost a round, which is the first time in this campaign a pre-registered guard has caught a candidate that early.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "DS4_POOL_TIMING=1 with pool.lock() acquisition timed beside the join; one small edit",
+              "target_value": 324
+            },
+            "metric": "summed pool.lock() acquisition as a fraction of 4_ffn_moe wall",
+            "value": 0.0,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 39
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
