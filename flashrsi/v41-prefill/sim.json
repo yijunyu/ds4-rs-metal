@@ -1019,6 +1019,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the pre-copy madvise(MADV_WILLNEED) is issued for a fallback the gate proved never runs, so it may be pure cost on the expert-read path",
+      "attempts": [
+        {
+          "action": "gate it behind DS4_EXPERT_MADVISE (default on) and measure seeding time A(on)/B(off)/A(on) on one build, flag flipped between arms",
+          "rationale": "cheapest available discrimination among the four live candidates for the 480 MB/s, and output-neutral, so an elimination costs one measurement rather than an engine rewrite",
+          "predicted": {
+            "detail": "written before measuring (b73de5a): predicted NO EFFECT. Remove the pre-copy madvise(MADV_WILLNEED) behind DS4_EXPERT_MADVISE=0 and measure seeding time A(on)/B(off)/A(on) on one build. MADV_WILLNEED is documented advisory and non-blocking, so the round existed to ELIMINATE candidate (a) cheaply before the next candidate costs an engine rewrite; a prediction of no effect cannot be scored as a win. Falsifier 4 pre-registered its own verdict: if the arms straddle without a consistent sign, or |A1-A2| exceeds |A_mean-B|, the round is INCONCLUSIVE",
+            "direction": "flat",
+            "magnitude": "+0",
+            "metric": "seeding seconds at the 40 GB default"
+          },
+          "observed": {
+            "delta": "inconclusive (non-numeric): the position effect |A1-A2| = 25.0 s is 4x the arm difference |A_mean-B| = 6.0 s, so no delta is attributable to the flag",
+            "detail": "FALSIFIER 4 FIRED, exactly as pre-registered. A1(on) 43.2 s, B(off) 49.7 s, A2(on) 68.2 s -- monotonic in TIME SINCE round 24 warmed the cache (+2, +8, +14 min), heading back toward the cold family 74.9/76.5/84.8. The naive A1-vs-B read says madvise-off costs 15%, and that is a POSITION ARTEFACT: interpolating the A1-to-A2 drift line gives 55.7 s at B position, so B is 6 s FASTER than the drift predicts -- the opposite sign. I reported the 15% and a mechanism for it one turn before A2 landed, and that mechanism was manufactured from the artefact; corrected here on sight. The counters stayed armed in all three arms (taken=8901 declined=0), so this is not a silent fallback. WHAT IS ESTABLISHED, cleanly, from four points on one configuration: page-cache warmth ALONE moves seeding 43.2 -> 68.2 s, 1.58x, and 1.73-1.96x extrapolated to the cold family. ALSO established and recorded as a retraction of round 26 before it was measured: those 39.7 GB crossed libc::pread on ONE shared fd from ~32 threads into an MTLBuffer at 919 MB/s, so that machinery is not capped at 508 MB/s by its own structure -- the structural forms of candidates (c) and (d) are refuted, though a lock held for the DURATION of each I/O would be invisible warm and binding cold, and is not refuted",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE MADVISE QUESTION IS UNANSWERED -- candidate (a) is NOT eliminated, which was the whole point of the round, so the round bought a harness fact instead of the elimination it was designed for. Also NOT claimed: that madvise helps, or costs, anything. HARNESS FINDING, the actual yield: seeding time is UNUSABLE as an A/B metric here. It reads 39.7 GB, which FITS in 137 GB of RAM, so it is maximally cache-sensitive -- 58% spread. The KPI reads 148.77 GB, 3.7x RAM, so it is SELF-FLUSHING and measures +-2.2%. I switched to seeding believing it was the cleaner pure-I/O metric; it is far dirtier, and the campaign metric was the cache-robust one all along. At +-2.2%, detecting a 15% effect needs no averaging, so the next arms go back to the KPI at ~22 min each. This is the FOURTH design killed by cache carryover (round 22 killed three), and the blocker is a HARNESS gap -- no cold-cache protocol -- not an engine gap. Declined to use purge or a 40 GB flush read to cold the cache between arms: this box is shared and either one evicts other lanes working sets, which is spending their runs on my measurement without their consent.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "DS4_EXPERT_MADVISE added in crates/ds4_metal/src/quantized_experts.rs, default 1 so behaviour is unchanged; kept, because it is the knob needed to ask this question properly on the KPI",
+              "target_value": 324
+            },
+            "metric": "seeding seconds at the 40 GB default",
+            "value": 68.2,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 25
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
