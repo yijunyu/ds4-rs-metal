@@ -1870,6 +1870,36 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "O_proj read once per slot (4x) in the decode step",
+      "attempts": [
+        {
+          "action": "DS4_V41_BATCH_ATTN_OUT=1 under correct config D (EXPERT_CACHE=0), ABBA",
+          "rationale": "round 34 measured +12.9% but under the drifted EXPERT_CACHE=96 protocol",
+          "predicted": {
+            "detail": "BATCH_ATTN_OUT +6..+13% over A under D (EXPERT_CACHE=0); B 9.0-9.6",
+            "direction": "up",
+            "magnitude": "+0.6",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "-0.31 vs best 8.908; B-A -0.4% on the clean pair",
+            "metric": "C4",
+            "notes": "A 8.598 / B 8.561 / B 3.447 / A 2.860, all sha b3d28506bea89b19; arms 3-4 void: ~543 MB/s parallel reads on the USB T7 (v41-prefill). Round 34's +12.9% was an artefact of EXPERT_CACHE=96.",
+            "value": 8.598,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 38
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
