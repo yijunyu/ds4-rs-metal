@@ -1041,6 +1041,44 @@ pub(crate) static PREAD_NANOS: std::sync::atomic::AtomicU64 =
 #[cfg(target_os = "macos")]
 pub(crate) static PREAD_DISTINCT: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+
+/// How much of the wall clock has at least one expert read OUTSTANDING.
+///
+/// Every I/O-flag change left the aggregate at ~490 MB/s while a synthetic benchmark
+/// reading CONTINUOUSLY reached 638-740 on the same device and block size. The remaining
+/// difference is continuity: the engine reads in bursts of ~32 per chunk with GPU compute
+/// between them, so the device may simply be idle part of the time.
+///
+/// Sampled by a thread every millisecond rather than accumulated from timestamps inside
+/// the read path. Differencing instants under a race gives a number that looks plausible
+/// and is not measured; counting samples of `INFLIGHT > 0` is race-free and its error is
+/// just the sample count.
+#[cfg(target_os = "macos")]
+pub(crate) static PREAD_INFLIGHT: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(0);
+#[cfg(target_os = "macos")]
+pub(crate) static BUSY_SAMPLES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+pub(crate) static TOTAL_SAMPLES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(target_os = "macos")]
+fn start_duty_sampler() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(|| {
+            use std::sync::atomic::Ordering;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                TOTAL_SAMPLES.fetch_add(1, Ordering::Relaxed);
+                if PREAD_INFLIGHT.load(Ordering::Relaxed) > 0 {
+                    BUSY_SAMPLES.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+    });
+}
 /// 40960 buckets of 4 MiB = 160 GiB, which covers this file with room to spare. A bucket
 /// index past the end is counted in neither direction rather than wrapping, so an offset
 /// that is not file-relative shows up as a distinct count that cannot be right.
@@ -1223,6 +1261,8 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
     let off = src as usize - base;
     let fd = f.as_raw_fd();
     let calls = PREAD_TAKEN.fetch_add(1, Ordering::Relaxed) + 1;
+    start_duty_sampler();
+    PREAD_INFLIGHT.fetch_add(1, Ordering::Relaxed);
     let t0 = std::time::Instant::now();
     let mut done = 0usize;
     while done < len {
@@ -1235,10 +1275,12 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
             )
         };
         if n <= 0 {
+            PREAD_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
             return false;
         }
         done += n as usize;
     }
+    PREAD_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
     PREAD_NANOS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     PREAD_BYTES.fetch_add(len as u64, Ordering::Relaxed);
     let bucket = off >> 22;
@@ -1259,12 +1301,14 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
         // there, and a switch with no counter on the path under test is how an arm
         // silently measures the wrong configuration.
         eprintln!(
-            "ds4_metal: expert reads {calls} over {distinct} distinct 4MiB regions              (re-read {:.2}x), {:.2} GiB, mean {:.0} MB/s per read; nocache armed={} failed={}",
+            "ds4_metal: expert reads {calls} over {distinct} distinct 4MiB regions              (re-read {:.2}x), {:.2} GiB, mean {:.0} MB/s per read; nocache armed={} failed={}; io busy {:.1}% of wall",
             calls as f64 / distinct as f64,
             bytes as f64 / (1024.0 * 1024.0 * 1024.0),
             bytes as f64 / (nanos as f64 / 1e9) / 1e6,
             NOCACHE_ARMED.load(Ordering::Relaxed),
             NOCACHE_FAILED.load(Ordering::Relaxed),
+            100.0 * BUSY_SAMPLES.load(Ordering::Relaxed) as f64
+                / TOTAL_SAMPLES.load(Ordering::Relaxed).max(1) as f64,
         );
     }
     true
