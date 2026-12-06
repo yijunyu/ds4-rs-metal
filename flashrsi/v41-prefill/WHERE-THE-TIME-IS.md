@@ -91,3 +91,63 @@ Stated plainly so a later reader does not mistake a re-based target for a win.
 
 Round 34 carried `DS4_CHUNK_KPROF=1` and returned the **best** KPI of the last
 four (261.2 against 257.3 / 218.5 / 237.3). The spread is environmental.
+
+---
+
+# Round 35: the dominant stage is 99.4% HOST
+
+Same instrument plus `commit_wait_gpu_us` (already in `deferred.rs`) on all four
+`kprof_*` stages, so each reports wall, GPU-busy and host.
+
+| stage | wall | share | GPU-busy | **GPU % of stage** | host |
+|---|---|---|---|---|---|
+| **`4_ffn_moe`** | 594.97 s | 93.3% | 3.29 s | **0.6%** | **591.68 s** |
+| `3_output_proj` | 12.42 s | 1.9% | 5.94 s | **47.8%** | 6.49 s |
+| `2_attn_core` | 13.74 s | 2.2% | 2.56 s | 18.7% | 11.18 s |
+| `1_attn_half` | 8.73 s | 1.4% | 0.51 s | 5.8% | 8.22 s |
+| `2c_idxsetup` | 6.80 s | 1.1% | 0 | 0.0% | 6.80 s |
+
+**The stage that is 93.3% of everything spends 591.68 s on the CPU and 3.29 s on
+the GPU.**
+
+## Why this is not a measurement artefact
+
+The control group holds. In the **same run** with the **same instrument**,
+`3_output_proj` is **47.8% GPU** — 80x more GPU-dense than the MoE stage. So this
+is not a global "everything looks host-bound" artefact. The MoE stage is
+distinguished by host work **specifically**, which was the pre-registered
+hypothesis.
+
+## It overturns the most striking number of the round before
+
+I derived "17 GFLOPS, 0.08% of peak" for the expert matmuls **from wall time**.
+Against measured GPU time:
+
+    14 TFLOP / 3.29 s = 4.3 TFLOPS ~ 21% of an M1 Ultra's peak
+
+**The GPU kernels are not inefficient at all.** The 0.08% figure was entirely an
+artefact of host serialisation — precisely what `commit_wait_gpu_us`'s own doc
+comment warned about: *"the per-position-commit_wait wall timers lied"*.
+
+## A falsifier fired against me, and is honoured
+
+The four stages' wall sum is **637.8 s** here against **875.5 s** in round 34, a
+27% drop, exceeding the KPI family's own 17% spread. By the rule registered
+before measuring, **round 35's absolute wall times are not comparable to round
+34's**, and no cross-round wall comparison is drawn from them. The within-round
+split is unaffected: one run, one instrument.
+
+## Not established
+
+What those 591.68 s consist of, or whether they are reducible. Naming the
+mechanism was deliberately deferred to the next round — twice this session I named
+a mechanism one round before I could measure it. The CPU-dequantisation
+suspicion stays a suspicion.
+
+**A fifth existing instrument** turned up while self-checking this edit:
+`DS4_LAYER_PROF`, self-described as a **non-perturbing** structural profiler that
+captures every committed cb and reports busy/span/bubble per cb. It is better
+suited than the intrusive four-site replacement written here, and the next round
+should run it as an **independent control** — two instruments agreeing is what
+made round 30's duty figure trustworthy after I wrongly called its sampler
+broken.

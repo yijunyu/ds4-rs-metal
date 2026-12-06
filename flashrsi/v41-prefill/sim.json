@@ -1429,6 +1429,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 34 located 95.9% of prefill in one stage but could not say whether that stage was GPU work, host work or I/O wait",
+      "attempts": [
+        {
+          "action": "wire the existing commit_wait_gpu_us into all four kprof stages so each reports wall, GPU-busy and host time",
+          "rationale": "the stage was already bounded away from I/O at 23.5% and from FLOPs at 0.08% of peak, so the remaining question was GPU versus host and the tree already had the GPU timestamp",
+          "predicted": {
+            "detail": "written before measuring (round35.md): wire commit_wait_gpu_us -- already in deferred.rs, returning a command buffers GPUEndTime-GPUStartTime -- into all four kprof_* stages uniformly, so each reports wall, GPU-busy and wall-minus-GPU. Predicted GPU-busy at 0.20 of 4_ffn_moes wall, band 0.05-0.45, because 0.08% of FLOP peak over 840 s cannot be a busy GPU and CPU dequantisation is a cost shape this codebase has already met",
+            "direction": "flat",
+            "magnitude": "0.20",
+            "metric": "GPU-busy as a fraction of 4_ffn_moe wall"
+          },
+          "observed": {
+            "delta": "0.006",
+            "detail": "BELOW THE BAND, by a factor of thirty. 4_ffn_moe = 594.97 s of which GPU-busy is 3.29 s: 0.6% of the stage, 591.68 s of HOST. The stage that is 93.3% of everything is 99.4% host-side work. THE CONTROL GROUP HOLDS, which is what makes this credible rather than a measurement artefact: in the SAME run with the SAME instrument, 3_output_proj is 47.8% GPU, 2_attn_core 18.7%, 1_attn_half 5.8% -- output_proj is 80x more GPU-dense than the MoE stage, so this is not a global everything-is-host-bound artefact. The pre-registered third falsifier therefore fired in favour of the hypothesis: the MoE stage is distinguished by host work SPECIFICALLY. AND IT OVERTURNS MY OWN MOST STRIKING NUMBER FROM LAST ROUND: I derived 17 GFLOPS = 0.08% of peak for the expert matmuls from WALL time. Against measured GPU time it is 14 TFLOP / 3.29 s = 4.3 TFLOPS, about 21% of an M1 Ultras peak -- a perfectly reasonable efficiency. The GPU kernels are NOT inefficient; the 0.08% figure was entirely an artefact of host serialisation, exactly what commit_wait_gpu_uss own doc comment warned about when it said the per-position-commit_wait wall timers lied.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE FOURTH FALSIFIER ALSO FIRED, AGAINST ME, AND IS HONOURED: the four stages wall sum is 637.8 s this round against 875.5 s in round 34, a 27% drop, which exceeds the KPI familys own 17% spread. So by the rule I registered before measuring, round 35s ABSOLUTE wall times are NOT comparable to round 34s and no cross-round wall comparison is drawn. The within-round split is unaffected -- GPU versus host and the cross-stage contrast are all from one run with one instrument. NOT claimed: that the 591.68 s of host work is reducible, or what it consists of. I said in the prediction that naming the mechanism is the round AFTER this one, having twice this session named a mechanism one round before I could measure it, and I am holding to that. The dequantisation suspicion remains a suspicion. ALSO NOTED: a FIFTH existing instrument turned up while self-checking this edit -- DS4_LAYER_PROF, a self-described NON-perturbing structural profiler that captures every committed cb and reports busy/span/bubble per cb. It is better suited than the intrusive four-site replacement I wrote, and the next round should run it as an INDEPENDENT control: two instruments agreeing is what made round 30s duty figure trustworthy after I wrongly called its sampler broken.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "DS4_CHUNK_KPROF=1 on the served run, with commit_wait_gpu_us wired into all four kprof stages",
+              "target_value": 324
+            },
+            "metric": "GPU-busy as a fraction of 4_ffn_moe wall",
+            "value": 0.006,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 35
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
