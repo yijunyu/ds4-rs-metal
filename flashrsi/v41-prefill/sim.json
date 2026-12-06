@@ -615,6 +615,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the all-zero COMP region is a defect of the MULTI-chunk path (chunk_start>0), which the engine itself declares unvalidated, and not of the command-buffer packing; and the frozen benchmark does not take that path at all, because 1019 tokens is one chunk under MULTI_CHUNK_SIZE 3000",
+      "attempts": [
+        {
+          "action": "probe: re-run round 14's chunk=1 identity with DS4_CHUNK_COMMIT_EVERY=1 pinned explicitly, every other variable unchanged",
+          "rationale": "round 14 found the engine auto-enabling a packing its own encoder calls incorrect, and the fault it describes is exactly the one that fired; pinning the safe value removes that one variable",
+          "predicted": {
+            "detail": "written before measuring (2adff86): with DS4_CHUNK_COMMIT_EVERY=1 pinned the ChunkZeroFault does not fire, and the K=1 identity then resolves byte-identical over 24 decode tokens. Falsifiers: the fault still fires at commit_every=1 (the packing is not the cause and the chunk driver has a deeper defect); the run completes but the tokens differ",
+            "direction": "flat",
+            "magnitude": "+0",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "Cleanly falsified. The pin took effect -- the commit_every=2 INVESTIGATION-ONLY warning is absent from the log where round 14 printed it four times -- and the fault fired anyway, at the same place: layer 2 COMP region exactly all-zero, ChunkZeroFault, after 1571.66 s. So the packing recorded as round 14 cause is NOT the cause of this fault; it was a real confound in the log and a wrong explanation. What remains is what the runtime said before either probe ran: at DS4_PREFILL_CHUNK=1 a 159-token prompt runs MULTI-chunk (chunk_start>0), which the engine itself calls unvalidated and possibly incoherent, and that is where the all-zero COMP region lives. Second finding, which retires this instrument for this campaign: the benchmark never takes that path. MULTI_CHUNK_SIZE is 3000 and the benchmark prompt is 1019, so the served chunked prefill is a SINGLE chunk. Rounds 14 and 15 both probed a configuration the frozen benchmark does not use.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "not run",
+              "not_claimed": "that the multi-chunk fault affects the benchmark: it does not, because 1019 < MULTI_CHUNK_SIZE means a single chunk; and not that the single-chunk path is therefore correct, which is a separate question this round did not measure. READ THIS ROUND AS A WRONG CAUSE: the committed prediction said the KPI would not move this round, so the direction check scores flat as realised, but the round substantive claim -- no fault, identity holds -- was falsified by its own stated falsifier. The flat KPI is bookkeeping, not a confirmation",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "chunk_prefill_matches_per_token aborts in its chunked arm at commit_every=1 exactly as at 2",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": -64.3,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 15
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
