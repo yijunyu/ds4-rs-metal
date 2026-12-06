@@ -1421,15 +1421,27 @@ impl ExpertCache {
         // was up to 6 serial faulting 6.75MB copies per layer per token).
         if !pending.is_empty() {
             let t_miss = std::time::Instant::now();
-            for &(e, _) in &pending {
-                for t in [&qew.gate, &qew.up, &qew.down] {
-                    let src = t.expert_slice(e as u32);
-                    unsafe {
-                        libc::madvise(
-                            src.as_ptr() as *mut libc::c_void,
-                            src.len(),
-                            libc::MADV_WILLNEED,
-                        );
+            // MEASURED: the positional-read fast path below serves EVERY copy on
+            // the streaming path -- taken=8901, declined=0 over a seed of 69
+            // experts x 43 layers x 3 tensors, which is exactly 8901 calls. So
+            // this advice is issued for a fallback that does not run here. It is
+            // kept default-on because declining is a property of the span
+            // registry, not of this call site, and a build that loses the fast
+            // path still wants the readahead. DS4_EXPERT_MADVISE=0 skips it, to
+            // measure what the advice costs rather than assume it is free.
+            let madvise_on =
+                std::env::var("DS4_EXPERT_MADVISE").ok().as_deref() != Some("0");
+            if madvise_on {
+                for &(e, _) in &pending {
+                    for t in [&qew.gate, &qew.up, &qew.down] {
+                        let src = t.expert_slice(e as u32);
+                        unsafe {
+                            libc::madvise(
+                                src.as_ptr() as *mut libc::c_void,
+                                src.len(),
+                                libc::MADV_WILLNEED,
+                            );
+                        }
                     }
                 }
             }

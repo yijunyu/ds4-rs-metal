@@ -978,6 +978,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the counter that decides whether the pre-copy madvise is redundant did not print on the served prefill path, so the read-path hypothesis could not be gated; and the seeding line named a prior the run had not used",
+      "attempts": [
+        {
+          "action": "instrument-only: print PREAD_TAKEN/PREAD_DECLINED after seeding in macos.rs, and report which seeding prior actually ran, counted rather than assumed",
+          "rationale": "a switch needs a counter proving it fired; round 23 made no edit because DS4_V41_COST=1 reports only on the decode-step path, which a served chunked prefill never reaches",
+          "predicted": {
+            "detail": "written before measuring (6b58ba8): an INSTRUMENT round. Print PREAD_TAKEN/PREAD_DECLINED after seeding, because the existing report sits on the decode-step path a served chunked prefill never reaches; and fix the seeding line that said \"by router bias\" unconditionally, which is false whenever the popularity sidecar exists. Predicted taken/(taken+declined) over 0.95, both counters printed and non-zero-sum, and the KPI unmoved beyond the harness 2% repeatability -- an instrument-only edit that moved the KPI would not be instrument-only. Falsifiers: no line again means the edit is in the wrong place; declined dominant kills the double-read hypothesis; both zero means rounds 22-23 analysed the wrong function; KPI moving over 2% means the edit is not instrument-only",
+            "direction": "up",
+            "magnitude": "+0.95",
+            "metric": "pread taken fraction on the streaming expert-read path"
+          },
+          "observed": {
+            "delta": "+0.05",
+            "detail": "GATE PASSED, EXACTLY. ds4_metal: expert-read path after seeding: pread taken=8901 declined=0 -- a taken fraction of 1.000 against the predicted 0.95. And 8901 is not approximately right: 69 experts x 43 layers x 3 tensors IS 8901, so the counter is exact and the instrument is sound. The positional read serves every expert copy and the madvise(MADV_WILLNEED) before it is issued for a copy_nonoverlapping fallback that never runs on this path. The log fix is confirmed too: \"seeded 43 layers x 69 experts by measured popularity (43 measured) in 76.5s\" -- all 43 layers by MEASURED popularity, never the router bias the old line named on every run of this campaign. The instrument-only claim held: KPI 261.2 (prefill 294.8 ms/token), which is 0.3% off the 40 GB mean of 260.5 across four readings (254.7, 259.9, 261.2, 266.0, peak-to-peak 4.3%, so +-2.2% about the mean). Peak RSS 109.0 GB, swap flat.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE MECHANISM IS NOT CONFIRMED BY THIS GATE, and round 23 framing of it was WRONG -- corrected in round 25 prediction before any further measurement. Round 23 said the engine pays for every expert byte TWICE. madvise(WILLNEED) pulls the mmap pages into the PAGE CACHE and the pread that follows reads the same inode through that same cache, so it very likely HITS those pages: one device read, not two. What is true is that every expert byte transits the page cache instead of reaching the MTLBuffer directly -- an extra copy, and RAM pressure on a cache every byte must cross, which is the mechanism round 20 page-cache explanation was missing. The 480 MB/s still has four live candidates and this gate eliminated only a fifth, the fallback path. ATTRIBUTION CAVEAT: this binary also carries another lane change making DS4_MXFP4_MM_ID default-on, committed at 15:59 today, so two things changed between round 23 and round 24 -- though the KPI not moving is evidence against either having moved it. ALSO NOW OUTDATED: my rounds 18-20 each recorded \"the flag stays opt-in by design\". True when written, false since 15:59.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "two instrument-only edits in crates/ds4_metal/src/macos.rs; no read path or kernel touched. Hygiene gate green on this edit; it stays red for a pre-existing ratchet (88 leading Phase tags against a budget of 82) that is another lane debt and was NOT raised to force green",
+              "target_value": 324
+            },
+            "metric": "pread taken fraction on the streaming expert-read path",
+            "value": 1.0,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 24
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
