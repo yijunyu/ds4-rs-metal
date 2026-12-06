@@ -1049,35 +1049,64 @@ pub(crate) static PREAD_DISTINCT: std::sync::atomic::AtomicU64 =
 /// difference is continuity: the engine reads in bursts of ~32 per chunk with GPU compute
 /// between them, so the device may simply be idle part of the time.
 ///
-/// Sampled by a thread every millisecond rather than accumulated from timestamps inside
-/// the read path. Differencing instants under a race gives a number that looks plausible
-/// and is not measured; counting samples of `INFLIGHT > 0` is race-free and its error is
-/// just the sample count.
+/// Measured by TRANSITION, not by sampling. A 1 ms sampler thread was tried first and
+/// reported 19.2%, which implies 2552 MB/s against this device's measured 958 MB/s
+/// sequential -- impossible, and the arithmetic says why: at that point the sampler had
+/// lived ~360 s (seeding plus one prefill) and 19.2% is ~69 s of busy, while SEEDING
+/// ALONE reads near-continuously for ~60 s. The numerator was undercounted, because the
+/// sampler is descheduled exactly when 32 reader threads saturate the CPU: it competed
+/// with what it sampled. Uniform timer coalescing would not bias a ratio; load-dependent
+/// delay does, and in the direction that FLATTERED the hypothesis under test.
+///
+/// So: `fetch_add` returning 0 designates the thread that OPENS a busy interval, and
+/// `fetch_sub` returning 1 designates the one that CLOSES it. Both designations are
+/// unique because the atomic returns the prior value, so this is the exact union of the
+/// intervals during which at least one read was outstanding, with no sampling at all.
 #[cfg(target_os = "macos")]
 pub(crate) static PREAD_INFLIGHT: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(0);
 #[cfg(target_os = "macos")]
-pub(crate) static BUSY_SAMPLES: std::sync::atomic::AtomicU64 =
+pub(crate) static BUSY_NANOS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+/// Nanos since the epoch below at which the current busy interval opened.
 #[cfg(target_os = "macos")]
-pub(crate) static TOTAL_SAMPLES: std::sync::atomic::AtomicU64 =
+pub(crate) static BUSY_OPENED_AT: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+/// The clock both the busy total and the wall total are measured against: set once, at the
+/// first expert read, so the denominator excludes model load and cannot be inflated by it.
 #[cfg(target_os = "macos")]
-fn start_duty_sampler() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        std::thread::spawn(|| {
-            use std::sync::atomic::Ordering;
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-                TOTAL_SAMPLES.fetch_add(1, Ordering::Relaxed);
-                if PREAD_INFLIGHT.load(Ordering::Relaxed) > 0 {
-                    BUSY_SAMPLES.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        });
-    });
+fn duty_epoch() -> std::time::Instant {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(std::time::Instant::now)
+}
+
+#[cfg(target_os = "macos")]
+fn duty_open() {
+    use std::sync::atomic::Ordering;
+    if PREAD_INFLIGHT.fetch_add(1, Ordering::AcqRel) == 0 {
+        BUSY_OPENED_AT.store(duty_epoch().elapsed().as_nanos() as u64, Ordering::Release);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn duty_close() {
+    use std::sync::atomic::Ordering;
+    if PREAD_INFLIGHT.fetch_sub(1, Ordering::AcqRel) == 1 {
+        let opened = BUSY_OPENED_AT.load(Ordering::Acquire);
+        let now = duty_epoch().elapsed().as_nanos() as u64;
+        BUSY_NANOS.fetch_add(now.saturating_sub(opened), Ordering::Relaxed);
+    }
+}
+
+/// (busy nanos, wall nanos since the first expert read).
+#[cfg(target_os = "macos")]
+pub(crate) fn duty_stats() -> (u64, u64) {
+    use std::sync::atomic::Ordering;
+    (
+        BUSY_NANOS.load(Ordering::Relaxed),
+        duty_epoch().elapsed().as_nanos() as u64,
+    )
 }
 /// 40960 buckets of 4 MiB = 160 GiB, which covers this file with room to spare. A bucket
 /// index past the end is counted in neither direction rather than wrapping, so an offset
@@ -1261,8 +1290,7 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
     let off = src as usize - base;
     let fd = f.as_raw_fd();
     let calls = PREAD_TAKEN.fetch_add(1, Ordering::Relaxed) + 1;
-    start_duty_sampler();
-    PREAD_INFLIGHT.fetch_add(1, Ordering::Relaxed);
+    duty_open();
     let t0 = std::time::Instant::now();
     let mut done = 0usize;
     while done < len {
@@ -1275,12 +1303,12 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
             )
         };
         if n <= 0 {
-            PREAD_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
+            duty_close();
             return false;
         }
         done += n as usize;
     }
-    PREAD_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
+    duty_close();
     PREAD_NANOS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     PREAD_BYTES.fetch_add(len as u64, Ordering::Relaxed);
     let bucket = off >> 22;
@@ -1307,8 +1335,10 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
             bytes as f64 / (nanos as f64 / 1e9) / 1e6,
             NOCACHE_ARMED.load(Ordering::Relaxed),
             NOCACHE_FAILED.load(Ordering::Relaxed),
-            100.0 * BUSY_SAMPLES.load(Ordering::Relaxed) as f64
-                / TOTAL_SAMPLES.load(Ordering::Relaxed).max(1) as f64,
+            {
+                let (busy, wall) = duty_stats();
+                100.0 * busy as f64 / wall.max(1) as f64
+            },
         );
     }
     true

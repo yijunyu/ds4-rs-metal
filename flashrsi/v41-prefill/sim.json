@@ -1183,6 +1183,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "every I/O-flag change left the aggregate at ~490 MB/s while a benchmark reading CONTINUOUSLY reached 638-740 on the same device, so the limit may be how continuously reads are outstanding rather than how fast each is",
+      "attempts": [
+        {
+          "action": "sample PREAD_INFLIGHT every 1 ms and report the I/O busy fraction on the periodic expert-reads line",
+          "rationale": "verifying the duty-cycle hypothesis costs one instrument round where fixing it would cost an engine restructuring, so gate before editing as rounds 24, 26 and 28 did",
+          "predicted": {
+            "detail": "written before measuring (v5 gate): a 1 ms sampler thread counts how often PREAD_INFLIGHT > 0, giving the I/O busy fraction during the first prefill pass. Predicted 0.66, band 0.50-0.80 -- the duty-cycle hypothesis stated as a number, since 490 average over a benchmark 740 implies the device is outstanding 66% of the time. Falsifiers decided in advance: at or above 0.9 means reads ARE continuous and the campaign closes FOR GOOD; below 0.4 is a broken instrument rather than a finding; and 0.4-0.9 with the KPI outside the family +-2.2% means the instrument-only edit changed what it measures and the reading is void",
+            "direction": "flat",
+            "magnitude": "0.66",
+            "metric": "I/O busy fraction during the first prefill pass"
+          },
+          "observed": {
+            "delta": "void (non-numeric): the instrument failed on two independent pre-registered grounds",
+            "detail": "TWO FALSIFIERS FIRED AT ONCE, both pre-registered. (1) Cumulative busy fraction 19.2% at the end of the first pass, below the 0.4 broken-instrument threshold. (2) KPI 248.4, which is -4.8% off the seven-reading family mean of 260.9 and OUTSIDE the +-2.2% band, so the instrument-only edit perturbed the thing it measures: a thread spinning at up to 1 kHz for the whole run cost ~4.8% of the KPI. Either one voids the reading; both together settle it. THE SERIES IS DIAGNOSTIC, not merely wrong: busy starts at 100.0% at reads=4096 and decays monotonically 100.0 / 43.3 / 19.2 / 13.8 / 11.4 / 9.3. The 100.0% is during SEEDING, which reads back-to-back with no GPU work, so the instrument CAN report high values -- the defect is bias, not total failure, and that is the detector-can-fire check passed in the upward direction. The bias direction matches the mechanism: in seeding only the reader threads compete and the sampler keeps up; during prefill, GPU work plus 32 readers plus Metal threads starve it, and a delayed tick still increments the denominator, so busy is undercounted. CORRECTION TO MY OWN ARITHMETIC of the previous turn: I derived impossibility as 490 / 0.192 = 2552 MB/s, which wrongly applied a CUMULATIVE duty to prefill-only bytes and conflated two phases. The correct phase-separated derivation: cumulative wall at the end of the first pass is ~370 s, so busy is ~71 s, of which seeding alone is ~60 s, leaving ~11 s for a prefill that read ~106 GB -- about 9600 MB/s, impossible. Same verdict, sounder reason.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE DUTY-CYCLE HYPOTHESIS IS NEITHER CONFIRMED NOR REFUTED. It remains UNTESTED. 19.2% would have flattered it -- 81% idle is a bigger lever than the 34% predicted -- and that is precisely why it is not banked: the instrument bias runs in the SAME direction as the hypothesis, so the bar for believing the number has to go up, not down. ALSO WORTH RECORDING, and not yet a result: seeding is itself a 100%-duty phase, because it reads back-to-back with no GPU work. If continuity were the whole limit, seeding should reach the benchmark 638-740 MB/s. Rounds 24 and 26 measured cold seeding at 74.9-84.8 s over 39.7 GB = 468-530 MB/s, which would undercut the hypothesis -- but those arms ran with madvise ON, and round 27 measured 59.5 s = 667 MB/s with it off, in the 638-740 band. Those two are not comparable: round 25 established that seeding time measures cache history because its 39.7 GB FITS in 137 GB of RAM. So this is a lead for round 30 to design around, NOT a finding, and it must not be quoted as one.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "instrument-only: a 1 ms sampler thread plus PREAD_INFLIGHT. Already REPLACED in the tree, unbuilt at the time of writing so the build could not compete with this run, by an exact union-of-intervals measurement -- fetch_add returning 0 opens a busy interval, fetch_sub returning 1 closes it, both designations unique because the atomic returns the prior value -- which has NO thread and so also removes the 4.8% perturbation.",
+              "target_value": 261
+            },
+            "metric": "I/O busy fraction during the first prefill pass",
+            "value": 0.192,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 29
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
