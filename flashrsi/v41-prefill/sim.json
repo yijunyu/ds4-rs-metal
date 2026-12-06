@@ -738,6 +738,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "DS4_MXFP4_MM_ID is the enabling condition for chunked MXFP4 prefill, not a tuning knob: with it off the engine refuses the mm_id MoE chain as unsupported quant MXFP4 and falls back to per-token, which costs 1526.9 ms per token against 284.5",
+      "attempts": [
+        {
+          "action": "same-session ABA (A=flag 0, B=flag 1, A=flag 0) through the frozen KPI reader, to settle attribution of round 18 cross-day comparison",
+          "rationale": "round 18 KPI 254.7 was measured today while the -64.3 it beat was measured 2026-12-05, so the flag was not established as the cause; an ABA brackets B in time so a monotone drift cannot explain the gap",
+          "predicted": {
+            "detail": "written before measuring (8f5c642): a same-session ABA on DS4_MXFP4_MM_ID. Both A arms read under +150; B reads near +255 within the 10-20% drift band (+205 to +280); the claim with teeth is that B lies OUTSIDE the spread of the two A readings and the A-to-B gap exceeds the A1-to-A2 gap. Falsifiers: A arms read near B (the flag is not the cause); |A1-A2| exceeds |A_mean-B| (drift swamps the lever); any arm fails to bind or times out (partial, name the missing arm)",
+            "direction": "up",
+            "magnitude": "B minus A larger than A1 minus A2",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "0",
+            "detail": "PARTIAL on the pre-registered falsifier: ALL THREE arms failed the reader, so the paired comparison the round was designed to make did not run. A1 (flag=0) timed out at the 3000 s cap; B and A2 both died on bind with Address already in use on 127.0.0.1:8800. The round nevertheless settled the MECHANISM, which the prediction did not anticipate and which the logs show rather than infer. With DS4_MXFP4_MM_ID=0 the server logs prefill fault (mm_id MoE chain: unsupported quant MXFP4) -- retry 1/4 via per-token, and the pipelines ds4_kernel_mul_mm_id_mxfp4_f32/_f16 never compile; with the flag at 1 (round 18, same box, same day, 24 min earlier) those two pipelines compile and NO fault line appears. So the flag is not a faster-kernel knob on a working chunked path: it is the ENABLING CONDITION for chunked prefill on this MXFP4 model, and without it the engine silently degrades to per-token. Matched on request position -- request 1 in both runs, the fresh one that logs reusable=0.0% would_prefill=1019 with the same prompt hash head=febe217859b301a9 -- flag=0 bills prefill=1555930.6 ms (1526.9 ms/token, KPI -970.9) against flag=1 at prefill=289912.4 ms (284.5 ms/token, KPI +271.5). A ratio of 5.37x, where the harness drift band is 10-20%.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "not run",
+              "not_claimed": "THE ROUND DID NOT MAKE ITS OWN CLAIM. No reader reading exists for any of the three arms, so B lies outside the A spread is UNTESTED and the A-after-B arm that would exclude a monotone drift never ran. What is claimed is narrower: a same-day, matched-request-position, 5.37x gap with a mechanism named in the engine own log. Also NOT claimed: that chunked output is correct (unchanged from rounds 13 and 16 -- no independent engine has arbitrated, the coherence gate passes a known-broken config, the flag stays opt-in). Also NOT fixed: the KV-reuse contradiction, which this round WIDENED -- A1 request 2 logged reusable=100.0% would_prefill=0 and then logged a prefill fault and re-prefilled anyway, so the reported reuse is not being taken on EITHER path, not just the chunked one.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "no code edit; three reader invocations under a same-session ABA runner",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": 254.7,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 19
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
