@@ -1757,6 +1757,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 42 established the stage is 95.8% device read but refused to judge the targets reachability from a KPI whose definition had not been verified",
+      "attempts": [
+        {
+          "action": "read the KPI definition in the harness, then translate target 324 into the bandwidth the expert read would have to reach",
+          "rationale": "a reachability verdict derived from an unverified KPI definition is the same error that produced 1758 MB/s from an estimated denominator",
+          "predicted": {
+            "detail": "round 42 refused to derive a reachability verdict from a KPI whose definition had not been read, because deriving from an unverified denominator is what produced the 1758 MB/s error. This round reads the definition first, then translates the target into a bandwidth requirement. No prediction of a NUMBER is made: the round is a derivation from already-measured quantities, and the prediction discipline attaches to the EXPERIMENT it names, not to arithmetic on data already in hand",
+            "direction": "flat",
+            "magnitude": "n/a - derivation round",
+            "metric": "bandwidth the expert read must reach for KPI target 324"
+          },
+          "observed": {
+            "delta": "n/a",
+            "detail": "KPI DEFINITION VERIFIED: kpi_prefill_ms.sh line 92 prints BASE_MS - per_tok with BASE_MS=556 and TOKENS=1019, so the KPI is MILLISECONDS SAVED per token and HIGHER IS BETTER. Checked against the run: 556 - 382.7 = 173.3, matching the harness line exactly. My polarity in every previous round was correct, so nothing to retract there. Target 324 means per_tok 232 ms, i.e. 236.4 s of total prefill for 1019 tokens. TRANSLATION, using the floors table already in memory (t7-shield-expert-read-rates) rather than re-deriving it, which credits prior work instead of re-presenting it as new: 147.06 GB a pass needs 155 s at 958 MB/s, 201 s at 740, 233 s at 638, 310 s at 480. Current measured read 576 MB/s = 255.2 s, plus ~38 s of engine time above the read (293.2 s total at KPI 268.3). So target 324 requires the read between roughly 740 and 958 MB/s: at 740 the total is 239 s = KPI 321.5, still just short; at 958 it is 193 s = KPI 366.6. ALSO FOUND: an inconsistency between the harness comment and the spec. Line 14 defines the target as 556 - 150000/1019 = 408.8, while spec.json carries 324. The comment describes an earlier, more ambitious gate. Noted, and 324 used.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE 60% GAP IS NOT ESTABLISHED HEADROOM, and I nearly wrote that it was. The 958 MB/s figure was measured with sequential dd bs=16m, two samples, on an uncached tail -- NOT with the 4 MiB expert access pattern. Comparing a sequential ceiling against a scattered-read rate and calling the difference headroom is the agreement-is-worth-its-margin trap, and the honest statement is that 576 may already be near this patterns ceiling. So NEITHER verdict is claimed: not that 324 is unreachable, and not that it is reachable. What IS established is the question, now precisely posed and falsifiable -- IS THE EXPERT READ SEQUENTIAL, AND CAN IT BE MADE SO? That is round 44, and it is answerable by measuring the access pattern rather than by arguing from two bandwidth numbers with different patterns behind them. Memory also already recorded that the 150 s gate needs 992 MB/s, above every measured rate; that bears on the comments 408.8 target, not on 324.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "4",
+              "rows_killed": "n/a",
+              "suite": "source read of kpi_prefill_ms.sh plus the floors table already in memory; no run",
+              "target_value": 324
+            },
+            "metric": "bandwidth the expert read must reach for KPI target 324",
+            "value": 740.0,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 43
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
