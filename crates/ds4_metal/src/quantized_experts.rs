@@ -1736,13 +1736,28 @@ impl ExpertCache {
         // readahead for each whole tensor span, then fault in parallel
         // stripes so the SSD queue stays deep. ~83% of chunk prefill wall
         // was this loop single-threaded.
-        for t in [&qew.gate, &qew.up, &qew.down] {
-            unsafe {
-                libc::madvise(
-                    t.mmap_ptr as *mut libc::c_void,
-                    t.mmap_len as usize,
-                    libc::MADV_WILLNEED,
-                );
+        //
+        // THE READAHEAD IS NOT ASYNC, AND IT DEFEATS THE PARALLELISM BELOW.
+        // `MADV_WILLNEED` BLOCKS on macOS until the pages are resident, so these three
+        // calls read the whole 3.42 GB here, serially, on one thread. The eight stripe
+        // threads then fault pages that are ALREADY resident: the SSD queue the comment
+        // above wants deep is never deep, because the work finished one line earlier.
+        // The parallel faulting is live code doing nothing -- the fix for the
+        // single-threaded loop was added, and this readahead silently re-serialized the
+        // very thing it was meant to parallelize.
+        //
+        // `DS4_FILL_NO_READAHEAD=1` skips it so the stripe threads do the reading
+        // themselves. Measured single-threaded rate for this span pattern: 0.59-0.63
+        // GB/s, against 0.958 GB/s for sequential `dd bs=16m` on the same device.
+        if !ds4_engine::env_flags::flag_enabled("DS4_FILL_NO_READAHEAD", false) {
+            for t in [&qew.gate, &qew.up, &qew.down] {
+                unsafe {
+                    libc::madvise(
+                        t.mmap_ptr as *mut libc::c_void,
+                        t.mmap_len as usize,
+                        libc::MADV_WILLNEED,
+                    );
+                }
             }
         }
         let threads = std::thread::available_parallelism()
