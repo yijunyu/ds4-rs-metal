@@ -23,6 +23,7 @@ use ds4_metal::quantized_experts::{
     moe_routed_step_cpu_via_dequant_with_activation, ActivationQuant, QuantizedExpertWeights,
 };
 use ds4_metal::MetalDispatcher;
+use ds4_engine::dispatch::KernelDispatcher;
 
 #[test]
 fn mxfp4_mm_id_chain_matches_dequant_oracle() {
@@ -51,15 +52,19 @@ fn mxfp4_mm_id_chain_matches_dequant_oracle() {
         .ok()
         .map(|s| s.split(',').filter_map(|t| t.trim().parse().ok()).collect())
         .unwrap_or_else(|| vec![0, 5]);
-    let k: usize = 40;
+    // (K, expert pool): uniform routing (~1 token per expert) and skewed routing
+    // (12 experts share 200 tokens: ~100 tokens per expert, several 32-row tiles).
+    let cases: [(usize, usize); 2] = [(40, 0), (200, 12)];
     let k_top: usize = 6;
 
-    for layer in layers {
+    for layer in layers.iter().copied() {
+    for &(k, pool_n) in &cases {
         let info = disp.expert_weight_bufs(layer).expect("expert_weight_bufs");
         assert_eq!(info.gate_ttype, GgmlType::MXFP4, "layer {layer}: gate must be MXFP4");
         assert_eq!(info.up_ttype, GgmlType::MXFP4, "layer {layer}: up must be MXFP4");
         assert_eq!(info.down_ttype, GgmlType::MXFP4, "layer {layer}: down must be MXFP4");
         let (n_experts, d_in, d_ffn) = (info.n_experts, info.d_in, info.d_ffn);
+        let pool = if pool_n == 0 { n_experts } else { pool_n };
 
         let mut rng: u32 = 0x9e3779b9 ^ layer;
         let mut next = || {
@@ -68,9 +73,9 @@ fn mxfp4_mm_id_chain_matches_dequant_oracle() {
         };
         let mut selected: Vec<i32> = Vec::with_capacity(k * k_top);
         for _ in 0..k {
-            let mut picks: Vec<i32> = (0..n_experts as i32).collect();
+            let mut picks: Vec<i32> = (0..pool as i32).collect();
             for i in 0..k_top {
-                let j = i + (next() as usize % (n_experts - i));
+                let j = i + (next() as usize % (pool - i));
                 picks.swap(i, j);
             }
             selected.extend_from_slice(&picks[..k_top]);
@@ -126,6 +131,25 @@ fn mxfp4_mm_id_chain_matches_dequant_oracle() {
             )
             .expect("cpu dequant oracle");
             let g = &got[p * d_in..(p + 1) * d_in];
+            // The per-token (decode/prefill fallback) GPU path on the same inputs.
+            if p < 3 && pool_n == 0 {
+                let pt = disp.moe_routed_step(layer, x, &sel, w, &[], &[], &[], 0);
+                let (mut d, mut na, mut nb) = (0f64, 0f64, 0f64);
+                for (a, b) in pt.iter().zip(oracle.iter()) {
+                    d += *a as f64 * *b as f64;
+                    na += (*a as f64).powi(2);
+                    nb += (*b as f64).powi(2);
+                }
+                let c = d / (na.sqrt() * nb.sqrt()).max(1e-30);
+                eprintln!(
+                    "layer {layer} pos {p}: per-token moe_routed_step vs oracle cos={c:.6} |pt|={:.4} |oracle|={:.4}",
+                    na.sqrt(), nb.sqrt()
+                );
+                // Before round 12 this path returned an all-zero routed output
+                // (the emitted MXFP4 kernels were bound with antirez's ABI).
+                assert!(na > 1e-6 * nb, "layer {layer} pos {p}: per-token routed output is ~zero");
+                assert!(c > 0.9999, "layer {layer} pos {p}: per-token cos {c:.6} vs oracle");
+            }
             let (mut e2, mut r2) = (0.0f64, 0.0f64);
             for (a, b) in g.iter().zip(oracle.iter()) {
                 let d = (*a as f64 - *b as f64).abs();
@@ -144,7 +168,7 @@ fn mxfp4_mm_id_chain_matches_dequant_oracle() {
         let nonzero = got.iter().filter(|v| **v != 0.0).count();
         let nan = got.iter().filter(|v| !v.is_finite()).count();
         eprintln!(
-            "layer {layer}: MXFP4 mm_id vs oracle K={k}: rel_l2={rel_l2:.3e} worst_pos={} ({:.3e}) \
+            "layer {layer}: MXFP4 mm_id vs oracle K={k} pool={pool}: rel_l2={rel_l2:.3e} worst_pos={} ({:.3e}) \
              max_abs={max_abs:.3e} ref_rms={:.3e} nonzero={nonzero}/{} nan={nan}",
             worst_pos.0,
             worst_pos.1,
@@ -156,5 +180,6 @@ fn mxfp4_mm_id_chain_matches_dequant_oracle() {
         assert!(ref2 > 1e-12, "layer {layer}: oracle ~zero; comparison vacuous");
         assert!(rel_l2 < 5e-3, "layer {layer}: rel_l2 {rel_l2:.3e} >= 5e-3");
         assert!(worst_pos.1 < 1e-2, "layer {layer}: worst position rel {:.3e}", worst_pos.1);
+    }
     }
 }

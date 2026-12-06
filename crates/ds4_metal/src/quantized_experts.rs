@@ -1255,7 +1255,7 @@ pub struct ExpertCache {
     /// expert id occupying each slot (-1 = empty).
     owner: Vec<i32>,
     /// expert id → slot.
-    map: std::collections::HashMap<i32, u32>,
+    pub(crate) map: std::collections::HashMap<i32, u32>,
     /// LRU tick per slot.
     last_use: Vec<u64>,
     tick: u64,

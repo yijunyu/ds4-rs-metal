@@ -16765,12 +16765,14 @@ impl<'a> BatchScope<'a> {
                 // 32 values in a 17-byte block (E8M0 exponent + 16 nibble bytes);
                 // the kernel is the bridge shim dsv4_mul_mm_id_mxfp4_f32.metal and
                 // matches the CPU dequant oracle (tests/mxfp4_mm_id_oracle.rs,
-                // rel L2 3.4e-4). OPT-IN ONLY: with it, the chunked prefill of
-                // DeepSeek-V4-Flash-MXFP4 runs ~2x faster but serves garbage
-                // (first token " sheet" vs the per-token path's " to", then a
-                // repeat loop; v41-prefill round 11), so some other stage of the
-                // chunked path is wrong for this model. Without the flag the bail
-                // below keeps the correct per-token fallback.
+                // rel L2 3.4e-4). OPT-IN (DS4_MXFP4_MM_ID=1). Round 11's garbage
+                // was not this path: the per-token MXFP4 routed MoE returned zeros
+                // (emitted kernels bound with antirez's ABI, fixed in
+                // moe_routed_step_encode, round 12), so decode after a correct
+                // chunked prefill looped. With both fixed the chunked continuation
+                // is coherent but its first greedy token still differs from the
+                // per-token path (half-precision drift, residual cos 0.97-0.99);
+                // default-on waits for an external reference to arbitrate.
                 GgmlType::MXFP4
                     if std::env::var("DS4_MXFP4_MM_ID").ok().as_deref() == Some("1") =>
                 {

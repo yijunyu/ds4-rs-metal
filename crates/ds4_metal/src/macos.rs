@@ -4602,6 +4602,43 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                 Some(lru) => p.fill_layer_from_lru(qew, &lru),
                 None => p.fill_layer(qew),
             }
+            // DS4_POOL_VERIFY=L0,L1,... (diagnostic): byte-compare every expert in the
+            // freshly filled pool against its GGUF slice, split by where the fill took
+            // it from (decode LRU copy vs SSD pread), for the listed layers.
+            if let Ok(v) = std::env::var("DS4_POOL_VERIFY") {
+                if v.split(',').any(|t| t.trim().parse::<u32>().ok() == Some(layer_idx)) {
+                    let lru_map: std::collections::HashSet<i32> = self
+                        .expert_caches
+                        .get(layer_idx as usize)
+                        .and_then(|c| c.lock().ok())
+                        .map(|c| c.map.keys().copied().collect())
+                        .unwrap_or_default();
+                    let (mut lru_bad, mut lru_n, mut ssd_bad, mut ssd_n) = (0u32, 0u32, 0u32, 0u32);
+                    for e in 0..qew.n_experts as u32 {
+                        let mut bad = false;
+                        for (t, b) in [(&qew.gate, &p.gate), (&qew.up, &p.up), (&qew.down, &p.down)] {
+                            let src = t.expert_slice(e);
+                            let dst = unsafe {
+                                std::slice::from_raw_parts(
+                                    (b.contents() as *const u8).add(e as usize * t.expert_stride as usize),
+                                    src.len(),
+                                )
+                            };
+                            bad |= src != dst;
+                        }
+                        if lru_map.contains(&(e as i32)) {
+                            lru_n += 1;
+                            lru_bad += bad as u32;
+                        } else {
+                            ssd_n += 1;
+                            ssd_bad += bad as u32;
+                        }
+                    }
+                    eprintln!(
+                        "[pool-verify] L{layer_idx}: lru-sourced {lru_bad}/{lru_n} differ, ssd-sourced {ssd_bad}/{ssd_n} differ"
+                    );
+                }
+            }
             if ds4_engine::env_flags::flag_enabled("DS4_POOL_TIMING", false) {
                 let gb = (qew.gate.expert_stride + qew.up.expert_stride + qew.down.expert_stride)
                     as f64
@@ -6185,6 +6222,82 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         let cmdbuf_us = t_cmdbuf.elapsed().as_micros();
 
         let t_enc1 = std::time::Instant::now();
+        // The MXFP4 pair/sum6 kernels are tile-rs emitted (benchmarks/ds4_msl/emitted/
+        // mxfp4.metal) and do NOT share antirez's ABI: pointers at buffers 0..7 (0..3
+        // for sum6), every scalar as its own `constant uint&`, NSG = NR0 = 2 hard-coded.
+        // Binding them like the antirez kernels below (args struct at 0, weights from 2)
+        // left every MXFP4 routed MoE writing nowhere: the per-token path returned an
+        // all-zero routed output (tests/mxfp4_mm_id_oracle.rs, v41-prefill round 12).
+        if gate_ttype == GgmlType::MXFP4 && up_ttype == GgmlType::MXFP4 && down_ttype == GgmlType::MXFP4 {
+            const NSG: u64 = 2;
+            const NR0: u64 = 2;
+            let u = |v: u64| v as u32;
+            let row_in = (d_in as u64 / 32) * 17;
+            let row_ffn = (d_ffn as u64 / 32) * 17;
+            let enc = cmd_buf.new_compute_command_encoder();
+            enc.set_compute_pipeline_state(&pair_pipe);
+            enc.set_buffer(0, Some(experts_w_gate_buf), 0);
+            enc.set_buffer(1, Some(experts_w_up_buf), 0);
+            enc.set_buffer(2, Some(x_buf), 0);
+            enc.set_buffer(3, Some(dst_gate), 0);
+            enc.set_buffer(4, Some(dst_up), 0);
+            enc.set_buffer(5, Some(dst_mid), 0);
+            enc.set_buffer(6, Some(ids_buf), 0);
+            enc.set_buffer(7, Some(weights_buf), 0);
+            for (i, v) in [
+                d_in as u64,                      // ne00
+                d_ffn as u64,                     // ne01
+                d_ffn as u64,                     // ne0
+                1,                                // ne1
+                1,                                // ne11
+                6,                                // nei0
+                24,                               // nbi1 (6 i32 ids per token)
+                row_in,                           // nb01
+                row_in * d_ffn as u64,            // nb02
+                d_in as u64 * 4,                  // nb11
+                d_in as u64 * 4,                  // nb12
+                d_ffn as u64 * 4,                 // mid_row_stride
+                4,                                // weight_stride
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                set_scalar_bytes(enc, 8 + i as u64, &u(v));
+            }
+            set_scalar_bytes(enc, 21, &act_args.clamp_value);
+            enc.dispatch_thread_groups(
+                MTLSize::new((d_ffn as u64 + NSG * NR0 - 1) / (NSG * NR0), 1, 6),
+                MTLSize::new(32, NSG, 1),
+            );
+            enc.end_encoding();
+
+            let enc = cmd_buf.new_compute_command_encoder();
+            enc.set_compute_pipeline_state(&sum6_pipe);
+            enc.set_buffer(0, Some(experts_w_down_buf), 0);
+            enc.set_buffer(1, Some(dst_mid), 0);
+            enc.set_buffer(2, Some(dst_final), 0);
+            enc.set_buffer(3, Some(ids_buf), 0);
+            for (i, v) in [
+                d_ffn as u64,                     // ne00
+                d_in as u64,                      // ne0
+                24,                               // nbi1
+                row_ffn,                          // nb01
+                row_ffn * d_in as u64,            // nb02
+                d_ffn as u64 * 4,                 // nb11 (per slot)
+                6 * d_ffn as u64 * 4,             // nb12 (per token)
+                d_in as u64 * 4,                  // nb1
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                set_scalar_bytes(enc, 4 + i as u64, &u(v));
+            }
+            enc.dispatch_thread_groups(
+                MTLSize::new((d_in as u64 + NSG * NR0 - 1) / (NSG * NR0), 1, 1),
+                MTLSize::new(32, NSG, 1),
+            );
+            enc.end_encoding();
+        } else {
         // ── Stage 1: paired gate+up matvec + SwiGLU (6 expert slots) ─────
         {
             let enc = cmd_buf.new_compute_command_encoder();
@@ -6255,6 +6368,10 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             );
             enc.end_encoding();
         }
+        let _ = t_enc2;
+        }
+        let enc1_us = t_enc1.elapsed().as_micros();
+        let t_enc2 = std::time::Instant::now();
         let enc2_us = t_enc2.elapsed().as_micros();
 
         // Clone the dst_final buffer reference (Arc-bump on the Metal

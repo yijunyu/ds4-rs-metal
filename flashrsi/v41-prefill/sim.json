@@ -451,6 +451,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the per-token MXFP4 routed MoE was dead: moe_routed_step_encode bound the tile-rs-emitted MXFP4 kernels with antirez's ABI, so every MXFP4 per-token prefill/decode ran with zero routed experts and the chunked path (correct) looked wrong against it",
+      "attempts": [
+        {
+          "action": "edit: MXFP4 branch in moe_routed_step_encode binding the emitted ABI (pointers 0..7, per-scalar constants, NSG=NR0=2); per-token-vs-oracle assertions in tests/mxfp4_mm_id_oracle.rs; DS4_POOL_VERIFY diagnostic; per-layer localisation with chunk_attn_split",
+          "rationale": "round 11: chunked output wrong although the mm_id kernel matched the oracle; bisection showed the per-token reference had no routed contribution",
+          "predicted": {
+            "detail": "written before measuring: the chunk/per-token divergence is visible at ~120 tokens and originates in an FFN; after the fix greedy matches and prefill+32 runs ~2x faster",
+            "direction": "up",
+            "magnitude": "+250",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "divergence visible at 135 tokens and FFN-origin (realised), but the broken side was the per-token path: emitted MXFP4 pair/sum6 kernels bound with antirez's ABI returned an all-zero routed MoE. Fixed; per-token now equals the CPU oracle. Chunked output is coherent (verbatim source continuation, 414.5 s request) but its first greedy token differs from the fixed per-token path (1779.6 s), so the strict gate is not met and no KPI is read.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "not run",
+              "not_claimed": "the 4.3x request ratio: per-token timing changed with the fix and page-cache state is uncontrolled",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- served benchmark",
+              "suite": "mxfp4_mm_id_oracle passes incl. new per-token assertions; server builds",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": -64.3,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
