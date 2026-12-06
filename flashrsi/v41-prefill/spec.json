@@ -5,6 +5,9 @@
   "benchmark": "v41 served decode, 1019-token prompt",
   "harness": [
     "bench/v41_coder_round.py",
+    "bench/v41_served_bench.py",
+    "crates/ds4_metal/src/macos.rs",
+    "crates/ds4_metal/src/quantized_experts.rs",
     "crates/ds4_metal/src/glm5_stream_metal.rs",
     "crates/ds4_metal/src/deferred.rs",
     "flashrsi/v41-prefill/kpi_prefill_ms.sh",
@@ -13,7 +16,7 @@
   ],
   "kpi": "prefill ms per token saved off 556",
   "kpi_reader": "./flashrsi/v41-prefill/kpi_prefill_ms.sh",
-  "target_value": 409.0,
+  "target_value": 355.0,
   "conditions": [
     "cold-start",
     "harness-transfer",
@@ -21,7 +24,7 @@
     "full-sim"
   ],
   "promotion": "the KPI moves in the direction the round predicted, on the frozen benchmark, with the prediction written before the measurement. A round that records no realised prediction is a wrong cause and is recorded as such.",
-  "stop": "the KPI reaches its target, or the budget is spent, or two consecutive rounds record no realised prediction.",
+  "stop": "the KPI reaches its target, or the budget is spent, or two consecutive rounds record no realised prediction, or two consecutive rounds measure prefill within 5% of 205 s -- the sequential-rate floor at the efficiency this I/O stack demonstrably delivers -- because at that point the engine is at the device rate and the residue is storage, not code.",
   "stop_consecutive_unrealised": 2,
   "continuing": false,
   "measured_1": {
@@ -42,5 +45,26 @@
     ],
     "band_8": "337-394 ms/token across five runs (162.1-223.5 saved); 367.6, 377.5, 393.9 in rounds 2-4",
     "conclusion": "the budget lever's savings sit inside the plan's own 10-20% half-hour drift: no run shows a peak below the 148 ms/token gate. Target 409 stands, READY. The stage table never printed -- the profiler is decode-only even with DS4_KPROF_MIN_POS=900 -- so making it reach the prefill is the next edit, before any stage lever."
+  },
+  "created_v2": "2026-12-06T15:36:09Z",
+  "replaces": {
+    "target_value": 409.0,
+    "why": "409 means prefill <= 150 s, which needs 981 MB/s over the 147.1 GB expert set. The T7 Shield measures 958 MB/s sequential and 638 MB/s for the expert-sized scattered pattern, so 409 was below the storage floor and unreachable by any engine change. See CEILING.md.",
+    "rounds_measured_against_it": "1-20, kept in sim.json and still directly comparable: the KPI, its reader and the benchmark are UNCHANGED, so only the finish line moved."
+  },
+  "stop_enforcement_warning": "MEASURED 2026-12-06: the crsi binary on PATH (built 2026-12-03) contains ZERO occurrences of the string stop_consecutive_unrealised, so it cannot read this field and `go` will report READY after this rule has fired. Compute the trailing unrealised streak from sim.json by hand before taking a round. This contract's predecessor stopped at round 20 and was told READY.",
+  "measured_3": {
+    "on": "2026-12-06",
+    "rounds": [
+      18,
+      20
+    ],
+    "geometry": "43 layers x 256 experts x 13.37 MB = 147.1 GB of expert weights, 94.3% of the 156.0 GB file. Stride taken from the engine's own two printed cache sizes (39.7 GB / 69 / 43 and 89.7 GB / 156 / 43, agreeing to 0.1%); geometry read from the GGUF keys.",
+    "coverage": "top-6 of 256 per token x 1019 tokens = 6114 selections a layer, so (250/256)^1019 = e^-24: a 1019-token prefill touches essentially all 256 experts of every layer.",
+    "bandwidth": "seeding as an instrument gave 472 and 483 MB/s (40.0 GB/84.8 s, 89.7 GB/185.9 s). Confirmed on the raw device past the 138 GB mark, where the page cache does not reach: 951 and 958 MB/s sequential, 638 MB/s for 24 scattered 13.4 MB reads under F_NOCACHE. Below 136 GB dd reports 3.7-9.0 GB/s and measures only RAM.",
+    "efficiency": "the engine achieves 147.1 GB / 311 s = 473 MB/s = 74% of the raw scattered rate, and seeding achieves 75%. Two independent subsystems at the same fraction: ~75% is what this I/O stack delivers, not an engine deficiency. A target demanding 100% would repeat the mistake 409 made.",
+    "new_target_basis": "the experts of one layer are CONTIGUOUS in the file (ffn_*_exps.weight is [d_model, expert_ff, n_expert]), so a pass that needs all 256 of them can read them as a sequential scan instead of in router-bias order. 147.1 GB at 75% of the measured 958 MB/s sequential rate = 205 s = 201.2 ms/token = 355 saved. That is 1.4x the best recorded reading (254.7) and rests on a measured rate times a measured efficiency, not on a guess.",
+    "first_action": "read the expert tensors in file order for the prefill pass rather than through the bias-ranked slot cache. Round 20 already showed the cache saves nothing here: raising it from 40 to 90 GB moved prefill 290 -> 332 s, the wrong way, while the bandwidth model predicts invariance at ~306 s and the observed mean is 311 s.",
+    "ceiling": "the absolute wall is 154 s (100% of the sequential rate, 405 saved). Nothing on this storage goes past it, and the 150 s gate the old 409 target encoded sits beyond it."
   }
 }

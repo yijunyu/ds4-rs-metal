@@ -27,3 +27,4 @@
 {"ts":"2026-12-06T10:28:37Z","campaign":"v41-prefill","kind":"magnitude_miss","detail":"predicted +250, observed +0 (0.0x)"}
 {"ts":"2026-12-06T12:46:20Z","campaign":"v41-prefill","kind":"prediction_unrealised","detail":"predicted up, observed delta \"0\""}
 {"ts":"2026-12-06T14:12:43Z","campaign":"v41-prefill","kind":"prediction_unrealised","detail":"predicted up, observed delta \"-31.6\""}
+{"ts": "2026-12-06T15:36:10Z", "campaign": "v41-prefill", "kind": "contract_replaced", "detail": "target 409 -> 355 because 409 was below the measured storage floor; KPI, reader and benchmark unchanged so rounds 1-20 stay comparable. Written by hand: the crsi on PATH cannot serialise stop_consecutive_unrealised and would have dropped the stop rule."}
