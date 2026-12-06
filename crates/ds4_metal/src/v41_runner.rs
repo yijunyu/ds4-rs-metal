@@ -18,6 +18,25 @@
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
+
+/// Prefill's own accounting, summed ACROSS steps.
+///
+/// `V41DecodeSession::step` resets the bridge's cost counters on entry, so each step
+/// reports one token and nothing accumulates -- which is why a prefill's split between
+/// GPU and host had never been read. These accumulate what the bridge already measures
+/// correctly: GPU-busy from Metal's `GPUEndTime - GPUStartTime`, not wall clock.
+///
+/// A prefill is a loop of these steps (see `V41DecodeSession::prefill`) -- 1019 of them
+/// for the campaign's prompt -- so the per-step split IS the prefill's split.
+pub(crate) static STEP_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static STEP_WALL_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static STEP_GPU_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static STEP_CBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static STEP_HOST_CHARGES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 use crate::v41_bridge::V41Bridge;
 use crate::v41_gpu::{V41Shape, V41Source};
 use crate::v41_step::{self, V41State};
@@ -376,6 +395,7 @@ impl<'a> V41DecodeSession<'a> {
     /// — every value stays individually plausible — so the one-call-per-position
     /// contract is kept by this being the only way in.
     pub fn step(&mut self, token: i32) -> Result<&[f32]> {
+        let _step_t0 = std::time::Instant::now();
         // The token boundary: return the previous position's outputs to the
         // pool and re-read the per-token flags. Without this the output pool
         // never turns on and every scratch buffer is a fresh allocation.
@@ -396,6 +416,31 @@ impl<'a> V41DecodeSession<'a> {
         )?;
         self.pos += 1;
         self.logits = out;
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let c = self.runner.bridge.cost();
+            let n = STEP_N.fetch_add(1, Relaxed) + 1;
+            STEP_WALL_NS.fetch_add(_step_t0.elapsed().as_nanos() as u64, Relaxed);
+            STEP_GPU_NS.fetch_add(c.gpu_ns, Relaxed);
+            STEP_CBS.fetch_add(c.command_buffers as u64, Relaxed);
+            STEP_HOST_CHARGES.fetch_add(c.host_charges as u64, Relaxed);
+            // Reported every 128 steps on the path that actually runs, rather than
+            // once at a phase end -- a report placed at a phase end the served path
+            // never reaches already cost this campaign a whole round.
+            if n % 128 == 0 {
+                let wall = STEP_WALL_NS.load(Relaxed).max(1);
+                let gpu = STEP_GPU_NS.load(Relaxed);
+                eprintln!(
+                    "ds4_metal: steps {n} | {:.1} ms/step wall, {:.1} ms/step GPU-busy \
+                     ({:.1}% of wall) | {:.1} cbs/step, {:.1} host charges/step",
+                    wall as f64 / 1e6 / n as f64,
+                    gpu as f64 / 1e6 / n as f64,
+                    100.0 * gpu as f64 / wall as f64,
+                    STEP_CBS.load(Relaxed) as f64 / n as f64,
+                    STEP_HOST_CHARGES.load(Relaxed) as f64 / n as f64,
+                );
+            }
+        }
         Ok(&self.logits)
     }
 
