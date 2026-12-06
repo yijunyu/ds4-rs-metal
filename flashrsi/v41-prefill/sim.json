@@ -656,6 +656,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the benchmark cannot start the server it measures: bench/v41_served_bench.py hardcodes a 300 s bind wait while this model binds at 360 s warm, so the KPI reader raises on an instrument defect rather than on anything about the engine",
+      "attempts": [
+        {
+          "action": "probe: start ds4-server alone under the benchmark's own environment and time the listening-on line, 1800 s cap, no harness edit",
+          "rationale": "round 16's KPI read died twice at the same place with no listening-on line; raising the timeout first would have guessed between a short wait and a hang",
+          "predicted": {
+            "detail": "written before measuring (bf0ec35): the server binds, between 300 s and 900 s, so the harness 300 s wait is simply too short; KPI unchanged this round. Falsifiers: no bind within 1800 s (a hang under the benchmark env, worse than a short timeout); a bind under 300 s (the timeout is exonerated and round 16 failed for another reason)",
+            "direction": "flat",
+            "magnitude": "+0",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "Realised. ds4-server under the benchmark own environment (DS4_SERVER_PROFILE=1, DS4_SSD_STREAM=1, DS4_MXFP4_MM_ID=1, DS4_V41_EXPERT_CACHE=96, --ctx 262144, port 8801) printed listening on after 360 s -- inside the predicted 300-900 s band, 60 s past the harness hardcoded wait. Not a hang: the log runs straight through expert seeding, the MXFP4 mm_id pipelines, model ready, the network guard and the bind line. So round 16 failed on an instrument defect and nothing else: bench/v41_served_bench.py:48 hardcodes wait_ready(proc, timeout=300.0) while HTTP_TIMEOUT three lines above it was long ago raised to 3600 s for this same class of reason. One number was measured and no KPI was read, by design.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "not run",
+              "not_claimed": "that 360 s is the cold bind time: three earlier runs today warmed the T7 page cache, so 360 s is a warm reading and the harness default must carry margin over it, not equal it",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "no edit this round",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": -64.3,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 17
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

@@ -45,7 +45,16 @@ LOG = Path(os.environ.get("DS4_V41_LOG", "/tmp/ds4-v41-bench.log"))
 HTTP_TIMEOUT = float(os.environ.get("DS4_V41_HTTP_TIMEOUT", "3600"))
 
 
-def wait_ready(proc: subprocess.Popen, timeout: float = 300.0) -> None:
+# How long to wait for the bind line. MEASURED 2026-12-06 on m1u: this
+# model binds at 360 s warm (156 GB of tensor data, 78 s of it expert
+# seeding), so the old hardcoded 300 s raised "server did not bind" on a
+# healthy server and the KPI reader could not read anything. 900 s is the
+# value the end-to-end driver already used successfully, and it carries
+# margin over a cold read.
+BIND_TIMEOUT = float(os.environ.get("DS4_V41_BIND_TIMEOUT", "900"))
+
+
+def wait_ready(proc: subprocess.Popen, timeout: float = BIND_TIMEOUT) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
         if proc.poll() is not None:
