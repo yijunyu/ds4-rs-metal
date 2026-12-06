@@ -72,7 +72,18 @@ if verbose:
     # Annotate with the budget the MEASURED path reads, and with the slot count
     # the engine itself reported, scraped rather than assumed -- the previous
     # annotation named a knob this path ignores.
-    slots = re.findall(r"SSD-stream expert cache (\d+) slots/layer", out)
+    # MEASURED 2026-12-06: scraping `out` found nothing, because the engine's
+    # own lines go to the server log the driver points at (DS4_V41_LOG), not to
+    # the driver's stdout/stderr. Round 20 therefore printed "no slots/layer
+    # line" for a run whose log said 156. Read the log as well.
+    srv = ""
+    try:
+        srv = pathlib.Path(
+            os.environ.get("DS4_V41_LOG", "/tmp/ds4-coder-round.log")
+        ).read_text(errors="replace")
+    except OSError:
+        pass
+    slots = re.findall(r"SSD-stream expert cache (\d+) slots/layer", out + srv)
     seen = f"{slots[-1]} slots/layer reported by the engine" if slots else \
            "no slots/layer line in the engine log"
     print(f"prefill {per_tok:.1f} ms/token "

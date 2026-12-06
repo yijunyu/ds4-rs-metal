@@ -779,6 +779,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the SSD-stream expert cache budget is a live lever the campaign had never set, because the reader's header said the GB knob was the ignored one when in fact it is the only one this path reads",
+      "attempts": [
+        {
+          "action": "correct the reader's inverted header and its false slots/layer annotation, raise V41_ROUND_CAP to 4200, add a port pre-flight and a capacity canary to the runner, then measure one point at DS4_SSD_CACHE_GB=90 (~155 slots/layer against 69)",
+          "rationale": "every number this campaign has taken ran at the 40 GB default = 69 of 256 experts resident, while the reader annotated its output 96 slots/layer; the engine's own source records 90 GB -> 156 slots on this model and machine",
+          "predicted": {
+            "detail": "written before measuring (a736c98): DS4_SSD_CACHE_GB=90 raises the SSD-stream expert cache from 69 to ~155 slots/layer, so the pre-resident fraction of the 256 experts goes 27% -> 61% and the miss rate 73% -> 39%. Model: a single 1019-token chunk touches each needed expert about once, so the cache cannot win by reuse within a pass -- only by seeded residency -- and the streaming portion scales by 0.53. Accept band +326..+376. Pre-registered corollary AGAINST the round: the same model says 409 is UNREACHABLE by this lever alone, since 0.47*S = 154 implies S = 328 > the whole 301.3 measurement. Falsifiers: +225..+285 means the seeded fraction is not what prefill pays for and the cache is a decode-only lever; over +409 means check page-cache warmth before banking; swap moving or peak RSS over ~125 GB voids the arm FOR CAPACITY, not as a negative; no reading means inconclusive with a NON-NUMERIC delta",
+            "direction": "up",
+            "magnitude": "+354",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "-31.6",
+            "detail": "FALSIFIED, and the lever points the WRONG WAY. The knob bit exactly as modelled -- the engine logged SSD-stream expert cache 156 slots/layer x 43 layers (89.7 GB), matching its own source comment 90 GB -> 156 of 256, and seeding scaled 84.8 s -> 185.9 s -- and fresh prefill got WORSE. Matched on request position 1 (reusable=0.0% would_prefill=1019, same prompt hash febe217859b301a9): 289912.4 ms at 69 slots -> 332129.8 ms at 156 slots, i.e. 284.5 -> 326.0 ms/token. The reader reading: 254.7 -> 223.1 (301.3 -> 332.9 ms/token). step(engine) moved with them, 3575.68 -> 4207.30 ms. Three concordant degradations of ~15% while the resident expert fraction went 27% -> 61%. The capacity canary did NOT fire: peak RSS 118.5 GB against the 125 GB void threshold, and swap went 6339 -> 6315 MB, i.e. it did not grow, so by the pre-registered criteria this is a real negative and not void for capacity. SEEDING IS NOT A CONFOUND on the number: the 185.9 s is spent before bind, outside the prefill the profiler bills.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a -- scripts/check_loop_surfaces.py lives in the convergence-wt tree, which no longer owns these campaigns",
+              "not_claimed": "THE SIGN IS NOT ESTABLISHED. 254.7 -> 223.1 is a 12.4% move and I pre-declared a 10-20% drift band for this harness, so one point against one point cannot prove 90 GB is WORSE. What IS firmly excluded is the prediction: a +99 move was predicted, and not even a +46 move occurred. The lever is dead as a route to 409 whichever way its sign settles. Also only a HYPOTHESIS, not a finding: that an 89.7 GB expert cache starves the page cache the streaming reads go through (engram.rs already warns that the page cache evicts resident weights to cache bytes never reused), which would make the remaining misses dearer and explain a regression at higher residency. That needs its own round with a page-cache instrument, not a story told over this number.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "reader corrections (false DS4_SSD_CACHE_GB header, false slots/layer annotation, V41_ROUND_CAP 3000 -> 4200) with the number derivation untouched; runner gained a port pre-flight and a swap/peak-RSS canary",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": 223.1,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 20
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
