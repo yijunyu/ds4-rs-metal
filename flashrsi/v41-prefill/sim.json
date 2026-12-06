@@ -1716,6 +1716,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 41 relocated the blocking read from an untimed madvise into a timed fill, and whether it is the SAME read decides between a scheduling defect and a device wall",
+      "attempts": [
+        {
+          "action": "re-measure round 37s own metric under the flag, predicting a jump from 0.039 to >=0.80 on an unchanged instrument",
+          "rationale": "an unchanged instrument seeing the work appear where it was moved to is the strongest available test of same work different place, and it needs no new code",
+          "predicted": {
+            "detail": "written and committed BEFORE reading the runs kprof (round42.md): re-measure ROUND 37s OWN METRIC under the flag. If the relocated cost is the SAME READ, moving it out of an untimed madvise into the timed fill_layer must make the timer see it, so an unchanged instrument should jump from 0.039 to >=0.80. Predicted 0.85, band 0.70-1.00. Secondary: the host share should NOT move, staying near 0.99, because the read is host time whichever thread performs it. Registered as a prediction and not a conclusion because round 39 taught the lesson twice -- an arithmetic agreement can be the real signal (6.9 vs 7.0s) or a coincidence (148.77 GB / 591.68s = 251 MB/s, believed for a round)",
+            "direction": "flat",
+            "magnitude": "0.85",
+            "metric": "summed pool-fill time as a fraction of 4_ffn_moe wall (round 37s metric)"
+          },
+          "observed": {
+            "delta": "0.958",
+            "detail": "HIT. 43 fills totalling 255.2s against a 4_ffn_moe wall of 266.35s = 0.958, inside the 0.70-1.00 band, against 0.039 for the IDENTICAL metric in round 37. Secondary hit too: host 265.34s of 266.35s = 0.996, unmoved as predicted. 43 fills is exactly one a layer, where the madvise arm had 93 at 0.25s each. DEVICE-BOUND IS NOW ESTABLISHED by two independent instruments plus a sampling profile: 43 layers x 3.42 GB = 147.06 GB read in 255.2s = 576 MB/s, and that read is 95.8% of the stage, which is itself 90.3% of the run. The campaigns ORIGINAL device-bound reading was right in kind and my round 31 NOT I/O-bound overturn was wrong; the rate is 576 MB/s, not the 490 MB/s the campaign carried for ten rounds.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "MY OWN CHANGE IS NOT A WIN, and the third falsifier declined to fire: the stage wall is 266.35s against the madvise arms 259.44s, i.e. 2.7% HIGHER and in the unfavourable direction. So no ABA is run -- there is no effect worth sizing -- and DS4_CHUNK_MADV_ASYNC stays DEFAULT-OFF, leaving the baseline untouched. The flag earns its keep only as the instrument that proved the read is the stage. I ALSO DO NOT RE-BASE THE TARGET. The second falsifier says the KPI targets justification must be re-derived from device bandwidth, and that is analysis I can do; changing the goal is not mine to do silently, and the CRSI protocol says keep it continuous. Surfacing it instead. AND the re-derivation cannot be done yet for a concrete reason: the runs own line reads kpi=173.3 prefill 382.7 ms/token, and 1/0.3827 is 2.6, not 173.3, so the KPI is not tokens-per-second in the sense I would need. Deriving a reachability verdict from a KPI whose definition I have not verified is precisely the error that produced 1758 MB/s from an estimated denominator. Round 43 reads the definition first.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "DS4_CHUNK_MADV_ASYNC=1 arm; kprof + pool timer, two independent instruments on one run",
+              "target_value": 324
+            },
+            "metric": "summed pool-fill time as a fraction of 4_ffn_moe wall (round 37s metric)",
+            "value": 0.958,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 42
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
