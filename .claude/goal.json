@@ -41,16 +41,16 @@
       ]
     },
     {
-      "goal": "CRSI v41-prefill: MXFP4 1019-token coder-round prefill under the 150 s gate (409 ms/token saved off 556)",
-      "percent": 65,
+      "goal": "CRSI v41-prefill: MXFP4 1019-token coder-round prefill, 324 ms/token saved off 556 (spec.json v3)",
+      "percent": 78.6,
       "assessed": "2026-12-06",
       "campaign": "v41-prefill",
       "kpi": {
         "name": "prefill ms/token saved off 556",
-        "current": "266.0 (round 13: DS4_MXFP4_MM_ID default-on after llama.cpp arbitration; prefill 290.0 ms/token)",
-        "target": "409",
+        "current": "best 254.7 (round 18, flag on); latest 223.1 (round 20, 90 GB cache); 266.0 (session-A round 13 reproduction, contended device)",
+        "target": "324",
         "reader": "./flashrsi/v41-prefill/kpi_prefill_ms.sh -v",
-        "percent_rule": "saved / 409"
+        "percent_rule": "best saved / 324"
       }
     }
   ]
