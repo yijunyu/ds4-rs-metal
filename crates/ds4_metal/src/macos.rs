@@ -399,6 +399,24 @@ thread_local! {
 pub(crate) fn layer_prof_on() -> bool {
     std::env::var("DS4_LAYER_PROF").ok().as_deref() == Some("1")
 }
+/// The prefetch join's cost, and whether the prefetch actually helps.
+///
+/// `DS4_POOL_TIMING`'s own `t0` starts below the join in `chunk_pool_bind`, so the wait
+/// on the background prefetch thread was excluded from every pool figure; the prefetch
+/// thread's fill is untimed as well, its `eprintln` living only in the synchronous
+/// branch. A stage measured at 99.4% host had its most likely blocking point invisible
+/// to the only instrument aimed at it.
+///
+/// The hit count matters as much as the time: on a prefetch HIT the owner already
+/// matches and no fill line prints at all, so counting fills cannot tell "the prefetch
+/// worked" from "the prefetch never ran".
+pub(crate) static POOL_JOIN_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static POOL_BIND_N: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static POOL_HIT_N: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) fn layer_prof_push(cb: &metal::CommandBufferRef) {
     if layer_prof_on() {
         LAYER_PROF_CBS.with(|v| v.borrow_mut().push(cb.to_owned()));
@@ -4615,15 +4633,46 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
     ) -> Option<(metal::Buffer, metal::Buffer, metal::Buffer)> {
         // Wait for any in-flight background prefetch (it may be filling THIS
         // layer's pool, and at most one prefetch runs at a time).
+        //
+        // TIMED, because it was not. `DS4_POOL_TIMING`'s `t0` starts BELOW this join,
+        // so the wait on the prefetch thread was excluded from every pool figure --
+        // and the prefetch thread's own fill is untimed too, the fill `eprintln` living
+        // only in the synchronous branch. A stage measured at 99.4% host had its most
+        // likely blocking point invisible to the only instrument pointed at it.
+        //
+        // The hit/miss counters matter as much as the time: on a prefetch HIT the owner
+        // already matches and no fill line is printed at all, so counting only fills
+        // cannot distinguish "prefetch worked" from "never ran".
+        let join_t0 = std::time::Instant::now();
         if let Ok(mut g) = self.chunk_prefetch.lock() {
             if let Some(h) = g.take() {
                 let _ = h.join();
             }
         }
+        POOL_JOIN_NS.fetch_add(join_t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        POOL_BIND_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (pool, owner) = self.pool_for(layer_idx)?;
         let qew = self.expert_weights.get(layer_idx as usize)?;
         let mut p = pool.lock().ok()?;
-        if owner.load(std::sync::atomic::Ordering::Acquire) != layer_idx as i32 {
+        let _hit = owner.load(std::sync::atomic::Ordering::Acquire) == layer_idx as i32;
+        if _hit {
+            POOL_HIT_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if ds4_engine::env_flags::flag_enabled("DS4_POOL_TIMING", false) {
+            use std::sync::atomic::Ordering::Relaxed;
+            let n = POOL_BIND_N.load(Relaxed);
+            if n % 43 == 0 {
+                eprintln!(
+                    "[pool] binds={n} hits={} ({:.0}%) prefetch-join total {:.1}s, \
+                     mean {:.0}ms a bind",
+                    POOL_HIT_N.load(Relaxed),
+                    100.0 * POOL_HIT_N.load(Relaxed) as f64 / n as f64,
+                    POOL_JOIN_NS.load(Relaxed) as f64 / 1e9,
+                    POOL_JOIN_NS.load(Relaxed) as f64 / 1e6 / n as f64,
+                );
+            }
+        }
+        if !_hit {
             let t0 = std::time::Instant::now();
             match self
                 .expert_caches
