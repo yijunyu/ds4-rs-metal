@@ -73,3 +73,43 @@ CHANGE round: magnitude and delta are both CHANGES.
   would be measured on a 1019-token cold prefill; a workload that re-reads
   experts within RAM reach could lose from it, and round 26 measured a 3.22x
   re-read factor once decode is included.
+
+---
+
+## AMENDED 2026-12-06, before measuring: the flag bundles TWO changes
+
+No code was needed for the lever itself -- `arm_uncached` already exists at both
+`GGUF_SRC` registration sites behind `DS4_SLAB_NOCACHE=1`, default off, with
+armed/failed counters. But reading it changed what this round can claim:
+
+    libc::fcntl(fd, libc::F_NOCACHE, 1) == 0 && libc::fcntl(fd, libc::F_RDAHEAD, 0) == 0
+
+It also sets **`F_RDAHEAD 0`, disabling kernel readahead.** My benchmark's
+638-740 MB/s used `F_NOCACHE` ALONE and kept readahead. And round 27 already
+measured what losing readahead costs: demand faulting a cold window runs at
+273-278 MB/s against madvise's 560.
+
+So the flag couples two changes pulling in OPPOSITE directions. The attribution
+limit must be stated before the measurement, not after it:
+
+- **a null or negative result cannot distinguish `F_NOCACHE` from the readahead
+  disable.** It would refute the BUNDLE, not candidate (b). Separating them needs
+  a second arm that sets `F_NOCACHE` without touching `F_RDAHEAD`, which is a
+  code change this round does not make.
+- a positive result is attributable to the bundle and is enough for the gate,
+  since the gate asks whether over 600 MB/s is reachable on the engine's path at
+  all, not which of the two does it.
+
+The magnitude stays **+75**, band +35 to +115, because the derivation rests on
+the 638-740 target rate rather than on which flag gets there. But the regression
+falsifier is now the LIKELIEST single outcome rather than a hedge, and it is
+pre-registered as such.
+
+### Proof it fired
+
+`nocache_stats()` exists on the bridge and nothing prints it on the served path
+-- the same shape that cost round 23 an entire round. So the armed/failed
+counters are folded into the periodic `expert reads` line, a report site proven
+to print in rounds 26 and 27. **The arm is INVALID unless `armed > 0`**, and an
+`armed=0 failed>0` reading means the fcntl was refused rather than the lever
+being ineffective.

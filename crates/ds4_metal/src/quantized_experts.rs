@@ -1254,11 +1254,17 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
         let bytes = PREAD_BYTES.load(Ordering::Relaxed);
         let nanos = PREAD_NANOS.load(Ordering::Relaxed).max(1);
         let distinct = PREAD_DISTINCT.load(Ordering::Relaxed).max(1);
+        // The nocache counters ride along on a report site PROVEN to print on the
+        // served path. `nocache_stats()` exists on the bridge but nothing prints it
+        // there, and a switch with no counter on the path under test is how an arm
+        // silently measures the wrong configuration.
         eprintln!(
-            "ds4_metal: expert reads {calls} over {distinct} distinct 4MiB regions              (re-read {:.2}x), {:.2} GiB, mean {:.0} MB/s per read",
+            "ds4_metal: expert reads {calls} over {distinct} distinct 4MiB regions              (re-read {:.2}x), {:.2} GiB, mean {:.0} MB/s per read; nocache armed={} failed={}",
             calls as f64 / distinct as f64,
             bytes as f64 / (1024.0 * 1024.0 * 1024.0),
             bytes as f64 / (nanos as f64 / 1e9) / 1e6,
+            NOCACHE_ARMED.load(Ordering::Relaxed),
+            NOCACHE_FAILED.load(Ordering::Relaxed),
         );
     }
     true
