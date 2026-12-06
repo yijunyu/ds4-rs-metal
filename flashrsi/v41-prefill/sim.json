@@ -1552,6 +1552,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the 99.4%-host MoE stage was explained by neither the GPU nor the pool fill, and the one blocking point in that path -- the prefetch join -- sat above DS4_POOL_TIMINGs clock and had never been measured",
+      "attempts": [
+        {
+          "action": "time the prefetch join and count prefetch hits, reported independently of the fill line under the already-proven DS4_POOL_TIMING flag",
+          "rationale": "on a prefetch hit no fill line prints at all, so counting fills cannot distinguish a working prefetch from one that never ran, and the join had to be timed where the existing clock started below it",
+          "predicted": {
+            "detail": "written before measuring (round38.md): time the blocking h.join() on the background prefetch thread, which DS4_POOL_TIMINGs own clock excluded because t0 starts below it, and count prefetch hits independently of the fill line because on a hit no fill line prints at all. Predicted join at 0.80 of 4_ffn_moe wall (band 0.50-1.00) and a hit rate of 0.90 (band 0.70-1.00), while RECORDING IN ADVANCE that those two pull against each other and that at most two of {join 80%, hits 90%, io busy 17.2%} can be true",
+            "direction": "flat",
+            "magnitude": "0.80",
+            "metric": "summed prefetch-join time as a fraction of 4_ffn_moe wall"
+          },
+          "observed": {
+            "delta": "0.000",
+            "detail": "BOTH PREDICTIONS MISSED, and the pre-registered tension resolved: THE JOIN GAVE WAY. prefetch-join total 0.0s, mean 0ms a bind, over binds=43 then binds=86 -- exact multiples of 43, which confirms 43 binds a pass. Hit rate is 49% then 50%, below the 0.70-1.00 band but well above the 0.30 decorative threshold. So the main thread NEVER waits on the prefetch. THE CONSEQUENCE IS THE RESULT: the 442 GB of expert reads are in neither the synchronous fill (23.1 s at memcpy speed) nor the join (0.0 s), so they run in the prefetch threads fill_layer CONCURRENTLY and are genuinely overlapped -- which is self-consistent with io busy at 17.2% of wall. The contested I/O question of rounds 24-37 now has a MECHANISM rather than only a ratio: disk time is hidden behind a background thread the main thread does not wait for. And therefore the ~568 s is main-thread CPU work in the MoE encode path, against 3.29 s of GPU in the same stage.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "The exactly-one-half hit rate (21/43, then 43/86) is RECORDED AS AN OBSERVATION, NOT DIAGNOSED. A two-pool double buffer with one-layer lookahead should approach 100%; a stable exact 50% looks like systematic parity alternation, but naming that mechanism now would repeat what this campaign has already paid for three times -- duty cycle and pool fill were both named then falsified, and the 4.5x chunk lever was named and retracted before any measurement. NOT claimed either that the 568 s is reducible. My own first falsifier fired -- join below 0.20 means the host time is in neither fill nor join -- and this time its prescribed next step stands, because it was written knowing the join existed: the remaining candidates inside encode_moe_chain_mm_qx_k_auto are the GEMM encode itself and the for kk in 0..k_positions per-slot loops. That is round 39, with a prediction written first.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "DS4_POOL_TIMING=1 with the join timed and hits counted; one small edit, reported under the flag round 37 proved prints on the served path",
+              "target_value": 324
+            },
+            "metric": "summed prefetch-join time as a fraction of 4_ffn_moe wall",
+            "value": 0.0,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 38
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

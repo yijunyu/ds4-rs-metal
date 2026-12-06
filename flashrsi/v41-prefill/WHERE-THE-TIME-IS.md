@@ -151,3 +151,46 @@ suited than the intrusive four-site replacement written here, and the next round
 should run it as an **independent control** — two instruments agreeing is what
 made round 30's duty figure trustworthy after I wrongly called its sampler
 broken.
+
+---
+
+# Rounds 37-38: it is neither the fill nor the join -- and the I/O question is finally settled, with a mechanism
+
+| candidate | measured | share of the 591.68 s host |
+|---|---|---|
+| expert pool fill (synchronous) | 23.1 s over 93 fills, **24-40 GB/s** | **3.9%** |
+| prefetch join (blocking wait) | **0.0 s**, mean 0 ms over 86 binds | **0.0%** |
+| GPU | 3.29 s | (0.6% of the stage) |
+| **unaccounted** | **~568 s** | **~96%** |
+
+Both were predicted to be the cause -- the fill at 0.85, the join at 0.80 -- and
+both were falsified. 24-40 GB/s is unified-memory speed, so the synchronous fills
+are memcpys from the decode LRU, not disk reads.
+
+## What this settles
+
+The expert reads -- 442 GB over the run -- are in **neither** path. They run in
+the **background prefetch thread's** `fill_layer`, concurrently, and the main
+thread **never waits** for them (join = 0.0 s over 86 binds). So disk time is
+genuinely **overlapped and hidden**, which is self-consistent with `io busy` at
+17.2% of wall.
+
+**The contested I/O question of rounds 24-37 now has a mechanism rather than only
+a ratio.** Ten rounds of I/O-flag experiments returned nulls because the reads
+were never on the critical path to begin with.
+
+## Where that leaves the time
+
+~568 s of **main-thread CPU work** inside `encode_moe_chain_mm_qx_k_auto`,
+against 3.29 s of GPU in the same stage. The remaining candidates, named by
+round 38's own pre-registered falsifier: the **GEMM encode** itself, and the
+`for kk in 0..k_positions` **per-slot loops**.
+
+## Recorded, not diagnosed
+
+The prefetch hit rate is **exactly one half** -- 21/43, then 43/86. A two-pool
+double buffer with one-layer lookahead should approach 100%, and a stable exact
+50% looks like systematic parity alternation. **Naming that mechanism now would
+repeat what this campaign has already paid for three times**: duty cycle and pool
+fill were each named and then falsified, and the 4.5x chunk lever was named and
+retracted before any measurement at all.
