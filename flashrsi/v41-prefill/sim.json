@@ -1224,6 +1224,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 29 duty-cycle gate was voided by its own falsifiers, so the measurement had to be re-taken with an instrument that neither samples nor perturbs",
+      "attempts": [
+        {
+          "action": "replace the 1 ms sampler with an exact union of busy intervals designated by the atomics prior values, and validate it against seeding, a known-answer 100%-duty region",
+          "rationale": "a gate that cannot be trusted is not a gate, and the cheapest way to earn trust is a region whose answer is known in advance",
+          "predicted": {
+            "detail": "written before measuring (round30.md): re-take round 29 gate with an exact union-of-intervals measurement instead of a sampler -- fetch_add returning 0 opens a busy interval, fetch_sub returning 1 closes it, no thread at all. Prediction left UNCHANGED at 0.66 because the hypothesis had not changed and re-deriving after a void measurement would be fitting. Added check: seeding must come back 0.95-1.00, a known-answer region, else the instrument is wrong whatever the prefill figure says",
+            "direction": "flat",
+            "magnitude": "0.66",
+            "metric": "I/O busy fraction during the first prefill pass"
+          },
+          "observed": {
+            "delta": "0.193",
+            "detail": "INSTRUMENT VALIDATED, KPI VOID, AND MY ROUND-29 DIAGNOSIS RETRACTED. The seeding check passed: 98.3% then 99.7%, against the required 0.95-1.00. And the two instruments AGREE across the whole series -- sampler vs exact: 100.0/98.3 at 4096, 43.3/43.4 at 16384, 19.2/19.3 at 32768, 9.3/9.5 at 81920. Two methods with completely different perturbation profiles, in two independent runs, give one curve. So the sampler was NOT biased and my round-29 verdict of broken instrument was WRONG; retracted. Busy fraction at the end of the first pass is 0.193 against a predicted 0.66, so far outside the 0.50-0.80 band. BUT THE KPI IS 252.7, which is -3.1% off the seven-reading family mean of 260.9 and outside the +-2.2% band, so by the pre-registered falsifier this round KPI is void as a drift anchor. The busy numbers are NOT voided with it: they are cross-validated by an instrument that has no thread.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE CAUSE OF THE KPI DROP IS NOT ESTABLISHED AND IS LABELLED UNEXPLAINED. I blamed round 29 KPI on its 1 kHz sampler thread. Round 30 has NO thread -- only two atomic RMWs per read, about 106496 x 2 x 150 ns under contention = ~32 ms -- against a shortfall of 8.2 KPI units, roughly 10 s of prefill. Three hundred times too small. The instrument cannot explain it, so that explanation is withdrawn rather than reused. Checked and NOT confirmed: Spotlight indexing IS enabled on the T7 Shield and mds_stores has burned 272 minutes of CPU this session, but it holds ZERO open handles on that volume and its CPU time is static across three consecutive samples, so there is no evidence it was active during this round. Checked and RULED OUT: the device itself, which still reads its uncached tail at 972 MB/s against the 958-971 originally measured, and pmset reports no thermal or performance warning ever recorded. Rounds 29 and 30 are the two lowest KPIs ever recorded AND the only two with duty instrumentation, which is a real correlation with no mechanism, so it stays an open confound rather than a conclusion. DID NOT ACT on the indexing finding: disabling it is shared-machine system state on a box other lanes use, so it is recorded for the user to decide rather than changed unilaterally. ALSO NOT CLAIMED, and this is why round 31 exists: 0.193 cannot be read as the duty cycle of DEVICE reads, because the measurement mixes RAM-served and device-served reads. During the window after seeding the implied instantaneous rate is 1758 MB/s, above the USB 3.2 Gen 2 practical ceiling of ~1050, so no amount of parallelism explains it and some reads must be returning from RAM. Fast reads contribute many bytes and few busy nanos, deflating the fraction and inflating the rate -- both in the direction that FLATTERS the duty-cycle hypothesis.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "instrument-only: exact busy-interval union in crates/ds4_metal/src/quantized_experts.rs, no sampler thread. A per-read duration classifier is already written and unbuilt in the tree for round 31.",
+              "target_value": 261
+            },
+            "metric": "I/O busy fraction during the first prefill pass",
+            "value": 0.193,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 30
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

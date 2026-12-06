@@ -1099,6 +1099,49 @@ fn duty_close() {
     }
 }
 
+/// Per-read DURATION classes, which decide something more basic than the duty cycle:
+/// whether an expert read is served by the device at all.
+///
+/// A 4.46 MB slice off this SSD takes ~7 ms; the same slice from RAM takes well under
+/// 1 ms. The duty-cycle measurement mixes the two, and that mixing is why it reports an
+/// instantaneous rate of 1758 MB/s during busy periods -- ABOVE the USB 3.2 Gen 2 link's
+/// ~1050 MB/s practical ceiling, so above what any amount of parallelism could explain.
+/// Fast reads contribute many bytes and few busy nanos, which deflates the duty fraction
+/// and inflates the implied rate, both in the direction that flatters the hypothesis.
+///
+/// If a large share of reads land in the fast class then the engine's "490 MB/s" is not a
+/// device rate at all but an average over RAM-served and device-served reads, and the
+/// baseline this campaign has used for twenty rounds is wrong.
+#[cfg(target_os = "macos")]
+pub(crate) static RD_FAST: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+pub(crate) static RD_MID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+pub(crate) static RD_SLOW: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+pub(crate) static RD_FAST_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+pub(crate) static RD_SLOW_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(target_os = "macos")]
+fn classify_read(nanos: u64) {
+    use std::sync::atomic::Ordering;
+    if nanos < 1_000_000 {
+        RD_FAST.fetch_add(1, Ordering::Relaxed);
+        RD_FAST_NS.fetch_add(nanos, Ordering::Relaxed);
+    } else if nanos < 4_000_000 {
+        RD_MID.fetch_add(1, Ordering::Relaxed);
+    } else {
+        RD_SLOW.fetch_add(1, Ordering::Relaxed);
+        RD_SLOW_NS.fetch_add(nanos, Ordering::Relaxed);
+    }
+}
+
 /// (busy nanos, wall nanos since the first expert read).
 #[cfg(target_os = "macos")]
 pub(crate) fn duty_stats() -> (u64, u64) {
@@ -1309,7 +1352,9 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
         done += n as usize;
     }
     duty_close();
-    PREAD_NANOS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    let el = t0.elapsed().as_nanos() as u64;
+    classify_read(el);
+    PREAD_NANOS.fetch_add(el, Ordering::Relaxed);
     PREAD_BYTES.fetch_add(len as u64, Ordering::Relaxed);
     let bucket = off >> 22;
     if bucket < PREAD_BUCKET_WORDS * 64 {
@@ -1329,7 +1374,7 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
         // there, and a switch with no counter on the path under test is how an arm
         // silently measures the wrong configuration.
         eprintln!(
-            "ds4_metal: expert reads {calls} over {distinct} distinct 4MiB regions              (re-read {:.2}x), {:.2} GiB, mean {:.0} MB/s per read; nocache armed={} failed={}; io busy {:.1}% of wall",
+            "ds4_metal: expert reads {calls} over {distinct} distinct 4MiB regions              (re-read {:.2}x), {:.2} GiB, mean {:.0} MB/s per read; nocache armed={} failed={}; io busy {:.1}% of wall; reads fast<1ms={} mid={} slow>=4ms={} (fast {:.0}s, slow {:.0}s)",
             calls as f64 / distinct as f64,
             bytes as f64 / (1024.0 * 1024.0 * 1024.0),
             bytes as f64 / (nanos as f64 / 1e9) / 1e6,
@@ -1339,6 +1384,11 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
                 let (busy, wall) = duty_stats();
                 100.0 * busy as f64 / wall.max(1) as f64
             },
+            RD_FAST.load(Ordering::Relaxed),
+            RD_MID.load(Ordering::Relaxed),
+            RD_SLOW.load(Ordering::Relaxed),
+            RD_FAST_NS.load(Ordering::Relaxed) as f64 / 1e9,
+            RD_SLOW_NS.load(Ordering::Relaxed) as f64 / 1e9,
         );
     }
     true
