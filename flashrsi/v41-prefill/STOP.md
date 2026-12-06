@@ -65,3 +65,54 @@ available regardless of the arithmetic:
   301.3 ms measurement contains.
 
 KPI 223.1 against target 409. The residue is a new contract, not another round.
+
+---
+
+## SECOND FIRING: the stop rule fired again at round 27
+
+Computed by hand from sim.json, because the `crsi` on PATH still cannot read
+`stop_consecutive_unrealised` and `go` still reports READY.
+
+    round 24  improved      pred +0.95  -> obs +0.05
+    round 25  inconclusive  pred +0     -> obs non-numeric   (skipped by the rule)
+    round 26  no-effect     pred 550    -> obs 2414          (unrealised)
+    round 27  no-effect     pred +98    -> obs +1.2          (unrealised)
+
+`stop_consecutive_unrealised` is **2**. Rounds 26 and 27 are two consecutive
+rounds with no realised prediction, with only an `inconclusive` between them and
+round 24, and the rule skips `inconclusive`. **The rule has fired.** No round 28
+is taken until the contract is renewed or replaced.
+
+The ceiling arm did NOT fire: it needs two consecutive rounds measuring prefill
+within 5% of 201 s, and prefill is at 299.9 s.
+
+### Why it fired is not noise, and that matters for what comes next
+
+Both misses were honest misses of real predictions, not bookkeeping:
+
+- round 26 predicted 550 MB/s per read and measured 2414, because the device I/O
+  was being done by `madvise`, not by `pread`.
+- round 27 predicted +98 KPI from moving that I/O into 32 parallel readers, and
+  measured +1.2, because concurrency rose 0.2 -> 7.4 and the aggregate did not
+  move: the storage path caps at ~490 MB/s for this access pattern regardless of
+  thread count.
+
+So the contract's own target is what is now in question. **324 corresponds to one
+pass over 148.77 GB at 740 MB/s**, and 740 MB/s is the figure from a benchmark
+that used `F_NOCACHE` and one fd per thread. Round 27 measured that it does not
+transfer to this code at matched concurrency. The target therefore rests on a
+rate that has never been demonstrated on the engine's own I/O path.
+
+### The one named, untested difference
+
+`F_NOCACHE`. The benchmark used it; the engine does not. Same device, same block
+size, and after round 27 the same concurrency. Streaming 148 GB through a 137 GB
+page cache forces continuous eviction that `F_NOCACHE` skips.
+
+It can only be tested with `DS4_EXPERT_MADVISE=0`, because with madvise on the
+I/O goes through the mmap and `F_NOCACHE` on the fd is irrelevant. Testing it
+alone would have measured nothing.
+
+Its rival, still unrefuted: candidate (c) narrow -- a lock held for the DURATION
+of each I/O caps aggregate throughput regardless of thread count, which is
+exactly the shape round 27 measured.
