@@ -111,3 +111,27 @@ without sudo); then re-run this recheck before the ABBA.
   EXPERT_CACHE=0. Rounds 35-36 ran EXPERT_CACHE=96 (their notes say so) --
   a protocol drift, which is the third falsifier's explanation.
 Rerun: ABBA exactly as pinned in the first addendum, EXPERT_CACHE=0.
+
+## Observed, ABBA rerun (2026-12-06 21:29-21:46Z, lease held, EXPERT_CACHE=0 = D as defined)
+prewarm 21:29-21:35 (rc 0). Four slots, 128 tokens, snapshot loop:
+| arm | build | C4 | batch wall | host |
+|---|---|---|---|---|
+| 1 | OLD 705934e | 7.624 | 72.2 s | quiet |
+| 2 | NEW HEAD    | 8.460 | 65.8 s | quiet |
+| 3 | NEW HEAD    | 6.317 | 84.6 s | load rising |
+| 4 | OLD 705934e | 1.203 | 428.8 s | load 10-17: another session's h3work/fit_bsl_pose.py (python3.11, x3) + Spotlight |
+All four arms byte-identical, sha256 b3d28506bea89b19, identical across slots.
+
+Reading: the clean pair (arms 1-2) has NEW 11% ABOVE OLD, so there is no code
+regression after 705934e: the prediction (OLD >= 8.3, NEW <= 7.2) is FALSIFIED.
+Arms 3-4 are contaminated by a CPU tenant that arrived mid-run and are not used
+for the comparison. NEW at 8.46 is within 5% of the 8.908 best; the 5.2-6.7
+readings of rounds 30-36 were taken with EXPERT_CACHE=96 (bench/v41_slots.py's
+default), which is not config D, and MOE_SLAB=0 + EXPERT_CACHE=96 now faults
+outright. The gap was protocol drift, not code and not page-cache warmth.
+
+Verdict: no-effect on the KPI (8.46 < 8.908 best), prediction unrealised, cause
+attributed. Protocol fix for every later round: the KPI reader must export
+DS4_V41_EXPERT_CACHE=0 with D (v41_slots.py's 96 default silently breaks D).
+Next: re-take C4 on a quiet host with D + EXPERT_CACHE=0 + BATCH_ATTN_OUT=1
+(round 34's +12.9% lever, measured only under the drifted protocol).

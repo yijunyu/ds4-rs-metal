@@ -1843,6 +1843,31 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "ABBA rerun of 705934e vs HEAD under D as defined (EXPERT_CACHE=0)",
+          "rationale": "the first run's faults traced to MOE_SLAB=0 + EXPERT_CACHE=96; D specifies EXPERT_CACHE=0",
+          "predicted": {
+            "detail": "HEAD regressed vs 705934e: OLD >= 8.3, NEW <= 7.2 under the round-24 env",
+            "direction": "down",
+            "magnitude": "-1.7",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "-0.448 vs best 8.908",
+            "metric": "C4",
+            "notes": "ABBA OLD 7.624 / NEW 8.460 / NEW 6.317 / OLD 1.203, all sha b3d28506bea89b19. Clean pair: NEW +11% over OLD => no code regression (prediction falsified). Arms 3-4 contaminated (load 10-17, another session's fit_bsl_pose.py). Cause of 5.2-6.7 in rounds 30-36: EXPERT_CACHE=96 instead of D's 0 (protocol drift); MOE_SLAB=0 + EXPERT_CACHE=96 now faults.",
+            "value": 8.46,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 37
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
