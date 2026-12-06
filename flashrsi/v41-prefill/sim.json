@@ -697,6 +697,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the chunked MXFP4 prefill reads 301.3 ms per token against the per-token path's ~618, once the benchmark's own bind wait is long enough to start the server it measures",
+      "attempts": [
+        {
+          "action": "edit: bench/v41_served_bench.py bind wait becomes DS4_V41_BIND_TIMEOUT with a 900 s default (measurement in the comment); then read the KPI on the frozen benchmark with DS4_MXFP4_MM_ID=1, flag still opt-in",
+          "rationale": "round 17 measured the server binding at 360 s against the harness's hardcoded 300 s, so the reader was raising on its own instrument and no engine number had ever reached it",
+          "predicted": {
+            "detail": "written before measuring (0eae100): the reader returns a number instead of raising, and prints about +250 ms/token saved. Falsifiers: over +500 means the reader caught a KV-reused prefill and is itself broken; under +150 means round 12 414.5 s was page-cache luck; a 3000 s timeout or another bind failure means the bind default needs more margin",
+            "direction": "up",
+            "magnitude": "+250",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+319",
+            "detail": "KPI 254.7 (prefill 301.3 ms/token at 96 slots/layer), against the predicted +250 -- realised, and the magnitude within 2%. The round completed in 22 min after the DS4_V41_BIND_TIMEOUT edit; the server bound and the reader returned a number instead of raising. The over-+500 falsifier was checked explicitly and did NOT fire, with a reason: the warm-up request logged reusable=0.0% would_prefill=1019 and prefill=289912.4 ms (284.5 ms/token, a fresh cold prefill), the measured request logged reusable=100.0% would_prefill=0 yet still prefill=306979.6 ms (301.3 ms/token). Those two readings of the same request CONTRADICT each other -- kvstats says there is nothing to prefill while the profiler bills a full one -- but they agree with the fresh prefill to within 6%, so whichever line the reader regex took, the number is a real prefill cost and not a cached near-zero. That contradiction is itself worth a round: it means the KV-reuse accounting and the profiler disagree about what a second request on the same prompt costs.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "not run",
+              "not_claimed": "ATTRIBUTION TO THE FLAG. 254.7 was measured today with DS4_MXFP4_MM_ID=1; the -64.3 it is compared against was measured on 2026-12-05 in round 10 ABBA, on a different day and a different page-cache state. This is a cross-day comparison, not a paired A/B, so the flag is not yet established as the cause of the move. Also not claimed: that the chunked path is proven correct -- the correctness evidence and its weakness are recorded in rounds 13 and 16, no independent engine has arbitrated, and the flag stays opt-in",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "one harness edit: bench/v41_served_bench.py bind wait is now DS4_V41_BIND_TIMEOUT, default 900 s, with the 360 s measurement in its comment",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": 254.7,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 18
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
