@@ -937,6 +937,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "whether ExpertCache::ensure pays the device twice per expert byte by madvising WILLNEED and then preading the same range -- unresolved, because the counter that would show pread_span is taken does not print on the served prefill path",
+      "attempts": [
+        {
+          "action": "stage-1 gate only: run the frozen reader with DS4_V41_COST=1 and read ds4-cost-pread. No edit, because the line never appeared",
+          "rationale": "seeding runs ~32 concurrent readers already and still reaches only 480 MB/s, below a single-threaded os.read loop, so the cost is in the read path; madvise+pread over the same bytes is the visible candidate, but its precondition had to be verified first",
+          "predicted": {
+            "detail": "written before measuring (2af840d): stage 1 is a GATE, not an edit. Run the frozen reader with DS4_V41_COST=1 and read ds4-cost-pread: spans/taken/declined. Predicted taken/(taken+declined) over 0.9, which would justify stage 2 (skip the redundant madvise(WILLNEED) on the pread path). If declined dominates, the hypothesis is dead and NO edit is made. Hypothesis: ensure() madvises each expert slice WILLNEED and then preads the same bytes, paying the device twice, which would explain seeding and prefill both sitting near half the measured sequential rate",
+            "direction": "up",
+            "magnitude": "+350",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+5.2",
+            "detail": "THE GATE DID NOT FIRE, so no edit was made. DS4_V41_COST=1 produced no ds4-cost-pread line at all: print_cost lives in v41_step.rs on the V4.1 decode-step path, and the served chunked-prefill path this benchmark uses never reaches it. The counter exists and is unreachable here, so whether pread_span is taken on this model is STILL UNKNOWN and the double-read hypothesis is neither confirmed nor refuted. By the rule that a switch needs a counter proving it fired, the madvise line stays untouched. WHAT THE RUN DID BUY, and it is worth more than the gate: a third KPI reading at the 40 GB default. KPI 259.9 (prefill 296.1 ms/token; request 1 304841.7 ms, request 2 301742.0 ms) against round 18 five hours earlier on the identical configuration at 254.7 (289912.4 / 306979.6). The two KPI readings agree to 2.0% and the request-2 prefills to 1.7%. Seeding is the noisy part: 74.9 s here against 84.8 s in round 18, 13% apart, which also softens the precision I claimed in this round prediction -- the seeding rate family is 472/483/534 MB/s against 958/2 = 479, so plus or minus 6%, not the 1-2% the prediction implied. Peak RSS 110.6 GB; swap fell 7943 to 5814 MB.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "the gate question. taken vs declined is unmeasured, not answered, and no code was changed on the strength of a hypothesis whose precondition is unverified. ALSO A CORRECTION AGAINST MY OWN EARLIER CAUTION: round 20 was recorded with not_claimed \"the sign is not established ... a 12.4% move against a pre-declared 10-20% drift band cannot settle a sign from one point against one point\". That drift band was a guess and it was too generous. Two readings on the identical 40 GB configuration five hours apart differ by 2.0%, so the harness repeatability is about 2%, and round 20 223.1 sits 13.5% below the 40 GB mean of 257.3 -- far outside it. Round 20 regression at 90 GB is REAL, and I understated it. The page-cache-starvation explanation for it remains a hypothesis.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "no code edit; one frozen-reader run with DS4_V41_COST=1, port pre-flight and capacity canary",
+              "target_value": 324
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": 259.9,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 23
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
