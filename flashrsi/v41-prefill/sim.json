@@ -28,7 +28,7 @@
               "target_value": 409
             },
             "metric": "prefill ms per token saved off 556",
-            "value": 188.0,
+            "value": 188,
             "verdict": "no-effect"
           },
           "provenance": {
@@ -233,7 +233,7 @@
               "target_value": 409
             },
             "metric": "prefill ms per token saved off 556",
-            "value": 153.0,
+            "value": 153,
             "verdict": "no-effect"
           },
           "provenance": {
@@ -315,7 +315,7 @@
               "target_value": 409
             },
             "metric": "prefill ms per token saved off 556",
-            "value": -72.0,
+            "value": -72,
             "verdict": "regressed"
           },
           "provenance": {
@@ -542,8 +542,8 @@
             "metric": "prefill ms per token saved off 556"
           },
           "observed": {
-            "delta": "+330.3",
-            "detail": "llama.cpp (CPU, --no-repack, same GGUF and prompt) greedy continues 'e sheets themselves had moved across the whole landscape' = the chunked path; DS4_MXFP4_MM_ID flipped default-on; KPI reader: measured prefill 295501.2 ms (warm-up 288636.3) = 290.0 ms/token -> 266.0 saved off 556",
+            "delta": "+11.3",
+            "detail": "llama.cpp (CPU, --no-repack, same GGUF and prompt) greedy continues 'e sheets themselves had moved across the whole landscape' = the chunked path; DS4_MXFP4_MM_ID flipped default-on; KPI reader: measured prefill 295501.2 ms (warm-up 288636.3) = 290.0 ms/token -> 266.0 saved off 556 | CORRECTED 2026-12-06T16:05Z: the +330.3 delta was taken against -64.3, this session's own last reading, not the campaign's. A parallel session had already measured the same configuration (DS4_MXFP4_MM_ID=1) at 254.7 in round 18 and ABA-attributed it in round 19, and the campaign's latest is 223.1 (round 20, 90 GB cache). Against round 18 this is +11.3, inside the recorded drift: a reproduction, not a gain. What is new is only the arbitration (llama.cpp sides with the chunked path) and the default flip. The KPI run (15:35-15:57Z) overlapped round 21/22 device-rate measurements by the other session; see CONTENTION-2026-12-06.md.",
             "guards": {
               "census_moved": "none",
               "corpus": "no dump",
@@ -557,7 +557,7 @@
             },
             "metric": "prefill ms per token saved off 556",
             "value": 266,
-            "verdict": "improved"
+            "verdict": "no-effect"
           },
           "provenance": {
             "domain": "v41-prefill",
@@ -884,7 +884,7 @@
               "target_value": 355
             },
             "metric": "sequential-over-scattered expert-read bandwidth ratio",
-            "value": 1.0,
+            "value": 1,
             "verdict": "no-effect"
           },
           "provenance": {

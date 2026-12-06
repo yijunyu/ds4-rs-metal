@@ -56,3 +56,12 @@ KPI (./flashrsi/v41-prefill/kpi_prefill_ms.sh -v, flag unset):
 - predicted "+250" saved; observed 266.0 (1.06x). Target 409 not met: the
   150 s gate needs 147 ms/token, another 143 ms/token off.
 Verdict: improved.
+
+## Correction (2026-12-06 16:05Z)
+The "+330.3" was taken against -64.3, this session's own last reading. The
+campaign (a parallel session, rounds 14-23) had already read 254.7 with
+DS4_MXFP4_MM_ID=1 in round 18 and attributed it to the flag by ABA in round 19.
+266.0 vs 254.7 is +11.3, within drift: a reproduction, recorded as no-effect.
+New in this round: only the llama.cpp arbitration and the default flip. The
+target the campaign now runs against is 324 (spec.json v3), not 409. The KPI run
+overlapped round 21/22's device-rate measurements: see ../CONTENTION-2026-12-06.md.
