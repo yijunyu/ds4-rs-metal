@@ -35,3 +35,17 @@ v41-prefill run: its 156 GB T7 stream evicts the Coder pages).
 - byte identity: both arms sha256 b3d28506bea89b19, else the arm is void.
 Magnitude for the KPI if NEW is fixed by the bisect: back to ~8.9, i.e. +0 against
 the recorded best; the round's value is attribution, not a new high.
+
+## Addendum before measuring (2026-12-06 20:06Z) -- protocol pinned, predictions unchanged
+Round 24's environment, reconstructed from benchmarks/v41/state.json rows 2482 (D)
+and 2653 (row 229):
+  D = trio (EXPERT_CACHE=0 MOE_SLAB=0 PIN_WINDOWS=1 DEVICE_ROUTE=1)
+      + MERGE=1 PHASE_ATTN_OUT=1 PHASE_ATTN_HEADS=1
+  + PIN_EXPERTS=1 SERVE_BATCH=1 BATCH_PROJ=1 BATCH_CHAIN=1 BATCH_CHAIN_PROJ=1
+    CHAIN_B_SHEXP_N=1 PREFIX_CACHE=1 PREFIX_DISK=/Volumes/Data/coder/v41-prefix COST=1
+  (all DS4_V41_-prefixed), the "2-minute snapshot loop".
+Both arms run exactly this. Note for the reading: rounds 34-36 ran with
+EXPERT_CACHE=96 (bench/v41_slots.py's default) and batch walls of 763-1112 s,
+not D's EXPERT_CACHE=0 and the ~2-minute snapshot loop. If NEW reads ~8.9 under
+this env, the 5.9-6.7 "regression" was a protocol drift, not code and not warmth
+(the third falsifier above).
