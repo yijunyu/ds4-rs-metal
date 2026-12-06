@@ -70,3 +70,45 @@ LEVEL round: magnitude and delta both LEVELS.
   claim I have not verified; even if the caches must be sequential, the MoE
   expert matmuls for 1019 tokens might not be. Establishing that is a separate
   round and probably a separate contract.
+
+---
+
+## Sharpened BEFORE the measurement landed, from reading the batched path
+
+Written while round 32 was still loading the model, so this is a pre-measurement
+refinement and not a post-hoc story. Timestamped by its commit.
+
+First, the "no batched prompt shortcut" claim in `prefill`'s comment **holds**,
+and not for lack of machinery. `decode_step_batch` exists, but its signature
+takes `pos: u32` -- **one shared position for all N tokens** -- and it refuses two
+tokens in the same slot: *"each token needs its own device mirror, because a
+shared slot shares the KV ring"*. A prompt's 1019 tokens violate **both**: same
+slot, 1019 different positions. So the existing batch path batches across
+**sequences**, never across positions, and prefill genuinely cannot reuse it.
+
+Second, and more useful, the same doc comment names the structure:
+
+> *"Phase B (the MoE tail) keeps one buffer per slot, **because expert ids are
+> host-side and the tail cannot be encoded until the router's rows are
+> readable**." … "at most 2 submissions per layer"*
+
+**The expert ids live on the host.** So within every layer the GPU must finish the
+router before the host can read those rows and only then encode the expert
+matmuls. That is a GPU -> host -> GPU serialisation point **per layer**, and a
+prefill pays it **43 x 1019 = 43,817 times**.
+
+If that is the 82%, it is a synchronisation structure rather than slow kernels,
+and it makes a **numeric** prediction the round can already test:
+
+- `cbs/step` **near 86** (2 submissions x 43 layers) confirms the per-layer
+  round-trip structurally. Near 1 refutes it and sends the question inside the
+  single buffer, as the existing falsifier says.
+- GPU-busy should be LOW for the same reason, which is the same direction as the
+  0.20 already predicted -- so this does not give that prediction a second,
+  easier way to be called right. The 0.20 band stands as written, 0.10-0.40.
+
+What this does NOT do is make batching available. It explains why the sequential
+walk is expensive without showing that the walk can be made parallel; the KV-ring
+and shared-position constraints above are exactly what would have to be broken,
+and breaking them is a correctness question about V4.1's caches, not a
+scheduling one.
