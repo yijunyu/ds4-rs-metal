@@ -55,3 +55,29 @@ expert cache, which is meaningless at EXPERT_CACHE=0, and bench/v41_slots.py has
 defaulted to 96 since the 2026-11-12 protocol amendment. Round 24 therefore ran
 EXPERT_CACHE=96 with D's other flags; both arms here leave it at that default.
 The EXPERT_CACHE=96-vs-0 remark above does not explain anything and is withdrawn.
+
+## Observed (2026-12-06 20:08-20:58Z, lease held, :8017 not running, no other ds4/llama tenant)
+- prewarm: 72.44 GB in 262.8 s (all experts + dense + 375 per-token rows).
+- arm 1 OLD (705934e) and arm 2/3 NEW (HEAD) under the round-24 environment: every
+  slot fails after the first token, "decode fault after 1 tokens: no finite logit
+  (NaN/Inf) -- faulted command buffer". Both builds fail identically, so no C4.
+- without the prefix snapshot the PREFILL faults the same way (rules out the
+  2026-11-24 snapshot).
+- single-slot flag bisection (NEW, snapshot on, 8 tokens):
+    PIN_WINDOWS=1 alone        ok, 0.044 tok/s (no slab, cold)
+    DEVICE_ROUTE=1 alone       ok, 0.149 tok/s
+    MOE_SLAB=0 alone           FAULT
+    trio, D, D+PIN_EXPERTS     FAULT
+  => DS4_V41_MOE_SLAB=0 is sufficient to fault, on the build that read 8.908.
+- host state: 47.9 GB wired with no process accounting for it; IOAccelerator
+  "Alloc system memory" 107.2 GB; iogpu.wired_limit_mb = 0 (default); several
+  <defunct> processes 1-2 days old; last boot 2026-11-27 21:38. Rounds 34-36
+  (2026-12-01) ran config D (MOE_SLAB=0) without faulting, so this is recent.
+
+Verdict: inconclusive. The code-vs-environment question is answered for TODAY's
+host -- the old code faults too, so the present failure is environmental -- but
+C4 could not be read for either arm. Leading hypothesis (unverified): ~48 GB of
+leaked GPU-wired memory plus MOE_SLAB=0's no-copy expert windows (66 GB) exceed
+the default GPU wired budget. Next: reclaim the wired memory (find the holder, or
+reboot -- user's decision), confirm MOE_SLAB=0 no longer faults, then rerun the
+ABBA exactly as pinned above.
