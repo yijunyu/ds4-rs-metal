@@ -81,3 +81,18 @@ leaked GPU-wired memory plus MOE_SLAB=0's no-copy expert windows (66 GB) exceed
 the default GPU wired budget. Next: reclaim the wired memory (find the holder, or
 reboot -- user's decision), confirm MOE_SLAB=0 no longer faults, then rerun the
 ABBA exactly as pinned above.
+
+## Recheck (2026-12-06 21:22Z, quiet host, lease held)
+Single slot, NEW, snapshot, DS4_V41_MOE_SLAB=0 alone: FAULT again. The server log
+shows the failing step took 77357.6 ms wall against 85.8 ms GPU-busy -- the
+command buffer sat ~77 s waiting, i.e. it was killed by the GPU watchdog while
+its no-copy expert windows paged in from the USB disk, not by a numeric error.
+MOE_SLAB=0 binds the mmap'd file directly; it is only viable while the 66 GB of
+expert pages stay resident. At 20:13 a full prewarm ran right before arm 1 and
+it still faulted, so the pages did not stay resident: with ~43-48 GB of
+driver-held wired memory (IOAccelerator "Alloc system memory" 40-46 GB while
+"In use" was 0.03 GB, no live or dead client owning it) plus the 27.7 GB expert
+cache, 66 GB of expert pages no longer fit in the page cache of a 128 GB box.
+On 2026-12-01 (rounds 34-36) the same config ran; the wired pool is the change.
+Unverified until the pool is reclaimed (reboot is the only reclaim I know of
+without sudo); then re-run this recheck before the ABBA.
