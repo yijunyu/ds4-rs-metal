@@ -574,6 +574,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the engine auto-enables DS4_CHUNK_COMMIT_EVERY=2 for prompts under 3000 tokens, a packing its own encoder declares to produce incorrect output; it faults a command buffer to an all-zero COMP region, and it has been active on every chunked measurement of this 1019-token benchmark",
+      "attempts": [
+        {
+          "action": "probe: run chunk_prefill_matches_per_token at K=1 on the MXFP4 model with DS4_MXFP4_MM_ID=1 and DS4_SSD_STREAM=1, 160-token synthetic prompt, 24 decode tokens",
+          "rationale": "round 13 showed the rounds 11-12 gate was inapplicable at K>1 by the repository's own documentation, so the identity that does admit no reassociation excuse -- chunk=1 -- was the one test never run on this model",
+          "predicted": {
+            "detail": "written before measuring (41351f7): chunk=1 is byte-identical over 24 decode tokens because each chunk is one position and admits no reassociation excuse; K=2/K=4 diverge and are not counted against the path; the KPI then reads about +250. Falsifiers: K=1 diverges (a real bug in the chunk driver, KPI stays unread); the test cannot open the MXFP4 model (inconclusive, change the instrument); the KPI reads under +150",
+            "direction": "up",
+            "magnitude": "+250",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "The comparison never ran, and the round premise was wrong twice over. (1) DecodeRunner refuses the model without DS4_SSD_STREAM=1 -- tensor data 156.00 GB against a 128.85 GB budget on this 137 GB box. That also settles round 13 retrospectively: llama.cpp with -ngl 0 could not have loaded 156 GB here, so the arbiter was doomed, not merely unlucky. (2) With streaming on, the chunked run aborted at 1534 s on the ChunkZeroFault guard: prefill chunk-prefill layer 2 COMP region exactly all-zero -- a command buffer silently faulted. The cause is a config NOTHING in the environment set: decode_runner.rs:2177 auto-sets DS4_CHUNK_COMMIT_EVERY=2 whenever init.len() <= SAFE_CE2_CAP (3000) and defer is on, while single_buffer_encoder.rs:5808 warns that any commit_every != 1 is an INVESTIGATION-ONLY config that PRODUCES INCORRECT OUTPUT. The engine enables, by default, a packing its own encoder declares wrong -- and it faulted. Because SAFE_CE2_CAP is 3000 and the campaign prompt is 1019 tokens, the benchmark chunked path has been running under commit_every=2 all along, which is a live confound for rounds 11-13. (3) The round premise that chunk=1 is the least-chunked configuration is backwards: the runtime prints init len 159 > chunk size 1 -- this will run MULTI-chunk (chunk_start>0), which is unvalidated and may be incoherent, contradicting the test file header that calls chunk=1 the K=1 validation path.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "not run",
+              "not_claimed": "that the chunk driver is correct or incorrect: the identity was never measured, because a config confound aborted the chunked arm first; and not that commit_every=2 caused rounds 11-12 outputs, only that it was active and is declared incorrect",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "chunk_prefill_matches_per_token builds and runs; it aborts in its chunked arm on the ChunkZeroFault guard",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": -64.3,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 14
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
