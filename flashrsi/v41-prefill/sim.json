@@ -861,6 +861,46 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "whether the 740 MB/s single-stream figure is the T7 device ceiling or only one reader's share of it, since every floor in this campaign is derived from it",
+      "attempts": [
+        {
+          "action": "five equal-volume concurrency arms N=1/2/4/8/1 over expert-sized slices with F_NOCACHE; three successive designs after the first two voided",
+          "rationale": "CEILING.md concluded 409 is unreachable by any engine change from a single-stream measurement, and concurrency is an engine change, so the denominator had to be checked before the target stood",
+          "predicted": {
+            "detail": "written before measuring: five equal-volume arms N=1/2/4/8/1 over 768 expert-sized slices, F_NOCACHE, trailing N=1 as drift control and contention canary. Predicted N=1 near 740, N=4 near 1030 MB/s, ratio 1.35, on the reasoning that USB 3.2 Gen 2 is a ~1.05 GB/s wire. Falsifiers: ratio under 1.10 means 740 IS the device ceiling and CEILING.md stands; ratio 1.30 or more means the single-stream number was NOT the ceiling, CEILING.md central claim was OVER-STRONG in the direction that flattered it, the floor moves toward 149 s and the original 409 becomes marginally reachable; the two N=1 arms disagreeing by more than |N4-N1| is VOID for contention; any arm over 2000 MB/s is RAM and VOID for caching",
+            "direction": "up",
+            "magnitude": "+1.35",
+            "metric": "N=4 over N=1 expert-read throughput ratio"
+          },
+          "observed": {
+            "delta": "not credited -- no valid measurement",
+            "detail": "VOID FOR CACHING on the pre-registered canary, three attempts, and I am stopping rather than iterating until a number looks right. (1) Drawing from the 138-156 GB tail: 4704/9439/13207/20539/4658 MB/s -- every arm RAM, because my own earlier plain `dd` runs and another lane 103 GB ds4-server had left that window resident. (2) Verifying each slice cold with a timed probe first: the PROBE WARMS WHAT IT VERIFIES -- A1 read 1885 MB/s on slices the probe had just measured under 1500 -- so a detector that destroys what it detects cannot screen this population. (3) No probing, every slice timed individually and classified warm or cold afterwards: the cold population is CONSUMED as the series runs (cold slices per arm 544, 300, 548, 708, then 87 of the same 768), so the arms face different mixes and are not comparable, and the cold-classified aggregates for N>=2 (1828, 2891, 3845 MB/s) exceed any plausible USB 3.2 Gen 2 rate and are not physical. The single physically credible number in the round is A1 cold aggregate 640.6 MB/s, which with round 21 warm 740 brackets the SINGLE-STREAM rate at 640-740 and is consistent with everything prior. Nothing here says whether CONCURRENCY raises it.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE QUESTION IS UNANSWERED, NOT ANSWERED IN MY FAVOUR. CEILING.md says 409 is unreachable on this storage BY ANY ENGINE CHANGE; that claim rests entirely on single-stream reads, concurrency IS an engine change, and this round failed to test it. The claim has been narrowed in CEILING.md on sight rather than left standing. The campaign KPI was not read this round, so the delta is non-numeric: an absence of observation is not an observation of zero. Also not claimed: that the N>=2 numbers mean concurrency helps -- they are cache throughput and say nothing about the T7.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "no engine edit; three successive synthetic I/O designs, GPU untouched, all void",
+              "target_value": 324
+            },
+            "metric": "N=4 over N=1 expert-read throughput ratio",
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 22
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

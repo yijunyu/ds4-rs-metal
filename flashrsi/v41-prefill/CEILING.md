@@ -65,9 +65,24 @@ measured scattered rate and AT the sequential ceiling. Even perfect, cache-free,
 perfectly sequential, zero-compute streaming of the expert set lands at 154 s --
 over the gate -- and the real access pattern floors at 231 s.
 
-**409 is unreachable on this storage by any engine change.** It is a bandwidth
-wall, the same shape as the GLM-5.2 capacity wall, and it is consistent with the
-already-recorded finding that this KPI is disk-bound off USB.
+**409 is unreachable on this storage at the SINGLE-STREAM device rate.** It is a
+bandwidth wall of the same shape as the GLM-5.2 capacity wall, consistent with
+the already-recorded finding that this KPI is disk-bound off USB.
+
+> **NARROWED 2026-12-06, same day, on sight.** This section first read "by any
+> engine change". That was over-strong, and over-strong in the direction that
+> flattered its own conclusion: every rate here was measured with ONE reader,
+> and issuing reads concurrently IS an engine change. Round 22 set out to test
+> whether concurrency raises the device rate and FAILED to -- three designs, all
+> void for caching, because on a 137 GB box holding a 156 GB file with another
+> lane resident at 103 GB, any slice that can be confirmed cold is warmed by the
+> act of confirming it. So the concurrent ceiling is UNKNOWN, not disproven, and
+> every floor below is a single-stream floor. If concurrency reaches the ~1.05
+> GB/s USB 3.2 Gen 2 wire, the floor becomes 142 s and the original 409 target
+> is marginally reachable after all. Settling it needs a cold page cache on a
+> quiet box, or the engine's own seeding phase re-issued with parallel readers --
+> which is the cleaner experiment, because seeding is 85-186 s of pure I/O on the
+> real path.
 
 ## What the campaign did achieve, in the same units
 
