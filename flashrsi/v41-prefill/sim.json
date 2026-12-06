@@ -1675,6 +1675,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 40 put 87% of the main threads prefill samples in a synchronous madvise whose own comment called it async readahead",
+      "attempts": [
+        {
+          "action": "issue the three MADV_WILLNEED hints from a detached thread behind DS4_CHUNK_MADV_ASYNC, and sample the main thread to confirm the blocking left it",
+          "rationale": "madvise only advises residency and never alters data, so the change is byte-identical by construction and the A/B measures scheduling alone",
+          "predicted": {
+            "detail": "written before measuring (round41.md): DS4_CHUNK_MADV_ASYNC=1 issues the three MADV_WILLNEED hints from a detached thread. Predicted the main threads madvise sample share at 0.05, band 0.00-0.15, down from 0.87 -- near-deterministic. The KPI was DELIBERATELY NOT the observable: round 39 returned 173.3 tok/s against a recorded band of 218.5-268.3, so the environmental spread is ~173-268 = 54% and a single uncounterbalanced pair would manufacture a mechanism. Falsifier 2 was registered in advance: if madvise leaves the main thread but the host time does not fall, the read is on the critical path BY NECESSITY and the thread will block later in fill_layer, which the pool timer already measures at 0.25s a layer and WOULD THEN SHOW NEAR 7s -- an outcome declared as valuable as a win because it converts a defect into a capacity wall",
+            "direction": "flat",
+            "magnitude": "0.05",
+            "metric": "share of main-thread samples under madvise with the flag on"
+          },
+          "observed": {
+            "delta": "0.00",
+            "detail": "PRIMARY PREDICTION HIT AT THE BANDS FLOOR, AND FALSIFIER 2 FIRED EXACTLY AS WRITTEN. The sample is verified in-phase (the capture loop re-sampled until prefill_chunk appeared in the stack, catching it at iteration 1 -- the previous attempt had landed in the LOAD phase, where a madvise share would have looked like a valid result from the wrong phase). Main thread: 6012 samples, ZERO madvise frames in its subtree, against 0.87 before; the 21476 madvise samples are now on the spawned threads. But the cost RELOCATED rather than vanished: the main thread is now 5892 of 6012 samples = 98% in semaphore_wait_trap, reached by chunk_layer -> encode_ffn_chain_k -> chunk_pool_bind -> fill_layer_from_lru -> _dispatch_semaphore_wait_slow. And the already-in-place pool timer reads [pool] L12-L15 fill 3.42 GB in 5.43-5.83s = 0.59-0.63 GB/s, against 0.08-0.14s at 24-40 GB/s before. Predicted near 7s in the falsifier, observed 5.4-5.8s, in the function the falsifier named.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "RETRACTS ROUND 40s DUPLICATION CLAIM. I wrote that the madvise duplicated the background prefetchs work synchronously on the critical path. It did not: the madvise WAS the mechanism that made fill_layer a warm-page memcpy at 24-40 GB/s, and the background prefetch was not covering it -- which is what the stubborn 50% hit rate had been telling me for three rounds. Remove the madvise and fill_layer does the reading itself, cold, at device speed. So the capacity-wall reading is now the supported one: 3.42 GB a layer must come off the device and whichever thread reads it blocks. NOT CLAIMED: any throughput result. Per-layer fill is 5.4-5.8s where the whole stage was 6.9s a layer before, which LOOKS like a modest improvement and is exactly the kind of number this campaign must not quote from one arm -- the spread is 54%, and round 42 runs the KPI as ABA so drift is visible. ALSO NOT CLAIMED: that 0.59-0.63 GB/s confirms the campaigns 490 MB/s device rate; it is ABOVE it, and the band that figure came from has already been voided once.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "DS4_CHUNK_MADV_ASYNC=1; /usr/bin/sample verified in-phase by re-sampling until prefill_chunk appeared",
+              "target_value": 324
+            },
+            "metric": "share of main-thread samples under madvise with the flag on",
+            "value": 0.0,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 41
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
