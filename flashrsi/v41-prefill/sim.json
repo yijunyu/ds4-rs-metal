@@ -1798,6 +1798,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the expert read achieves 576-630 MB/s where sequential dd on the same device gives 958, and fill_layers eight-way stripe faulting is preceded by a blocking MADV_WILLNEED that completes the work serially",
+      "attempts": [
+        {
+          "action": "skip the inner readahead so the stripe threads do the reading, single-variable against the already-measured arm",
+          "rationale": "a blocking readahead in front of parallel faulting makes the parallelism inert, and the comment itself records that the single-threaded loop had been ~83% of chunk prefill wall",
+          "predicted": {
+            "detail": "written before measuring (round44.md): quantized_experts.rs:1734 kicks what its comment calls ASYNC readahead for three whole tensor spans, then faults them in eight parallel stripes so the SSD queue stays deep. MADV_WILLNEED blocks on macOS, so the three calls read 3.42 GB serially on one thread and the stripe threads then fault already-resident pages. DS4_FILL_NO_READAHEAD=1 skips it, run with DS4_CHUNK_MADV_ASYNC=1 because the fill is only the reader there, giving a single-variable A/B against the arm rounds 41/42 already measured at 0.59-0.63 GB/s. Predicted per-layer fill throughput 0.90 GB/s, band 0.70-1.05, explicitly NOT past the 0.958 GB/s sequential-dd link rate. Registered as an arithmetic CONSEQUENCE and not a second prediction: 147.06 GB at 0.90 GB/s = 163s + ~38s engine = 201s = 197 ms/token = KPI ~359, passing 324 -- and declared to die with the first number if it missed",
+            "direction": "up",
+            "magnitude": "0.90",
+            "metric": "per-layer expert pool fill throughput, GB/s"
+          },
+          "observed": {
+            "delta": "0.66",
+            "detail": "MISSED BELOW THE BAND, AND FALSIFIER 1 FIRED. 129 fills (three 43-layer passes) at a mean of 0.66 GB/s, per-layer 0.61-0.63, against a predicted 0.90 with band 0.70-1.05 and a measured baseline of 0.61. The +8% is inside the fill-rate variation already seen (0.59-0.63 before, 0.61-0.63 now), so this is flat, not a small win. Skipping the inner readahead so the eight stripe threads do the reading themselves does NOT make the read faster: the stripe threads were not the limit. Stage this run 758.0s with disp=8376 over three passes, host 752.6s = 99.3%, GPU 0.7% -- the host share replicates a fourth time.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "MECHANISM RETRACTED, AND THE RETRACTION NEEDS A DISTINCTION I should not blur: the CODE SHAPE I described was correct -- the three MADV_WILLNEED calls do block, and they do complete the work before the eight-way stripe faulting runs, so that parallelism is indeed inert. What was WRONG is the PERFORMANCE claim built on it. Removing the serialization buys nothing, so either the stripe threads were already effective or this pattern caps near 0.62 GB/s regardless of queue depth. A correct structural reading does not license a throughput prediction, and I made that leap. The pre-registered KPI ~359 consequence dies with the first number, as it was declared to. AND THIS ANSWERS ROUND 43 AGAINST US: at the best rate seen, 147.06 GB takes 223s, plus ~38s engine = 261s = 256 ms/token = KPI ~300, still short of 324. So the target is NOT reachable by making the read faster at this access pattern, and the only remaining lever is READING FEWER BYTES. NOT CLAIMED: that fewer bytes is possible. 147.06 GB is the FULL 256-expert set a layer while only top-6 a token are needed; whether the union over 1018 tokens is smaller than 256 is a MEASUREMENT not yet taken, and the engine already loads an expert popularity profile, which means someone has thought about this before me. Round 45 measures the union before proposing anything.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "DS4_FILL_NO_READAHEAD=1 + DS4_CHUNK_MADV_ASYNC=1 against the measured 41/42 arm",
+              "target_value": 324
+            },
+            "metric": "per-layer expert pool fill throughput, GB/s",
+            "value": 0.66,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 44
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
