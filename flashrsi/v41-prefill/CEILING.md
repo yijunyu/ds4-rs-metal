@@ -118,3 +118,42 @@ Re-target to the storage floor rather than the 150 s gate: KPI unchanged
 declared stop that names the sequential rate as the absolute wall. A 150 s gate
 belongs to a different contract -- one whose first action is moving the model off
 USB, not editing the engine.
+
+---
+
+## CORRECTED 2026-12-06, same day, by round 26's instrument
+
+Everything above divides prefill time by the expert set read ONCE -- 148.77 GB --
+and concludes the storage cannot go faster. The byte count is wrong, and with it
+every rate in this file that describes the ENGINE.
+
+Measured: 106496 expert reads over 33024 distinct 4 MiB regions, re-read
+**3.22x**, 442.00 GiB across two requests, so **~237 GB per prefill**, not
+148.77 GB. The true device throughput is 237 GB / 300 s = **790 MB/s**, which is
+ABOVE the 740 MB/s expert-pattern benchmark and 82% of the 958 MB/s sequential
+rate.
+
+So the device is close to saturated and the "480 MB/s, only 65% of the device
+rate" gap that rounds 21-26 kept trying to explain **was an artefact of my own
+arithmetic**. The four candidates -- the serial madvise, the page-cache transit,
+the shared file descriptor, the `MTLBuffer` destination -- were explanations for
+something that was not happening.
+
+The file's central claim survives but changes meaning entirely. 150 s over
+148.77 GB still needs 992 MB/s, above every measured rate, so the 150 s gate is
+still out of reach ON ONE PASS. But the reachable move is no longer "make the
+storage faster"; it is **stop asking it for 3.22 passes**.
+
+And that resolves what this file could not: the **324 target IS the one-pass
+target.** 324 corresponds to prefill ~201 s, which is 148.77 GB at 740 MB/s --
+exactly one pass at the measured expert-pattern rate. The target was coherent
+all along; what was missing was the knowledge that the engine currently takes
+3.22 of them.
+
+Round 20 is re-explained too. Raising the slot cache 69 -> 156 per layer should
+have CUT re-reads and instead regressed 254.7 -> 223.1, because 90 GB of slots
+plus the page cache do not fit in 137 GB. The direction is fewer passes, not
+more slots.
+
+Not established: that the passes can be collapsed. That depends on the engine's
+chunking structure, which has not been read yet.

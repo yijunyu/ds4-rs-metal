@@ -1060,6 +1060,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "candidate (b) rested on how often an expert read is served by the page cache rather than the device, a quantity never measured, and both signs were live",
+      "attempts": [
+        {
+          "action": "instrument pread_span with bytes, nanos and a distinct-region bitmap, reported every 4096 calls instead of at a phase end",
+          "rationale": "gate the mechanism before editing on it, the way round 24 gated candidate (a), and report periodically because round 23 lost a round to a report placed on a path the served prefill never reaches",
+          "predicted": {
+            "detail": "written before measuring (7e3d7a4): a LEVEL round instrumenting candidate (b). Count bytes, nanos and distinct 4MiB regions inside pread_span, reported every 4096 calls rather than at a phase end. Predicted mean per-read bandwidth 550 MB/s, band 350-800, i.e. DEVICE-like, against a cache-like alternative an order of magnitude higher; secondary and unscored, a re-read factor of about 4. Falsifiers: above 5000 MB/s inverts (b); re-read at or below 1.1 means the 69-of-256 slot model is wrong; no line printed means the counters are in the wrong function; distinct above 40960 means the bitmap or the offsets are wrong",
+            "direction": "flat",
+            "magnitude": "550",
+            "metric": "mean per-read bandwidth inside pread_span during a 1019-token prefill (MB/s)"
+          },
+          "observed": {
+            "delta": "2414",
+            "detail": "PREDICTION MISSED AND THE ROUND OVERTURNED THE CAMPAIGN PREMISE. Final: 106496 expert reads over 33024 distinct 4MiB regions, re-read 3.22x and still climbing, 442.00 GiB, mean 2414 MB/s per read -- 4.4x the predicted 550 and outside the 350-800 band. Not above the 5000 cache-like threshold either, so falsifier 1 did not fire on its stated terms. THE SECONDARY PREDICTION WAS RIGHT: about 4, measured 3.22x. I judged it FALSIFIED mid-run off a partial series (1.00-1.12x at 36864 of 106496 reads) and said so to the user; that was a method error, because a cumulative re-read factor necessarily starts at 1.00 and rises, so any mid-run reading is biased low. Corrected on sight. WHAT THE ROUND ESTABLISHED: the 480 MB/s gap this campaign has been explaining since round 21 DOES NOT EXIST. It came from dividing prefill time by the expert set read ONCE (148.77 GB / 311 s = 478 MB/s). The engine actually reads 3.19x that -- 442 GiB over two requests, ~237 GB per prefill -- so the true device throughput is 237 GB / 300 s = 790 MB/s, ABOVE the 740 MB/s expert-pattern benchmark and 82% of the 958 MB/s sequential rate. The device is close to saturated. Candidates (a) madvise, (b) page-cache transit, (c) shared fd and (d) MTLBuffer destination were all explanations for an artefact of my own arithmetic. KPI 263.3 (prefill 292.7 ms/token), a fifth 40 GB reading: family 254.7/259.9/261.2/263.3/266.0, mean 261.0, 4.3% peak-to-peak. Peak RSS 98.5 GB, swap flat.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "NOT claimed: that the 3.22x passes can be collapsed. That depends on the engine chunking structure, which I have NOT read yet, and the arithmetic below is an extrapolation from a measured byte count, not a demonstrated gain. At 3.22x -> 2x prefill goes 298 s -> 149 s and the KPI to ~410; at 3.22x -> 1x, 92.6 s and ~465, against a target of 324. That makes it the first lever in this campaign that can reach the target, and also the reason to be careful with it. ALSO NOT claimed: any of the four candidate mechanisms. They are not merely unproven now, they are answers to a question that was not real. The madvise semantics probe written this round is accordingly NOT going to be run -- its result would decide nothing. RE-EXPLAINED: round 20 raising slots 69 -> 156 should have cut re-reads and instead regressed, because 90 GB of slots plus the page cache do not fit in 137 GB. So the direction is FEWER PASSES, not more slots. CARRIED FORWARD as the method lesson: do not judge a prediction against a cumulative counter read mid-run.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "instrument-only in crates/ds4_metal/src/quantized_experts.rs: PREAD_BYTES/PREAD_NANOS/PREAD_DISTINCT plus a 40960-bucket bitmap, reported every 4096 calls. No read path, kernel or routing touched. The KPI at 263.3 sits 0.9% off the family mean, so the instrument-only claim holds.",
+              "target_value": 324
+            },
+            "metric": "mean per-read bandwidth inside pread_span during a 1019-token prefill (MB/s)",
+            "value": 2414.0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 26
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

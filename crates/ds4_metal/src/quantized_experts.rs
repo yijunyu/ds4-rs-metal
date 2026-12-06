@@ -1024,6 +1024,31 @@ static GGUF_SRC: std::sync::RwLock<Vec<(usize, usize, std::fs::File)>> =
 #[cfg(target_os = "macos")]
 pub(crate) static PREAD_TAKEN: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+
+/// Bytes read, nanoseconds spent reading them, and which 4 MiB regions were touched.
+///
+/// The question these answer is whether an expert read is served by the DEVICE or by the
+/// page cache, and the two are an order of magnitude apart: one 4.46 MB slice is ~7 ms off
+/// this SSD and well under 0.5 ms from cache. A mean per-read rate therefore separates
+/// them without careful statistics. The region bitmap gives the re-read factor exactly,
+/// which a byte total cannot: 4 MiB buckets are close to one per expert tensor slice.
+#[cfg(target_os = "macos")]
+pub(crate) static PREAD_BYTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+pub(crate) static PREAD_NANOS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+pub(crate) static PREAD_DISTINCT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+/// 40960 buckets of 4 MiB = 160 GiB, which covers this file with room to spare. A bucket
+/// index past the end is counted in neither direction rather than wrapping, so an offset
+/// that is not file-relative shows up as a distinct count that cannot be right.
+#[cfg(target_os = "macos")]
+pub(crate) const PREAD_BUCKET_WORDS: usize = 640;
+#[cfg(target_os = "macos")]
+pub(crate) static PREAD_SEEN: [std::sync::atomic::AtomicU64; PREAD_BUCKET_WORDS] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; PREAD_BUCKET_WORDS];
 #[cfg(target_os = "macos")]
 pub(crate) static PREAD_DECLINED: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
@@ -1197,7 +1222,8 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
     let base = *base;
     let off = src as usize - base;
     let fd = f.as_raw_fd();
-    PREAD_TAKEN.fetch_add(1, Ordering::Relaxed);
+    let calls = PREAD_TAKEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let t0 = std::time::Instant::now();
     let mut done = 0usize;
     while done < len {
         let n = unsafe {
@@ -1212,6 +1238,28 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
             return false;
         }
         done += n as usize;
+    }
+    PREAD_NANOS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    PREAD_BYTES.fetch_add(len as u64, Ordering::Relaxed);
+    let bucket = off >> 22;
+    if bucket < PREAD_BUCKET_WORDS * 64 {
+        let mask = 1u64 << (bucket % 64);
+        if PREAD_SEEN[bucket / 64].fetch_or(mask, Ordering::Relaxed) & mask == 0 {
+            PREAD_DISTINCT.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    // Reported PERIODICALLY, not at the end of a phase: a report placed at the end of
+    // seeding never prints for a served prefill, which cost a whole round to find out.
+    if calls % 4096 == 0 {
+        let bytes = PREAD_BYTES.load(Ordering::Relaxed);
+        let nanos = PREAD_NANOS.load(Ordering::Relaxed).max(1);
+        let distinct = PREAD_DISTINCT.load(Ordering::Relaxed).max(1);
+        eprintln!(
+            "ds4_metal: expert reads {calls} over {distinct} distinct 4MiB regions              (re-read {:.2}x), {:.2} GiB, mean {:.0} MB/s per read",
+            calls as f64 / distinct as f64,
+            bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+            bytes as f64 / (nanos as f64 / 1e9) / 1e6,
+        );
     }
     true
 }
