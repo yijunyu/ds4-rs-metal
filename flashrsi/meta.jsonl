@@ -33,3 +33,4 @@
 {"ts":"2026-12-06T16:24:59Z","campaign":"v41-prefill","kind":"magnitude_miss","detail":"predicted +350, observed +5.2 (0.0x)"}
 {"ts":"2026-12-06T16:51:55Z","campaign":"v41-prefill","kind":"magnitude_miss","detail":"predicted +0.95, observed +0.05 (0.1x)"}
 {"ts":"2026-12-06T17:50:36Z","campaign":"v41-prefill","kind":"magnitude_miss","detail":"predicted +550, observed +2414 (4.4x)"}
+{"ts":"2026-12-06T18:17:02Z","campaign":"v41-prefill","kind":"magnitude_miss","detail":"predicted +98, observed +1.2 (0.0x)"}

@@ -1101,6 +1101,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the serial madvise(MADV_WILLNEED) loop performs all the expert device I/O at single-thread rate while the ~32 parallel pread threads only copy from RAM",
+      "attempts": [
+        {
+          "action": "run DS4_EXPERT_MADVISE=0 on the KPI, one arm against a family whose repeatability is +-2.2%",
+          "rationale": "a cold probe measured WILLNEED as a synchronous 560 MB/s page-in, and 560 single-threaded against a prefill's 490 MB/s accounts for the whole gap, so moving the I/O into the parallel readers should pay 1.51x",
+          "predicted": {
+            "detail": "written before measuring (1cfdfc7): candidate (a) with a confirmed mechanism. A cold probe established that madvise(MADV_WILLNEED) BLOCKS on macOS -- 479/477 ms per 256 MB uncached window = 560/563 MB/s, after which touching every page costs 0.5 ms, while demand faulting the same window costs 984/964 ms = 273/278 MB/s. Round 26 had shown the engine preads run at 2237-4874 MB/s on a pass where every read was a first touch, so the bytes were already in RAM. 560 MB/s single-threaded against a prefill 490 MB/s is the whole gap, so DS4_EXPERT_MADVISE=0 should move the I/O into the ~32 parallel preads. Predicted +98 KPI, band +50 to +130, which would clear the 324 target. Mechanism canary pre-registered: per-read bandwidth must FALL to about the device rate or below, else a gain is not from this mechanism",
+            "direction": "up",
+            "magnitude": "+98",
+            "metric": "KPI (v41 prefill composite)"
+          },
+          "observed": {
+            "delta": "+1.2",
+            "detail": "FALSIFIER 1 FIRED: no effect. KPI 264.5 against 263.3, and +1.1% off the six-reading family mean of 261.6 (254.7/259.9/261.2/263.3/264.5/266.0, 4.3% peak-to-peak), so inside the +-2.2% repeatability. First-request prefill 299.9 s against 304.8 s (round 26) and 302.0 s (round 24), a 0.7-1.6% move. THE CANARY FIRED HARD AND THAT IS THE YIELD: mean per-read bandwidth fell 2414 -> 247 MB/s overall and sat at 60-72 MB/s on the pure first pass, so the device I/O genuinely moved out of madvise and into the preads. That makes the effective concurrency computable, and it is the real finding. With madvise ON: 147 GB at 2414 MB/s is 61 s of SUMMED thread time over 304.8 s of wall, so concurrency 0.2 -- the 32 pread threads were nearly idle and the serial madvise did the work. With madvise OFF: 147 GB at 66 MB/s is 2227 s summed over 299.9 s wall, so concurrency 7.4. Concurrency rose from 0.2 to 7.4 and the AGGREGATE DID NOT MOVE: both land at ~490 MB/s. So the device-plus-page-cache path caps at ~490 MB/s for this access pattern independently of how many threads issue it, which is a conclusion about the storage path rather than about the engine.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "The mechanism was HALF right and the half that was right did not pay. madvise WAS doing all the device I/O serially -- the canary proves it -- but doing it serially cost nothing, because 32 parallel preads reach the same aggregate. The pre-registered not-claimed item is what held: 740 MB/s is the benchmark figure for one fd per thread and F_NOCACHE, and it does NOT transfer to this code. WHAT THIS LEAVES, and it is now a single named difference: my 638-740 MB/s benchmark used F_NOCACHE; the engine does not. Same device, same block size, and after this round the same concurrency. 148 GB streaming through a 137 GB page cache forces continuous eviction, which F_NOCACHE skips entirely. ORDERING INSIGHT worth more than this rounds number: F_NOCACHE can only work with madvise OFF. With madvise on, the device I/O goes through the MMAP and F_NOCACHE on the fd is irrelevant -- so testing F_NOCACHE alone, as my earlier plan had it, would have measured nothing and I would have recorded (b) as eliminated. One variable at a time is good discipline only when the variables are independent, and here they are not. Round 27 failing is what makes round 28 possible. ALSO still unrefuted: (c) in its narrow form, a lock held for the DURATION of each I/O, which would cap aggregate throughput regardless of thread count -- and that is exactly the shape of what was measured, so it is now a RIVAL to the F_NOCACHE explanation rather than a leftover.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "DS4_EXPERT_MADVISE=0 at runtime only; no code change in this round. The binary is the one built for round 26.",
+              "target_value": 324
+            },
+            "metric": "KPI (v41 prefill composite)",
+            "value": 264.5,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 27
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
