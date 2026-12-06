@@ -226,3 +226,32 @@ instrument printed a busy fraction without the wall it was a fraction of, and I
 filled the gap with process-start timestamps that include model load. The
 instrument now prints the wall. The worry was right for the wrong reason, and
 the right reason took a measurement.
+
+## Round 31's "not I/O-bound" is CONTESTED by round 32, same day
+
+Round 31 argued prefill is not I/O-bound because 93% of first-pass reads came
+from RAM and the KPI stayed in family. Round 32, with the same flags on the same
+file, moved the other way:
+
+| | round 31 | round 32 |
+|---|---|---|
+| slow (device-served) reads | 29,228 | **34,928** (+19%) |
+| prefill | 304.4 s | **343.9 s** (+39 s) |
+
+5,700 extra slow reads at the measured ~167 ms each over ~17 concurrency is ~56 s
+of wall: the same order and the same direction as the +39 s. **Device reads and
+prefill time moved together.**
+
+That is not a refutation. Round 32 carries an instrument that ran on every step
+while printing nothing, so part of its 39 s may be instrument cost that cannot be
+separated. Two points, one confounded.
+
+So the conclusion above is **downgraded from established to contested**, and the
+honest state is: round 31's within-run accounting (I/O ~18% of wall) and round
+32's between-run correlation (more device reads, more time) point opposite ways
+and neither has been separated from the other. What would settle it: two runs of
+the SAME binary differing only in how much the page cache holds, with the slow
+count read off each.
+
+The eight prefill wall-clocks in the four-mechanism table remain measured and
+unaffected by any of this.

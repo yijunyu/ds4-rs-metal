@@ -1306,6 +1306,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 31 showed ~82% of prefill wall is not I/O but could not say what it is, and the per-token cost counters are reset every step so a prefill's GPU/host split had never been accumulated",
+      "attempts": [
+        {
+          "action": "accumulate gpu_ns, command_buffers and host_charges across steps and report them periodically",
+          "rationale": "the bridge already measures GPU-busy correctly from Metal's own timestamps; what was missing was reading it across a phase rather than per token",
+          "predicted": {
+            "detail": "written before measuring (round32.md + its pre-measurement addendum): accumulate across steps what the bridge already measures correctly -- gpu_ns from Metal GPUEndTime-GPUStartTime, command_buffers, host_charges -- and report every 128 steps. Predicted GPU-busy at 0.20 of per-step wall, band 0.10-0.40, on the strength of this repo having already measured V4.1 DECODE as host-bound with the GPU at ~15%. Addendum predicted cbs/step near 86 from the source comment that expert ids are host-side so the MoE tail cannot be encoded until the router rows are readable, at 2 submissions per layer x 43 layers",
+            "direction": "flat",
+            "magnitude": "0.20",
+            "metric": "GPU-busy as a fraction of per-step wall during prefill"
+          },
+          "observed": {
+            "delta": "unmeasured",
+            "detail": "THE METRIC IS UNMEASURED: zero `ds4_metal: steps` lines printed. Root cause is MY INSTRUMENT, not the engine: the report was gated on `n % 128 == 0` alone, which cannot distinguish 0 calls from fewer than 128. I read zero lines as proof the served route never reaches V41DecodeSession::step and wrote TWO code changes plus a lesson on that diagnosis; both diagnoses are RETRACTED as unsupported. The binary did contain the format string (strings target/release/ds4-server shows ms/step wall once) and gen.rs:234 routes AnyRunner::Ds41 to generate_ds41, which does call session.prefill, so the path I instrumented is the served one. The disk-snapshot hypothesis is also excluded: v41_disk_snapshot_path needs DS4_V41_PREFIX_DISK, which the harness does not set. Worse for this round: the accumulation block RAN on every step while printing nothing, bridge.cost() included, so its cost cannot be separated from anything else and this KPI is void as evidence either way. KPI 218.5 (prefill 337.5 ms/tok) against a family of 255.2-266.6 -- the worst reading the campaign has recorded.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "DOES NOT establish where prefill time goes; the GPU/host split remains unread after two rounds of trying. AND IT PARTLY UNDERMINES ROUND 31: slow (device-served) reads rose from 29228 to 34928, +19%, while prefill rose 304.4 s to 343.9 s, +39 s. 5700 extra slow reads at the measured ~167 ms each over ~17 concurrency is ~56 s of wall -- the same order and the same direction. Round 31 argued prefill is NOT I/O-bound because 93% of first-pass reads came from RAM and the time did not change; round 32 shows device reads and time moving together. Two points, one of them carrying an unseparable instrument cost, so NEITHER side is settled -- but round 31s conclusion is downgraded from established to contested, in STOP.md and in memory, rather than left standing. Instrument fixed for round 33: both step funnels (decode_step and decode_step_batch) are counted separately and the report NAMES which fired, and it reports at calls 1, 8, 64 then every 128 so absence of evidence can never again read as evidence of absence.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "instrument-only, and the instrument did not report",
+              "target_value": 261
+            },
+            "metric": "GPU-busy as a fraction of per-step wall during prefill",
+            "value": 0,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 32
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

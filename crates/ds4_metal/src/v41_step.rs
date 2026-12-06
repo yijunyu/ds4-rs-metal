@@ -578,6 +578,53 @@ impl<'a> Weights<'a> {
 /// prefetched out of sight of it -- and `PrecomputedRows` supplies them for an
 /// export that ships the table without the addressing that reaches a row.
 #[allow(clippy::too_many_arguments)]
+/// Per-step accounting for a prefill, summed ACROSS steps.
+///
+/// Placed on BOTH step funnels, with a counter each, because every single-funnel guess
+/// has been wrong. First attempt: `V41DecodeSession::step` -- the report printed zero
+/// times, because gen.rs has eight `prefill` call sites and ten `emit_profile` sites
+/// across several routes and the served one does not reach that wrapper. Second guess:
+/// `decode_step` as "the funnel every route shares" -- but it has exactly ONE caller,
+/// that same wrapper, so it cannot run either. The served route most likely takes
+/// `V41DecodeSession::step_batch` -> `decode_step_batch` (gen.rs calls it directly),
+/// batched even at one slot.
+///
+/// So neither funnel is assumed. Both are counted, and the report NAMES which one
+/// fired. A report that cannot say whether it is on the path that ran is how two
+/// rounds were spent here: an instrument has to carry the evidence that it fired.
+///
+/// What is accumulated is what the bridge already measures correctly: `gpu_ns` from
+/// Metal's `GPUEndTime - GPUStartTime` -- GPU-busy, not wall clock. `V41DecodeSession::step`
+/// calls `bridge.reset_cost()` on entry, so per-token costs never accumulated anywhere
+/// and a prefill's GPU/host split had never been read.
+pub(crate) static STEP_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static STEP_WALL_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static STEP_GPU_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static STEP_CBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static STEP_HOST_CHARGES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static BATCH_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static BATCH_CALLS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static BATCH_WALL_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static BATCH_GPU_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static BATCH_CBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static BATCH_HOST_CHARGES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// REPORTED FROM THE FIRST CALL, not every 128th. The previous threshold was
+/// `n % 128 == 0` alone, and that is why a round was lost: the report printed zero
+/// times and I read that as "this path never ran", when it equally means "ran fewer
+/// than 128 times". A report that only speaks after 128 events cannot tell absence of
+/// evidence from evidence of absence -- so it speaks at 1, 8 and 64 as well.
+fn due(n: u64) -> bool {
+    n == 1 || n == 8 || n == 64 || n % 128 == 0
+}
+
 pub fn decode_step<T: StepTap>(
     bridge: &V41Bridge,
     src: &V41Source<'_>,
@@ -591,6 +638,7 @@ pub fn decode_step<T: StepTap>(
     tap: &mut T,
     capture: bool,
 ) -> Result<(Vec<f32>, StepReport)> {
+    let step_t0 = std::time::Instant::now();
     let w = Weights { src };
     // Once per step, before any layer: the history advances inside this call,
     // so asking per engram layer would consume two positions a token.
@@ -1559,6 +1607,28 @@ pub fn decode_step<T: StepTap>(
     }
     tap.see(pos, N_LAYER, Stage::Logits, &out)?;
     print_cost(bridge);
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        let c = bridge.cost();
+        let n = STEP_N.fetch_add(1, Relaxed) + 1;
+        STEP_WALL_NS.fetch_add(step_t0.elapsed().as_nanos() as u64, Relaxed);
+        STEP_GPU_NS.fetch_add(c.gpu_ns, Relaxed);
+        STEP_CBS.fetch_add(c.command_buffers as u64, Relaxed);
+        STEP_HOST_CHARGES.fetch_add(c.host_charges as u64, Relaxed);
+        if due(n) {
+            let wall = STEP_WALL_NS.load(Relaxed).max(1);
+            let gpu = STEP_GPU_NS.load(Relaxed);
+            eprintln!(
+                "ds4_metal: steps {n} via decode_step | {:.1} ms/step wall, {:.1} ms/step \
+                 GPU-busy ({:.1}% of step wall) | {:.1} cbs/step, {:.1} host charges/step",
+                wall as f64 / 1e6 / n as f64,
+                gpu as f64 / 1e6 / n as f64,
+                100.0 * gpu as f64 / wall as f64,
+                STEP_CBS.load(Relaxed) as f64 / n as f64,
+                STEP_HOST_CHARGES.load(Relaxed) as f64 / n as f64,
+            );
+        }
+    }
     Ok((out, report))
 }
 
@@ -1624,6 +1694,7 @@ pub fn decode_step_batch<T: StepTap>(
     tap: &mut T,
     capture: bool,
 ) -> Result<(Vec<Vec<f32>>, Vec<StepReport>)> {
+    let batch_t0 = std::time::Instant::now();
     let n_tokens = tokens.len();
     if n_tokens == 0 {
         bail!("decode_step_batch: zero tokens");
@@ -3380,6 +3451,33 @@ pub fn decode_step_batch<T: StepTap>(
         );
     }
     print_cost(bridge);
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        let c = bridge.cost();
+        let n = BATCH_N.fetch_add(n_tokens as u64, Relaxed) + n_tokens as u64;
+        BATCH_CALLS.fetch_add(1, Relaxed);
+        BATCH_WALL_NS.fetch_add(batch_t0.elapsed().as_nanos() as u64, Relaxed);
+        BATCH_GPU_NS.fetch_add(c.gpu_ns, Relaxed);
+        BATCH_CBS.fetch_add(c.command_buffers as u64, Relaxed);
+        BATCH_HOST_CHARGES.fetch_add(c.host_charges as u64, Relaxed);
+        if due(BATCH_CALLS.load(Relaxed)) {
+            let calls = BATCH_CALLS.load(Relaxed).max(1);
+            let wall = BATCH_WALL_NS.load(Relaxed).max(1);
+            let gpu = BATCH_GPU_NS.load(Relaxed);
+            eprintln!(
+                "ds4_metal: steps {n} via decode_step_batch ({} calls, {:.2} tok/call) | \
+                 {:.1} ms/call wall, {:.1} ms/call GPU-busy ({:.1}% of call wall) | \
+                 {:.1} cbs/call, {:.1} host charges/call",
+                calls,
+                n as f64 / calls as f64,
+                wall as f64 / 1e6 / calls as f64,
+                gpu as f64 / 1e6 / calls as f64,
+                100.0 * gpu as f64 / wall as f64,
+                BATCH_CBS.load(Relaxed) as f64 / calls as f64,
+                BATCH_HOST_CHARGES.load(Relaxed) as f64 / calls as f64,
+            );
+        }
+    }
     Ok((outs, reports))
 }
 
