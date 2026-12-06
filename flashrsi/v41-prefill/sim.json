@@ -1511,6 +1511,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 35 found 4_ffn_moe is 99.4% host work, and the expert pool fill was the leading candidate for it",
+      "attempts": [
+        {
+          "action": "enable the existing DS4_POOL_TIMING and read the per-layer fill GB, seconds and throughput",
+          "rationale": "the pool holds one layer so a 43-layer pass must refill it 43 times, which made the fill the obvious suspect for a host-bound stage",
+          "predicted": {
+            "detail": "written before measuring (round37.md): enable DS4_POOL_TIMING, the ninth existing flag, which prints per layer the GB filled, the seconds and the GB/s. Predicted the summed fill time at 0.85 of 4_ffn_moe wall (band 0.60-1.00) and, registered in advance so it could not be fitted later, a per-layer throughput of 0.25 GB/s (band 0.15-0.40) from 148.77 GB / 591.68 s",
+            "direction": "flat",
+            "magnitude": "0.85",
+            "metric": "summed pool-fill time as a fraction of 4_ffn_moe wall"
+          },
+          "observed": {
+            "delta": "0.039",
+            "detail": "FALSIFIED ON BOTH PARTS, the secondary by a factor of a hundred. Measured: L0 fills 3.42 GB in 3.68 s = 0.93 GB/s (the only cold one), every other layer 0.08-0.14 s at 24-40 GB/s. 93 fill lines over the run totalling 23.1 s, mean 0.25 s. So the summed fill is 23.1 s against 591.68 s of host time = 0.039, against a predicted 0.85 with a 0.60-1.00 band; and throughput is 24-40 GB/s against a predicted 0.25 GB/s with a 0.15-0.40 band. 24-40 GB/s is unified-memory bandwidth, so these fills are memcpy from the decode LRU, not disk reads. The third falsifier does NOT fire: 93 fills is about two 43-layer passes plus decode, with layers repeating at most 3x, so the pool is not thrashing.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "RETRACTED: the pool-fill mechanism, and with it the consequence I registered one round earlier -- that the 490 MB/s this campaign called a device rate for ten rounds was really the pool-fill rate. The fill runs at 24-40 GB/s. That story is dead. ALSO: my own pre-registered falsifier said a fill sum below 0.40 means the next target is the GEMM encode path. The falsification stands, but its PRESCRIBED NEXT STEP is superseded by what the same reading turned up, and I am not following it just because I wrote it down first. chunk_pool_bind opens with a BLOCKING h.join() on a background prefetch thread -- at most one prefetch runs at a time, per its own comment -- and that join sits BEFORE t0, so DS4_POOL_TIMING excludes it systematically. The prefetch thread runs the same fill_layer for the NEXT layer, and the eprintln exists only in the synchronous branch, so the prefetch fills where the disk reads would be are untimed too. NOT CLAIMED that the join is the missing 568 s. It is a named, unmeasured candidate and there is an unexplained inconsistency against it: io busy is 17.2% of wall, whereas a main thread blocked 568 s on reads should show about 45%. I have already erred once this round by following a plausible mechanism downhill, so the join gets measured before it gets believed.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "DS4_POOL_TIMING=1 on the served run; no code change",
+              "target_value": 324
+            },
+            "metric": "summed pool-fill time as a fraction of 4_ffn_moe wall",
+            "value": 0.039,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 37
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

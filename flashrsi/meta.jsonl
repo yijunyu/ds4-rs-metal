@@ -40,3 +40,4 @@
 {"ts":"2026-12-06T20:59:08Z","campaign":"v41-flash-decode","kind":"unparseable_magnitude","detail":"magnitude \"OLD >= 8.3 and NEW <= 7.2 (code regression)\" is not a signed number; write it as one (\"-1\", \"+0.8\") to have it checked"}
 {"ts":"2026-12-06T21:47:00Z","campaign":"v41-flash-decode","kind":"magnitude_miss","detail":"predicted -1.7, observed -0.448 (0.3x)"}
 {"ts":"2026-12-06T21:51:16Z","campaign":"v41-prefill","kind":"magnitude_miss","detail":"predicted +0.2, observed +0.006 (0.0x)"}
+{"ts":"2026-12-06T22:36:14Z","campaign":"v41-prefill","kind":"magnitude_miss","detail":"predicted +0.85, observed +0.039 (0.0x)"}
