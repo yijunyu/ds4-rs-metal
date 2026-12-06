@@ -1265,6 +1265,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the duty-cycle figure mixed RAM-served and device-served reads, so it could not be read as a device duty cycle, and the campaign had never checked where the expert bytes actually come from",
+      "attempts": [
+        {
+          "action": "classify every expert read by its own duration into fast/mid/slow and report the counts and summed times on the periodic line",
+          "rationale": "before a duty cycle can mean anything, the bytes it accounts for have to be known to come from the device; this is the root question rather than a refinement of it",
+          "predicted": {
+            "detail": "written before measuring (round31.md): classify every expert read by its own already-timed duration -- fast <1ms is RAM because a 4.46 MB slice cannot come off this SSD that fast, slow >=4ms is device at the measured ~7 ms for this size, mid 1-4ms kept as its own class rather than forced to a side. Predicted slow fraction 0.85 on the first pass, band 0.60-1.00, because first-touch reads with F_NOCACHE armed on all 129 descriptors MUST hit the device by every mechanism I could name -- while recording that this model had already failed once here",
+            "direction": "flat",
+            "magnitude": "0.85",
+            "metric": "fraction of first-pass expert reads in the slow (device-served) class"
+          },
+          "observed": {
+            "delta": "0.066",
+            "detail": "FALSIFIER 1 FIRED, AND IT OVERTURNS THE CAMPAIGN PREMISE. Final: fast=51077 mid=26191 slow=29228 of 106496, fastT=39s slowT=1898s. Separating seeding (the first 8901 reads, ~95-100% slow) leaves the first prefill pass at ~24122 reads with only ~1589 slow: a slow fraction of 0.066 against a predicted 0.85. About 93% of first-pass prefill reads returned from RAM. AND THE KPI IS 257.3, INSIDE the family (-1.4% off the mean of 260.9). That is the decisive pairing: a run whose first prefill pass took 93% of its bytes from RAM finished in the same time as runs that took them off the device. I/O accounts for 1898 s of summed slow time, about 112 s of wall at the measured ~17 concurrency, plus ~2 s of fast, against ~620 s of run wall: roughly 18%. SO ~82% OF PREFILL WALL IS NOT I/O, and prefill is NOT storage-bound. This explains every failure in rounds 24-30 at once: madvise on/off, F_NOCACHE, readahead off, concurrency 0.2 to 7.4 -- six rounds of I/O-path changes all failed because I/O was never the bottleneck, and the 490 MB/s was bytes-over-time, not a device ceiling. ALSO SETTLED: the third instrumented round came back IN family with MORE instrumentation than rounds 29-30, so their low KPIs (248.4, 252.7) were a transient and not instrument cost; the pre-registered third-round harness falsifier did not fire.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "NOT claimed: that 93% RAM-served is representative of a COLD run. This was the third consecutive run over the same 148 GB file with 137 GB of RAM, so the page cache was unusually warm, and a cold first pass would be mostly slow. But that caveat does NOT weaken the conclusion, it is what makes it: precisely because this run barely touched the disk and still took the same time, the time cannot be in the disk. NOT claimed: where the other 82% goes. GPU compute, host-side work and synchronisation are all unmeasured here, and my own memory records V4.1 DECODE as host-bound with the GPU working ~15% -- a lead for the next axis, not a result. NOT claimed: why F_NOCACHE did not prevent the caching despite armed=129 failed=0. The empirical fact is that reads returned in under 1 ms so the bytes were in RAM; the mechanism (mmap-side population, or F_NOCACHE being advisory on macOS) is unestablished. CORRECTIONS OWED AND BEING MADE: STOP.md and the memory entry both assert the campaign is DEVICE-BOUND at ~490 MB/s. The eight prefill wall-clocks in that four-mechanism table are measured and do not change; their INTERPRETATION is wrong and is being rewritten. I raised exactly this worry in round 26, then withdrew it because the 1758 MB/s that motivated it was my own arithmetic on an ESTIMATED denominator. This time the support is measured, not derived.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "instrument-only: per-read duration classifier plus the exact busy-interval union. The report now also prints the WALL the busy fraction is a fraction OF, because printing only a ratio is what let an estimated denominator produce a believed 1758 MB/s.",
+              "target_value": 261
+            },
+            "metric": "fraction of first-pass expert reads in the slow (device-served) class",
+            "value": 0.066,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 31
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

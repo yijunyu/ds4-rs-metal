@@ -1374,16 +1374,23 @@ pub(crate) fn pread_span(src: *const u8, dst: *mut u8, len: usize) -> bool {
         // there, and a switch with no counter on the path under test is how an arm
         // silently measures the wrong configuration.
         eprintln!(
-            "ds4_metal: expert reads {calls} over {distinct} distinct 4MiB regions              (re-read {:.2}x), {:.2} GiB, mean {:.0} MB/s per read; nocache armed={} failed={}; io busy {:.1}% of wall; reads fast<1ms={} mid={} slow>=4ms={} (fast {:.0}s, slow {:.0}s)",
+            "ds4_metal: expert reads {calls} over {distinct} distinct 4MiB regions              (re-read {:.2}x), {:.2} GiB, mean {:.0} MB/s per read; nocache armed={} failed={}; io busy {:.1}% of {:.0}s wall; reads fast<1ms={} mid={} slow>=4ms={} (fast {:.0}s, slow {:.0}s)",
             calls as f64 / distinct as f64,
             bytes as f64 / (1024.0 * 1024.0 * 1024.0),
             bytes as f64 / (nanos as f64 / 1e9) / 1e6,
             NOCACHE_ARMED.load(Ordering::Relaxed),
             NOCACHE_FAILED.load(Ordering::Relaxed),
+            // BOTH the fraction and the wall it is a fraction OF. Printing only the
+            // ratio forced a reader to ESTIMATE the denominator, and estimating it from
+            // process-start timestamps -- which include model load, while this clock's
+            // epoch is the first expert read -- is how a 1758 MB/s instantaneous rate got
+            // derived and believed for a turn. A ratio without its denominator is an
+            // invitation to that mistake.
             {
                 let (busy, wall) = duty_stats();
                 100.0 * busy as f64 / wall.max(1) as f64
             },
+            duty_stats().1 as f64 / 1e9,
             RD_FAST.load(Ordering::Relaxed),
             RD_MID.load(Ordering::Relaxed),
             RD_SLOW.load(Ordering::Relaxed),

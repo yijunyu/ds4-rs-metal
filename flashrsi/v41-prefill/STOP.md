@@ -170,3 +170,59 @@ descriptor. `armed=129` shows `GGUF_SRC` holds 129 spans, one per layer-tensor,
 so threads reading different tensors use different descriptors: about 32 threads
 over 3 fds per batch, not 32 over 1. Candidate (c) was always smaller than I
 described it.
+
+---
+
+## The device-bound close was WRONG. Corrected by round 31's measurement, 2026-12-06
+
+The four-mechanism table above is measured and its eight wall-clocks do not
+change. **What changes is what they mean.** They were read as "the device is
+saturated at ~490 MB/s and no engine-side I/O change moves it". The second half
+is true. The first half is false: **the device was never the limiter.**
+
+Round 31 classified every expert read by its own duration -- `fast <1 ms` cannot
+come off this SSD, `slow >=4 ms` is device territory at the measured ~7 ms for a
+4.46 MB slice -- and separating seeding (the first 8901 reads, ~95-100% slow)
+leaves the first prefill pass with a **slow fraction of 0.066**. About **93% of
+first-pass prefill reads returned from RAM**, and the KPI was **257.3, inside the
+family**.
+
+That pairing is the whole argument: **a run whose prefill took 93% of its bytes
+from RAM finished in the same time as runs that took them off the disk.**
+
+The accounting agrees. Summed slow time 1898 s at the measured ~17 concurrency is
+~112 s of wall, plus ~2 s of fast, against ~620 s of run wall. **I/O is ~18% of
+it. ~82% of prefill wall is not I/O at all.**
+
+### Why this explains all of rounds 24-30 at once
+
+madvise on versus off; `F_NOCACHE` on versus off; kernel readahead on versus off;
+effective concurrency 0.2 versus 7.4. Six rounds of I/O-path changes, every one
+measured, every one a null. **They were null because I/O was never the
+bottleneck.** The "490 MB/s" was bytes divided by time, and I read a quotient as
+a ceiling.
+
+### What this does not establish
+
+Where the other 82% goes. GPU compute, host-side work and synchronisation are all
+unmeasured. The one lead on record: V4.1 **decode** was previously measured as
+host-bound with the GPU working ~15% of the time. That is a lead, not a result.
+
+Nor is it established why `F_NOCACHE` did not prevent the caching, with
+`armed=129 failed=0`. The empirical fact is that the reads returned in under a
+millisecond, so the bytes were in RAM.
+
+And the 93% is **not** representative of a cold run -- this was the third
+consecutive pass over the same 148 GB with 137 GB of RAM. That caveat does not
+weaken the conclusion; it is what produces it. **Precisely because this run barely
+touched the disk and still took the same time, the time cannot be in the disk.**
+
+### Note on how this was nearly missed
+
+Round 26 raised exactly this worry -- that the ~490 MB/s might be a mixture
+rather than a device rate -- and I withdrew it, because the 1758 MB/s that
+motivated it was my own arithmetic on an **estimated** denominator: the
+instrument printed a busy fraction without the wall it was a fraction of, and I
+filled the gap with process-start timestamps that include model load. The
+instrument now prints the wall. The worry was right for the wrong reason, and
+the right reason took a measurement.
