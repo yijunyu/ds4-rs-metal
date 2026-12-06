@@ -416,6 +416,8 @@ pub(crate) static POOL_BIND_N: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 pub(crate) static POOL_HIT_N: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+pub(crate) static POOL_LOCK_NS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn layer_prof_push(cb: &metal::CommandBufferRef) {
     if layer_prof_on() {
@@ -4653,7 +4655,18 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
         POOL_BIND_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (pool, owner) = self.pool_for(layer_idx)?;
         let qew = self.expert_weights.get(layer_idx as usize)?;
+        // TIMED SEPARATELY FROM THE JOIN, because the join measured 0.0 s over 86 binds
+        // while the stage still spends ~6.9 s a layer -- and the prefetch thread holds
+        // THIS mutex for the whole of its fill (`if let Ok(mut p) = npool.lock()`). So the
+        // wait that the join did not find may be here instead: acquisition sits after the
+        // join and before `t0`, a second gap invisible to both ends of the existing
+        // instrument. A hypothesis with a clock on it, not a diagnosis.
+        let lock_t0 = std::time::Instant::now();
         let mut p = pool.lock().ok()?;
+        POOL_LOCK_NS.fetch_add(
+            lock_t0.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let _hit = owner.load(std::sync::atomic::Ordering::Acquire) == layer_idx as i32;
         if _hit {
             POOL_HIT_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -4663,12 +4676,14 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             let n = POOL_BIND_N.load(Relaxed);
             if n % 43 == 0 {
                 eprintln!(
-                    "[pool] binds={n} hits={} ({:.0}%) prefetch-join total {:.1}s, \
-                     mean {:.0}ms a bind",
+                    "[pool] binds={n} hits={} ({:.0}%) join {:.1}s ({:.0}ms/bind) \
+                     lock-wait {:.1}s ({:.0}ms/bind)",
                     POOL_HIT_N.load(Relaxed),
                     100.0 * POOL_HIT_N.load(Relaxed) as f64 / n as f64,
                     POOL_JOIN_NS.load(Relaxed) as f64 / 1e9,
                     POOL_JOIN_NS.load(Relaxed) as f64 / 1e6 / n as f64,
+                    POOL_LOCK_NS.load(Relaxed) as f64 / 1e9,
+                    POOL_LOCK_NS.load(Relaxed) as f64 / 1e6 / n as f64,
                 );
             }
         }
