@@ -820,6 +820,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the new contract assumed file-order expert reads beat bias-order ones on this device; measured warm, the two orders are identical at 740 MB/s, so the sequential-scan lever does not exist",
+      "attempts": [
+        {
+          "action": "paired counterbalanced equal-volume I/O test: the same 768 expert slices of layer 42 read in file order against shuffled, F_NOCACHE, SEQ/SCAT/SEQ, past the 138 GB mark",
+          "rationale": "target 355 rested on 75% of a 958 MB/s sequential rate, and the evidence for sequentiality mattering was one arm per pattern at two block sizes in two regions -- not paired; testing the contract's own assumption before writing engine code against it",
+          "predicted": {
+            "detail": "written before measuring (2e8166b): a paired, counterbalanced, equal-volume test of the new contract OWN assumption. Both arms read the same 768 expert slices of one layer, differing only in order: SEQ in file order, SCAT shuffled, run SEQ/SCAT/SEQ with F_NOCACHE past the 138 GB mark where rounds 18 and 20 did not warm the page cache. Predicted SEQ near 958 MB/s and SCAT near 638, ratio 1.50, with the SEQ-to-SCAT gap exceeding the SEQ1-to-SEQ2 gap. Falsifiers: ratio under 1.15 means the sequential-scan lever is DEAD and with it the mechanism behind target 355; SCAT at or above 900 means the 638 input was mismeasured; either arm over 1500 MB/s is VOID for caching; |SEQ1-SEQ2| over |SEQmean-SCAT| means drift swamps the lever, record inconclusive",
+            "direction": "up",
+            "magnitude": "+1.50",
+            "metric": "sequential-over-scattered expert-read bandwidth ratio"
+          },
+          "observed": {
+            "delta": "-0.50",
+            "detail": "THE LEVER IS DEAD, and the round also caught a defect in its own design. Layer 42, 768 slices of 4.46 MB, 3.423 GB an arm, first offset 153.7 GB: SEQ1 587.9 MB/s, SCAT 741.3, SEQ2 740.0. SEQ2 and SCAT agree to 0.2%, so ORDER DOES NOT MATTER at this block size and the measured ratio is 1.00, not the predicted 1.50. SEQ1 is simply the cold arm. Two falsifiers fired with opposite implications -- ratio under 1.15 (a finding) and |SEQ1-SEQ2| 152.1 over |SEQmean-SCAT| 77.4 (inconclusive) -- and the second fired because my own pre-registered drift test could not tell DRIFT from a FIRST-ARM COLD RAMP, which is a named failure mode and the reason the campaign benchmark itself discards a warm-up. Read on the two warm arms, which is the valid comparison, the finding is clean. Exact geometry now from the GGUF tensor table rather than inferred: 148.77 GB of experts, 95.4% of the file, 13.52 MB an expert.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE CAMPAIGN KPI WAS NOT READ THIS ROUND, so there is no numeric KPI delta: the delta above is on the measured ratio. Per the lesson from crsi meta after rounds 16, 17 and 19, an absence of observation is not an observation of zero. Also NOT claimed: that 740 MB/s is the device peak -- it is what a 4.46 MB access pattern achieves warm, and it sits between the 638 MB/s random-offset and 958 MB/s 16 MB-sequential figures measured earlier, so the three are one surface measured three ways rather than three rates. What IS claimed: file order buys nothing over bias order, so the sequential-scan mechanism named in the contract does not exist.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "no engine edit; a pure I/O measurement over the real GGUF at the real expert strides, GPU untouched",
+              "target_value": 355
+            },
+            "metric": "sequential-over-scattered expert-read bandwidth ratio",
+            "value": 1.0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 21
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

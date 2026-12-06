@@ -28,3 +28,5 @@
 {"ts":"2026-12-06T12:46:20Z","campaign":"v41-prefill","kind":"prediction_unrealised","detail":"predicted up, observed delta \"0\""}
 {"ts":"2026-12-06T14:12:43Z","campaign":"v41-prefill","kind":"prediction_unrealised","detail":"predicted up, observed delta \"-31.6\""}
 {"ts": "2026-12-06T15:36:10Z", "campaign": "v41-prefill", "kind": "contract_replaced", "detail": "target 409 -> 355 because 409 was below the measured storage floor; KPI, reader and benchmark unchanged so rounds 1-20 stay comparable. Written by hand: the crsi on PATH cannot serialise stop_consecutive_unrealised and would have dropped the stop rule."}
+{"ts":"2026-12-06T15:39:34Z","campaign":"v41-prefill","kind":"prediction_unrealised","detail":"predicted up, observed delta \"-0.50\""}
+{"ts": "2026-12-06T15:40:15Z", "campaign": "v41-prefill", "kind": "contract_replaced", "detail": "target 355 -> 324 after round 21 measured its named mechanism out of existence (file order and bias order read identically, 0.2% apart). SECOND re-cut today; each was forced by a measurement, not by taste."}

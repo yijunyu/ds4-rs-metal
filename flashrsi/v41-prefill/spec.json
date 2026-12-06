@@ -16,7 +16,7 @@
   ],
   "kpi": "prefill ms per token saved off 556",
   "kpi_reader": "./flashrsi/v41-prefill/kpi_prefill_ms.sh",
-  "target_value": 355.0,
+  "target_value": 324.0,
   "conditions": [
     "cold-start",
     "harness-transfer",
@@ -24,7 +24,7 @@
     "full-sim"
   ],
   "promotion": "the KPI moves in the direction the round predicted, on the frozen benchmark, with the prediction written before the measurement. A round that records no realised prediction is a wrong cause and is recorded as such.",
-  "stop": "the KPI reaches its target, or the budget is spent, or two consecutive rounds record no realised prediction, or two consecutive rounds measure prefill within 5% of 205 s -- the sequential-rate floor at the efficiency this I/O stack demonstrably delivers -- because at that point the engine is at the device rate and the residue is storage, not code.",
+  "stop": "the KPI reaches its target, or the budget is spent, or two consecutive rounds record no realised prediction, or two consecutive rounds measure prefill within 5% of 201 s -- the measured 740 MB/s device floor over the 148.77 GB expert set -- because at that point the engine is at the device rate and the residue is storage, not code.",
   "stop_consecutive_unrealised": 2,
   "continuing": false,
   "measured_1": {
@@ -66,5 +66,21 @@
     "new_target_basis": "the experts of one layer are CONTIGUOUS in the file (ffn_*_exps.weight is [d_model, expert_ff, n_expert]), so a pass that needs all 256 of them can read them as a sequential scan instead of in router-bias order. 147.1 GB at 75% of the measured 958 MB/s sequential rate = 205 s = 201.2 ms/token = 355 saved. That is 1.4x the best recorded reading (254.7) and rests on a measured rate times a measured efficiency, not on a guess.",
     "first_action": "read the expert tensors in file order for the prefill pass rather than through the bias-ranked slot cache. Round 20 already showed the cache saves nothing here: raising it from 40 to 90 GB moved prefill 290 -> 332 s, the wrong way, while the bandwidth model predicts invariance at ~306 s and the observed mean is 311 s.",
     "ceiling": "the absolute wall is 154 s (100% of the sequential rate, 405 saved). Nothing on this storage goes past it, and the 150 s gate the old 409 target encoded sits beyond it."
+  },
+  "created_v3": "2026-12-06T15:40:15Z",
+  "replaces_v2": {
+    "target_value": 355.0,
+    "lived": "about one hour, 2026-12-06",
+    "why": "355 was 75% of a 958 MB/s SEQUENTIAL rate, and its named mechanism was reading the expert tensors in file order instead of router-bias order. Round 21 measured that paired, equal-volume and counterbalanced: warm, the two orders are IDENTICAL (SEQ2 740.0 vs SCAT 741.3 MB/s, 0.2% apart). Order buys nothing, so the mechanism does not exist, and 355 would in any case have demanded 97% of the device rate -- the same error 409 made, one notch smaller."
+  },
+  "measured_4": {
+    "on": "2026-12-06",
+    "round": 21,
+    "measurement": "768 expert slices of layer 42 (4.46 MB each, 3.423 GB an arm, first offset 153.7 GB), identical bytes in both arms, F_NOCACHE, run SEQ/SCAT/SEQ: 587.9, 741.3, 740.0 MB/s. SEQ1 is the cold arm; the two warm arms agree to 0.2%.",
+    "device_rate": "740 MB/s for the expert access pattern, order-independent. This sits between the earlier 638 MB/s (random offsets) and 958 MB/s (16 MB sequential dd) figures, so those three are one surface measured three ways, not three rates.",
+    "floor": "148.77 GB at 740 MB/s = 201.0 s = 197.3 ms/token = 358.7 saved. Nothing on this storage goes past that.",
+    "engine_efficiency": "148.77 GB / 311 s = 478 MB/s = 64.6% of the device rate. The remaining engine-side headroom is this gap, not the access order.",
+    "new_target_basis": "85% of the measured 740 MB/s = 629 MB/s = 236.5 s = 232.1 ms/token = 324 saved. 1.27x the best recorded reading (254.7), and it leaves the engine the ~15% it will plausibly lose to compute it cannot hide. A target at the 358.7 floor would demand 100% efficiency, which is the mistake 409 and 355 both made.",
+    "open_question_for_the_next_round": "the 64.6% has two readings that need separating before any edit: (a) the reads already run at device rate, 201 s of the 311 s is I/O and the other 110 s is compute NOT overlapped with it -- then the lever is overlap; or (b) the reads themselves run at 64.6% of device rate and there is little separate compute -- then the lever is read efficiency. The contract deliberately names no mechanism until that is measured."
   }
 }
