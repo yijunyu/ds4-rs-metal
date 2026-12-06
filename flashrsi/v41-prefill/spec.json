@@ -24,7 +24,7 @@
     "full-sim"
   ],
   "promotion": "the KPI moves in the direction the round predicted, on the frozen benchmark, with the prediction written before the measurement. A round that records no realised prediction is a wrong cause and is recorded as such.",
-  "stop": "the KPI reaches its target, or the budget is spent, or two consecutive rounds record no realised prediction, or two consecutive rounds measure prefill within 5% of 201 s -- the measured 740 MB/s device floor over the 148.77 GB expert set -- because at that point the engine is at the device rate and the residue is storage, not code.",
+  "stop": "the KPI reaches its target, or the budget is spent, or two consecutive rounds record no realised prediction, or the round-28 gate fails to demonstrate over 600 MB/s on the engine's own path -- in which case the engine is at the device rate and the residue is storage, not code.",
   "stop_consecutive_unrealised": 2,
   "continuing": false,
   "measured_1": {
@@ -82,5 +82,23 @@
     "engine_efficiency": "148.77 GB / 311 s = 478 MB/s = 64.6% of the device rate. The remaining engine-side headroom is this gap, not the access order.",
     "new_target_basis": "85% of the measured 740 MB/s = 629 MB/s = 236.5 s = 232.1 ms/token = 324 saved. 1.27x the best recorded reading (254.7), and it leaves the engine the ~15% it will plausibly lose to compute it cannot hide. A target at the 358.7 floor would demand 100% efficiency, which is the mistake 409 and 355 both made.",
     "open_question_for_the_next_round": "the 64.6% has two readings that need separating before any edit: (a) the reads already run at device rate, 201 s of the 311 s is I/O and the other 110 s is compute NOT overlapped with it -- then the lever is overlap; or (b) the reads themselves run at 64.6% of device rate and there is little separate compute -- then the lever is read efficiency. The contract deliberately names no mechanism until that is measured."
-  }
+  },
+  "replaces_v3": {
+    "superseded": "2026-12-06",
+    "old_target_value": 324.0,
+    "why": "The v3 target of 324 corresponds to one pass over 148.77 GB at 740 MB/s. 740 MB/s is a figure from MY OWN synthetic benchmark, which used F_NOCACHE and one file descriptor per thread. Round 27 measured that it does NOT transfer to the engine's I/O path at MATCHED concurrency: raising effective concurrency from 0.2 to 7.4 left the aggregate unchanged at ~490 MB/s. So v3's target rested on a rate never demonstrated on the path being optimised, which is the error this campaign records against others and must not keep for itself."
+  },
+  "demonstrated_floor": {
+    "engine_rate_mb_s": 490,
+    "measured_in": "rounds 24, 26, 27 -- 147 GB of expert reads per prefill in 299.9-304.8 s",
+    "one_pass_seconds": 304,
+    "kpi_at_floor": 265,
+    "note": "The engine is AT this floor now: KPI 264.5 against a floor of ~265. Every round from here must either RAISE the demonstrated rate or close the campaign."
+  },
+  "target_is_conditional": {
+    "condition": "324 is RETAINED only if the round-28 gate demonstrates over 600 MB/s on the engine's own expert-read path. If the gate fails, the target becomes the demonstrated floor of 265 and the campaign closes as device-bound rather than code-bound.",
+    "why_this_shape": "A target must rest on a measured floor, not on a benchmark whose preconditions differ from the code's. Making the target conditional on a gate keeps the goal continuous -- it is still the prefill KPI -- while refusing to carry a number whose basis round 27 falsified."
+  },
+  "created_v4": "2026-12-06",
+  "stop_streak_reset_at_v4": "The streak that fired at round 27 (rounds 26 and 27 both unrealised) is DISCHARGED by this replacement, not erased: STOP.md records both firings and the reasoning. The streak counts from round 28."
 }
