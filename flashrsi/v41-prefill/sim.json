@@ -1470,6 +1470,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 35 found 4_ffn_moe is 99.4% host work but could not say what the host was doing, and the first candidate was that K-batching destroys expert sparsity",
+      "attempts": [
+        {
+          "action": "enable the existing DS4_MOE_EXPERT_PROFILE to read distinct expert counts per layer",
+          "rationale": "a count cannot be biased by instrument cost or by the environmental KPI spread, which had voided three earlier rounds",
+          "predicted": {
+            "detail": "written before measuring (round36.md): enable DS4_MOE_EXPERT_PROFILE, already inside encode_ffn_chain_k, which reports per layer the distinct expert count and a blowup factor against top-6. Chosen because the metric is a COUNT and not a time, so instrument cost and the 17-20% environmental KPI spread cannot bias it. Predicted distinct/256 at 0.98, band 0.85-1.00, from 1018 positions x top-6 = 6108 selections over 256 experts",
+            "direction": "flat",
+            "magnitude": "0.98",
+            "metric": "distinct experts per layer as a fraction of n_expert=256"
+          },
+          "observed": {
+            "delta": "unmeasured",
+            "detail": "ZERO MOEEXP lines: the instrument sits inside an `else if use_fused` branch, and use_fused = moe_k_path == Some(fused) && !ssd_stream, while the harness sets DS4_SSD_STREAM=1 -- so that branch can NEVER be taken in this configuration. A fourth instrument on an unreached path. What differs from rounds 32, 33 and 35 is the cost: I read the branch condition at the ten-minute mark instead of waiting thirty for an empty log, so this cost ten minutes rather than a round, and the same reading handed over the path that IS taken. KPI 268.3 (prefill 287.7 ms/tok), the BEST of the whole series.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE KPI IS THE FINDING HERE, AND IT CONDEMNS MY OWN VOIDING RULE. This round ran an instrument that executed ZERO times -- provably no cost -- and returned 268.3, the best reading the campaign has recorded, ABOVE the old family band ceiling of 266.6. By the +-2.2% rule I have been applying I would have VOIDED it. The series over rounds 31-36 is 257.3 / 218.5 / 237.3 / 261.2 / 254.2 / 268.3, a 22.8% spread with no instrument able to explain it. So the +-2.2% band, which I used to void rounds 29, 30 and 32, is decisively wrong for this regime and must not be used again until re-measured. NOT claimed: that the chunk has or lacks expert sparsity. That question is untouched and carries over to a later round -- DS4_MOE_EXPERT_PROFILE cannot answer it while SSD streaming is on, so answering it would need either DS4_SSD_STREAM=0, which changes the engine under test, or a counter on the mm_id path. ALSO READ OUT in the same pass, and the basis of round 37: ssd_stream forces use_mm_id, which calls encode_moe_chain_mm_qx_k_auto -> state.chunk_pool_bind(layer_idx), and the pool holds ONE layer, so a 43-layer pass refills it 43 times at 3.46 GB = 148.77 GB per pass. DS4_POOL_TIMING -- the ninth existing flag -- prints the GB, seconds and GB/s of each fill.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "DS4_MOE_EXPERT_PROFILE=1 on the served run; the branch holding it is unreachable while DS4_SSD_STREAM=1",
+              "target_value": 324
+            },
+            "metric": "distinct experts per layer as a fraction of n_expert=256",
+            "value": 0,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 36
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
