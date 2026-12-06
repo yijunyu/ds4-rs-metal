@@ -11591,18 +11591,42 @@ impl<'a> BatchScope<'a> {
         if ssd_stream && self.state.chunk_pool_needs_refill(layer_idx) {
             self.commit_wait_stage("ssd_chunk_pool");
             let _ = self.state.chunk_pool_bind(layer_idx);
-            // Prefetch next MoE layer's expert spans while this layer's GPU
-            // work runs — fill_layer is page-fault bound, so async readahead
-            // of L+1 turns the next refill into warm-page memcpy.
+            // Prefetch next MoE layer's expert spans while this layer's GPU work
+            // runs, so the next refill is a warm-page memcpy.
+            //
+            // THE HINT IS NOT ASYNC ON THIS PLATFORM. `madvise(MADV_WILLNEED)` BLOCKS
+            // on macOS until the pages are resident, so issuing it here read the next
+            // layer's 3.42 GB on the MAIN THREAD: a sampling profile of the live server
+            // put 7923 of the main thread's 9097 prefill samples in `madvise`, against
+            // 908 in `pread`, reached directly from `encode_ffn_chain_k` with three
+            // sites matching the three tensors. 3.42 GB at the device's ~490 MB/s is
+            // 7.0 s a layer, against 6.9 s a layer measured for the whole MoE stage.
+            //
+            // Worse, `chunk_pool_bind` above already spawns a background prefetch of
+            // L+1, so this duplicated that work synchronously on the critical path --
+            // and it is why the join on that prefetch measures 0.0 s: the pages are
+            // already warm because the main thread has paid for them.
+            //
+            // `DS4_CHUNK_MADV_ASYNC=1` issues the same hint from a detached thread,
+            // which is what the original intent was. madvise only advises residency and
+            // never alters data, so decode stays byte-identical BY CONSTRUCTION; the
+            // A/B measures scheduling alone.
             if let Some(next) = self.state.expert_weights.get(layer_idx as usize + 1) {
-                for t in [&next.gate, &next.up, &next.down] {
-                    unsafe {
-                        libc::madvise(
-                            t.mmap_ptr as *mut libc::c_void,
-                            t.mmap_len as usize,
-                            libc::MADV_WILLNEED,
-                        );
+                let spans: Vec<(usize, usize)> = [&next.gate, &next.up, &next.down]
+                    .iter()
+                    .map(|t| (t.mmap_ptr as usize, t.mmap_len as usize))
+                    .collect();
+                let advise = |v: Vec<(usize, usize)>| {
+                    for (ptr, len) in v {
+                        unsafe {
+                            libc::madvise(ptr as *mut libc::c_void, len, libc::MADV_WILLNEED);
+                        }
                     }
+                };
+                if ds4_engine::env_flags::flag_enabled("DS4_CHUNK_MADV_ASYNC", false) {
+                    std::thread::spawn(move || advise(spans));
+                } else {
+                    advise(spans);
                 }
             }
         }
