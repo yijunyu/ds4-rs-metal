@@ -533,6 +533,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the chunked and per-token MXFP4 prefills disagree on one near-tie first token while both reproduce the fixture's source continuation verbatim; the correctness gate, not the engine, is what blocks the KPI read",
+      "attempts": [
+        {
+          "action": "probe: arbitrate the two paths with an independent engine (llama.cpp 1.1.1 llama-completion, same MXFP4 GGUF, byte-identical prompt, greedy, 8 tokens, -ngl 0, detached via os.setsid); then score both recorded outputs against the fixture's own ground truth fx[2000:]",
+          "rationale": "round 12 left per-layer cosine at 0.97-0.99 and the two paths disagreeing from the first greedy token, so neither side could serve as the other's reference and no KPI could be read",
+          "predicted": {
+            "detail": "written before measuring (968c02d): llama.cpp continues the source prose like the chunked path, so the chunked path is taken as correct, DS4_MXFP4_MM_ID flips default-on and the KPI reads ~+250; falsifiers: llama.cpp starts with the per-token text, or it cannot load the model on this box (then inconclusive and the arbiter must change), or the KPI reads > 400 ms/token",
+            "direction": "up",
+            "magnitude": "+250",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "The arbiter never ran: two detached attempts on the same MXFP4 GGUF died inside model load -- SIGTERM (rc=143) at 375 s, then SIGKILL (rc=137) at 1230 s, stderr stopping after llama_backend_init both times. Not the system memory killer: runningboardd logs the process as not jetsam managed and there is no JetsamEvent report for today, so an outside killer on this shared box takes it. The prediction own falsifier -- cannot load the model on this box -- fired, so the round is inconclusive and the arbiter must change. FOUND INSTEAD, at no cost: the fixture already carries the ground truth, because the prompt is fx + fx[:2000] and the answer is fx[2000:]. Against it, chunked reproduces the source verbatim for 92 chars, doubles one newline, then reproduces another 87 (its tail Orchestral tuning drifts upward ... is fx[2093:] verbatim); per-token emits a 108-char assistant preamble and then reproduces the same source text including the leading e that chunked drops. Both paths therefore compute a working model, and the rounds 11-12 gate -- greedy must match the per-token path -- is a knife-edge test on a near-tie first token (continue the word vs open a reply), not a correctness test. It is what has blocked the KPI read twice.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "not run",
+              "not_claimed": "that either path is correct on the first token: the fixture settles that both copy the source, not which continuation the model should prefer; and no speedup, since no KPI was read this round",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a -- a served benchmark",
+              "suite": "no build, no edit: a measurement round only",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": -64.3,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 13
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
