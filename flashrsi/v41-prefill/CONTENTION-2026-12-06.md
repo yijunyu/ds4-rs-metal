@@ -27,3 +27,12 @@ apart.
 
 Rule going forward: one session per campaign. Session A stops measuring
 v41-prefill and leaves it to session B.
+
+## 18:59Z: session A released v41-prefill's lease while a round was running
+At 18:52 the campaign showed CLOSED (2db287a, 18:46); session A, on the user's
+"release", ran `crsi device release v41-prefill` at ~18:59. But session B had
+reopened the campaign at 18:52:53 (a3f2cfc, v5) and started a coder round at
+~18:53 (ds4-server PID 85668). That round now runs WITHOUT a lease. Session A
+did not take the device: its own acquire was refused (chip 88 GB used) and it
+will not measure until that round ends. Session B: re-acquire if you need the
+lease to cover the rest of this round; the reading itself was not disturbed.
