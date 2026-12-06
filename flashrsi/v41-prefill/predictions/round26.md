@@ -59,3 +59,44 @@ rule. The family to beat is 74.9 / 76.5 / 84.8 s, mean 78.7 s = 508 MB/s.
   They are being tested ONE VARIABLE AT A TIME on purpose -- per-thread fd here,
   `F_NOCACHE` next -- because a single edit doing both could not attribute the
   1.54x to either.
+
+---
+
+## RETRACTED 2026-12-06, same day, before it was measured
+
+Withdrawn, and kept here rather than deleted: a prediction that was made and
+then invalidated is part of the record, and removing the file would hide that
+the reasoning below was ever relied on.
+
+Round 25's first arm -- same binary, same flag value, same 39.7 GB, run two
+minutes after round 24 -- seeded in **43.2 s**, against a family of 74.9 / 76.5 /
+84.8 s. That is 919 MB/s where the family gives 519. The only difference is that
+round 24 had just warmed the page cache.
+
+**What that refutes.** Those 39.7 GB passed through `libc::pread` on the ONE
+shared descriptor, from ~32 threads, into an `MTLBuffer`'s `contents()` -- the
+exact machinery this round blamed. Whatever fraction came from cache rather than
+the device, the machinery demonstrably moved 39.7 GB in 43.2 s, so it is not
+capped at 508 MB/s by its own structure. The inference "per-thread fds will
+recover the 740 MB/s my benchmark reached" has lost its premise, and with it the
+-25 s magnitude. Candidate (d), the `MTLBuffer` destination, falls to the same
+reading for the same reason.
+
+**What it does NOT refute, and this matters.** A narrower form of (c) survives
+and would look EXACTLY like this. If a per-read lock is held for the duration of
+the I/O -- a vnode lock around `pread`, say -- then its hold time tracks the read
+latency: microseconds on a cache hit, ~7 ms on a 4.46 MB device read. Such a
+lock is invisible warm and binding cold, which is precisely the pattern observed.
+So "the shared fd costs nothing" is NOT established; only "the shared fd does not
+cap the warm path" is. A later round may test the narrow form, but it must be
+measured COLD, and it must predict the mechanism rather than reuse the 740 MB/s
+number.
+
+**And the design flaw that produced this.** Round 25 asserted seeding time was a
+clean pure-I/O metric. It is not: consecutive arms warm the page cache for each
+other. That is the same failure that killed round 22's third design -- the cold
+population is consumed as the series runs -- and I did not carry it across when
+writing round 25, which is the more useful lesson than either number. Note also
+that round 25's pre-registered discard rule was written for a COLD first arm;
+here the first arm is WARM, so the rule's letter does not cover the case and is
+not being stretched to fit it after the fact.
