@@ -39,6 +39,19 @@
           "what": "Direction B: shared projections + shared expert (rows 228-229); BATCH_ROUTED_MOE exhausted (rounds 27-28); next: kernel efficiency or host-GPU overlap"
         }
       ]
+    },
+    {
+      "goal": "CRSI v41-prefill: MXFP4 1019-token coder-round prefill under the 150 s gate (409 ms/token saved off 556)",
+      "percent": 65,
+      "assessed": "2026-12-06",
+      "campaign": "v41-prefill",
+      "kpi": {
+        "name": "prefill ms/token saved off 556",
+        "current": "266.0 (round 13: DS4_MXFP4_MM_ID default-on after llama.cpp arbitration; prefill 290.0 ms/token)",
+        "target": "409",
+        "reader": "./flashrsi/v41-prefill/kpi_prefill_ms.sh -v",
+        "percent_rule": "saved / 409"
+      }
     }
   ]
 }

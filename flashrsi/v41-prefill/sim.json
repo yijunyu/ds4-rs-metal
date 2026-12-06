@@ -531,6 +531,42 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "arbitrate with llama.cpp on the same GGUF (CPU, --no-repack): it matches the chunked path; flip DS4_MXFP4_MM_ID default-on and read the KPI",
+          "rationale": "round 12 left two coherent but different continuations; a third engine decides which one is right before the default changes",
+          "predicted": {
+            "detail": "written before measuring: llama.cpp on the same GGUF continues the source text like the chunked path; flipping DS4_MXFP4_MM_ID default-on then saves ~250 ms/token",
+            "direction": "up",
+            "magnitude": "+250",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+330.3",
+            "detail": "llama.cpp (CPU, --no-repack, same GGUF and prompt) greedy continues 'e sheets themselves had moved across the whole landscape' = the chunked path; DS4_MXFP4_MM_ID flipped default-on; KPI reader: measured prefill 295501.2 ms (warm-up 288636.3) = 290.0 ms/token -> 266.0 saved off 556",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "kpi_prefill_ms.sh -v",
+              "not_claimed": "the 150 s gate; per-token path speed",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "1",
+              "rows_killed": "0",
+              "suite": "mxfp4_mm_id_oracle (round 12)",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": 266,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 13
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     },

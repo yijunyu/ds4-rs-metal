@@ -16765,16 +16765,14 @@ impl<'a> BatchScope<'a> {
                 // 32 values in a 17-byte block (E8M0 exponent + 16 nibble bytes);
                 // the kernel is the bridge shim dsv4_mul_mm_id_mxfp4_f32.metal and
                 // matches the CPU dequant oracle (tests/mxfp4_mm_id_oracle.rs,
-                // rel L2 3.4e-4). OPT-IN (DS4_MXFP4_MM_ID=1). Round 11's garbage
-                // was not this path: the per-token MXFP4 routed MoE returned zeros
-                // (emitted kernels bound with antirez's ABI, fixed in
-                // moe_routed_step_encode, round 12), so decode after a correct
-                // chunked prefill looped. With both fixed the chunked continuation
-                // is coherent but its first greedy token still differs from the
-                // per-token path (half-precision drift, residual cos 0.97-0.99);
-                // default-on waits for an external reference to arbitrate.
+                // rel L2 3.4e-4). DEFAULT ON since round 13 (DS4_MXFP4_MM_ID=0 opts
+                // out): the per-token MXFP4 routed MoE had returned zeros (emitted
+                // kernels bound with antirez's ABI, fixed in moe_routed_step_encode,
+                // round 12), and on the 1019-token prompt llama.cpp (build 12977,
+                // CPU, same GGUF) continues "...the ic|e sheets themselves had moved
+                // across the whole landscape" -- the same greedy text as this path.
                 GgmlType::MXFP4
-                    if std::env::var("DS4_MXFP4_MM_ID").ok().as_deref() == Some("1") =>
+                    if std::env::var("DS4_MXFP4_MM_ID").ok().as_deref() != Some("0") =>
                 {
                     ("ds4_kernel_mul_mm_id_mxfp4_f32", 32, 17)
                 }
