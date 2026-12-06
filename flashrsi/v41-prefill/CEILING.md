@@ -157,3 +157,48 @@ more slots.
 
 Not established: that the passes can be collapsed. That depends on the engine's
 chunking structure, which has not been read yet.
+
+---
+
+## The CORRECTION above is itself WRONG. Retracted 2026-12-06, same day.
+
+It is left in place because the error is more instructive than the conclusion
+was, and deleting it would hide that this file briefly told the campaign the
+opposite of the truth.
+
+The instrument's full series settles it. `distinct` tracks `reads` **1:1** up to
+32768 and then saturates at **33024**, which is exactly 43 layers x 256 experts
+x 3 tensors -- **one full pass**:
+
+    reads   distinct  re-read
+     4096     4095     1.00
+    32768    32768     1.00   <- every read a first touch
+    36864    33024     1.12   <- distinct saturates here, forever
+   106496    33024     3.22
+
+So **a prefill reads each expert region exactly once. There is no thrashing
+within a prefill**, and the "stop asking for 3.22 passes" lever does not exist.
+
+My error was a denominator: the run served TWO requests, the second with
+`gen=128`, and **decode reads experts too**. I divided 442 GiB by two requests
+and called all of it prefill. The accounting that actually fits:
+106496 - 2x33024 = 40448 reads over 129 decode steps = 313 a step, against 774
+if every top-6 expert missed, so a ~40% decode miss rate.
+
+Per prefill it is therefore ~33024 reads x 4.46 MB = **~147 GB, one pass**, and
+the throughput is 147 GB / 300 s = **490 MB/s**. The original figure in this
+file was right, the gap against the device's 740 MB/s is REAL, and candidates
+(a)-(d) are all back in play.
+
+What survives, and it is worth the round: on a pass where every read is a FIRST
+touch, the mean per-read rate is still 2237-4874 MB/s, three to six times the
+device rate. **The bytes were already in RAM when `pread` ran, so the device I/O
+is being done by the serial `madvise(MADV_WILLNEED)` loop that precedes it**, not
+by the ~32 parallel readers. That makes candidate (a) the strongest of the four,
+with a mechanism, and it makes the madvise-semantics probe -- which the previous
+section declared pointless -- decisive again.
+
+"324 is the one-pass target" also survives, and now means something sharper: the
+engine ALREADY does one pass, so reaching 324 requires taking that single pass
+from 490 to 740 MB/s, a 1.51x throughput gain. That is precisely what the four
+candidates were about.
