@@ -1,0 +1,37 @@
+# Round 37 prediction (written 2026-12-06 17:30Z, BEFORE measurement)
+
+Policy: claude-opus-5.5. Waiting on the device (ultrahub leased to v41-prefill).
+
+## The question this round settles
+Best C4 is 8.908 (round 24, commit 705934e, BATCH_CHAIN_PROJ + CHAIN_B_SHEXP_N).
+Round 30 then read 6.66 for its control "on a clean machine, prewarm on", and
+recorded the cause as unknown. Rounds 35-36 attributed the gap to page-cache
+warmth, but round 34's B1 arm ran with ZERO stalls and still read 5.874, so
+warmth was never shown to be the gap.
+
+Between 705934e and round 30 (7d2928a) only two commits touch crates/bench:
+b34b787 (msl codegen framework, new files + v41_bridge/v41_step edits) and
+7d2928a itself (MERGE_MOE_CB). Since then much more has landed (v41-prefill's
+MXFP4 path, deferred.rs/macos.rs edits). So the gap is either code or
+environment, and one paired replay separates them.
+
+## Action
+Same quiet window, same flags (round 24's: DS4_V41_BATCH_PROJ=1,
+DS4_V41_BATCH_CHAIN=1, DS4_V41_BATCH_CHAIN_PROJ=1, DS4_V41_CHAIN_B_SHEXP_N=1;
+verify against the row-229 bench note before running), same prewarm:
+  arm OLD = a worktree at 705934e, built release
+  arm NEW = HEAD, built release
+run OLD, NEW, NEW, OLD (ABBA) with bench/v41_slots.py --slots 4 --json after
+bench/v41_prewarm.py, and no other tenant above 2 GB (re-prewarm after any
+v41-prefill run: its 156 GB T7 stream evicts the Coder pages).
+
+## Prediction
+- OLD reads >= 8.3 (reproduces round 24 within 7%) and NEW reads <= 7.2:
+  the gap is CODE introduced after 705934e; next round bisects the commit range.
+- falsifiers: OLD also reads <= 7.2 (then 8.908 was an environment high and the
+  code is not regressed; the target ladder must be re-based on a reproducible
+  number); OLD and NEW differ by < 5% at >= 8.3 (then the gap was environment
+  in rounds 30-36 and is gone).
+- byte identity: both arms sha256 b3d28506bea89b19, else the arm is void.
+Magnitude for the KPI if NEW is fixed by the bisect: back to ~8.9, i.e. +0 against
+the recorded best; the round's value is attribution, not a new high.
