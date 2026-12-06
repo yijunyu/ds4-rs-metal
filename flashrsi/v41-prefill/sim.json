@@ -1388,6 +1388,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "33 rounds had never located where prefill time sits on the engine that actually serves this model, so every lever was chosen by reading structure rather than by measurement",
+      "attempts": [
+        {
+          "action": "enable the existing DS4_CHUNK_KPROF per-stage profiler on the served run and read the eleven-stage distribution",
+          "rationale": "locate the mass before choosing a lever; the instrument already existed and only needed to be read on the served path",
+          "predicted": {
+            "detail": "written before measuring (round34.md): no code change -- turn on DS4_CHUNK_KPROF, the per-stage wall-time and dispatch profiler already in single_buffer_encoder.rs, dumped by a Drop guard on every exit of prefill_chunk. Predicted the largest single stage at 0.50 on 4_ffn_moe, band 0.35-0.80, because the expert tensors are 148.77 GB of the 156 GB file and carry the per-layer FLOPs too",
+            "direction": "flat",
+            "magnitude": "0.50",
+            "metric": "the largest single chunk stage as a share of the CHUNK_KPROF total"
+          },
+          "observed": {
+            "delta": "0.965",
+            "detail": "MEASURED, and the band is exceeded on the high side. Cumulative total 287.1 s over 2751 dispatches: 4_ffn_moe 277.20 s = 96.5% (disp 1330), 3_output_proj 5.12 s = 1.8%, 1_attn_half 3.15 s = 1.1%, 2_attn_core 1.06 s = 0.4%, 2c_idxsetup 0.57 s = 0.2%, and 2b_flash_batched + 2c_score + 2c_topk + 0_phaseA together 0.04 s = 0.0%. Right stage, and I hedged the magnitude down for no stated reason: the basis I wrote -- 95.4% of the models bytes plus the per-layer FLOPs -- argued for about 0.9, and I wrote 0.50. Three pre-registered falsifiers each returned a definite NO, and those are findings in themselves: 0_phaseA is 0.0% with disp=0, so DS4_CHUNK_PHASE_A_BATCH really is defaulted on and that comment was right; the indexer stages 2c_* total 0.2%, so V4-Flashs sparse-attention selector is not a cost at all; and no-stage-above-0.35 did not fire, so the v7 stop clause does not trigger. Attention in total is 1.7%, which kills the sequential-attention lever I named last round -- another candidate derived by reading structure and refuted by measurement.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "NOT claimed that 96.5% is reducible. A stage can be large and irreducible, and this one contains BOTH the expert reads and the expert matmuls, so its size is partly the model (148.77 GB of experts for a 1019-token prompt) and not only the engine. What it DOES settle is where the contested I/O question lives: expert I/O and expert compute are inside this ONE stage, which is why rounds 24-33s I/O experiments were moving a part of the 96.5% with no way to separate it from the compute beside it -- neither null nor attributable. Separating them is the next round and needs its own instrument, not another I/O flag. ALSO: the prompt is prefilled in SEGMENTS, not one chunk -- the first entry line reads k_positions=199 start=0 and a later one k_positions=1018 start=0 -- so my single-chunk K=1018 reading from the auto_chunk conditions was incomplete; the caller above prefill() feeds the prompt in pieces. Per-token derivations like 315 ms a token must be recomputed against the real segmentation. AND the KPI band is still unmeasured in the current regime: 257.3 / 218.5 / 237.3 / this round spread far wider than the +-2.2% the campaign has been voiding rounds against.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "DS4_CHUNK_KPROF=1 on the served run; no code change, the instrument was already in the tree",
+              "target_value": 261
+            },
+            "metric": "the largest single chunk stage as a share of the CHUNK_KPROF total",
+            "value": 0.965,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 34
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
