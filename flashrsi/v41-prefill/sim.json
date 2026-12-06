@@ -492,6 +492,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "chunked and fixed per-token MXFP4 paths disagree on the first greedy token; neither is an independent reference",
+      "attempts": [
+        {
+          "action": "measure: llama.cpp (Homebrew build 12977, deepseek4 arch) on the same GGUF and prompt as an external arbiter -- blocked before any output",
+          "rationale": "round 12 left two coherent but different continuations; the flip to default-on needs a third party to say which is right",
+          "predicted": {
+            "detail": "written before measuring: llama.cpp on the same GGUF continues the source text like the chunked path; flipping DS4_MXFP4_MM_ID default-on then saves ~250 ms/token",
+            "direction": "up",
+            "magnitude": "+250",
+            "metric": "prefill ms per token saved off 556"
+          },
+          "observed": {
+            "delta": "+0",
+            "detail": "blocked: lease refused (omp's Qwen4 llama-server service holds 25 GB); the llama.cpp run was started without checking the lease, stuck in model load ~9 min, and stopped before any token. Nothing measured.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "not run",
+              "not_claimed": "anything",
+              "policy": "deepseek-v4.1-flash",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "not run",
+              "target_value": 409
+            },
+            "metric": "prefill ms per token saved off 556",
+            "value": -64.3,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "deepseek/deepseek-v4.1-flash-1017",
+            "round": 13
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

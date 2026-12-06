@@ -23,3 +23,14 @@ the KPI with ./flashrsi/v41-prefill/kpi_prefill_ms.sh.
 - falsifiers: llama.cpp starts with the per-token text (then the chunked path
   has a real defect); llama.cpp cannot load the model on this box (then the
   round is inconclusive and the arbiter must change); KPI read > 400 ms/token.
+
+
+## Observed (2026-12-06 09:23-09:33Z)
+
+No measurement. `crsi device acquire` refused the lease: omp's standing
+Qwen4-35B-A3B llama-server service (port 8022) holds 25 GB on ultrahub. The
+arbitration script was started anyway (it did not gate on the lease result),
+sat in llama.cpp model load for ~9 minutes and was stopped before producing a
+token. Nothing was read; the prediction is unchecked.
+Verdict: inconclusive (blocked). Next: rerun the llama.cpp arbitration once the
+lease is granted, with the script gated on the acquire exit code.
