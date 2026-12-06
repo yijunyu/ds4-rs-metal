@@ -96,3 +96,18 @@ cache, 66 GB of expert pages no longer fit in the page cache of a 128 GB box.
 On 2026-12-01 (rounds 34-36) the same config ran; the wired pool is the change.
 Unverified until the pool is reclaimed (reboot is the only reclaim I know of
 without sudo); then re-run this recheck before the ABBA.
+
+## Second recheck and a retraction (21:29Z) -- before the ABBA rerun
+- wired memory is back to 3.3 GB (the 43-48 GB pool was reclaimed by the driver
+  on its own), so the "leaked wired pool" story is not needed for what follows.
+- MOE_SLAB=0 + EXPERT_CACHE=0 (single slot, no prewarm): NO fault; first step
+  281.9 s (cold USB page-in), 8 steps at 35.5 s/step. So the 282 s step was not
+  killed by any watchdog, and the 21:22 "watchdog" reading is WITHDRAWN. The
+  fault is the COMBINATION MOE_SLAB=0 + EXPERT_CACHE=96.
+- v41_bridge.rs:12872: PIN_EXPERTS pins the no-copy expert WINDOWS (the
+  MOE_SLAB=0 path) into the residency set; it does not touch the expert cache.
+  So PIN_EXPERTS is meaningful at EXPERT_CACHE=0, and the 20:09Z "correction"
+  (round 24 ran EXPERT_CACHE=96) is RETRACTED: round 24 ran D as defined, with
+  EXPERT_CACHE=0. Rounds 35-36 ran EXPERT_CACHE=96 (their notes say so) --
+  a protocol drift, which is the third falsifier's explanation.
+Rerun: ABBA exactly as pinned in the first addendum, EXPERT_CACHE=0.
