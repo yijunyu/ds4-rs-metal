@@ -37,3 +37,4 @@
 {"ts":"2026-12-06T18:46:12Z","campaign":"v41-prefill","kind":"prediction_unrealised","detail":"predicted up, observed delta \"-7.5\""}
 {"ts":"2026-12-06T19:40:50Z","campaign":"v41-prefill","kind":"magnitude_miss","detail":"predicted +0.66, observed +0.193 (0.3x)"}
 {"ts":"2026-12-06T20:04:56Z","campaign":"v41-prefill","kind":"magnitude_miss","detail":"predicted +0.85, observed +0.066 (0.1x)"}
+{"ts":"2026-12-06T20:59:08Z","campaign":"v41-flash-decode","kind":"unparseable_magnitude","detail":"magnitude \"OLD >= 8.3 and NEW <= 7.2 (code regression)\" is not a signed number; write it as one (\"-1\", \"+0.8\") to have it checked"}

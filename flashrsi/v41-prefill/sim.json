@@ -1347,6 +1347,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 32 printed zero instrument lines and the cause was misdiagnosed twice, first as a reporting threshold and then as the wrong funnel inside the v41 engine",
+      "attempts": [
+        {
+          "action": "count both v41 step funnels, name the one that fires, report from the first call, and verify the format strings in the built binary before launching",
+          "rationale": "an instrument has to carry the evidence that it fired, and absence of evidence must not be readable as evidence of absence",
+          "predicted": {
+            "detail": "written before measuring (round33.md): re-ask round 32s question with an instrument that cannot stay silent -- both step funnels counted with the report NAMING which fired, reporting at calls 1, 8 and 64 before every 128, and the format strings verified present in the built binary with strings before launching. Metric, magnitude and band deliberately unchanged from round 32 because a prediction never tested is not owed a revision",
+            "direction": "flat",
+            "magnitude": "0.20",
+            "metric": "GPU-busy as a fraction of per-step wall during prefill"
+          },
+          "observed": {
+            "delta": "unmeasured",
+            "detail": "UNMEASURED AGAIN, and the pre-registered third falsifier fired: zero report lines means the fault is neither a threshold nor a funnel. The root cause is WRONG ENGINE. backend.rs:127 selects AnyRunner::Ds41 only when the GGUF arch is exactly deepseek41; this file header says general.architecture = deepseek4, so it falls through to AnyRunner::Ds(decode_runner::DecodeRunner). Every v41_step/v41_runner instrument of rounds 32-33 sat on a path this model never loads. The engine printed zero because zero was true; I read it first as a threshold bug, then as a wrong funnel within v41. The campaigns own name and the harness DS4_V41_BIN/DS4_V41_MODEL/DS4_V41_CTX variables hid it for 33 rounds. KPI 237.3 (prefill 318.7 ms/tok).",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THREE RETRACTIONS THIS ROUND, all of my own earlier claims. (1) Round 32s correlation DIES at the third point: slow device-served reads went 29228 -> 34928 -> 36081, monotonically up, while prefill went 304.4 -> 343.9 -> 324.7 s, NOT monotone. Round 33 has MORE device reads and a FASTER prefill, so device reads and time do not move together and that worry, which I wrote into STOP.md and memory, is withdrawn. (2) Round 32s 13 percent regression cannot be instrument cost: its instrument was on the same dead v41 path and never executed. The variation is environmental. (3) And the method problem that subsumes both: KPI across rounds 31/32/33 is 257.3 / 218.5 / 237.3, a 17 percent spread, while the family band I have been using to VOID rounds is +-2.2 percent from seven earlier readings. I voided rounds 29, 30 and 32 against a band that no longer describes these runs. The band needs re-measuring in the current regime before it is used to void anything again. NOT claimed: that round 31s not-I/O-bound conclusion is restored. One failed correlation does not confirm it; it stays contested. ALSO retracted: the 4.5x chunked-prefill lever I briefly reported from an (opt-in) comment -- decode_runner.rs:2000 auto-routes through the chunk driver up to SINGLE_CHUNK_CAP 6144 and ours is 1019, so chunking is already on, and DS4_CHUNK_PHASE_A_BATCH is defaulted on too.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "instrument-only, on an engine this model never loads",
+              "target_value": 261
+            },
+            "metric": "GPU-busy as a fraction of per-step wall during prefill",
+            "value": 0,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 33
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

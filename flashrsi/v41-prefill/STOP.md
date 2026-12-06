@@ -255,3 +255,27 @@ count read off each.
 
 The eight prefill wall-clocks in the four-mechanism table remain measured and
 unaffected by any of this.
+
+## Round 32's correlation died at the third point -- and the voiding band is wrong
+
+| round | slow (device) reads | prefill | KPI |
+|---|---|---|---|
+| 31 | 29,228 | 304.4 s | 257.3 |
+| 32 | 34,928 | 343.9 s | 218.5 |
+| 33 | **36,081** | **324.7 s** | 237.3 |
+
+Slow reads rise monotonically; prefill does not. Round 33 has MORE device reads
+and a FASTER prefill. **The "device reads and time move together" worry recorded
+above is withdrawn.** It does not restore round 31's conclusion either -- one
+failed correlation is not a confirmation -- so the I/O question stays contested.
+
+Round 32's regression also cannot be instrument cost: that instrument was on the
+dead v41 path and never executed. The variation is environmental.
+
+**And the band this campaign has been voiding rounds against is wrong for the
+current regime.** KPI across rounds 31-33 is 257.3 / 218.5 / 237.3, a 17% spread,
+while the family band in use is +-2.2% from seven earlier readings. Rounds 29, 30
+and 32 were voided against a band that does not describe these runs. **Re-measure
+the band in the current regime before using it to void anything again** -- the
+cheapest form is N consecutive runs of one unchanged binary, which is also what
+the contested I/O question needs.
