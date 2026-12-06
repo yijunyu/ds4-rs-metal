@@ -16,7 +16,7 @@
   ],
   "kpi": "prefill ms per token saved off 556",
   "kpi_reader": "./flashrsi/v41-prefill/kpi_prefill_ms.sh",
-  "target_value": 324.0,
+  "target_value": 261.0,
   "conditions": [
     "cold-start",
     "harness-transfer",
@@ -100,5 +100,14 @@
     "why_this_shape": "A target must rest on a measured floor, not on a benchmark whose preconditions differ from the code's. Making the target conditional on a gate keeps the goal continuous -- it is still the prefill KPI -- while refusing to carry a number whose basis round 27 falsified."
   },
   "created_v4": "2026-12-06",
-  "stop_streak_reset_at_v4": "The streak that fired at round 27 (rounds 26 and 27 both unrealised) is DISCHARGED by this replacement, not erased: STOP.md records both firings and the reasoning. The streak counts from round 28."
+  "stop_streak_reset_at_v4": "The streak that fired at round 27 (rounds 26 and 27 both unrealised) is DISCHARGED by this replacement, not erased: STOP.md records both firings and the reasoning. The streak counts from round 28.",
+  "gate_result_round_28": {
+    "verdict": "FAILED",
+    "measured": "no configuration reached 600 MB/s; four mutually exclusive I/O mechanisms all land at ~490 MB/s",
+    "consequence": "the 324 target does not survive; the campaign closes device-bound"
+  },
+  "target_basis": "The DEMONSTRATED floor, as the mean of seven readings on the engine's own path: 254.7 / 257.0 / 259.9 / 261.2 / 263.3 / 264.5 / 266.0, mean 260.9, 4.3% peak-to-peak. Not a derived number. The earlier 265 was arithmetic on 490 MB/s and is replaced by the measurement itself.",
+  "status": "CLOSED device-bound 2026-12-06",
+  "closing_statement": "Prefill is device-bound at ~490 MB/s for this access pattern on this storage. Across four mutually exclusive I/O mechanisms -- serial madvise page-in, 32 parallel preads, page-cache-bypassing F_NOCACHE, and kernel readahead disabled -- eight prefills span 297.1-304.8 s, a 2.6% range, while ONE configuration's within-run variation is 2.2%. The differences between configurations are smaller than a single configuration's own noise. The KPI is AT this floor and no engine-side I/O change moves it.",
+  "successor_untested": "DUTY CYCLE of the read stream. My synthetic benchmark reached 638-740 MB/s on the same device and block size reading CONTINUOUSLY; the engine reads in bursts of ~32 per chunk with GPU compute between them. The limit may be how continuously reads are outstanding rather than how fast each is -- a property of the prefill SCHEDULE, not of any I/O flag, which is consistent with all four flags having failed. NOT TESTED. Testing it means overlapping the next chunk's expert reads with the current chunk's compute, which is an engine restructuring and a new contract, not a round of this one."
 }

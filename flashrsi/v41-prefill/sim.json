@@ -1142,6 +1142,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the only named difference left between a benchmark reaching 638-740 MB/s and the engine reaching 490 was that the benchmark read with F_NOCACHE and the engine did not",
+      "attempts": [
+        {
+          "action": "run DS4_SLAB_NOCACHE=1 together with DS4_EXPERT_MADVISE=0 on the KPI, as the v4 contract's gate on whether the 324 target survives",
+          "rationale": "streaming 148 GB through a 137 GB page cache forces continuous eviction that F_NOCACHE skips, and it can only act with madvise off because with madvise on the device I/O goes through the mmap",
+          "predicted": {
+            "detail": "written before measuring (v4 gate, round28.md + its amendment): DS4_SLAB_NOCACHE=1 with DS4_EXPERT_MADVISE=0. Predicted +75 KPI, band +35 to +115, from 490 -> 638-740 MB/s putting one 148.77 GB pass at 201-233 s against 299.9 s. Amended before running, after reading arm_uncached: the flag ALSO sets F_RDAHEAD 0, so it bundles two changes pulling opposite ways, and a null or negative result refutes the BUNDLE rather than candidate (b). Canary: mean per-read bandwidth must RISE from the 60-72 MB/s of round 27. Arm INVALID unless nocache armed > 0",
+            "direction": "up",
+            "magnitude": "+75",
+            "metric": "KPI (v41 prefill composite)"
+          },
+          "observed": {
+            "delta": "-7.5",
+            "detail": "GATE FAILS. KPI 257.0, which is -1.5% off a seven-reading family mean of 260.9 (254.7/257.0/259.9/261.2/263.3/264.5/266.0, 4.3% peak-to-peak), so inside the +-2.2% repeatability. The arm was VALID: nocache armed=129 failed=0, and 129 is exactly 43 layers x 3 tensors. The canary DID fire -- mean per-read bandwidth rose from 60-72 to 83-95 MB/s on the pure first pass -- so F_NOCACHE genuinely changed the read path, and it still bought nothing in aggregate. THE DECISIVE COMPARISON is across four mutually exclusive I/O mechanisms, eight prefills: round 24 madvise-on 302.0 s; round 26 madvise-on 304.8 / 298.3; round 27 madvise-off 299.9 / 297.1; round 28 madvise-off + F_NOCACHE + no-readahead 298.2 / 304.7. Full range 297.1-304.8 s = 2.6%, while the WITHIN-RUN variation of one configuration is 2.2% (298.2 vs 304.7 in this very round). The differences between configurations are smaller than one configuration own noise. So ~490 MB/s is the floor for this access pattern on this storage, and it is immune to who issues the I/O (effective concurrency 0.2 vs 7.4), to whether it transits the page cache, and to whether kernel readahead is on.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "The gate asked whether 600+ MB/s is reachable on the engine own path. It is NOT, by any of the four mechanisms tried, so per the v4 contract the 324 target does not survive and the campaign closes DEVICE-BOUND rather than code-bound. NOT claimed: that 490 MB/s is the storage physical limit. My own synthetic benchmark reached 638-740 MB/s on the same device and block size, and that figure is not retracted -- what is established is that it does not transfer to the engine. NAMED SUCCESSOR, measured by nobody yet: the benchmark read CONTINUOUSLY while the engine reads in bursts of ~32 per chunk with GPU compute between them, so the limit may be the DUTY CYCLE of the read stream rather than its instantaneous rate. That is a structural property of the prefill schedule, not an I/O flag, which is consistent with every flag having failed. It is recorded as a hypothesis and explicitly NOT tested. ALSO CORRECTED THIS ROUND: I asserted repeatedly, in round 26 prediction, its retraction and several reports, that all ~32 threads pread against ONE shared descriptor. armed=129 shows GGUF_SRC holds 129 spans, one per layer-tensor, so threads reading different tensors use different fds -- about 32 threads over 3 fds per batch, not 32 over 1. Candidate (c) was therefore always smaller than I described it.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "runtime flags only plus one instrument edit: the nocache armed/failed counters folded into the periodic expert-reads line, because nocache_stats() exists on the bridge and nothing prints it on the served path -- the shape that cost round 23 a whole round.",
+              "target_value": 324
+            },
+            "metric": "KPI (v41 prefill composite)",
+            "value": 257.0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 28
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

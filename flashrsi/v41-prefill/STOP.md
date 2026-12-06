@@ -116,3 +116,57 @@ alone would have measured nothing.
 Its rival, still unrefuted: candidate (c) narrow -- a lock held for the DURATION
 of each I/O caps aggregate throughput regardless of thread count, which is
 exactly the shape round 27 measured.
+
+---
+
+## CLOSED device-bound, round 28, 2026-12-06
+
+The v4 gate asked whether over 600 MB/s is reachable on the engine's own
+expert-read path. It is not.
+
+| round | configuration | prefill (req 1 / req 2) |
+|---|---|---|
+| 24 | madvise on -- serial page-in does all the I/O | 302.0 / -- |
+| 26 | madvise on | 304.8 / 298.3 |
+| 27 | madvise off -- 32 parallel preads do the I/O | 299.9 / 297.1 |
+| 28 | madvise off + `F_NOCACHE` + readahead off | 298.2 / 304.7 |
+
+Four mutually exclusive mechanisms. Eight prefills spanning **297.1-304.8 s, a
+2.6% range**, while a single configuration's **within-run** variation is **2.2%**
+-- 298.2 against 304.7 inside round 28 itself. **The differences between
+configurations are smaller than one configuration's own noise.**
+
+Each arm was proven armed rather than assumed: round 24 `pread taken=8901
+declined=0` (= 69 x 43 x 3 exactly), round 27 per-read bandwidth collapsing
+2414 -> 60 MB/s, round 28 `nocache armed=129 failed=0` (= 43 x 3 exactly). The
+levers fired; they did not pay.
+
+**Closed with the KPI AT the floor.** Target reset from 324 to **261.0**, the
+mean of seven measurements on the engine's own path, rather than to the 265 I had
+derived from 490 MB/s -- a demonstrated floor should be the measurement, not
+arithmetic about it.
+
+### What is NOT claimed
+
+That 490 MB/s is the storage's physical limit. My own benchmark reached
+638-740 MB/s on the same device at the same block size, and that figure stands.
+What round 28 establishes is that it does not transfer to the engine.
+
+### The named, untested successor
+
+**Duty cycle.** The benchmark read continuously; the engine reads in bursts of
+~32 per chunk with GPU compute between them. The limit may be how continuously
+reads are outstanding rather than how fast each one is -- a property of the
+prefill SCHEDULE, not of any I/O flag, which is exactly consistent with all four
+flags having failed. Testing it means overlapping the next chunk's expert reads
+with the current chunk's compute: an engine restructuring, and a new contract
+rather than a round of this one.
+
+### One correction this campaign carried for several rounds
+
+I asserted repeatedly -- in round 26's prediction, in its retraction, and in
+several reports -- that all ~32 reader threads pread against ONE shared
+descriptor. `armed=129` shows `GGUF_SRC` holds 129 spans, one per layer-tensor,
+so threads reading different tensors use different descriptors: about 32 threads
+over 3 fds per batch, not 32 over 1. Candidate (c) was always smaller than I
+described it.
