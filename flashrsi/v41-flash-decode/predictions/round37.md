@@ -49,3 +49,9 @@ EXPERT_CACHE=96 (bench/v41_slots.py's default) and batch walls of 763-1112 s,
 not D's EXPERT_CACHE=0 and the ~2-minute snapshot loop. If NEW reads ~8.9 under
 this env, the 5.9-6.7 "regression" was a protocol drift, not code and not warmth
 (the third falsifier above).
+
+Correction to the addendum, still before measuring (20:09Z): PIN_EXPERTS pins the
+expert cache, which is meaningless at EXPERT_CACHE=0, and bench/v41_slots.py has
+defaulted to 96 since the 2026-11-12 protocol amendment. Round 24 therefore ran
+EXPERT_CACHE=96 with D's other flags; both arms here leave it at that default.
+The EXPERT_CACHE=96-vs-0 remark above does not explain anything and is withdrawn.
