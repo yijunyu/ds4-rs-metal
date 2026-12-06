@@ -12,8 +12,8 @@
 //! That is a fixable defect in this batched body, not a property of batching: the
 //! per-slot MoE tail is applied on the host per slot (the bridge's fused tail
 //! kernel has no token axis) and each slot opens its own buffer for it. See the
-//! long comment in `v41_step::decode_step_batch`'s phase B for why, and
-//! `docs/V41_NTOKEN_SCOPE.md` for the widening that would remove it.
+//! long comment in `v41_step::decode_step_batch`'s phase B for why; giving that
+//! fused tail kernel a token axis is the widening that would remove it.
 //!
 //! **Caveat on the point estimate: this host has an ORDER effect.** Whichever arm
 //! runs SECOND in a round is consistently slower, so a per-round paired

@@ -4336,6 +4336,11 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
             if std::env::var("DS4_SSD_SEED").ok().as_deref() != Some("0") {
                 let t0 = std::time::Instant::now();
                 let mut seeded_layers = 0usize;
+                // Which prior actually ran, counted rather than assumed: the
+                // line below used to say "by router bias" unconditionally, which
+                // is false whenever the popularity sidecar exists -- and it
+                // normally does, so the log named a prior the run had not used.
+                let mut seeded_measured = 0usize;
                 for (layer, qew) in self.expert_weights.iter().enumerate() {
                     // Prefer measured popularity; fall back to the bias only when
                     // no profile exists yet, and skip entirely for the hash-routed
@@ -4349,7 +4354,10 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                     // so it is available only behind DS4_SSD_SEED_BIAS=1 for
                     // anyone who wants to re-test the claim, never by default.
                     let ranked = match measured.as_ref().and_then(|m| m.get(layer)) {
-                        Some(r) if !r.is_empty() => r.clone(),
+                        Some(r) if !r.is_empty() => {
+                            seeded_measured += 1;
+                            r.clone()
+                        }
                         _ if std::env::var("DS4_SSD_SEED_BIAS").ok().as_deref() == Some("1") => {
                             match router_bias_ranked_experts(gguf, gguf_bytes, layer as u32) {
                                 Some(r) => r,
@@ -4376,9 +4384,32 @@ kernel void ds4_kernel_dsv4_compressor_prefill_idx_f32(\n\
                     }
                 }
                 if seeded_layers > 0 {
+                    let prior = if seeded_measured == seeded_layers {
+                        "measured popularity"
+                    } else if seeded_measured == 0 {
+                        "router bias"
+                    } else {
+                        "mixed prior"
+                    };
                     eprintln!(
-                        "ds4_metal: seeded {seeded_layers} layers x {per_layer} experts by router bias in {:.1}s",
+                        "ds4_metal: seeded {seeded_layers} layers x {per_layer} experts by {prior} \
+                         ({seeded_measured} measured) in {:.1}s",
                         t0.elapsed().as_secs_f64()
+                    );
+                    // Seeding copies tens of GB through ExpertCache::ensure, so by
+                    // here these counters are large or the premise is wrong. They
+                    // say whether the positional-read fast path serves the copy or
+                    // the mmap fallback does -- which decides whether the
+                    // madvise(WILLNEED) issued just before each copy is redundant
+                    // work over bytes the read then fetches again. The existing
+                    // report of these lives on the decode-step path, which a
+                    // served chunked prefill never reaches.
+                    eprintln!(
+                        "ds4_metal: expert-read path after seeding: pread taken={} declined={}",
+                        crate::quantized_experts::PREAD_TAKEN
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        crate::quantized_experts::PREAD_DECLINED
+                            .load(std::sync::atomic::Ordering::Relaxed),
                     );
                 } else {
                     eprintln!(
