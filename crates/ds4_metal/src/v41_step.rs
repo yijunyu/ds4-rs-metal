@@ -3713,9 +3713,9 @@ fn print_cost(bridge: &V41Bridge) {
         return;
     }
     let c = bridge.cost();
-    let mut rows: Vec<(&str, u64, u64, u64, u64)> = (0..c.by_site.len())
+    let mut rows: Vec<(&str, u64, u64, u64, u64, u64)> = (0..c.by_site.len())
         .filter(|&i| c.by_site[i].1 > 0 || c.by_site_ns[i] > 0)
-        .map(|i| (c.by_site[i].0, c.by_site[i].1, c.by_site_ns[i], c.by_site_gpu_ns[i], c.by_site_dispatch[i]))
+        .map(|i| (c.by_site[i].0, c.by_site[i].1, c.by_site_ns[i], c.by_site_gpu_ns[i], c.by_site_dispatch[i], c.by_site_bytes[i]))
         .collect();
     rows.sort_by(|a, b| b.2.cmp(&a.2));
     let (spans, taken, declined) = bridge.pread_stats();
@@ -3737,8 +3737,14 @@ fn print_cost(bridge: &V41Bridge) {
     for (len, site, n, ns) in crate::v41_bridge::take_upload_hist().into_iter().take(12) {
         eprintln!("ds4-upload-hist: len={len} site={site} n={n} mib={:.1} ms={:.2}", (len * n) as f64 / 1048576.0, ns as f64 / 1e6);
     }
-    for (name, n, ns, gpu, disp) in rows {
-        eprintln!("ds4-cost-site: {name} n={n} ms={:.2} gpu_ms={:.2} disp={disp}", ns as f64 / 1e6, gpu as f64 / 1e6);
+    for (name, n, ns, gpu, disp, wbytes) in rows {
+        eprintln!(
+            "ds4-cost-site: {name} n={n} ms={:.2} gpu_ms={:.2} disp={disp} wmib={:.1} wgbps={:.1}",
+            ns as f64 / 1e6,
+            gpu as f64 / 1e6,
+            wbytes as f64 / 1048576.0,
+            if gpu > 0 { wbytes as f64 / gpu as f64 } else { 0.0 },
+        );
     }
 }
 
