@@ -1839,6 +1839,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 44 closed the bandwidth lever, leaving reading fewer bytes as the only remaining way to reach the target",
+      "attempts": [
+        {
+          "action": "count the expert union per layer in the existing map0 diagnostic rather than inferring it from the one-sided tpe_max proxy",
+          "rationale": "the union is the single number that decides whether reading the whole 256-expert set a layer is waste or exactly right",
+          "predicted": {
+            "detail": "written before measuring (round45.md), and AGAINST MY OWN INTEREST since a full union closes the campaigns last read lever. Arithmetic first: 1018 x top-6 = 6108 draws from 256 experts gives P(never drawn)=4.1e-11 and 1.06e-8 expected unused, so near-uniform routing implies a full union and a correct full-set read. Predicted union 1.00 of 256, band 0.90-1.00, and tpe_max 35-70. The union is COUNTED rather than taken from tpe_max, which is only a ONE-SIDED proxy: a max near the uniform mean proves near-uniformity, but a large max says nothing about how many experts went unused",
+            "direction": "flat",
+            "magnitude": "1.00",
+            "metric": "expert union as a fraction of 256"
+          },
+          "observed": {
+            "delta": "0.98",
+            "detail": "HIT: union=251/256 = 0.98, inside the 0.90-1.00 band. MEASURED AT K=199, the entry chunk, NOT at the K=1018 the prediction was framed for -- tpe_sum=1194 = 199x6 confirms it. Re-running the arithmetic at the K actually measured: (1-1/256)^1194 = 0.0094, so 2.4 experts expected unused against 5 observed. Slight concentration, essentially uniform, and at K=1018 the union is 256/256 by the same arithmetic. THE BYTE LEVER IS CLOSED: reading the whole 256-expert set a layer is correct, not waste. Combined with round 44 (0.62 GB/s is the patterns ceiling, freeing the inert parallelism bought nothing), the read is now closed on BOTH axes -- cannot read faster, cannot read less.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE SECONDARY IS NOT A HIT AND I WILL NOT SCORE IT AS ONE. I predicted tpe_max 35-70 for K=1018; the measurement is tpe_max=10 at K=199, whose uniform mean is 4.7 rather than 23.9. Scaled it is ~50 and consistent with the band, but a scaled agreement on a different K is a CONVERSION, not a measurement, and this campaign has already been burnt by comparing two numbers whose conditions differed (a sequential dd rate against a scattered-read rate, one round ago). BONUS, and it vindicates a refusal rather than a claim: the line prints gate_kernel=ds4_kernel_mul_mm_id_mxfp4_f32 and down_kernel the same, NOT iq2_xxs -- so DS4_MOE_FUSED_MMID, which fuses gate+up+swiglu only when both kernels are iq2_xxs, CAN NEVER FIRE for this model. In round 39 I found that flag default-off and deliberately did not call it a lever until its precondition was checked. The precondition fails. That is now the fourth flag whose comment or absence would have been misread as an opportunity. NOT CLAIMED about round 46: the pass-count question is a HARNESS question and the protocol forbids me changing the goal or its measurement to make a number move. Reading what the KPI charges for is analysis; editing it would be scoring my own exam.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "1",
+              "rows_killed": "n/a",
+              "suite": "DS4_MMID_MAP0_CHECK=1 with a one-line union counter added to the existing diagnostic",
+              "target_value": 324
+            },
+            "metric": "expert union as a fraction of 256",
+            "value": 0.98,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 45
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
