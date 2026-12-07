@@ -2110,6 +2110,36 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "widened BF16 router/indexer/compressor weights re-uploaded on every bind (~1.5 GB/call)",
+      "attempts": [
+        {
+          "action": "DS4_V41_WIDENED_BUF: one kept Metal buffer per widened vector",
+          "rationale": "round 45 upload histogram",
+          "predicted": {
+            "detail": "upload 77 -> 15-25 ms/call; C4 +8..+14% per pair",
+            "direction": "up",
+            "magnitude": "+0.8",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+0.383 over best 9.236; B-A +10.7% and +16.2%",
+            "metric": "C4",
+            "notes": "ABBA 8.574 / 9.495 / 9.619 / 8.279, all sha b3d28506bea89b19; up_bytes 1.93 -> 0.32 GB/call",
+            "value": 9.619,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 46
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
