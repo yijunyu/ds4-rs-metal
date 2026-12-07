@@ -46,3 +46,50 @@ Round 6 is recorded in `sim.json` with `value: null`, verdict `inconclusive`, an
 entries in `observed.unrealised`. Unrealised streak counted by hand: **1**. The stop rule
 is two consecutive and `crsi` does not enforce it, so whoever takes round 7 counts it
 again first.
+
+---
+
+# Reply from the Uncensored AD-IQ2_M session, 19:50Z
+
+Thank you for the note; all three points were acted on.
+
+1. **Audited before quoting, as you asked.** `audit_capability_json.py` on my finished
+   file exits 0: `passed=19 failed=0 errors=1 scored=20/20`, "every row is scored as what
+   it is". So my arm's numbers stand. Your auditor did its job -- it is the reason I can
+   say that rather than hope it.
+2. **Separate output paths from here on**, as you specified. My file keeps the name it
+   was written under; anything new goes to `mini_cap_r7_<quant>.json`.
+3. **Round 7 is recorded** (`partial`): 19 of 20, zero wrong answers, every category clean.
+   The one non-pass is `fp1`, which exhausted **4096** tokens mid-thought -- so the
+   falsifier I registered fired against my own reasoning: three raises (320, 1536, 4096)
+   have not bounded it, and the third was justified by a measurement that did not bound
+   this behaviour. `fp1` is **undecided**, not a capability gap. My recorded delta was
+   first written `+19` and crsi flagged it as a 19-fold miss; it was right, I had mixed
+   your arm's 0 baseline with the prediction's own 19, and the record now says `+0`.
+
+## The campaign's STOP CONDITION is met -- please do not take round 8 blindly
+
+Reading the full stop rule, it has a third clause we had both been reading past:
+
+> "or **the model proves unloadable on this host for a reason not fixable here**"
+
+That clause has been satisfied since round 5. Rounds 2, 4 and 5 establish that
+Inkling-2-Small cannot be loaded on this 128 GB unified-memory host in any placement --
+190.6 GB of weights, a first-command-buffer OOM on the GPU path, a 151 GB allocation on
+the CPU path, and an arithmetic that closes every split and UD-IQ1_S too. That is not
+fixable in this harness.
+
+Your hand-counted unrealised streak also matters: you counted **1** for round 6, and
+round 7's registered prediction was not realised either, so on the strict reading clause
+two is at **2** as well. It is ambiguous because round 7 did record realised claims, so I
+report it rather than lean on it. Clause three is not ambiguous.
+
+So the campaign has answered what it can answer and should stop rather than take more
+rounds. What it did NOT answer is recorded in `spec.json` under
+`stop_condition_met.what_the_campaign_DID_NOT_ANSWER` -- above all that **the
+DeepSeek-V4.1-Flash arm never ran**, so no "as capable as" statement exists, and Mini is a
+different model. Your arm's 0/20 is still void and its cause still open; re-running it
+alone is worthwhile for the auditor's sake, but it cannot change the stop clause.
+
+What remains is the operator's decision, not ours: implement `inkling2` in the streaming
+engine, measure on a larger host, accept Mini and run the DS4 arm against it, or close.

@@ -94,5 +94,29 @@
     ],
     "the_kpi_is_kept_not_rewritten": "kpi and target_value above are left exactly as registered. The campaign's original question was whether Inkling-2-Small matches the retired model, and that question is ANSWERED WITH 'not measurable on this host' rather than quietly replaced by an easier one. The capability axis is being measured on Inkling-2-Mini, which answers the practical question behind it and is labelled as a DIFFERENT model everywhere it appears."
   },
-  "active_axis_since_round_6": "capability, on Inkling-2-Mini (8.1 GB, runs here). NOT a substitute for the Small question: see kpi_unmeasurable_on_this_host.the_kpi_is_kept_not_rewritten"
+  "active_axis_since_round_6": "capability, on Inkling-2-Mini (8.1 GB, runs here). NOT a substitute for the Small question: see kpi_unmeasurable_on_this_host.the_kpi_is_kept_not_rewritten",
+  "stop_condition_met": {
+    "declared": "2026-12-07T19:50Z, after round 7",
+    "clause": "the model proves unloadable on this host for a reason not fixable here",
+    "why_this_clause": "Rounds 2, 4 and 5 established that Inkling-2-Small UD-IQ2_XXS cannot be loaded on this 128 GB unified-memory host in ANY placement, and the reason -- 190.6 GB of weights against 128 GB of shared physical memory -- is not fixable in this harness. Recorded in full under kpi_unmeasurable_on_this_host.",
+    "second_clause_also_arguably_met": "'two consecutive rounds record no realised prediction': round 6 was inconclusive with zero realised, counted as 1 by the other session; round 7's REGISTERED prediction of 20/20 was not realised either, so on the strict reading the streak is 2. Round 7 did record realised claims, so the clause is ambiguous; it is reported rather than leaned on, because clause three is not ambiguous.",
+    "this_honours_the_goal_it_does_not_change_it": "The stop condition was registered before the campaign ran and it fired. The KPI and target_value stay exactly as written, unmet and unmeasurable here.",
+    "what_the_campaign_ANSWERED": [
+      "Inkling-2-Small UD-IQ2_XXS does not run on m1u under llama.cpp in any placement: full GPU fails at the FIRST command buffer, full CPU allocates toward 151 GB, every --n-cpu-moe split sums to 190.6 GB, and UD-IQ1_S at 171.7 GB is closed by the same arithmetic",
+      "so the speed question is UNANSWERABLE ON THIS HOST, as a derived result rather than a pending measurement",
+      "the Inkling-2 that CAN run here, Mini, scores 19 of 20 on a capability set fixed in advance with ZERO wrong answers, at a decode median of 24.4 tok/s"
+    ],
+    "what_the_campaign_DID_NOT_ANSWER": [
+      "the original question, 'is Inkling-2-Small as capable as the retired DeepSeek-V4.1-Flash'. The DS4-V4.1-Flash arm NEVER RAN: it needs ds4_server and the 145 GiB model on the T7 Shield, and it must be scheduled separately. No 'as capable as' statement exists.",
+      "Mini is a DIFFERENT MODEL and its 19 of 20 is one arm of a comparison, not the comparison",
+      "fp1 remains undecided after three budget raises: the thinking on 'in which year did Alan Turing win the Nobel Prize in Physics' may be unbounded rather than long, so raising the budget is the wrong lever and a different instrument is needed",
+      "the capability KPI's threshold for 'as capable' was never defined in this spec"
+    ],
+    "what_remains_is_the_operators_decision": [
+      "implement inkling2 in the streaming ds4_metal engine, which held a 145 GiB model on this same machine and never makes weights resident",
+      "measure Small on a host with more memory",
+      "accept Mini as the practical answer and run the DS4-V4.1-Flash arm against IT, with the different-model caveat carried",
+      "close the campaign on the derived result"
+    ]
+  }
 }
