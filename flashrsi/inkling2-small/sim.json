@@ -865,6 +865,108 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the engine work's gating unknown was whether a non-resident no-copy view faults in only the slices a kernel touches; the code carries that question beside DS4_GLM_NOPIN_RAW, default-off and unanswered, and the model meant to answer it (GLM-5.2 UD-IQ1_S, 202 GB) is no longer on this machine",
+      "attempts": [
+        {
+          "action": "built bench_sparse_fault in ds4_metal and swept it three ways over cold regions of never-read 48 GB shards: touched bytes (1, 8 and 32 slices), mapping size (0.92, 1.83 and 3.66 GB), and four buffers inside one process; added a warmup dispatch after the first sweep showed a fixed cost the probe had not isolated",
+          "rationale": "a mechanism question does not need the absent 202 GB model, and answering it before writing the loader keeps five dependent tasks off a guess; the probe was corrected rather than reinterpreted when its own overhead showed up",
+          "predicted": {
+            "band": [
+              0.5,
+              1.0
+            ],
+            "basis": "shared-mode no-copy buffers are backed by the mapping, so a kernel reading 8 of 384 slices should fault only those; the 52x thrash on record came from FORCED residency, which pins the whole range and is a different mechanism",
+            "claim": "a non-resident no-copy view faults in only the slices a kernel touches, so the cold cost tracks the touched bytes",
+            "derived": {
+              "cold_pass_seconds_for_76MB": {
+                "band": [
+                  0.5,
+                  1.0
+                ],
+                "value": 0.72
+              }
+            },
+            "direction": "flat",
+            "falsifiers": [
+              "F1 cold cost scales with the MAPPING not the touched bytes: whole-tensor GPU indexing is dead and the feed must be per-expert",
+              "F2 a thrash near 52x with the buffer unpinned: the mechanism itself is refuted",
+              "F3 cold cost independent of BOTH touched bytes and mapping size: a fixed overhead the probe has not isolated"
+            ],
+            "magnitude": 0.72,
+            "metric": "cold_pass_seconds_for_76MB_touched"
+          },
+          "observed": {
+            "delta": "+3.20 s against a predicted 0.72, i.e. 5.4x the prediction and outside the band [0.5,1.0]",
+            "instrument": "bench_sparse_fault in ds4_metal: map a file, wrap a range as ONE deliberately non-resident no-copy buffer, sum bytes across scattered slices with an exact u32 checksum that fails the call if every slice sums to zero, four timed passes after a warmup dispatch over an unrelated buffer. Cold regions of never-read 48 GB shards; the stride is coprime with the slice count so touches cannot be served by one readahead",
+            "measured": {
+              "cold_ms_305MB_touched": [
+                3912,
+                4416
+              ],
+              "cold_ms_76MB_touched": [
+                3926,
+                3923
+              ],
+              "cold_ms_9.5MB_touched": 7951,
+              "cold_ms_four_buffers_one_process": [
+                12320,
+                3927,
+                3902,
+                3908
+              ],
+              "drive_cold_sequential_MB_s_independent_recheck": [
+                247,
+                248,
+                249
+              ],
+              "mapping_sweep_GB_to_cold_ms_before_the_warmup_control": {
+                "0.92": 15164,
+                "1.83": 8194,
+                "3.66": 15058
+              },
+              "warm_ms_76MB": [
+                13.3,
+                14.6,
+                15.4
+              ]
+            },
+            "metric": "cold_pass_seconds_for_76MB_touched",
+            "observed_not_claimed": [
+              "the consequence INVERTS the expected design: a fixed per-buffer cost that does not grow with the buffer rewards FEW LARGE buffers. One no-copy view per layer's expert tensor costs 48 x 3.9 s = 187 s once; one view per expert costs about 19920 x 3.9 s = 21.6 hours. The standing guidance to prefer small per-expert slices was derived under FORCED residency and does not transfer to the unpinned case",
+              "the ~5 GB/s of the warm passes is THIS PROBE's crude byte-summing kernel, one threadgroup per slice over uchar loads, and must not be read as a bound on a real matvec or on unified-memory bandwidth"
+            ],
+            "realised": [
+              "the MECHANISM is confirmed, which is what the code's own note beside DS4_GLM_NOPIN_RAW asks: touching 9.5 MB, 76 MB and 305 MB of the same mapping all cost the same, and warm passes move 76 MB in 13-15 ms, which is impossible if a pass read the whole 3.66 GB. So Metal does lazy-fault only the touched slices when the buffer is not force-pinned, and by that note's own terms the chain is viable",
+              "F2 does NOT fire: no thrash anywhere near 52x with the buffer unpinned. The 11-38x and 52x figures on record were measured with FORCED residency, which pins the whole range; big-and-unpinned had never been measured here",
+              "F1 does NOT fire: 0.92 GB and 3.66 GB mappings cost the same once the warmup control is in place",
+              "the fixed price is paid PER BUFFER, not once per process: three independent buffers over cold regions came in at 3927, 3902 and 3908 ms, within 0.6 percent of each other, which is the signature of a fixed synchronous operation rather than of disk I/O, since I/O would track the bytes",
+              "an independent recheck of the drive agrees with round 12: 0.247-0.249 GB/s cold sequential against round 12's 0.2223 GB/s at 10 MB slices and 0.2537 at 64 MB"
+            ],
+            "streak_note": "recounted by hand from sim.json as the note from the other session asked: round 11 carried 1, round 12 carried 0, and this round realises its mechanism claim while refuting its magnitude, so the streak stays 0",
+            "unrealised": [
+              "the metric prediction is REFUTED by 5.4x: 3.92 s against a band of [0.5,1.0]. The basis was right about the mechanism and silent about the price",
+              "F3 FIRES, and it fired twice. First as an artefact of my own probe: its initial version conflated the process's first GPU dispatch with the first page touch, so one slice and thirty-two both cost 8.2 s. That was FIXED with a warmup dispatch rather than reinterpreted. It then fired again on the real cost, which is still independent of both touched bytes and mapping size at 3.9 s",
+              "a second artefact survives and is EXCLUDED rather than explained: the first run of any batch is an outlier at 23.3, 18.5, 16.6 and 12.3 s, so something is warmed across processes and it is not what this measures",
+              "my own earlier drive figure of 106 MB/s is RETRACTED: it was taken while another workstream's server read the same volume. Round 12 already had the right number and I derived from a worse one of my own before reading the record",
+              "slice 5's GLM-5.2 analogy giving 0.4-0.5 tok/s CONFLICTS with round 12's measured derivation of 0.154 tok/s, and round 12's is better grounded, being built from this drive's rate and this model's per-token bytes rather than from another model's step time. The analogy is withdrawn"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 3.92,
+            "verdict": "partial",
+            "what_it_changes": "the gating question that five dependent tasks rested on is answered, and answered in favour of one large unpinned view per layer rather than per-expert views. What remains unmeasured is the one that decides the model: every mapping here FITS in memory, so whether re-touching after eviction costs the fixed 3.9 s again, or only bandwidth, is open and needs buffers totalling more than 128 GB"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 13
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
