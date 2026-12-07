@@ -2413,6 +2413,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 58 found a 13.9% device-side bimodal term under identical request patterns, so no engine lever below 14% can be graded until the mode can be identified before a run",
+      "attempts": [
+        {
+          "action": "probe the device directly with ten 1-GiB dd reads at distinct offsets and measure their spread",
+          "rationale": "a canary must be cheap enough to precede every round, and the KPI costs an hour a reading while a dd burst costs twenty seconds",
+          "predicted": {
+            "detail": "written before measuring (round59.md): predicted a relative spread of +0.14 across ten 1-GiB dd probes at distinct offsets, band 0.03-0.30, on the reasoning that if the KPIs two modes (0.511 and 0.578 GB/s on the engines strided 4 MiB pattern) are caused by the DEVICE -- thermal, SLC, link state -- then a bulk sequential read should see the same two levels, i.e. the mode is a property of the device at a moment rather than of the access pattern. Falsifiers: spread below 0.03 means bulk reads are stable and the mode lives in the STRIDED pattern instead, so a canary must replicate that pattern rather than use dd; any probe above 1.5 GB/s came from page cache and those rows must be dropped",
+            "direction": "flat",
+            "magnitude": "+0.14",
+            "metric": "relative spread of ten 1-GiB dd probes at distinct offsets of the MXFP4 GGUF"
+          },
+          "observed": {
+            "delta": "+0.022",
+            "detail": "BOTH FALSIFIERS FIRED. Nine valid probes: 861.9, 824.5, 827.3, 825.9, 827.8, 826.5, 825.8, 827.9, 858.9 MB/s -- mean 833.9, spread 0.0224, far BELOW the 0.03 floor. So the mode does NOT live in the devices bulk sequential rate, and a 10-probe dd burst cannot identify it. Per the pre-registered meaning, the mode is a property of the STRIDED pattern -- 4 MiB regions scattered over 148 GB -- and a canary must replicate that pattern. The tenth probe, at offset 146.9 GiB, read at 44,016 MB/s, which is the page-cache falsifier firing exactly as written; it is dropped. Its offset is the END of the file, where the last experts read by the previous run still sit in cache, which corroborates the cache reading rather than leaving it a guess.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "A SMALL SPREAD INSIDE A 20-SECOND WINDOW IS NOT EVIDENCE THAT MODES DO NOT EXIST, and I nearly recorded it as such. Todays sequential rate is 826-862 MB/s, mean 834, while the figure I have quoted all session from an earlier measurement is 958 MB/s. THAT IS A 13% DIFFERENCE, essentially the same magnitude as the KPIs 13.9% mode split. So a device-level mode PERSISTING OVER HOURS remains entirely plausible; what this round refutes is only that a burst of probes taken seconds apart can see a switch. The correct canary design is therefore PROBE -> KPI RUN -> PROBE, repeated, testing whether the probes level PREDICTS the runs mode -- a paired design, not a standalone burst. I also have to flag that the 958 GB/s baseline I built several rounds of arithmetic on (the access patterns ceiling is 0.51-0.62 against sequential 0.958) was measured on another occasion and does not reproduce today at 0.834. The ratio argument survives -- strided is still far below sequential -- but the specific number does not, and I should have re-measured it when I first leaned on it. NOT CLAIMED: that a canary rescues the 6.9% lever. It would let a round REPORT its mode; grading a 6.9% change still needs paired runs within one mode or a deterministic observable.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "10",
+              "rows_killed": "the dd burst as a mode canary; and the 958 MB/s sequential baseline as a current figure",
+              "suite": "ten 1-GiB dd reads at distinct offsets of /Volumes/T7 Shield/LLMs/DeepSeek-V4-Flash-MXFP4.gguf under the held lease, ~20 s total",
+              "target_value": 261
+            },
+            "metric": "relative spread of ten 1-GiB dd probes at distinct offsets of the MXFP4 GGUF",
+            "value": 0.0224,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 59
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
