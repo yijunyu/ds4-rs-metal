@@ -1,0 +1,9 @@
+{
+  "campaign": "inkling2-small-fable",
+  "transferred_from": {
+    "campaign": "inkling2-small",
+    "policy": "claude-opus-5",
+    "at": "2026-12-07T12:26:31Z"
+  },
+  "entries": []
+}

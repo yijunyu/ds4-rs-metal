@@ -1,0 +1,29 @@
+{
+  "source_campaign": "inkling2-small",
+  "target_campaign": "inkling2-small-fable",
+  "source_policy": "claude-opus-5",
+  "target_policy": "fable-5-2",
+  "created": "2026-12-07T12:26:31Z",
+  "harness": [
+    {
+      "path": "flashrsi/v41-flash-decode/sim.json",
+      "sha256": "15c0968cd297e83b89e38cd9998831d2945f413a435f1a3f4c08f5409185a101"
+    },
+    {
+      "path": "flashrsi/v41-flash-decode/STOP.md",
+      "sha256": "b61793bccb5f78ea88ed3958a8ded195e5d224904faa2f963b16b7a1c01aaa2c"
+    },
+    {
+      "path": "flashrsi/v41-flash-decode/DEVICE-RESIDUAL.md",
+      "sha256": "2829056decb32475d472c7e4deddf679e5fa41acb2f75efd82b4c5428d0d6e90"
+    }
+  ],
+  "memory_attempts": 0,
+  "starting_heldout": null,
+  "conditions": [
+    "cold-start",
+    "harness-transfer",
+    "problem-only",
+    "full-sim"
+  ]
+}
