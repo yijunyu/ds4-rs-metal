@@ -49,3 +49,20 @@ does fire on the good log.
 It also does **not** kill the process on failure. A run page-faulting over USB sits in
 uninterruptible wait and cannot be signalled; the reader returns and leaves it. Wait on the
 artifact, never on the pid.
+
+---
+
+# Declared before measuring, added 16:35Z
+
+The host is at about **16 MB free memory with 9.6 GB already swapped**, the compressor
+occupies ~8.5 GB, and another lane's `glm53_token` holds 7.7 GB. Spotlight had been indexing
+the 190 GB download and held 6.6 GB; that is now disabled for the volume.
+
+So the prediction above carries a risk it did not name: it assumed the 151 GB of experts
+would **stream** from USB on the CPU side. **If llama.cpp's CPU backend allocates expert
+buffers instead of mmapping them, `--cpu-moe` will swap catastrophically or fail outright --
+and that failure belongs to the allocator and the host's memory state, not to the model.**
+If that happens, the round must say so rather than record it as "the model does not run with
+experts on CPU".
+
+Also: anything measured on this volume before 16:35Z was competing with Spotlight.
