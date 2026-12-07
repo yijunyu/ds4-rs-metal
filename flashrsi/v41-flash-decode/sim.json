@@ -1900,6 +1900,36 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "indexer path is 11.5% of the D step in per-slot command-buffer latency",
+      "attempts": [
+        {
+          "action": "DS4_V41_INDEXER_TOPK_FUSED=1: top-k argsort in the indexer score's command buffer",
+          "rationale": "removes one submission + score re-upload per slot per indexer layer; same kernel, same values",
+          "predicted": {
+            "detail": "INDEXER_TOPK_FUSED: cbs/call 235 -> ~203, C4 8.60 -> 8.75-8.85",
+            "direction": "up",
+            "magnitude": "+0.2",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "A arm only; B contaminated",
+            "metric": "C4",
+            "notes": "A 8.784 (450.7 ms/call); B 3.233 under 550-630 MB/s reads from v41-prefill's ds4-server started mid-lease. Counts: only 12 of 32 indexer sorts fused (cbs 235.2 -> 222.4), the rest are multi-block. sha unchanged b3d28506bea89b19.",
+            "value": 8.784,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 39
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

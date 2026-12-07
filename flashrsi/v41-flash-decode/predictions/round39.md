@@ -55,3 +55,28 @@ Re-sized prediction (replaces the one above for this round):
   behind the score); any sha change.
 Binary for both arms: scratch copy ds4-server-r39 (the parallel session rebuilds
 target/release), arms differ only by the env flag.
+
+## Observed (2026-12-06 23:59 - 2026-12-07 00:12Z) -- run aborted, inconclusive
+Watcher-gated start at 23:59 (load5 5.95, external reads 0). At 00:02:57 the v41-prefill
+session started target/release/ds4-server on /Volumes/T7 Shield (DeepSeek-V4-Flash-MXFP4,
+42 GB RSS, port 8800) while this campaign held the ultrahub lease; external reads went to
+550-630 MB/s for the rest of the run.
+| arm | flags | C4 | batch wall | cbs/call | ms/call | indexer_topk CBs |
+|---|---|---|---|---|---|---|
+| 1 | A | 8.784 | 61.8 s | 235.2 | 450.7 | 52 |
+| 2 | B (TOPK_FUSED) | 3.233 | 161.3 s | 222.4 | 1226.4 | 40 |
+Both byte-identical b3d28506bea89b19. Arms 3-4 aborted (contaminated); lease released.
+
+What the run still shows (counts, not times, so contamination-free):
+- the flag switches the path and keeps byte identity: 12 sorts moved into the score CB
+  (score disp 224 -> 236, topk CBs 52 -> 40, cbs/call 235.2 -> 222.4).
+- but only 12 of the 32 indexer sorts fused, not 32: the other 20 take the multi-block
+  path (n_comp needs more than one argsort threadgroup) and still submit separately.
+  The first falsifier fires in part: cbs/call fell by 13, not ~32.
+- arm 1 (A, 8.784, 450.7 ms/call) is the best D-protocol reading so far, 1.4% under the
+  8.908 best, before the other server's load ramped.
+
+Verdict: inconclusive (no clean B arm). Next: fuse the multi-block case too (encode every
+block's argsort into the score CB at offsets, merge the per-block top lists on the host,
+which is what indexer_topk already does after N submissions), then re-run ABBA in a window
+agreed with the v41-prefill session.
