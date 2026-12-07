@@ -2536,6 +2536,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 58s bimodal KPI term was unattributed and round 61 showed cross-window comparisons cannot attribute it, so a same-window device reference was needed",
+      "attempts": [
+        {
+          "action": "run the paired probe-run-probe design: strided canary immediately before the KPI run and immediately after",
+          "rationale": "only a device reading from the same window as the run can say whether the engine is tracking the device or falling short of it",
+          "predicted": {
+            "detail": "written before measuring (round62.md): predicted engine read rate / probe-before rate = +0.96, band 0.88-1.04, on the constant-ratio hypothesis that the engine simply gets whatever the device is giving at that moment, so the KPIs modes ARE the devices modes. From the observed probe_before of 598.6 MB/s I also stated a FORWARD BET in the turn: this run should land at KPI ~280, the high mode. Falsifiers: ratio below 0.88 means the engine leaves >12% of the devices concurrent capability unused, an engine-side lever ABOVE the 13.9% mode split and therefore gradable, reopening the read-rate axis; above 1.04 means the probes shape is not the engines; probes differing by more than 4% across the run mean the device moved during it and the pair cannot be attributed",
+            "direction": "flat",
+            "magnitude": "+0.96",
+            "metric": "engine achieved read rate divided by the device capability measured immediately before the run"
+          },
+          "observed": {
+            "delta": "+0.829",
+            "detail": "THE FORWARD BET FAILED BY 16% AND THE CONSTANT-RATIO HYPOTHESIS IS FALSIFIED. probe_before 598.6 MB/s at 09:05:20Z -- the devices HIGH level, six minutes after round 61s last probe read 545.0, so a 10% switch in six minutes. I bet KPI ~280 on it. The run returned KPI 236.0 at 320.0 ms/token, THE LOWEST READING OF THE SESSION. Engine read rate = 147.06 GiB / (0.931 x 326.1 s) = 496 MB/s, so the ratio is 0.829, BELOW the 0.88 band, firing the engine-lever falsifier: the engine left ~17% of the devices concurrent capability unused on a run whose work was byte-identical to the others (106,496 reads over 33,024 regions, 69 slots/layer). probe_after read 1012.4 MB/s, which CANNOT be a device reading because a strided random read cannot beat bulk sequential (834 today) -- it is page cache from the run that just finished.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THIS IS THE ONLY VALIDLY PAIRED RATIO THE CAMPAIGN HAS, AND I WITHDRAW THE TWO I USED ONE ROUND AGO TO ARGUE THE OPPOSITE. In round 62s own prediction I computed ratios of 0.985 and 0.939 for the high and low modes and called them strong evidence that the modes are the devices. Those paired an engine mode measured hours ago with a probe from a different window, and round 61 established the device moves ~8% between windows, so they are cross-window comparisons and are withdrawn as evidence. The only within-window pairing is 0.829. WHICH MEANS THE READ-RATE AXIS IS REOPENED on its own pre-registered terms: rounds 43-45 closed it and round 60 re-certified it, both WITHOUT a same-window device reference, and the first time one exists the engine is 17% short of it. That is above the 13.9% mode split, so it is gradable -- but it is n=1 and three more pairs were prescribed. I ALSO HAVE TO FIX MY OWN CACHE RULE: round 59 set the cache-contamination threshold at 1.5 GB/s, and probe_after at 1012.4 slipped under it while being physically impossible for the device. THE CORRECT THRESHOLD IS THE SEQUENTIAL RATE, because a strided read cannot exceed bulk sequential; every probe in this campaign must be checked against ~834, not 1500. AND A NON-FINDING I NEARLY CHASED: this run took ~21 minutes against the ~55 I believed earlier runs took. The 55 was my own inference from the gaps between my turns, not from timestamps; 21 minutes is three passes of 5.4 minutes plus load, i.e. normal. There was no anomaly and no confound.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "3",
+              "rows_killed": "the constant-ratio hypothesis; the 0.985 and 0.939 cross-window ratios; and the 1.5 GB/s cache threshold",
+              "suite": "one paired probe-run-probe observation under the held lease: 3-probe strided F_NOCACHE canary, kpi_prefill_ms.sh, 3-probe canary",
+              "target_value": 261
+            },
+            "metric": "engine achieved read rate divided by the device capability measured immediately before the run",
+            "value": 0.829,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 62
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
