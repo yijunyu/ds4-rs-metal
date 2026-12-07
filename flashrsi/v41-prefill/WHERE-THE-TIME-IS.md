@@ -261,3 +261,52 @@ duplication is visible in the source -- but **no A/B has been run**, and this
 campaign has twice had a lever read off a comment and then retracted. The fix is
 *nameable*, and that is all it is until measured: move the madvise off the main
 thread, or drop it and let the prefetch thread do the work it already does.
+
+---
+
+# Rounds 46-47: what the arm was measuring, and what the instrument can see
+
+## The three flags were not mine to assume away
+
+Every arm since an early round carried `DS4_SLAB_NOCACHE=1`,
+`DS4_EXPERT_MADVISE=0`, `DS4_MXFP4_MM_ID=1`. The KPI script sets **none** of them.
+I first read that as my own error inflating the device's difficulty -- a clean-arm
+run does show the cold 43-fill pass at **39.7 s against ~255 s**.
+
+**That reading was wrong, and the per-fill rates are what refute it:** 1.95, 1.67,
+**2.27 GB/s** in that cold pass, against **0.958 GB/s** for sequential `dd bs=16m`
+on this device. **You cannot beat a device's sequential rate by reading from the
+device.** The page cache is serving part of it, so the clean arm does not measure
+the device at all.
+
+The arm's own comment had said so: *"Device-like (~550) vs cache-like (>5000)
+decides whether F_NOCACHE can help at all."* `NOCACHE` was a deliberate choice to
+keep the measurement on the cold path, and rounds 42-45's absolutes stand **as
+statements about that path**.
+
+**My actual error** was not setting those flags. It was building four rounds of
+absolute conclusions on them without once verifying they were deliberate.
+
+**Open, and the user's call, not mine:** `kpi_prefill_ms.sh` does not set `NOCACHE`,
+so by the KPI's own definition cache help is permitted and a clean KPI reads higher.
+Which regime the campaign grades in is a goal-level choice.
+
+## What the instrument can detect
+
+| | |
+|---|---|
+| KPI, same binary, same flags | **268.3** and **173.3** |
+| spread | **54%** |
+| total cost of every instrument added today | **~13 microseconds** |
+
+Those sit **seven orders of magnitude** apart, so a baseline that lands outside
+173-268 cannot be blamed on this session's edits -- an argument, not a hope. The
+unconditional additions are the join/lock timers (two `Instant::now()` and two
+atomics a bind); the union counter is inside a default-off flag, and the two madvise
+flags leave the original code on their default path.
+
+**A confound not to absorb silently:** during round 47's measurement a *second*
+lane's `ds4-server` was running on this box (another session, another model, port
+8811). It was left alone -- shared box, never kill unowned work -- but it means the
+54% spread is **not** cleanly "the regime's". Separating regime from neighbour load
+needs exclusive access, or concurrent load recorded beside every row.
