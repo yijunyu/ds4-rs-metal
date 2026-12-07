@@ -1,0 +1,60 @@
+# The question this campaign was given, and the answer the measurements support
+
+**The question.** DeepSeek-V4.1-Flash was retired on the judgement that Inkling-2-Small
+would be "as capable". The campaign's job was to turn that judgement into a measurement.
+
+**The answer: the judgement cannot be checked on this machine, and the reason is not that
+the work is unfinished.**
+
+## Three measured facts, each verified by byte count rather than by reputation
+
+| model | size on this machine | fits 128 GB? |
+|---|---|---|
+| Inkling-2-Small UD-IQ2_XXS | 190,584,243,104 B = **190.6 GB** (5 shards, verified) | no |
+| DeepSeek-V4.1-Flash UD-IQ1_S | 232,979,608,475 B = **233.0 GB** (5 shards, shard 1 is a 5.8 MB header) | no |
+| DeepSeek-V4.1-Flash IQ2_XXS-Q2_K-imatrix | 365,713,686,528 B = **365.7 GB** (single file) | no |
+
+The host is a 128 GB Apple Silicon machine whose Metal backend reports a
+`recommendedMaxWorkingSetSize` of 115,448.73 MB, and whose CPU and GPU draw on the **same**
+physical memory -- measured in round 4, not assumed.
+
+## So, under llama.cpp, neither side of the comparison runs here
+
+For Inkling-2-Small this was measured three ways and then derived:
+
+- full GPU: the **first** Metal command buffer fails with
+  `kIOGPUCommandBufferCallbackErrorOutOfMemory` (round 2);
+- full CPU (`--cpu-moe`): llama.cpp **allocates** the experts rather than streaming them;
+  RSS climbed to 79.4 GB on the way to 151 GB with 14 MB of pages free (round 4);
+- every `--n-cpu-moe N` split: CPU holds N x 3.15 GB and GPU holds (48-N) x 3.15 + 39.6 GB,
+  which sums to 190.6 GB for **every** N, on one shared memory (round 5);
+- the smallest quantisation, UD-IQ1_S at 171.7 GB, is closed by the same arithmetic.
+
+DeepSeek-V4.1-Flash is larger still, at 233.0 GB or 365.7 GB, so the same wall applies to
+it a fortiori.
+
+## The finding
+
+The only engine that ever ran DeepSeek-V4.1-Flash on this machine is the **streaming
+`ds4_metal` path**, which never makes the weights resident. It was retired together with
+the model, and it does not implement `inkling2`.
+
+**So the retirement removed the only instrument that could have checked the belief that
+justified it.** That is not a gap in this campaign's effort; it is a property of the
+decision. Any verification needs one of: `inkling2` support in the streaming engine, or a
+host with more memory than this one.
+
+## What IS measured, and what it does not say
+
+The Inkling-2 that **does** run here is **Mini**, 8.1 GB:
+
+- **19 of 20** on a capability set fixed in advance, **zero wrong answers**, decode median
+  **24.4 tok/s** (n=20, range 20.4-24.9);
+- its one non-pass, `fp1`, is a **termination failure, not ignorance**: a sibling quant
+  answers it in one sentence while this variant exhausts 320, 1536, 4096 and 8192 tokens;
+- and the two Mini arms both score 19/20 **on different tasks**, so a pass count cannot
+  tell them apart.
+
+**This does not answer the original question.** Mini is not Small, and the
+DeepSeek-V4.1-Flash arm **never ran** -- so no "as capable as" statement exists, in either
+direction. Anyone quoting one is quoting a judgement, not a measurement.
