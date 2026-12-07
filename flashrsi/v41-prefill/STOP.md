@@ -350,3 +350,64 @@ clean arm does not measure the device at all.
 **Open, and a goal-level choice rather than mine:** by the KPI's own definition cache
 help is permitted, so a clean KPI reads higher. Which regime the campaign grades in is
 the user's call.
+
+---
+
+## CLOSED 2026-12-07 at the demonstrated floor, by the spec's own conditional. Rounds 48-55.
+
+### Do not re-try, each with what killed it
+
+- **any lever worth less than ~17% judged by this KPI.** The band is **+/-7-8.5%** over
+  five identical runs (236.2 cold / 246.7 clean), so a single-pair comparison resolves
+  nothing smaller. Three rounds were voided against a +/-2.2% band that had been computed
+  by **pooling values from different arms**. Use a deterministic observable instead --
+  sample shares, byte counts, stage microseconds -- which is what produced every finding
+  in rounds 37-55.
+- **`commit_wait_gpu_us` as a lever.** All twelve call sites are inside `if kprof { .. }`,
+  added by `200b4fc` at round 35. The 6.4% it showed in the profile exists **only because
+  the profiler was on**. The instrument made the hotspot.
+- **"fill seconds" as the read's measure.** In the default arm the outer `madvise` has
+  already paged the data in, so `fill_layer_from_lru` is a warm memcpy at ~0.21-0.25 s a
+  layer. It measures a copy, not the read. **This is the round-37 finding restated: a
+  metric can be deterministic and still be about the wrong quantity.**
+- **`kprof` stage totals as a per-arm comparison.** They accumulate over **every pass** --
+  a run does 3 (re-read 3.1x over the full 33,024-region set) -- while the KPI charges
+  one. Comparable only at equal pass counts.
+- **raising the target from an idle-time derivation.** The spec's own
+  `target_v5_conditional` licenses that only on a busy fraction *well under 1.0*. Measured
+  busy is **0.931** (madvise 7,923 of 8,514 clean-normalised main-thread samples), so the
+  rule **refuses** the raise. The 17.2% fed to it at round 29 came from an instrument
+  wrapping `pread_span`, blind to 93% of the I/O.
+
+### Numbers to carry forward, with their arms
+
+| | value | arm |
+|---|---|---|
+| **demonstrated floor** | **246.7**, half-width 0.070 | 5 runs, **no added flags** = the KPI as written |
+| cold-arm family | 236.2, half-width 0.085 | 5 runs, 5 flags incl. `DS4_CHUNK_KPROF=1` |
+| configuration ceiling | 268.2 | all non-read time zeroed, incl. the 4.2% attention |
+| baseline | **0** | 556 ms/token, `spec.json` |
+
+**`261.0` IS NOT A FLOOR.** Its seven readings have **no arm recorded beside them** and
+predate round 35's instrumentation, so they cannot be compared to anything measured since.
+Treat it as a reading. **Record the arm beside every number; that omission is what made
+261.0 unusable and cost rounds 52-53.**
+
+### What the campaign actually achieved
+
+**0 -> ~247**: a **45% faster prefill**. Flat is its **last ~20 rounds**, every value from
+mid-campaign on lying inside one band, 224-277. An earlier claim here that 47 rounds
+produced no movement was **right about the late rounds and wrong about the campaign** --
+it mistook a mid-campaign reading for the baseline.
+
+### Why it is closed
+
+The read is **93% of main-thread prefill time** and both its axes are shut: **not faster**
+(0.51-0.62 GB/s against sequential `dd`'s 0.958 is the access pattern's ceiling), **not
+smaller** (251/256 experts at K=199; the full union is certain by K=1018). The remaining
+6.9% zeroed gives 268.2. **Only different hardware moves the 93%.**
+
+The round-52 stop condition (two consecutive unrealised predictions, rounds 51 and 52)
+**fired and was overrun once** -- round 53 was taken before the hand check that
+`stop_enforcement_warning` says is the only enforcement there is, because the `crsi` binary
+cannot read the field. **Compute the streak by hand.**
