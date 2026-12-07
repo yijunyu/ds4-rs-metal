@@ -24,10 +24,4 @@ if [ "$have" -ne "$WANT_BYTES" ]; then
 fi
 
 "$BIN" -m "$M" -p 0 -n 128 -r 3 -o json 2>/dev/null \
-  | python3 -I -c '
-import json,sys
-rows=json.load(sys.stdin)
-tg=[r for r in rows if r.get("n_gen",0)>0]
-if not tg: print("MISSING no tg row in llama-bench output",file=sys.stderr); sys.exit(66)
-print(f"{sum(r[\"avg_ts\"] for r in tg)/len(tg):.3f}")
-'
+  | python3 -I "$(dirname "$0")/parse_bench.py"
