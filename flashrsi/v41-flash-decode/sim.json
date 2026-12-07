@@ -1990,6 +1990,36 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 41's BATCH_INDEXER gain rested on one clean pair",
+      "attempts": [
+        {
+          "action": "BAAB re-run of BATCH_INDEXER at a second setting",
+          "rationale": "a ratio is trusted only after a re-run at a second setting",
+          "predicted": {
+            "detail": "BATCH_INDEXER B over A +3..+8% per clean pair at a second setting",
+            "direction": "up",
+            "magnitude": "+0.4",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "best unchanged 9.236; B-A +5.1% and +5.6%",
+            "metric": "C4",
+            "notes": "BAAB 7.988 / 7.601 / 7.107 / 7.507, all sha b3d28506bea89b19; slower window (load1 3.3-5.8). Lever confirmed at a second setting; made default-on.",
+            "value": 7.988,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 42
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

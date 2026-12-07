@@ -2223,13 +2223,13 @@ pub fn decode_step_batch<T: StepTap>(
             metal::Buffer,
             Option<metal::CommandBuffer>,
         )> = Vec::new();
-        // DS4_V41_BATCH_INDEXER=1 (opt-in): on an indexer layer phase A runs in two
+        // DS4_V41_BATCH_INDEXER (default ON since round 42; =0 opts out): on an indexer layer phase A runs in two
         // passes. Pass 1 does every slot's project, compressor and indexer SUBMIT;
         // pass 2 collects each slot's selection and runs its gather, attention and
         // output chain. N slots then pay one indexer wait instead of N. Every value a
         // slot computes is its own, so only the order of independent work changes.
         let batch_indexer = n_tokens > 1
-            && std::env::var("DS4_V41_BATCH_INDEXER").as_deref() == Ok("1")
+            && std::env::var("DS4_V41_BATCH_INDEXER").as_deref() != Ok("0")
             && std::env::var("DS4_V41_INDEXER_TOPK_FUSED").as_deref() != Ok("0")
             && indexer.as_ref().map_or(false, |t| t.4);
         struct SlotMid {
