@@ -666,6 +666,97 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "path (1) was chosen and priced on a sentence of geometry taken from round 5s placement argument -- 3.15 GB of experts per block and 39.6 GB resident -- which no one had checked against the tensor table, so a multi-day engine job rested on an unverified decomposition",
+      "attempts": [
+        {
+          "action": "Parsed the GGUF tensor table of all five shards, derived per-tensor bytes two independent ways and required them to reconcile with each shards data section exactly, then computed the streaming working set, the per-token top-8 slice size with each blocks own dynamic quant, the KV cost per context, and the per-expert slice alignment",
+          "rationale": "If the geometry does not fit, path (1) dies on the same wall as llama.cpp after days of work rather than before any; and if it does fit, the same table says where the work actually is -- which the line estimate guessed at from a precedent rather than read from the file",
+          "predicted": {
+            "band": [
+              40.0,
+              60.0
+            ],
+            "basis": "round 5 priced path (1) on one sentence of geometry -- 48 blocks, 384 experts top-8, 3.15 GB of experts per block, 39.6 GB non-expert resident -- and nobody had read the tensor table to check it",
+            "claim": "the streaming working set is 39.6 GB resident plus 3.15 GB of per-token expert slices, so it fits the hosts 115.4 GB Metal working set with about 2.7x headroom and a 5,000-6,000 line engine path is worth starting",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 resident alone above 115.4 GB would kill path (1) on the same wall as llama.cpp",
+              "F2 if a blocks experts are one fused tensor with interleaved per-expert rows, or straddle shards, the GLM-5 no-copy slice machinery does not transfer and the line estimate is wrong",
+              "F3 if a blocks expert bytes are materially away from 3.15 GB, both this prediction and the path (1) justification move",
+              "F4 if inkling2 carries a per-token structure analogous to the DS4 indexer, it lands in the resident set and the band is wrong"
+            ],
+            "magnitude": "42.8",
+            "metric": "inkling2_streaming_working_set_gb"
+          },
+          "observed": {
+            "delta": "-33.1 against a predicted 42.8",
+            "instrument": "a GGUF tensor-table parser run with python3 -I over all five shards; sizes computed two independent ways -- offset differences and measured per-type bytes-per-256 -- and required to agree with each shards data section exactly before any figure was used",
+            "measured": {
+              "arch": {
+                "block_count": 48,
+                "context_length": 1048576,
+                "embedding_length": 4608,
+                "expert_count": 384,
+                "expert_feed_forward_length": 2304,
+                "expert_used_count": 8,
+                "head_count": 48,
+                "head_count_kv": 8,
+                "sliding_window": 1024
+              },
+              "expert_bytes": 184732876800,
+              "fits_at_ctx": {
+                "1048576": 215.85,
+                "131072": 35.46,
+                "262144": 61.23,
+                "32768": 16.13,
+                "8192": 11.3
+              },
+              "headroom_x": 11.92,
+              "heaviest_block_top8_bytes": 99532800,
+              "kv_bytes_per_token_f16": 196608,
+              "metal_limit_gb": 115.449,
+              "n_tensors": 1092,
+              "non_expert_bytes": 5839318272,
+              "per_token_expert_slice_bytes": 3848601600,
+              "total_tensor_bytes": 190572195072,
+              "working_set_gb": 9.688
+            },
+            "metric": "inkling2_streaming_working_set_gb",
+            "observed_not_claimed": "no decode rate, no drive bandwidth, no routing distribution, and no line of engine code. This round establishes that the geometry path (1) was priced on is not the geometry in the file, and that the fit is far better than claimed while the operator set is far worse",
+            "realised": [
+              "F2 does NOT fire, and it is now checked rather than assumed: experts are the slowest-varying dimension of fused 3-D tensors, so expert i is one contiguous run, and the run is whole quant blocks -- 21233664 and 10616832 elements per expert are exactly 82944 and 41472 blocks of 256 with no remainder. Each tensor lies wholly within one shard. A no-copy per-expert slice is legal, which is the precondition the GLM-5 machinery needs",
+              "F1 does NOT fire: resident weights are 5.839 GB and the whole streaming working set is 9.688 GB against a measured 115.4 GB, headroom 11.92x -- and it still fits at ctx 262144 (61.2 GB). Only the files declared 1048576 max context does not fit, at 215.9 GB",
+              "the parse is self-verifying: exact tensor bytes 190572195072 against data sections 190572219648, the 24576 B difference being 32-byte alignment over 1092 tensors; shard 1 holds 0 tensors and is a pure header; the quant traits were MEASURED from offsets (bytes-per-256 of exactly 66, 82, 98, 136, 144, 210, 272, 1024, 512) rather than looked up"
+            ],
+            "unrealised": [
+              "the prediction itself is REFUTED by 4.4x: 9.688 GB measured against a band of [40,60]",
+              "F3 FIRES: a blocks experts average 3.849 GB, not 3.15 -- 3.66 GB in 40 blocks and 4.78 GB in the last 8, because UD is a dynamic quant (IQ2_XXS/IQ3_XXS early, IQ2_S/IQ4_XS late). Non-expert is 5.839 GB, not 39.6",
+              "BOTH of round 5s terms were wrong and their SUM was right: 48 x 3.15 + 39.6 = 190.8 GB against the files true 190.6, while the true split is 184.73 + 5.84. The errors compensate at +33.5 and -33.8 GB, and I propagated the decomposition without checking it because the total checked out",
+              "F4 FIRES: inkling2 carries operators GLM-5 does not -- attention sinks (attn_sink_proj, BF16), a relative-position mechanism (attn_rel, attn_rel_bias, attn_rel_clip, relative_extent 1024, relative_length 16), QK-clip (attn_q_clip, qk_clip 22.627, log_scale_alpha 0.1, log_scale_floor 128000), 4-wide causal convolutions on four paths (attn_k_conv, attn_v_conv, attn_post_conv, ffn_post_conv) which a decode loop must carry state for, three res_query tensors, and exp_probs_b.bias with expert_weights_scale 8.0 in routing",
+              "unpredicted and sharper than the round question: the blocks are NOT homogeneous. attn_q_inp_norm, attn_k_inp_norm, attn_v_inp_norm, attn_k_conv_proj and attn_v_conv_proj exist in 8 of 48 blocks only; attn_norm in 40/48; attn_res_query in 47/48. With sliding_window 1024 declared, the 8 are almost certainly the global-attention layers, so the engine needs TWO block variants, not one parameterised block -- which nothing in the path (1) line estimate accounted for"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": 9.688,
+            "verdict": "partial",
+            "what_it_changes": [
+              "path (1) is NOT memory-blocked, and by a wide margin: 11.92x headroom, and it would still fit at ctx 262144. The operators choice is therefore sound on the memory question, which is the question it was made on",
+              "but path (1) is BANDWIDTH-blocked, and the arithmetic follows from measured quantities under one named assumption: a token touches 3.849 GB of expert slices, the expert pool is 184.73 GB of which at most ~115 GB can be resident, so under UNIFORM routing ~62 percent is warm and ~1.45 GB per token comes off the drive, which to sustain 6.49 tok/s demands ~9.4 GB/s in 9.5-12.4 MB random slices. That is a consequence, NOT a measurement of the drive",
+              "the cost of path (1) is not where the estimate put it: the memory machinery transfers, the OPERATORS do not. Attention sinks, relative position, QK-clip, four 4-wide convolutions with decode-time state, and TWO structurally different block variants are the work",
+              "a method rule, new and general: a two-term decomposition that reproduces a known total is NOT thereby validated. Here both terms were wrong by about 33 GB with opposite signs and the total matched to 0.1 percent. Check the terms against the artefact, not the sum against the label"
+            ]
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 11
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
