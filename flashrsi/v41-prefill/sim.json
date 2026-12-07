@@ -2741,6 +2741,56 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "two pairs sized the engines shortfall against a same-window device reference at 9-17%, and round 63 prescribed two more to narrow it",
+      "attempts": [
+        {
+          "action": "run pairs 3 and 4 under a granted lease, each with a probe that certifies its own residency and aborts rather than reporting a contaminated rate",
+          "rationale": "a shortfall measured on two pairs is not yet a number, and the probe had to stop being trusted and start proving itself",
+          "predicted": {
+            "detail": "written before measuring (round67.md): predicted a MEAN ratio of +0.87 over pairs 3 and 4, band 0.78-0.96, with the deciding secondary being the relative spread of all four ratios -- at or below 0.10 the shortfall is one number near 13% plus noise, above 0.10 it is genuinely variable and no single figure describes it. Deliberately on a knife edge, since the two existing ratios already differed by 0.089. NO per-run point forecast, because round 63 recorded that mine failed twice running while the registered band hit both times. Falsifiers: mean above 0.96 closes the read-rate axis for the third time; below 0.78 means the first two pairs understated it; four-point spread above 0.20 means the ratio is the wrong summary; ANY probe_device.py abort voids that pair and means round 65s residency assumption has changed, which would matter more than the ratio",
+            "direction": "flat",
+            "magnitude": "+0.87",
+            "metric": "mean ratio of engine read rate to same-window device capability over pairs 3 and 4"
+          },
+          "observed": {
+            "delta": "+0.9220",
+            "detail": "THE ABORT FALSIFIER FIRED, AND IT IS THE RESULT. pair 3: probe_before 578.3 MB/s at residency 0.000, kpi 258.3 at 297.7 ms/token, engine read rate 533.2 MB/s, ratio 0.9220 -- inside the predicted 0.78-0.96 band. pair 4: probe_device.py ABORTED, refusing to report a rate because the resident fraction exceeded 0.05 immediately after pair 3s run. THE GUARD FIRED ON ITS FIRST REAL OPPORTUNITY, BEFORE A NUMBER WAS REPORTED, which is the whole reason it was built one round earlier. Three valid pairs now exist: 0.829, 0.906, 0.9220, mean 0.8857, relative spread 0.1050.",
+            "guards": {
+              "census_moved": "3 valid pairs of a prescribed 4",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "ROUND 65 IS BOUNDED, NOT REFUTED, AND THE DIFFERENCE IS THE TIMING. Round 65 measured 0 of 512 reads resident about twelve minutes after a run and concluded the engine does not populate the page cache. pair 4 measured residency above 0.05 IMMEDIATELY after one. Both are right: a run DOES create residency and it is gone within roughly ten to twelve minutes. A probe taken at 10:52, about ten minutes after pair 3, read residency 0.000 again. So round 65s conclusion was drawn at a moment too late to see the effect it was denying -- the same class as every other instrument error this session, where the quantity was real and the measurement could not see it. MY SCRIPT THREW AWAY THE GUARDS OWN EVIDENCE: the abort branch captured only the failure, not the stderr carrying the residency figure, so the number that triggered it is lost. A guard whose refusal does not record what it saw cannot be audited, and that is a flaw in my harness, not in the guard. A NEW DEVICE LOW: the 10:52 probe read 482.6 MB/s, below the 542 floor of the twenty-probe band, so the device level has moved further than any window measured today. USING observed.unrealised FOR THE FIRST TIME IN 68 ATTEMPTS, and it exposes a semantics issue to carry forward: claim_counts (main.rs:403) makes ANY entry in this array mark the whole round unrealised, which is STRICTER than the specs rule of no realised prediction -- this rounds primary band DID hit. I am populating both arrays honestly rather than leaving them empty to protect a streak, and recording that the tools rule and the specs rule differ. THIS IS THE CLOSING ROUND: loops.json carries retire_requested for v41-prefill, dated today, from the users decision to retire DeepSeek-V4.1-Flash in favour of Inkling-2-Small, left active for the owning session to close at a round boundary. This is that boundary.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "3",
+              "rows_killed": "round 65s no-residency reading; pair 4; and the shortfall as a single number",
+              "suite": "paired probe-run observations 3 and 4 under a granted lease via leased_run.sh, with the self-certifying probe",
+              "target_value": 261
+            },
+            "metric": "mean ratio of engine read rate to same-window device capability over pairs 3 and 4",
+            "realised": [
+              "the band: pair 3s ratio 0.9220 falls inside the registered 0.78-0.96",
+              "no per-run point forecast was made, per round 63s lesson, and the band held again"
+            ],
+            "unrealised": [
+              "the registered metric could only be HALF measured: it was the mean over pairs 3 AND 4, and pair 4 is void",
+              "the deciding secondary: the relative spread is 0.1050, ABOVE the 0.10 line, so the shortfall is variable and no single figure describes it -- though at 0.1050 against 0.10 this is a hairs breadth and is not a clean firing, the same shape as round 61s 0.0598 against 0.06",
+              "round 65s reading that the engine does not populate the page cache: it does, and the effect decays"
+            ],
+            "value": 0.922,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 67
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
