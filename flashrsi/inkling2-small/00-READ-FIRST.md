@@ -1,0 +1,38 @@
+# READ FIRST -- this campaign is STOPPED. `crsi go` will still say READY.
+
+**Do not take another round toward this KPI before reading
+[CLOSING-ANSWER.md](CLOSING-ANSWER.md).**
+
+## Why this file exists
+
+`crsi go` prints `READY -- take a round` for this campaign and will keep doing so. The
+stop is recorded in `spec.json` under `stop_condition_met`, and the tool does not read it.
+That is the same defect already recorded in `flashrsi/meta.jsonl` as `claim_tally_inert`:
+**the mechanism that decides what to try next cannot see what this campaign established.**
+Without this file the next session follows `READY` and spends a day re-deriving a closed
+result.
+
+## The stop, in one paragraph
+
+The registered stop rule has three clauses and the third is met: *"the model proves
+unloadable on this host for a reason not fixable here"*. Inkling-2-Small UD-IQ2_XXS is
+190.6 GB of weights on a 128 GB unified-memory host. Full GPU fails at the **first**
+Metal command buffer; full CPU **allocates** rather than streams and climbed to 79.4 GB on
+the way to 151 GB; every `--n-cpu-moe` split still sums to 190.6 GB on one shared memory;
+and UD-IQ1_S at 171.7 GB is closed by the same arithmetic. DeepSeek-V4.1-Flash, the other
+side of the comparison, is **233.0 GB or 365.7 GB** on this machine, so it does not run
+here either.
+
+## What is still open, and what is NOT a next round
+
+- **`active: true` in `flashrsi/loops.json` was deliberately left alone.** Another session
+  was working this campaign at the time (it recorded rounds and ran four arms), and
+  flipping a shared registry field under it is not this session's call. Flipping it
+  belongs to the operator or to whoever is last out.
+- The **DeepSeek-V4.1-Flash capability arm never ran**, so no "as capable as" statement
+  exists in either direction. It cannot be run here: see above.
+- The two ways to make the original judgement checkable are **priced** in
+  CLOSING-ANSWER.md: a 2 TB host exists (910c) but its link is 0.50 MB/s, which makes the
+  423.6 GB transfer 9.9 days; and `inkling2` in the streaming engine is a ~5,000-6,000
+  line model path by the GLM-5 precedent, with the risky streaming machinery already
+  solved. **Choosing between them is the operator's decision, not a round.**
