@@ -1930,6 +1930,36 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "indexer top-k: one submission per slot per block, scores re-uploaded from the host",
+      "attempts": [
+        {
+          "action": "DS4_V41_INDEXER_TOPK_FUSED=1 with the multi-block sort fused into the score command buffer",
+          "rationale": "round 39 fused only the 12 single-block sorts; 20 multi-block ones still submitted separately",
+          "predicted": {
+            "detail": "multi-block fused top-k: cbs 235 -> ~200, C4 8.78 -> ~9.05",
+            "direction": "up",
+            "magnitude": "+0.27",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+0.290 vs best 8.908",
+            "metric": "C4",
+            "notes": "ABBA A 6.920 / B 9.198 / B 7.403 / A 7.026, all sha b3d28506bea89b19. cbs/call 235.2 -> 184.0. B>A in both pairs (+32.9%, +5.4%); gain load-dependent (per-CB wait latency ~3x higher this window). New best is a single arm.",
+            "value": 9.198,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 40
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
