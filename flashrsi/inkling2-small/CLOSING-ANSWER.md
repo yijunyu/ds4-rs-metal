@@ -130,3 +130,35 @@ better than its measured bound, or someone moves the drives physically,
 **implementing `inkling2` in the streaming `ds4_metal` engine is the only practical path**
 -- and that engine already did the hard part once, holding a 145 GiB model on this 128 GB
 machine by never making the weights resident.
+
+---
+
+# Addendum 3, 21:00Z -- what path (1) actually costs, by precedent rather than by assertion
+
+The answer above asserted that the streaming engine "already did the hard part once". That
+deserved evidence, so the engine's shape was read rather than described.
+
+**It has no architecture dispatch table.** Every `general.architecture` site in
+`ds4_engine` is a `write_str` building a GGUF header for a fixture, not a read that routes
+a model. Support is **one source path per model family**, so adding `inkling2` is not
+registering an entry; it is writing a path.
+
+What a path has cost, measured in lines:
+
+| precedent | lines | why it is or is not the right analogue |
+|---|---|---|
+| `glm5_stream_metal.rs` + `glm5_ref.rs` | **4,889 + 1,192** | **the right analogue**: a large MoE that does NOT fit in 128 GB and must stream its experts |
+| `qwen_session.rs` | 2,410 | a poor analogue: Q4_K, fits in memory, single command buffer |
+
+So path (1) is roughly a **5,000-6,000 line** model path by its closest precedent, not a
+small change. The assertion that the hard part is done is still right, but it should be
+stated precisely: what exists is the **streaming MoE machinery** -- per-expert small
+no-copy slices into a q8/IQ4 weight file, the residency discipline, and the measured
+knowledge that indexing into one big resident buffer thrashes 11-38x for a non-fitting
+model. Inkling-2-Small's geometry is structurally the same problem GLM-5.2 posed: 48
+blocks, 384 experts with top-8 routing, 3.15 GB of experts touched per token.
+
+**The honest form of the recommendation**, then: path (1) is the only path that exists on
+this fleet, and it is a multi-day engine job whose risky part is already solved and
+measured, not a configuration change. The operator should choose it knowing that, not
+knowing my earlier phrasing.
