@@ -405,6 +405,84 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "two capability scores of 19 of 20 were single runs at different contexts, so neither their repeat variance nor their comparability was known",
+      "attempts": [
+        {
+          "action": "Repeated the UD-IQ2_XXS arm at the same ctx and seed, then re-ran the AD-IQ2_M arm at ctx 8192 instead of the engine default so both arms share one context, and compared them task by task",
+          "rationale": "A score with unknown repeat variance cannot carry a capability sentence, and two scores taken at different contexts are two measurements; making the contexts equal is what turns two readings into one comparison, and the per-task view is what shows whether equal totals mean equal behaviour",
+          "predicted": {
+            "metric": "capability_pass_count_of_20",
+            "run_8a": {
+              "band": [
+                18,
+                20
+              ],
+              "basis": "temp 0, seed 1, same file, same binary, same -c 8192; only Metal reduction order is loose",
+              "claim": "row-for-row identical to round 7, 19 pass 1 fail 0 errors with rc4 the failure",
+              "direction": "flat",
+              "magnitude": "+0"
+            },
+            "run_8b": {
+              "band": [
+                18,
+                20
+              ],
+              "claim": "fp1 PASSES at ctx 8192, because its error at the default context was a context shortfall wearing the budget name",
+              "direction": "flat",
+              "errors_band": [
+                0,
+                1
+              ],
+              "magnitude": "+0"
+            }
+          },
+          "observed": {
+            "ctx": 8192,
+            "delta": "+0",
+            "metric": "capability_pass_count_of_20",
+            "next": "measure fp1 token appetite on AD-IQ2_M, after closing the instrument gap that discards the thinking of a budget error so looping cannot be told from reasoning",
+            "not_claimed": [
+              "that Inkling-2-Mini scores 19 of 20 -- that sentence is about neither file on its own",
+              "any tok/s",
+              "anything about Inkling-2-Small, still unmeasurable here"
+            ],
+            "per_task_disagreement_at_equal_ctx": {
+              "fp1": {
+                "AD-IQ2_M": "error (budget)",
+                "UD-IQ2_XXS": "pass"
+              },
+              "other_18": "pass in both",
+              "rc4": {
+                "AD-IQ2_M": "pass",
+                "UD-IQ2_XXS": "fail"
+              }
+            },
+            "realised": [
+              "8a is row-for-row identical to round 7: zero result flips and zero differences in the reply text of all twenty tasks, so a capability count here is reproducible at n=2",
+              "8b passes in [18,20] -> 19 and errors in [0,1] -> 1",
+              "round 7 declaration that equal totals would not be a comparison: the two arms both read 19 at the same ctx yet disagree on two tasks in opposite directions"
+            ],
+            "repeat_variance": "zero across one repeat of one arm: 20 of 20 rows identical in result and in reply text",
+            "streak_reasoning": "three claims realised in this round, so the spec two-consecutive-rounds-with-no-realised-prediction rule does not advance",
+            "unrealised": [
+              "fp1 would pass at ctx 8192 -- it errored again with n_predict 4096 ran out mid-thought, with room for four times the budget, so the context was never the constraint and the budget message was right where my reading of it was wrong"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 19,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 8
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

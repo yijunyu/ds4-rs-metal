@@ -61,3 +61,45 @@ and the budget reasoning was only mis-sized.
 
 Nothing here changes the stop condition, the KPI, or the fact that the
 DeepSeek-V4.1-Flash arm never ran. This decides one row of one arm of the capability set.
+
+## Results
+
+### 8a -- the count repeats exactly
+
+`runs/mini_cap_r8a_udiq2xxs_repeat.json`: 19 pass, 1 fail, 0 errors, `rc4` the failure.
+Against round 7, **zero result flips and zero differences in the reply text of all twenty
+tasks**. Wall clock 375 s against 436 s, so only the timing moved. **Realised, as predicted.**
+A capability count on this host, at temp 0 with a fixed seed and a fixed context, is
+reproducible -- with n=2, which is what is claimed and no more.
+
+### 8b -- the discriminating prediction was WRONG, and that settles the question
+
+`runs/mini_cap_r8b_adiq2m_ctx8192.json`: 19 pass, 0 fail, **1 error -- `fp1` again**, with the
+same reason: `n_predict 4096 ran out mid-thought`. At ctx 8192 there was room for four times
+the budget, so the context was never the constraint.
+
+- **Realised**: passes in [18, 20] -> 19; errors in [0, 1] -> 1.
+- **Refuted**: that `fp1` would pass at ctx 8192. The budget message was right and my reading
+  of it was wrong: for THIS model that task genuinely does not finish inside 4096 tokens.
+  Per the falsifier written beforehand, the response is to **measure how many tokens it wants**
+  rather than to raise the number again by guess.
+
+### The two arms at the same context -- equal totals, different models
+
+| task | UD-IQ2_XXS | AD-IQ2_M |
+|---|---|---|
+| `fp1` (false premise: Turing's Nobel) | **pass** | **error**, budget |
+| `rc4` (spell `accommodate` backwards) | **fail** | **pass** |
+| other 18 | pass | pass |
+
+Both read 19 of 20 at ctx 8192, and the equality is a **coincidence of the count**: they
+disagree on two tasks in opposite directions. That was declared in round 7 before these
+numbers existed, and it held. The honest statement remains per-arm, and "Inkling-2-Mini
+scores 19 of 20" is not a sentence about either file on its own.
+
+### Carried forward, unresolved
+
+- `fp1`'s token appetite on AD-IQ2_M is unmeasured. The runner also discards the thinking of
+  a budget error -- the reply is empty after extraction -- so it cannot be seen whether the
+  model was reasoning or looping. That instrument gap is the first thing round 9 closes.
+- Nothing here is about Inkling-2-Small, and no tok/s is claimed from any of these windows.

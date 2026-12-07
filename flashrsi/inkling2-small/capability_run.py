@@ -345,8 +345,19 @@ def main():
                 flush()
                 continue
             if "[Start thinking]" in r.stdout and "[End thinking]" not in r.stdout:
+                # (added 2026-12-07, round 8) Keep the TAIL of the unterminated thought.
+                # Round 8b hit this on fp1 at ctx 8192, where there was room for four times
+                # the budget, so the budget really is the limit for that task on that model --
+                # but the row carried no thinking at all (the extractor strips the block, so
+                # the reply was empty), and looping cannot be told from reasoning without it.
+                # The appetite cannot be measured from a row that threw the evidence away.
+                think = re.search(r"\[Start thinking\](.*)\Z", r.stdout, flags=re.S)
+                tail = (think.group(1)[-800:] if think else "")
                 rows.append({"id": t["id"], "cat": t["cat"], "result": "error",
                              "why": f"n_predict {npred} ran out mid-thought; a budget shortfall, NOT a wrong answer",
+                             "thinking_tail": tail,
+                             "thinking_chars": len(think.group(1)) if think else 0,
+                             "secs": round(time.time() - t0, 1),
                              "tps": decode_tps(r.stdout)})
                 nerr += 1
                 flush()
