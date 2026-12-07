@@ -115,9 +115,10 @@ the same mistake as trusting a commit id for content presence.
 - 910c has **no internet egress**: `urlopen("https://huggingface.co")` fails with
   `[Errno 101] Network is unreachable`. So it cannot fetch the weights itself.
 - Therefore both models must be pushed from here: 190.6 + 233.0 = **423.6 GB**.
-- The link was measured rather than guessed: **64 MB did not complete in 120 s**, so the
-  throughput is **below 0.53 MB/s**. This is a BOUND, not a point value -- the exact rate
-  is still being measured -- and at that bound 423.6 GB takes **over 9 days**.
+- The link was measured rather than guessed: **64 MB in 129 s = 0.50 MB/s**. That is now a
+  point value, not the bound first recorded here; the bound said "below 0.53 MB/s and over
+  nine days" and the measurement landed just inside it. At 0.50 MB/s, 423.6 GB takes
+  **237.2 hours = 9.9 days**.
 
 ## The decision this leaves
 
