@@ -2140,6 +2140,36 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "GPU time 283 ms/call exceeds the 229 ms/call the target allows; per-site efficiency unknown",
+      "attempts": [
+        {
+          "action": "per-site weight bytes / GB/s in the cost log; CHAIN_B_DEVICE_IN=0 arm to separate sites",
+          "rationale": "find the GPU site furthest from bandwidth",
+          "predicted": {
+            "detail": "diagnostic: routed_moe < 200 GB/s, attn_project 150-300 GB/s",
+            "direction": "none",
+            "magnitude": "0",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "best unchanged 9.619",
+            "metric": "C4",
+            "notes": "DIAGNOSTIC. GPU 283 ms/call: routed_moe 131, phase A 107, attn_out_chain 24. Output proj read 4x per layer but SLC-served. Routed MoE ~7 GB IQ1_M in 131 ms ~= 55-60 GB/s: the GPU lever.",
+            "value": 8.868,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 47
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
