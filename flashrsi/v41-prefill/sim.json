@@ -1880,6 +1880,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "three non-instrument flags had been copied forward into every arm since an early round, and four rounds of absolute conclusions about the device rested on them",
+      "attempts": [
+        {
+          "action": "run the harness with only the instruments and read the KPI the harness itself defines",
+          "rationale": "a conclusion conditioned on flags the KPI does not set is a conclusion about my arm rather than about the engine",
+          "predicted": {
+            "detail": "written before measuring (round46.md): kpi_prefill_ms.sh sets only DS4_SSD_STREAM, DS4_V41_EXPERT_CACHE=96 and DS4_SSD_CACHE_GB=40; the other five flags came from MY arm script, carried forward unexamined, and three of them are not instruments -- DS4_MXFP4_MM_ID=1 changes the engine path, DS4_EXPERT_MADVISE=0 disables an expert madvise path, DS4_SLAB_NOCACHE=1 stops the page cache helping. Predicted the KPI with the three behaviour flags dropped at 290, band 270-330, against the recorded 268.3. Falsifier registered: materially above 330 would mean the device-bound conclusion was an artefact of my own arm and rounds 42-45 need their absolutes re-measured -- declared as something I would rather find than not",
+            "direction": "up",
+            "magnitude": "290",
+            "metric": "KPI with my three behaviour flags removed, instruments kept"
+          },
+          "observed": {
+            "delta": "n/a",
+            "detail": "THE KPI WAS NOT PRODUCED, so the prediction CANNOT BE SCORED: my sed-derived arm script broke, the bench exited without writing kpi.out, and the waiter reported BENCH EXITED without kpi.out rather than going silent. Verdict inconclusive on the metric predicted. What DID land is a like-for-like fill comparison at identical fill COUNT, 129 in both arms: 696.3 s with NOCACHE against 70.0 s without. And the split that matters, since the KPI charges for ONE COLD prefill and a sum would have hidden this: pass 1, the cold 43 fills, is 39.7 s against ~255 s, so it is NOT an artefact of passes 2-3 hitting the page cache. Per-fill in that cold pass: 0.85, 1.95, 1.67, 2.27 GB/s.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "I RETRACT WHAT I SAID LAST ROUND. I wrote that my arm had understated the device by 18x and that the device-bound conclusion might be my own artefact. The per-fill rates refute that: 1.5-2.3 GB/s EXCEEDS this devices sequential dd rate of 0.958 GB/s, which PROVES the page cache is serving part of the read, so the clean arm is not measuring the device at all. The two arms measure DIFFERENT THINGS -- NOCACHE measures the cold streaming device path, clean measures a cache-assisted mix -- and the arms own comment says exactly that was the point: Device-like (~550) vs cache-like (>5000) decides whether F_NOCACHE can help at all. So DS4_SLAB_NOCACHE was very likely a DELIBERATE methodological choice, and rounds 42-45 absolutes stand as statements about the cold path. MY ACTUAL ERROR was not setting those flags; it was never having verified they were deliberate before building four rounds of absolutes on them. WHAT REMAINS TRUE AND IS FOR THE USER, NOT ME: kpi_prefill_ms.sh does NOT set NOCACHE, so BY THE KPIs OWN DEFINITION cache help is permitted, and a KPI measured clean would read materially higher than 268.3. Which regime the campaign should measure is a GOAL-LEVEL choice; the protocol forbids me picking it silently to move a number, so it is surfaced and not acted on.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "instruments only (DS4_CHUNK_KPROF, DS4_POOL_TIMING); arm broke before the KPI reader",
+              "target_value": 324
+            },
+            "metric": "KPI with my three behaviour flags removed, instruments kept",
+            "value": 0.0,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 46
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
