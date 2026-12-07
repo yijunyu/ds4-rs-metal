@@ -11343,6 +11343,16 @@ pub struct OutputContinuationBuffers {
     pub router_bufs: Option<RouterBuffers>,
 }
 
+/// A device-fed batched chain B encoded into a still-open buffer (DS4_V41_CHAIN_B_DEVICE_IN).
+pub struct WideDevPending {
+    bufs: Vec<(RouterBuffers, RoutedMoeBuffers)>,
+    shbuf: metal::Buffer,
+    blockbuf: metal::Buffer,
+    residbuf: metal::Buffer,
+    d: usize,
+    hc_values: usize,
+}
+
 /// The vectors are `(low, block, after_attn, ffn_split, ffn_norm)` and they are exactly
 /// what the committing path copies into `Vec`s. This exists only so the copy can be
 /// deferred past the caller's commit; the bytes read are the same bytes.
@@ -12761,6 +12771,158 @@ impl V41Bridge {
         Ok(out)
     }
 
+    /// `router_then_routed_moe_n_wide` fed from the DEVICE (DS4_V41_CHAIN_B_DEVICE_IN):
+    /// each slot's ffn_norm / after_attn / ffn_split are the phase-A output chain's own
+    /// buffers (`AttnAfterBuffers`), stacked by blit into the same contiguous layout the
+    /// host path uploads, and everything is encoded into `cb` -- the phase-A carrier,
+    /// still open. Nothing is committed here: the caller commits once and waits once,
+    /// then calls [`Self::wide_dev_read`]. Same kernels, same inputs, same order per slot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn router_then_routed_moe_n_wide_dev(
+        &self,
+        cb: &metal::CommandBufferRef,
+        slots: &[&AttnAfterBuffers],
+        t0: MoeTail<'_>,
+        gate_inp: &[u8],
+        gate_kind: PlainWeight,
+        n_expert: u32,
+        bias: &[f32],
+        n_expert_used: u32,
+        expert_weight_scale: f32,
+        quant: MoeExpertQuant,
+        gate: ExpertSpan<'_>,
+        up: ExpertSpan<'_>,
+        down: ExpertSpan<'_>,
+        layer: u32,
+        mid_dim: u32,
+        out_dim: u32,
+        clamp: f32,
+    ) -> Result<WideDevPending> {
+        let n_slots = slots.len();
+        if n_slots < 2 {
+            bail!("wide dev chain: {n_slots} slots");
+        }
+        let n_hc = t0.n_hc;
+        if n_hc != 4 {
+            bail!("wide dev chain: n_hc {n_hc}");
+        }
+        let d = out_dim as usize;
+        let hc_values = (n_hc * out_dim) as usize;
+        let mix_hc = 2 * n_hc as usize + (n_hc * n_hc) as usize;
+        let in_dim = slots[0].norm_len;
+        for s in slots {
+            if s.norm_len != in_dim || s.after_len != hc_values || s.split_len != mix_hc {
+                bail!(
+                    "wide dev chain: norm {} / after {} / split {} for in {in_dim} / {hc_values} / {mix_hc}",
+                    s.norm_len, s.after_len, s.split_len
+                );
+            }
+        }
+        let shared = MTLResourceOptions::StorageModeShared;
+        let mut bufs = Vec::with_capacity(n_slots);
+        for s in slots {
+            let rb = self.encode_router_select(
+                cb,
+                &[],
+                bias,
+                n_expert_used,
+                expert_weight_scale,
+                Some(RouterLogits {
+                    weight: gate_inp,
+                    kind: gate_kind,
+                    in_dim: in_dim as u32,
+                    n_expert,
+                    x: &[],
+                    x_dev: Some(&s.norm),
+                }),
+            )?;
+            let ids = vec![0i32; n_expert_used as usize];
+            let w = vec![0f32; n_expert_used as usize];
+            let mb = self.encode_routed_moe_core_x(
+                cb, quant, gate, up, down, &ids, layer, &[], &w, mid_dim, out_dim, n_expert,
+                clamp, None, 1, Some((&rb.selected, &rb.weights)), Some((&s.norm, in_dim)),
+            )?;
+            bufs.push((rb, mb));
+        }
+        // Stack the slots' rows exactly as the host path's extend_from_slice does.
+        let xbuf = self.out_buffer((n_slots * in_dim * 4) as u64, shared);
+        let rbuf = self.out_buffer((n_slots * hc_values * 4) as u64, shared);
+        let spbuf = self.out_buffer((n_slots * mix_hc * 4) as u64, shared);
+        {
+            let blit = cb.new_blit_command_encoder();
+            for (i, s) in slots.iter().enumerate() {
+                blit.copy_from_buffer(&s.norm, 0, &xbuf, (i * in_dim * 4) as u64, (in_dim * 4) as u64);
+                blit.copy_from_buffer(&s.after, 0, &rbuf, (i * hc_values * 4) as u64, (hc_values * 4) as u64);
+                blit.copy_from_buffer(&s.split, 0, &spbuf, (i * mix_hc * 4) as u64, (mix_hc * 4) as u64);
+            }
+            blit.end_encoding();
+        }
+        let shbuf = self.encode_shared_expert_n(
+            cb,
+            &xbuf,
+            n_slots * in_dim,
+            t0.shexp.gate,
+            t0.shexp.gate_kind,
+            t0.shexp.up,
+            t0.shexp.up_kind,
+            t0.shexp.down,
+            t0.shexp.down_kind,
+            out_dim,
+            t0.n_ff,
+            t0.shexp_clamp,
+            n_slots as u32,
+        )?;
+        let blockbuf = self.out_buffer((n_slots * d * 4) as u64, shared);
+        {
+            let pso = self.pipeline("kernel_add2_f32")?;
+            let width = pso.max_total_threads_per_threadgroup().min(256);
+            let groups = (out_dim as u64 + width - 1) / width;
+            for (i, (_, mb)) in bufs.iter().enumerate() {
+                let off = (i * d * 4) as u64;
+                let enc = cb.new_compute_command_encoder();
+                self.set_pipeline(enc, &pso);
+                enc.set_bytes(0, 4, &out_dim as *const u32 as *const _);
+                enc.set_buffer(1, Some(&mb.out), 0);
+                enc.set_buffer(2, Some(&shbuf), off);
+                enc.set_buffer(3, Some(&blockbuf), off);
+                self.counted_dispatch(enc, MTLSize::new(groups, 1, 1), MTLSize::new(width, 1, 1));
+                enc.end_encoding();
+            }
+        }
+        self.encode_bf16(cb, &blockbuf, (n_slots * d) as u64)?;
+        let residbuf = self.out_buffer((n_slots * hc_values * 4) as u64, shared);
+        self.encode_hc_expand_n(
+            cb, &blockbuf, 0, &rbuf, &spbuf, &residbuf, out_dim, n_hc, true, n_slots as u32,
+        )?;
+        Ok(WideDevPending { bufs, shbuf, blockbuf, residbuf, d, hc_values })
+    }
+
+    /// Read what [`Self::router_then_routed_moe_n_wide_dev`] encoded, after the caller's
+    /// single wait on the buffer that carried it.
+    pub fn wide_dev_read(&self, p: WideDevPending) -> Vec<(RouterSelection, RoutedMoe)> {
+        let t0 = std::time::Instant::now();
+        let (d, hc_values) = (p.d, p.hc_values);
+        let read = |b: &metal::Buffer, off: usize, len: usize| {
+            let mut v = vec![0.0f32; len];
+            unsafe {
+                std::ptr::copy_nonoverlapping((b.contents() as *const f32).add(off), v.as_mut_ptr(), len);
+            }
+            v
+        };
+        let mut n = 0usize;
+        let mut out = Vec::with_capacity(p.bufs.len());
+        for (i, (rb, mb)) in p.bufs.iter().enumerate() {
+            let (sel, n1) = rb.read_back_counted();
+            let (mut moe, n2) = mb.read_back_counted();
+            moe.tail = Some((read(&p.blockbuf, i * d, d), read(&p.residbuf, i * hc_values, hc_values)));
+            moe.shared = Some(read(&p.shbuf, i * d, d));
+            n += n1 + n2 + (d + hc_values + d) * 4;
+            out.push((sel, moe));
+        }
+        self.charge_readback(n, t0.elapsed().as_nanos() as u64);
+        out
+    }
+
     /// Whether `DS4_V41_CHAIN_B_SHEXP_N=1` can take these slots: more than one,
     /// every slot chained a tail, all tails share one set of shared-expert weights
     /// and scalars, `n_hc == 4`, and all three shared-expert matvecs are on an arm
@@ -12976,7 +13138,7 @@ impl V41Bridge {
         Ok(out)
     }
 
-    fn encode_routed_moe_core(
+    fn encode_routed_moe_core_x(
         &self,
         cb: &metal::CommandBufferRef,
         quant: MoeExpertQuant,
@@ -12999,7 +13161,12 @@ impl V41Bridge {
         // Only the no-copy arm can take them: the slab and the expert cache both
         // need the ids on the host to know what to copy.
         dev_route: Option<(&metal::Buffer, &metal::Buffer)>,
+        // DS4_V41_CHAIN_B_DEVICE_IN: the activation already on the device (buffer,
+        // float count), written earlier in this same command buffer. `x` is then
+        // ignored entirely, contents and length.
+        x_dev: Option<(&metal::Buffer, usize)>,
     ) -> Result<RoutedMoeBuffers> {
+        let x_len = x_dev.map(|(_, n)| n).unwrap_or(x.len());
         let n_tokens = n_tokens as usize;
         if n_tokens == 0 {
             bail!("routed MoE: zero tokens");
@@ -13017,10 +13184,10 @@ impl V41Bridge {
                 route_weights.len()
             );
         }
-        if x.len() % n_tokens != 0 {
-            bail!("routed MoE: {} activations is not {n_tokens} whole tokens", x.len());
+        if x_len % n_tokens != 0 {
+            bail!("routed MoE: {} activations is not {n_tokens} whole tokens", x_len);
         }
-        let in_dim = (x.len() / n_tokens) as u32;
+        let in_dim = (x_len / n_tokens) as u32;
         // Per-layer, from the loader's block layout. UD-IQ1_S mixes IQ1_S
         // gate/up with an IQ2_XXS down inside one model, so neither the stride
         // nor the kernel can be a model-wide constant.
@@ -13503,11 +13670,14 @@ impl V41Bridge {
             (gb, gi, ub, ui, db, di, n_total_expert)
         };
 
-        let xbuf = self.counted_buffer_with_data(
-            x.as_ptr() as *const _,
-            (x.len() * 4) as u64,
-            shared,
-        );
+        let xbuf = match x_dev {
+            Some((b, _)) => b.clone(),
+            None => self.counted_buffer_with_data(
+                x.as_ptr() as *const _,
+                (x.len() * 4) as u64,
+                shared,
+            ),
+        };
         if dev_route.is_some() && (slab || cache_slots.is_some()) {
             bail!(
                 "routed MoE: device-side route ids need the no-copy arm \
@@ -13749,7 +13919,7 @@ impl V41Bridge {
                 let shbuf = self.encode_shared_expert(
                     cb,
                     &xbuf,
-                    x.len(),
+                    x_len,
                     t.shexp.gate,
                     t.shexp.gate_kind,
                     t.shexp.up,
@@ -13799,6 +13969,34 @@ impl V41Bridge {
             n_tokens,
             tail: tail_bufs,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_routed_moe_core(
+        &self,
+        cb: &metal::CommandBufferRef,
+        quant: MoeExpertQuant,
+        gate: ExpertSpan<'_>,
+        up: ExpertSpan<'_>,
+        down: ExpertSpan<'_>,
+        selected: &[i32],
+        layer: u32,
+        x: &[f32],
+        route_weights: &[f32],
+        mid_dim: u32,
+        out_dim: u32,
+        n_total_expert: u32,
+        clamp: f32,
+        tail: Option<MoeTail<'_>>,
+        n_tokens: u32,
+        // CRSI round 9 step 2: the router's own device buffers (selected ids,
+        // route weights). With these the kernel reads the selection where the
+        // router wrote it, so nothing crosses the host between router and MoE.
+        // Only the no-copy arm can take them: the slab and the expert cache both
+        // need the ids on the host to know what to copy.
+        dev_route: Option<(&metal::Buffer, &metal::Buffer)>,
+    ) -> Result<RoutedMoeBuffers> {
+        self.encode_routed_moe_core_x(cb, quant, gate, up, down, selected, layer, x, route_weights, mid_dim, out_dim, n_total_expert, clamp, tail, n_tokens, dev_route, None)
     }
 }
 

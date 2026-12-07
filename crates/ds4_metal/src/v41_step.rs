@@ -3210,7 +3210,55 @@ pub fn decode_step_batch<T: StepTap>(
         // went into this buffer after the previous slot's encoding, and the
         // single `wait_and_charge_gpu` below is what clears the upload cursor
         // for all of them.
-        if let Some(cb) = carrier.take() {
+        // DS4_V41_CHAIN_B_DEVICE_IN=1 (opt-in): when every slot's phase A rode in the
+        // one open carrier and left its output chain on the device, the batched chain B
+        // (router, routed MoE, wide shared expert, tail) is encoded into that SAME
+        // buffer from the device buffers, and the layer pays one commit + wait instead
+        // of two. Phase B below then finds its results already in hand.
+        let mut chain_b_pre: Option<Vec<(crate::v41_bridge::RouterSelection, RoutedMoe)>> = None;
+        let device_in = chain_b
+            && n_tokens > 1
+            && std::env::var("DS4_V41_CHAIN_B_DEVICE_IN").as_deref() == Ok("1")
+            && std::env::var("DS4_V41_CHAIN_B_SHEXP_N").as_deref() == Ok("1")
+            && std::env::var("DS4_V41_Q5K_TOK").as_deref() != Ok("1")
+            && carrier.is_some()
+            && phase_a.len() == n_tokens
+            && phase_a.iter().all(|pa| pa.attn_after.is_some())
+            && phase_a_cbs.iter().all(|c| {
+                std::ptr::eq::<metal::CommandBufferRef>(&**c, &**carrier.as_ref().unwrap())
+            });
+        if device_in {
+            let cb = carrier.take().unwrap();
+            let slots_dev: Vec<&crate::v41_bridge::AttnAfterBuffers> =
+                phase_a.iter().map(|pa| pa.attn_after.as_ref().unwrap()).collect();
+            let t0 = MoeTail {
+                shexp: SharedExpertWeights {
+                    gate: gw,
+                    gate_kind: gk,
+                    up: uw,
+                    up_kind: uk,
+                    down: dw,
+                    down_kind: dk,
+                },
+                after_attn: &[],
+                ffn_split: &[],
+                n_hc: hc,
+                n_ff: ff,
+                shexp_clamp: SWIGLU_CLAMP_EXP,
+            };
+            let pending = bridge.router_then_routed_moe_n_wide_dev(
+                &cb, &slots_dev, t0, gate_inp, gate_kind, n_expert, &exp_bias, used,
+                EXPERT_WEIGHT_SCALE, quant, span_gate, span_up, span_down, il, ff, d,
+                SWIGLU_CLAMP_EXP,
+            )?;
+            cb.commit();
+            bridge.wait_and_charge_gpu(&cb);
+            if cb.status() == metal::MTLCommandBufferStatus::Error {
+                bail!("the device-fed phase A + chain B buffer failed (layer {il})");
+            }
+            bridge.wait_deferred();
+            chain_b_pre = Some(bridge.wide_dev_read(pending));
+        } else if let Some(cb) = carrier.take() {
             cb.commit();
             bridge.wait_and_charge_gpu(&cb);
         }
@@ -3346,10 +3394,13 @@ pub fn decode_step_batch<T: StepTap>(
                     )
                 })
                 .collect();
-            let outs = bridge.router_then_routed_moe_n(
-                inputs, gate_inp, gate_kind, n_expert, &exp_bias, used, EXPERT_WEIGHT_SCALE, quant,
-                span_gate, span_up, span_down, il, ff, d, SWIGLU_CLAMP_EXP,
-            )?;
+            let outs = match chain_b_pre.take() {
+                Some(o) => o,
+                None => bridge.router_then_routed_moe_n(
+                    inputs, gate_inp, gate_kind, n_expert, &exp_bias, used, EXPERT_WEIGHT_SCALE, quant,
+                    span_gate, span_up, span_down, il, ff, d, SWIGLU_CLAMP_EXP,
+                )?,
+            };
             for (i, (sb, (sel, routed))) in slots_b.iter().zip(outs).enumerate() {
                 let slot = slot_of[i];
                 if std::env::var("DS4_V41_SEL_DEBUG").is_ok() {
