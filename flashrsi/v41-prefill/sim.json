@@ -2454,6 +2454,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 59 showed the mode does not live in bulk sequential throughput, so the canary had to replicate the engines strided pattern, and that pattern cost had been asserted for twenty rounds without measurement",
+      "attempts": [
+        {
+          "action": "read 256 scattered 4 MiB regions with F_NOCACHE, five times, and compare against the engines two modes and against bulk sequential",
+          "rationale": "if the shape alone explains the engines rate then the read-rate axis is genuinely closed, and if it does not then the difference is engine cost and a lever exists",
+          "predicted": {
+            "detail": "written before measuring (round60.md): predicted a mean of +550 MB/s over five 256-region strided F_NOCACHE probes, band 450-650, since the engines two modes are 511 and 578 MB/s on this shape and round 59 measured bulk sequential at 834 today. Falsifiers: ABOVE 700 means the pattern does not account for the engines rate, the gap is engine cost, and the read-rate axis that rounds 43-45 declared exhausted is REOPENED -- registered as the outcome that matters because a lever would exist where the campaign recorded none; below 450 means the bare pattern is slower than the engine achieves and round 44s inertness finding needs re-reading; spread above 0.14 means the canary carries the mode and can identify it in ten seconds",
+            "direction": "flat",
+            "magnitude": "+550",
+            "metric": "mean MB/s of five 256-region 4 MiB strided F_NOCACHE probes"
+          },
+          "observed": {
+            "delta": "+579.3",
+            "detail": "HIT, AND THE READ-RATE AXIS STAYS CLOSED ON ITS OWN PRE-REGISTERED THRESHOLD. Five probes: 498.2, 580.9, 603.5, 610.2, 603.9 MB/s; mean 579.3, spread 0.0967. Nothing above 700, so the strided SHAPE accounts for the engines rate and the exhaustion recorded in rounds 43-45 survives a test it had never been given -- for twenty rounds the claim that 0.51-0.58 GB/s is what the pattern costs was an assertion, and it is now measured with none of the engine in it. PROBE 1 IS A WARM-UP RAMP: 498.2 against 581-610 for the rest, which is the first-arm-absorbs-the-ramp pattern I have on record and should have designed around. Dropping it gives a steady state of 599.6 MB/s with the spread falling to 0.0244.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE TWO MODES DO NOT SIT THE SAME DISTANCE FROM THE BARE PATTERN, AND THAT IS A QUESTION I CANNOT CLOSE FROM HERE. Steady-state bare strided is ~600 MB/s; the engines HIGH mode is 578, only 3.6% below it, while its LOW mode is 511, 15% below. If the mode were purely a device state, both should sit at the same distance from what the device can do with this shape. They do not. That is consistent with the low mode being something the ENGINE does differently on some runs rather than a device condition -- but I have no probe paired to a run, so it stays an open question and NOT a finding. I will not convert it into a lever claim: round 51 is the standing reminder of what happens when a plausible mechanism is promoted without its pairing. ALSO: the spread of 0.0967 is BELOW the 0.14 threshold at which I said the canary would carry the mode, so five probes two seconds apart do not identify it; the paired probe-run-probe design of round 59 is still required. And a correction to my own figures: the file is 145.3 GiB, which is the 156 GB I have been quoting in decimal, so those are consistent -- but the 958 MB/s sequential baseline retired in round 59 remains retired, with 834 measured today.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "5",
+              "rows_killed": "the twenty-round assertion that the pattern costs 0.51-0.58 GB/s -- now a measurement at ~600 with the engine removed",
+              "suite": "five probes of 256 pread calls of 4 MiB at offsets spread over the GGUF, F_NOCACHE, under the held lease, ~9 s total",
+              "target_value": 261
+            },
+            "metric": "mean MB/s of five 256-region 4 MiB strided F_NOCACHE probes",
+            "value": 579.3,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 60
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
