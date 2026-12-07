@@ -64,5 +64,13 @@
   "sha256": "a3d7808f109ce936a8017f2b48ca4f98c35f89647f014292efa39df104cf73ab",
   "fixed": "2026-12-07 before either model ran",
   "checkers_verified": "20 of 20, each against one known-right and one known-wrong answer; cd5 failed the first pass on a degenerate test input and was amended"
+ },
+ "comparison_protocol": {
+  "settled": "2026-12-07, before any measurement, at zero device cost",
+  "both_arms_must_be_chat_templated": "The capability tasks are INSTRUCTIONS. The Inkling arm runs llama-cli with -st --jinja, which applies the model chat template. Verified in source: ds4_server applies one too (role-tagged messages at crates/ds4_server/src/bridge.rs:154, DeepSeek-R1-Distill markers noted at crates/ds4_server/src/gen.rs:1333).",
+  "rejected_path": "DS4_V41_PROMPT. bench/v41_served_bench.py:35 reads it straight as PROMPT with a default of \"The\" -- a RAW completion prompt with no template. Feeding the tasks that way would compare a raw-completion DS4 against a chat-templated Inkling, so the measurement would be of the chat template, not of either model. This is the same class as the retired campaigns derived-column A/B failures.",
+  "consequence": "The parity arm needs ds4_server running, which needs the chip. So the capability comparison is device-gated exactly like the speed KPI, and both wait on the same lease.",
+  "runnable": "YES -- established before the weights landed, which was the point of checking. Arbitrary prompts reach the DS4 engine either way; only the templated path is admissible.",
+  "not_claimed": "that the two templates are equivalent. They are different templates applied by different engines, and a per-task difference could still come from template handling rather than the model. The only defence stated here is that BOTH arms are templated as their own engine intends; a template-free control on both would be a third arm and is not planned."
  }
 }
