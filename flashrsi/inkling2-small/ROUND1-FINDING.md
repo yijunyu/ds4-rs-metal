@@ -72,3 +72,36 @@ is the 16 KB fault granularity over USB.
   question, not a result.
 - That Inkling-2-Small is slow. What is measured is that **this engine** on **this host**
   cannot read its weights fast enough to decode it at a usable rate.
+
+---
+
+# CORRECTION, same day: the 15x figure mixed two drives
+
+The section above said the read size accounts for "~15x the effective bandwidth", comparing
+**this** USB volume's 40 MB/s against the retired campaign's 500-600 MB/s on the **T7
+Shield**. Those are two different drives, so that ratio contains the drive difference as
+well as the granularity difference and overstates the latter.
+
+The admissible comparison is within one volume and one run, and repeat 2's kept stderr
+supplied it:
+
+| phase | transfer size | throughput |
+|---|---|---|
+| model load, large sequential reads | **511 KB** | **109 MB/s** |
+| generation, mmap page faults | **31 KB** | **40 MB/s** |
+
+**So the measured granularity penalty on this volume is 2.7x, not 15x.** The mechanism
+stands -- smaller reads deliver less bandwidth on this bus, and generation pays it -- but
+its size is 2.7x.
+
+This is the retired campaign's own lesson in a new costume: a cross-device reference is
+inadmissible for the same reason a cross-window one was, and rounds 43-45 of that campaign
+were closed on a cross-window ratio and had to be reopened. Caught here by keeping
+llama-bench's stderr, which round 2 changed for an unrelated reason -- the ability to tell
+loading from generating -- and which paid for itself immediately.
+
+Also corrected: the wrapper killed at 13:12 was `leased_run.sh`, not the repeat loop.
+`pgrep -f kpi5.sh | head -1` matched the launcher, whose command line *contains* the
+script's path as an argument. The loop continued, and repeat 2 therefore started -- with the
+short configuration, since the reader had been changed by then. That accident is what
+produced the load-phase numbers above.
