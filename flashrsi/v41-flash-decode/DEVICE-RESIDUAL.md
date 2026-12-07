@@ -45,3 +45,22 @@ Gate DS4_V41_DEVICE_RESIDUAL=1; byte identity b3d28506bea89b19 is the correctnes
   (~32 round trips/call).
 - Prediction for that step (to be restated in round 43's file): cbs/call unchanged,
   ms/call -20..-40 at round-41 latency, C4 +5..+10%.
+
+## Step 1 landed (rounds 43-44): CHAIN_B_DEVICE_IN, default on. cbs/call 184 -> 152, +5.0..+9.8%.
+
+## Step 2 inventory (05:35Z): host consumers of residuals[i] / pres[i] inside a layer
+decode_step_batch (v41_step.rs), after chain B writes residuals[i] = next_residual and
+pres[i] = ffn_split[..hc]:
+1. batched mix+project (encode_hc_mix_norm_then_project_batch): uploads residuals_hc[i]
+   (counted_buffer_with_data) and passes gates[i] (= pres[i]) as a host slice.
+2. engram layers (il 1 and one more): host engram_add on the residual before the project.
+3. attention output chain: encode_output_continuation(&ctx.residual, ..) and
+   attention_output_then_after_attention(.., &residual, ..) take the residual on the host.
+4. the step's end: hc_sum_then_norm(&residuals[i], pres[i], ..) for the output head.
+5. taps (Stage::Residual), debug only.
+Device sources available: chain B's residbuf (N x hc*d, stacked) and the phase-A split
+buffers (pre = first hc floats of each slot's split).
+Step 2 = device residual + gate into (1) and (3) on non-engram, non-settling layers, and
+chain B committing WITHOUT a wait when the next layer can take them; (2) and (4) read the
+host copy after the next wait. Expected: up to one wait per chained layer removed
+(~32 per call at ~0.8-1 ms) -> another -25..-35 ms/call.
