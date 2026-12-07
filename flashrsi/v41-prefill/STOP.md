@@ -279,3 +279,74 @@ and 32 were voided against a band that does not describe these runs. **Re-measur
 the band in the current regime before using it to void anything again** -- the
 cheapest form is N consecutive runs of one unchanged binary, which is also what
 the contested I/O question needs.
+
+---
+
+## SETTLED 2026-12-07: it IS the I/O. The section headed "The device-bound close was WRONG" (line ~176) is SUPERSEDED.
+
+**Round 31's overturn was wrong, and so was every line of this file that rested on
+it.** The original device-bound reading was right in kind. What neither side had was
+the mechanism, and it is why ten rounds of I/O experiments returned nulls.
+
+### The mechanism
+
+`madvise(MADV_WILLNEED)` **blocks on macOS** until the pages are resident. Two sites
+were written as if it were async -- `deferred.rs:11600` reading L+1's 3.42 GB on the
+**main thread**, and `quantized_experts.rs:1741` reading three spans serially in front
+of an 8-way parallel fault that is therefore inert.
+
+### Receipts
+
+`/usr/bin/sample` on the live server, verified in-phase (the capture loop re-sampled
+until `prefill_chunk` appeared in the stack; an earlier attempt had landed in the load
+phase, where the same figure would have looked valid).
+
+| | |
+|---|---|
+| main thread, prefill | 9,097 samples |
+| **`madvise`** | **7,923 (87%)** |
+| `pread` | 908 |
+| stage `4_ffn_moe` host share | **99.3-99.6%, four independent runs** |
+| pool fill as a share of the stage | **0.039** with the sync madvise, **0.958** without |
+
+That last row is the test that settles it: **the identical metric, unchanged
+instrument, moved from 3.9% to 95.8% when the read was relocated into the timer.**
+Same work, different place.
+
+### Why every I/O instrument said "not I/O"
+
+The engine's `io busy %` wraps `pread_span` **only**. It reported 17.2% while the real
+I/O was 87% of the main thread. **An I/O instrument that wraps one syscall cannot see
+I/O done by another** -- and no *structural* clock (fill, join, mutex, dispatch) covers
+a syscall issued inline, which is why six structural candidates in a row measured ~0.
+
+**Six near-zeros is the signal to stop reading code to guess the hotspot and sample the
+process.** That should have been round 35, not round 40.
+
+### Do not re-try
+
+- **the pool fill** as the cause: 23.1 s of 591.68 s host (round 37).
+- **the prefetch join**: 0.0 s over 86 binds (round 38).
+- **the pool mutex**: 0.0 s over 86 binds (round 39).
+- **freeing the inert 8-way parallelism** (`DS4_FILL_NO_READAHEAD=1`): 0.61 -> 0.66
+  GB/s, inside the existing variation (round 44). The parallelism **is** inert -- that
+  reading was correct -- but **a correct structural reading does not license a
+  throughput prediction.**
+- **detaching the outer madvise** (`DS4_CHUNK_MADV_ASYNC=1`): stage 266.35 s against
+  259.44 s, i.e. slightly *worse*. Stays default-off.
+- **reading fewer expert bytes**: the union is 251/256 at K=199 and 256/256 at K=1018
+  by the same arithmetic (round 45). The full-set read is correct, not waste.
+- **`DS4_MOE_FUSED_MMID`**: its precondition fails outright -- this model's kernels are
+  `mxfp4_f32`, not `iq2_xxs`.
+
+### What the rates are conditioned on, and what is still open
+
+Every arm carried `DS4_SLAB_NOCACHE=1`, `DS4_EXPERT_MADVISE=0`, `DS4_MXFP4_MM_ID=1`,
+which `kpi_prefill_ms.sh` does **not** set. These are the **cold path**, and the arm's
+own comment says that was deliberate. A clean arm shows per-fill rates of **1.95-2.27
+GB/s against sequential `dd`'s 0.958** -- which *proves* page-cache involvement, so the
+clean arm does not measure the device at all.
+
+**Open, and a goal-level choice rather than mine:** by the KPI's own definition cache
+help is permitted, so a clean KPI reads higher. Which regime the campaign grades in is
+the user's call.
