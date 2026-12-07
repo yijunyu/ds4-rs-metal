@@ -36,3 +36,28 @@ here either.
   423.6 GB transfer 9.9 days; and `inkling2` in the streaming engine is a ~5,000-6,000
   line model path by the GLM-5 precedent, with the risky streaming machinery already
   solved. **Choosing between them is the operator's decision, not a round.**
+
+## The charter gate this repository mandates was absent, and it fails
+
+`CLAUDE.md` requires `scripts/check_loop_surfaces.py` before every loop iteration and
+landing. **That script does not exist in this repository.** It lives in `convergence-wt`
+and in several `crsi-*` worktrees, while the charter it governs -- `flashrsi/loops.json`
+-- is here. So the gate was unavailable for every landing this campaign made today.
+
+It accepts `--registry` and `--repo`, so it was always runnable from elsewhere and simply
+never run. Run that way it **fails, rc=1**:
+
+```
+WORKTREE  /Users/yijun/ds4-rs-metal
+          v41-cache <-> inkling2-small (no lease declared)
+```
+
+Its own rule is one loop per worktree, because two loops in one tree "conflict by stepping
+on each other's uncommitted changes" rather than in git. **That failure class materialised
+today**: two sessions wrote `runs/mini_cap_r6.json`, and one arm's twenty-row artifact was
+overwritten by the other's two-row snapshot, leaving that arm's numbers with no surviving
+evidence. The gate would have predicted it.
+
+**Not fixed here.** The registry is shared and editing another lane's charter is not one
+session's call. The fix is to declare a lease on the shared worktree, or to give one of
+the two loops a worktree of its own.
