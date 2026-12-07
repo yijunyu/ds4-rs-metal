@@ -2003,6 +2003,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "rounds 43-45 closed both axes of the read, leaving only the non-read remainder unsized, and the campaign had no measurement of what was in it",
+      "attempts": [
+        {
+          "action": "read the non-madvise frames of the main-thread subtree in the sampling profile already on disk, spending no new run",
+          "rationale": "a remainder that is diffuse means no lever exists, while a remainder with a named hotspot means one does, and the sample could settle which without a measurement",
+          "predicted": {
+            "detail": "written before measuring (round49.md): the target +324 is 236.4 s and the expert read alone was reckoned at 237 s, so the target looked like the device floor and the only lever left was the 13% of main-thread samples that were not madvise. Predicted the largest single non-madvise frame at +0.06 of main-thread samples, band 0.02-0.11, and RANKED A NAMED GUESS so it could be wrong: iokit_user_client_trap first, _platform_memmove second, Metal buffer creation third. Falsifiers: nothing above 0.03 means the remainder is diffuse and no single fix exists; a WAIT frame at the top means the main thread blocks on something besides the read, the first new mechanism since round 40; above 0.11 means the 87/13 split came off different denominators",
+            "direction": "flat",
+            "magnitude": "+0.06",
+            "metric": "share of main-thread prefill samples under the largest non-madvise frame"
+          },
+          "observed": {
+            "delta": "+0.064",
+            "detail": "MAGNITUDE HIT, NAMED GUESS WRONG, WAIT-FRAME FALSIFIER FIRED. The main thread decomposes with nothing left over: madvise 7923 (87.1%), commit_wait_gpu_us 583 (6.4%), chunk_attn_core_comp_idx 359 (3.9%), chunk_pool_bind 161 (1.8%), commit_wait_stage 62 (0.7%), misc 9 -- 9097 of 9097. The largest non-madvise frame is 0.064, almost exactly the predicted 0.06, so the remainder is NOT diffuse. But my named guess was wrong in the way the round was designed to catch: iokit_user_client_trap does not appear on the main thread AT ALL. I had ranked it first from round 40s top-of-stack list, which pooled every thread -- the exact step this campaign has been burnt by, which is why the guess was registered rather than assumed. The top frame is instead a WAIT, commit_wait_gpu_us, firing that falsifier: the main thread waits ~6.4% on GPU completion while the GPU does 0.3-0.7% of the stages work, so that wait is submission and completion latency, not compute. Also corrected: the 949 samples I read as sitting OUTSIDE chunk_layer are chunk_layer too, at different return addresses that sample lists as separate branches.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THIS ROUND OVERTURNS MY OWN DECOMPOSITION FROM TWO ROUNDS AGO AND, WITH IT, THE TARGETS REACHABILITY. I had split the run as 237 s of read plus 60-92 s of overhead, by subtracting a read time DERIVED from 147.06 GB / 0.62 GB/s. The sample measures the split DIRECTLY instead of dividing a derived rate, and it says madvise is 87.1% of main-thread prefill samples: against the measured totals of 296.6-337.7 s that is a 258-294 s read and only ~43 s of everything else. THE TARGETS ENTIRE BUDGET IS 236.4 s, SO THE READ ALONE EXCEEDS IT BY 22-58 s. The target is therefore unreachable in this regime INDEPENDENTLY of overhead: zeroing all ~43 s of non-read time still misses it, and rounds 43-45 closed both read axes -- not faster (0.51-0.62 GB/s against sequential dds 0.958 is the access patterns ceiling) and not smaller (the full 256-expert union is needed). I ALSO retract the framing I opened this round with, that the target IS the device floor: that rested on the derived 237 s and the measured read is larger than the whole budget. WHAT THIS DOES NOT SETTLE, AND IT IS NOW DECISIVE RATHER THAN COSMETIC: every one of these arms carries DS4_SLAB_NOCACHE=1, which kpi_prefill_ms.sh does NOT set. In the KPIs own cache-permitting regime the read may cost far less and the target may be reachable; that regime has never been measured. Which regime the campaign grades in is a goal-level choice and remains the users. The 6.4% GPU wait is a REAL but SMALL lever, about 21 s, and I do not claim it closes anything.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "6",
+              "rows_killed": "iokit_user_client_trap as the leading main-thread non-read frame: absent from the main thread entirely",
+              "suite": "main-thread subtree of the round-40 in-phase sampling profile, 9097 samples, no new run spent",
+              "target_value": 324
+            },
+            "metric": "share of main-thread prefill samples under the largest non-madvise frame",
+            "value": 0.064,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 49
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
