@@ -11005,8 +11005,37 @@ impl V41Bridge {
         // second submission that re-uploads the scores from the host. Same
         // kernel, same input values, so the same indices. Only the single-block
         // shape is fused; a wider one returns None and the caller sorts as before.
-        let top_buf = match fuse_top {
-            Some(top) => self.encode_argsort_block(cb, &sbuf, n_rows, top)?.map(|b| (b, top)),
+        // Multi-block shapes are fused too: every block's sort is encoded here at
+        // its offset, and the per-block lists are merged on the host exactly as
+        // [`Self::indexer_topk`] merges them after one submission per block.
+        let top_buf: Option<(u32, Vec<(usize, u32, metal::Buffer)>)> = match fuse_top {
+            Some(top) => {
+                if top == 0 || top > n_rows {
+                    bail!("fused top-k: {top} of {n_rows}");
+                }
+                let argsort = self.pipeline("kernel_argsort_f32_i32_desc")?;
+                let max_threads = argsort.max_total_threads_per_threadgroup() as u64;
+                let mut nth = 1u64;
+                while nth < n_rows as u64 && 2 * nth <= max_threads {
+                    nth *= 2;
+                }
+                let npr = (n_rows as u64 + nth - 1) / nth;
+                let mut blocks = Vec::with_capacity(npr as usize);
+                let mut ok = true;
+                for blk in 0..npr {
+                    let start = (blk * nth) as usize;
+                    let end = ((blk + 1) * nth).min(n_rows as u64) as usize;
+                    let want = if npr == 1 { top } else { (top as usize).min(end - start) as u32 };
+                    match self.encode_argsort_block(cb, &sbuf, start as u64 * 4, (end - start) as u32, want)? {
+                        Some(b) => blocks.push((start, want, b)),
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok { Some((top, blocks)) } else { None }
+            }
             None => None,
         };
         cb.commit();
@@ -11023,12 +11052,27 @@ impl V41Bridge {
                 n_rows as usize,
             );
         }
-        let ids = top_buf.map(|(b, top)| {
-            let mut ids = vec![0i32; top as usize];
-            unsafe {
-                std::ptr::copy_nonoverlapping(b.contents() as *const i32, ids.as_mut_ptr(), ids.len());
+        let ids = top_buf.map(|(top, blocks)| {
+            let read = |b: &metal::Buffer, len: usize| {
+                let mut v = vec![0i32; len];
+                unsafe {
+                    std::ptr::copy_nonoverlapping(b.contents() as *const i32, v.as_mut_ptr(), len);
+                }
+                v
+            };
+            if blocks.len() == 1 {
+                return read(&blocks[0].2, top as usize);
             }
-            ids
+            let mut merged: Vec<(f32, i32)> = Vec::new();
+            for (start, want, b) in &blocks {
+                for idx in read(b, *want as usize) {
+                    let global = *start as i32 + idx;
+                    merged.push((got[global as usize], global));
+                }
+            }
+            merged.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            merged.truncate(top as usize);
+            merged.into_iter().map(|(_, i)| i).collect()
         });
         Ok((got, ids))
     }
@@ -11040,6 +11084,7 @@ impl V41Bridge {
         &self,
         cb: &metal::CommandBufferRef,
         sbuf: &metal::Buffer,
+        offset: u64,
         n: u32,
         top: u32,
     ) -> Result<Option<metal::Buffer>> {
@@ -11081,7 +11126,7 @@ impl V41Bridge {
             std::mem::size_of::<ArgsortArgs>() as u64,
             &args as *const ArgsortArgs as *const _,
         );
-        enc.set_buffer(1, Some(sbuf), 0);
+        enc.set_buffer(1, Some(sbuf), offset);
         enc.set_buffer(2, Some(&obuf), 0);
         enc.set_threadgroup_memory_length(0, (nth * 8 + 15) & !15u64);
         self.counted_dispatch(enc, MTLSize::new(1, 1, 1), MTLSize::new(nth, 1, 1));
