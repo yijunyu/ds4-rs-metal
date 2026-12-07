@@ -1,3 +1,11 @@
+# SUPERSEDED BEFORE IT RAN -- read the note at the end first
+
+This prediction was written on the premise that round 2 was SLOW. It was not: it was failing
+with an out-of-memory error on its first Metal command buffer. The reasoning below about
+warmup passes and weight re-reads explains a duration that was a retry loop, so the
+instrument change it proposes does not address the real obstacle -- llama-cli would hit the
+same allocation. Kept unedited as the record of a prediction made on a wrong premise.
+
 # inkling2-small round 3 -- prediction (written before measuring)
 
 Written with the old llama-bench run still occupying the device, so no round-3 data exists.
@@ -48,3 +56,14 @@ So round 3 changes the reader, not the target. The KPI is still single-stream de
 - `rc` is captured on the next statement, never after a pipe.
 - The reader prints MISSING and exits non-zero rather than printing a number it did not
   measure.
+
+
+---
+
+# NOTE, written on discovering the failure
+
+The real round 3 question is not which binary to use. It is whether ANY configuration makes
+this model run on a 128 GB host. llama.cpp offers `--cpu-moe`, which keeps all MoE expert
+weights on the CPU; the experts are about 151 GB of the 190.6 GB, so the Metal working set
+would hold only the attention and dense parts. That is the next thing to measure, and its
+prediction will be written before it is run.

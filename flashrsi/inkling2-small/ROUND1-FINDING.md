@@ -154,3 +154,55 @@ numbers go.
 no privileges (`ioreg -c AGXAccelerator`, "Device Utilization %"). Three rounds of reasoning
 rested on an unlabelled phase because that counter was not read until the question became
 whether a process could be killed. Read the phase before attributing anything to it.
+
+---
+
+# THE RUN WAS FAILING THE WHOLE TIME: first command buffer, out of memory
+
+llama-bench finally printed, and it did not print a rate:
+
+```
+error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)
+ggml_metal_graph_compute: backend is in error state from a previous command buffer failure
+test_gen: failed to decode generation batch, res = -3
+llama_bench: error: failed to run gen
+```
+
+**The first OOM is at log line 59, immediately after the `ggml_metal_device_init` block.**
+So the very first command buffer failed. There is no successful result anywhere in the
+transcript: the only line matching `avg_ts` is an earlier SyntaxError of my own.
+
+## What this voids
+
+- **"Generation runs at 79 MB/s with the GPU at 93%" is withdrawn.** Every GPU-active
+  period I observed was failed command buffers being retried. **The generation phase never
+  happened**, so no figure attributed to it means anything.
+- **The GPU counter does not distinguish success from failure.** I used "GPU busy" to label
+  a phase as generation, and it marked a retry loop. A phase label needs the engine's own
+  statement of what it is doing, not just evidence that the device is occupied.
+- Round 2's conclusion that "the smallest justifiable run yields no number in one lease" is
+  **true but for the wrong reason**. It was not slowness; it was a hard failure in the first
+  second of compute. Round 2's whole cost model -- warmup plus repetitions, each re-reading
+  the weights -- explained a duration that was actually a retry loop.
+
+## What the result actually is
+
+**llama.cpp cannot run Inkling-2-Small UD-IQ2_XXS on this host as configured: the first
+Metal command buffer fails with out of memory.** The engine states the reason itself,
+`recommendedMaxWorkingSetSize = 115448.73 MB`, against a 190.6 GB model.
+
+So the answer on the speed axis is not "it is slow". It is **"it does not run"**, which is a
+cleaner result and a different one.
+
+## Why the retry loop was so long, and what that cost
+
+A failed command buffer put the backend in an error state that llama.cpp says needs the
+backend recreated to recover, and the process kept retrying for **two hours and fifty
+minutes** before reporting. An error in the first second was reported at the end of three
+hours. That is the instrument's behaviour, not the model's, and it is why three rounds of
+reasoning were spent on an interpretation of a failure.
+
+**The cheap check that would have caught it**: read the engine's stderr for the word `error`
+as soon as output appears, instead of only parsing the result at the end. Round 2 kept the
+stderr -- that is why this is known at all -- but nothing looked at it for errors, only for
+phase.
