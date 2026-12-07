@@ -1,0 +1,5 @@
+{
+  "until": "a device lease on ultrahub: v41-flash-decode holds all slots until 2026-12-07T09:59:43Z, and rounds 48 and 50 spent ten ~1-hour runs on that box with no lease, so the 246.7 floor is provisional until re-measured under one",
+  "check": "crsi go v41-prefill 2>&1 | grep -q READY",
+  "since": "2026-12-07T06:11:19Z"
+}

@@ -54,3 +54,5 @@
 {"ts":"2026-12-07T05:21:51Z","campaign":"v41-prefill","kind":"prediction_unrealised","detail":"predicted up, observed delta \"0\""}
 {"ts":"2026-12-07T05:24:36Z","campaign":"v41-flash-decode","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
 {"ts":"2026-12-07T05:30:38Z","campaign":"v41-flash-decode","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-07T06:05:38Z","campaign":"v41-flash-decode","kind":"magnitude_miss","detail":"predicted +0.8, observed +0.383 (0.5x)"}
+{"ts":"2026-12-07T06:05:38Z","campaign":"v41-flash-decode","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}

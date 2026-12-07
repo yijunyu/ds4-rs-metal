@@ -1,0 +1,44 @@
+{
+  "cells": {
+    "faster-device": {
+      "status": "open",
+      "attempts": 0,
+      "evidence": []
+    },
+    "io-duty-cycle": {
+      "status": "exhausted",
+      "attempts": 0,
+      "evidence": [
+        "2026-12-07 About ten rounds of nulls, because the instrument was blind: the engine's io busy % wraps pread_span only and reported 17.2% while 87-93% of the main thread sat in madvise, which it cannot see (rounds 29-40). The duty-cycle framing was an artefact of the instrument, not a lever."
+      ]
+    },
+    "non-read-remainder": {
+      "status": "exhausted",
+      "attempts": 0,
+      "evidence": [
+        "2026-12-07 The clean-normalised main thread is 93.1% madvise; everything else is 6.9% -- attention 4.2%, fill 1.9%, stage wait 0.7%. Zeroing ALL of it yields KPI 268.2 against a 324 target. The largest frame the profile showed in this region, commit_wait_gpu_us at 6.4%, is profiler-only: all twelve call sites sit inside 'if kprof' added at round 35, so the instrument made the hotspot (round 51). The live sub-item, attention at 4.2%, is below the KPI's +/-7% band and can only be graded on a deterministic observable."
+      ]
+    },
+    "pool-and-prefetch": {
+      "status": "exhausted",
+      "attempts": 0,
+      "evidence": [
+        "2026-12-07 Measured to zero three ways: expert-pool fill 23.1 s of 591.68 s host (round 37), prefetch join 0.0 s over 86 binds (round 38), pool mutex 0.0 s over 86 binds (round 39). Detaching the outer madvise (DS4_CHUNK_MADV_ASYNC) moved the cost into fill_layer_from_lru at 5.4-5.8 s a layer and made the stage 2.7% worse; it stays default-off (rounds 41-42)."
+      ]
+    },
+    "read-bytes": {
+      "status": "exhausted",
+      "attempts": 0,
+      "evidence": [
+        "2026-12-07 The full 256-expert set a layer is genuinely needed: the union is 251/256 already at K=199 prompt tokens, and 6108 top-6 draws from 256 experts make a full union certain by K=1018. Reading fewer expert bytes is not available at this prompt length (round 45)."
+      ]
+    },
+    "read-rate": {
+      "status": "exhausted",
+      "attempts": 0,
+      "evidence": [
+        "2026-12-07 0.51-0.62 GB/s on the engine's own expert-read path against sequential dd's 0.958, i.e. the access pattern is the ceiling, not the device. Round 28's gate: four mutually exclusive I/O mechanisms all land at ~490 MB/s, no configuration reached 600. Round 44: freeing the inert 8-way parallel fault moved 0.61 -> 0.66 GB/s, inside existing variation. Only different hardware moves this."
+      ]
+    }
+  }
+}
