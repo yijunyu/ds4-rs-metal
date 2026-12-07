@@ -69,6 +69,35 @@ def decode_tps(stdout: str):
     return float(m.group(1)) if m else None
 
 
+ENGINE_FAILURE = (
+    # (added 2026-12-07, round 6) Signatures of the ENGINE failing, read off a real
+    # transcript: every one of the twenty tasks in the UD-IQ2_XXS arm came back as
+    # "Error: Compute error." and the runner scored all twenty as `fail`, i.e. as wrong
+    # answers, producing a 0/20 that would read as total incapacity. The return code was
+    # never checked. A generation that did not happen is an `error`; only a generation
+    # that happened and missed is a `fail`. This is the same rule as "a skip is not a
+    # pass", in the direction that had been left open.
+    "Error: Compute error.",
+    "compute error",
+    "kIOGPUCommandBufferCallbackError",
+    "ggml_metal_graph_compute",
+    "failed to allocate",
+    "unable to load model",
+    "error while handling",
+)
+
+
+def engine_failed(returncode, stdout, stderr, reply):
+    """Return the reason this generation did not happen, or None if it did."""
+    if returncode != 0:
+        return f"llama-cli exited {returncode}"
+    hay = (stdout or "") + "\n" + (stderr or "")
+    for sig in ENGINE_FAILURE:
+        if sig.lower() in reply.lower() or sig.lower() in hay.lower():
+            return f"engine failure signature in transcript: {sig!r}"
+    return None
+
+
 def check(c, text):
     if c["kind"] == "regex":
         return bool(re.search(c["pat"], text))
@@ -131,6 +160,41 @@ def main():
         if not os.path.exists(p):
             print(f"MISSING {p}", file=sys.stderr); sys.exit(65)
 
+    # (added 2026-12-07, round 6) One output file, one writer. Two sessions drove this
+    # campaign at the same time, both ran THIS script from this working directory with
+    # DIFFERENT models, and both wrote flashrsi/inkling2-small/runs/mini_cap_r6.json.
+    # Each process rewrites the whole file from its own rows, so the file alternated
+    # between two arms: the UD-IQ2_XXS arm's completed 20-row result was overwritten by
+    # the AD-IQ2_M arm's 2-row snapshot within a minute of being read, and the launcher
+    # log was truncated the same way. The numbers were never mixed inside one flush, but
+    # the artifact behind a recorded claim did not survive. A lock is mechanical where a
+    # convention is not.
+    lock = out + ".lock"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        held = open(lock).read().strip()
+        pid = held.split()[0] if held else ""
+        alive = False
+        if pid.isdigit():
+            try:
+                os.kill(int(pid), 0)       # signal 0: existence test, delivers nothing
+                alive = True
+            except ProcessLookupError:
+                alive = False
+            except PermissionError:
+                alive = True               # exists, owned by someone else
+        if alive:
+            print(f"REFUSED: {out} is being written by: {held}\n"
+                  f"Use a different output path -- one file, one writer.", file=sys.stderr)
+            sys.exit(67)
+        print(f"stale lock from {held}; taking it over", file=sys.stderr)
+        fd = os.open(lock, os.O_CREAT | os.O_TRUNC | os.O_WRONLY)
+    os.write(fd, f"{os.getpid()} {gguf} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n".encode())
+    os.close(fd)
+    import atexit
+    atexit.register(lambda: os.path.exists(lock) and os.unlink(lock))
+
     raw = open(SET, "rb").read()
     doc = json.loads(raw)
     rows, npass, nerr = [], 0, 0
@@ -170,6 +234,18 @@ def main():
                                 "--no-warmup"],
                                capture_output=True, text=True, timeout=900)
             reply = extract_reply(r.stdout, t["prompt"])
+            why = engine_failed(r.returncode, r.stdout, r.stderr, reply)
+            if why:
+                rows.append({"id": t["id"], "cat": t["cat"], "result": "error",
+                             "why": why,
+                             "reply": reply[:400],
+                             "stderr_tail": (r.stderr or "")[-400:],
+                             "secs": round(time.time() - t0, 1),
+                             "tps": decode_tps(r.stdout)})
+                nerr += 1
+                print(f"  {t['id']}: error ({why})", file=sys.stderr)
+                flush()
+                continue
             if "[Start thinking]" in r.stdout and "[End thinking]" not in r.stdout:
                 rows.append({"id": t["id"], "cat": t["cat"], "result": "error",
                              "why": f"n_predict {npred} ran out mid-thought; a budget shortfall, NOT a wrong answer",

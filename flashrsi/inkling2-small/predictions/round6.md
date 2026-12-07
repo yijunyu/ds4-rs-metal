@@ -114,3 +114,30 @@ read as a capability result would be wrong. So:
 Also: the lease has **81 minutes** left and the runner's own comment notes that twenty tasks
 at up to 900 s each can outlast a lease window. If the run outlives the lease, that is
 recorded as what happened rather than quietly accepted, as in rounds 1 and 2.
+
+## Outcome, 19:30 UTC -- the round is VOID as a capability reading
+
+The UD-IQ2_XXS arm completed all twenty tasks and every single one came back
+`Error: Compute error.` from the engine, at 0.0 tok/s. The runner scored all twenty as
+`fail` and printed `0.0000 passed=0/20 errors=0`.
+
+**That 0/20 is not a capability result and is not quoted as one.** The prediction of 20/20
+is neither realised nor refuted: the generations did not happen. What the round actually
+produced is two instrument defects and one open question:
+
+1. **An engine failure was scored as a wrong answer.** `r.returncode` was never checked and
+   the engine's error line passed the reply extractor as an answer. Fixed; the error text,
+   a non-zero exit and a clean run were each proved against an offline stub.
+2. **Two sessions wrote one output path.** Another session was running this same script from
+   this same directory on a different Mini variant (Uncensored AD-IQ2_M) into the same
+   `mini_cap_r6.json` and `.log`. No single flush mixed the arms, but this arm's finished
+   twenty-row file was overwritten by the other arm's two-row snapshot about a minute after
+   it was read, and the launcher log was truncated: the numbers above have no surviving
+   artifact. A one-writer lock was added and proved.
+3. **Open: why the compute errors.** Contention is a candidate, not a conclusion -- the same
+   model and binary reached 19 of 20 earlier today, and the box was at ~75-95 MB free pages
+   with three large models resident. The arm must be re-run ALONE before anything is said
+   about it.
+
+The other session's arm is passing (7 of 7 at the time of writing) and is still in flight,
+so the device is left to it rather than contested further.
