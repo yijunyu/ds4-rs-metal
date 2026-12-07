@@ -2495,6 +2495,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 58s 13.9% bimodal term was unattributed, and round 60 left open whether the engines low mode is a device state or engine cost",
+      "attempts": [
+        {
+          "action": "take 20 strided F_NOCACHE probes two minutes apart over 40 minutes instead of the paired probe-run-probe design round 59 prescribed",
+          "rationale": "a device-level mode acts over minutes, so a long probe series should see it at a quarter of the paired designs cost",
+          "predicted": {
+            "detail": "written before measuring (round61.md): predicted a relative spread of +0.08 over twenty strided probes two minutes apart, band 0.02-0.20, and as the deciding secondary that NO probe would land within 3% of 511 MB/s. I also recorded the substitution: round 59 prescribed a paired probe-run-probe design and I replaced it with this cheaper series, arguing 20 probes in 40 minutes beat 4 paired runs in 4 hours. Falsifiers: probes visiting 496-526 mean the device has a genuine slow mode and the canary works; probes staying inside 0.06 and never approaching 511 mean the engines low mode is NOT a device state, reopening the read-rate axis with a ~15% gradable lever; spread above 0.20 means the device needs a quiescence gate rather than a canary",
+            "direction": "flat",
+            "magnitude": "+0.08",
+            "metric": "relative spread of 20 strided probes taken 2 minutes apart over 40 minutes"
+          },
+          "observed": {
+            "delta": "+0.0598",
+            "detail": "BOTH PREDICTIONS HIT, AND THE DESIGN I SUBSTITUTED CANNOT ANSWER THE QUESTION IT WAS FOR. Twenty probes: mean 557.2, min 542.4, max 609.0, spread 0.0598; nineteen of them lie in 542-564 with a spread of only 0.020 and one excursion to 609.0. No probe came near 511, so the secondary hit. The second falsifier therefore fires -- but by 0.0598 against a 0.06 threshold, which is a hairs breadth and I am not recording it as a clean firing. THE REAL RESULT IS THE TIMESCALE: within a 40-minute window the device holds 557 +/- 2%, while BETWEEN windows minutes apart it moved 600 (round 60) -> 557 (round 61), 7.7% apart. So the device level is stable within a window and drifts across windows.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "I CANNOT CONCLUDE THAT THE ENGINES 511 LOW MODE IS ENGINE-SIDE, AND THE REASON IS MY OWN SUBSTITUTION. The engines two modes, 511 and 578, were measured in the leased sequence hours ago; these probes are a different window, and this round just demonstrated that the device level moves ~8% between windows. Comparing them is a cross-window comparison and it does not hold. ROUND 59 PRESCRIBED PROBE -> RUN -> PROBE FOR EXACTLY THIS REASON, and I replaced it one round later with a cheaper series on the argument that 20 points beat 4. The cheaper design produced a real finding -- within-window stability of 2%, across-window drift of 8% -- but not the one the round existed for. It is the same shape as the instrument errors I corrected earlier today, with the difference that here I CHOSE the instrument that cannot see the quantity, after the correct design had already been written down. THIS ALSO RETRACTS MY OWN ROUND-60 OPEN QUESTION as posed: I noted there that the engines modes sit at unequal distances from the bare pattern (3.6% and 15%) and wondered whether the low mode is engine-side. That comparison used a bare-pattern figure of ~600 from a single 10-second window. With the bare pattern itself moving 600 -> 557, the unequal-distance observation has no force. NOT CLAIMED: that the device explains the KPIs 13.9% split either. The device moves ~8% across windows and the KPI modes are 13.9% apart; neither number explains the other without the paired design.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "20",
+              "rows_killed": "my round-60 unequal-distance argument; and this rounds own design as a substitute for the paired one",
+              "suite": "20 strided F_NOCACHE probes of 256 x 4 MiB, 2 minutes apart over 40 minutes, under the held lease",
+              "target_value": 261
+            },
+            "metric": "relative spread of 20 strided probes taken 2 minutes apart over 40 minutes",
+            "value": 0.0598,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 61
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
