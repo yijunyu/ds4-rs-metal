@@ -1222,6 +1222,145 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the addressed kernel had only ever seen synthetic blocks, so neither its correctness on the real tensor nor the fitted cost model's transfer to the real traversal had been tested",
+      "attempts": [
+        {
+          "action": "fed the real gate-up tensor through one no-copy view per expert and two addresses into it; when the output came back NaN, tested the address hypothesis and then bisected the input; with the offset corrected, timed a cold block against the fitted model",
+          "rationale": "a cost model fitted on a synthetic linear sweep should not be trusted on a kernel that strides, and the prediction named that risk before the run so the outcome could not be reinterpreted afterwards",
+          "predicted": {
+            "band": [
+              330.0,
+              490.0
+            ],
+            "basis": "same device, same fault path, same size class; only the toucher changes, from a byte sum to the real pair-SwiGLU",
+            "claim": "the fitted model, 29 ms a view plus bytes at 250 MB/s, predicts the real path",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 well above the band: the model was fitted on a linear sweep and does not transfer, because the real kernel walks 4 rows per simdgroup across 18 blocks rather than sweeping, which would be a finding about traversal and not about the drive",
+              "F2 well below: the pages were not cold and the run says nothing",
+              "F3 non-finite output: the bytes are not what they are taken to be"
+            ],
+            "magnitude": 407.0,
+            "metric": "cold_ms_for_8_real_experts_43.8MB"
+          },
+          "observed": {
+            "delta": "+8484 ms against a predicted 407, i.e. 21.8x and far outside the band",
+            "instrument": "one no-copy view per expert over the mapped shard, two addresses into each, two timed passes; the first-to-second ratio is the run's own evidence of coldness, measured at 9879x",
+            "measured": {
+              "cold_evidence_ratio": 9879,
+              "cold_ms": 8891.3,
+              "effective_MB_s": 4.9,
+              "finite_outputs": "18432/18432",
+              "maxrel_vs_validated_kernel_on_real_weights": 9.72e-6,
+              "probe_MB_s_same_size": 142,
+              "warm_ms": 0.9
+            },
+            "metric": "cold_ms_for_8_real_experts_43.8MB",
+            "observed_not_claimed": [
+              "the NaN had two candidate causes and the plausible one was wrong. A no-copy buffer's reported GPU address might not have carried the slice's intra-page offset, which mattered because the real expert stride leaves 2048 bytes against the page while the synthetic stride is an exact page multiple and would have hidden exactly that bug. Measured across seven offsets: the address carries the remainder every time. REFUTED",
+              "the real cause was found by bisecting the INPUT: the same bytes through an already-validated kernel were garbage too. A GGUF tensor's offset is relative to the data section, not the file, and this shard's data begins 18432 bytes in, which is not a multiple of the 66-byte block and so misaligned every block",
+              "the lever this exposes: if the penalty is order, walking the view forwards before dispatch should recover the sequential rate, a factor of about 50 on the dominant cost"
+            ],
+            "realised": [
+              "F1 FIRES, and it was named in advance with its meaning: the real path is 21.8x the model at 4.9 MB/s against a linear sweep's 142, so the penalty is the ORDER the kernel faults its pages in",
+              "F3 fired first and was FIXED rather than reinterpreted, and what it caught was my own error, not the kernel's",
+              "correctness on the REAL model is established: the new addressed kernel agrees with an independently validated kernel to 9.7e-6 on real weights, all 18432 outputs finite and non-zero. This is the first time the path has touched the model file"
+            ],
+            "streak_note": "recounted by hand: rounds 12 to 16 each carried 0, and this round realises its correctness claim and both of its interesting falsifiers while refuting its magnitude, so the streak stays 0",
+            "unrealised": [
+              "the metric prediction is refuted by 21.8x",
+              "the cost formula from the previous round does NOT transfer to the real path, so the per-token floor built on it is an underestimate"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 8891.3,
+            "verdict": "partial",
+            "what_it_changes": "the engine path is correct on the real model, and the dominant cost is now known to be fault ORDER rather than bytes, which is a property of the kernel's traversal and therefore something the engine can act on"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 17
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the previous round showed the dominant cost is the order the kernel faults its pages in, which if true makes a forward walk of each view before dispatch a large and cheap lever",
+      "attempts": [
+        {
+          "action": "ran four arms across four blocks, counterbalanced, two with a one-byte-per-page forward walk inside the timed region and two without, each reporting its own cold-evidence ratio",
+          "rationale": "the lever is worth more than anything else measured here, so it needed a controlled test rather than a single arm; and the void condition was registered before the run so a favourable arm could not be read as a result",
+          "predicted": {
+            "band": [
+              175.0,
+              350.0
+            ],
+            "basis": "43.8 MB at the drive's 250 MB/s is 175 ms, and a one-byte-per-page walk may not get full readahead, so the band's top is half that rate",
+            "claim": "walking the view's pages forwards before dispatch recovers the sequential rate",
+            "direction": "down",
+            "falsifiers": [
+              "F1 1-4 s: order is part of the cause and something else carries the rest",
+              "F2 unchanged near 8.9 s: order is not the cause and the lever does not exist",
+              "F3 a control arm far below 8.9 s: the blocks differ in residency, the comparison is between blocks rather than arms, and nothing can be concluded without pairing within a block"
+            ],
+            "magnitude": 250.0,
+            "metric": "cold_ms_for_8_real_experts_with_forward_walk"
+          },
+          "observed": {
+            "delta": "not computable: the controls are void",
+            "instrument": "same probe with the walk inside the timed region; cold-evidence ratio reported per arm",
+            "measured": {
+              "blk4_prefetch_ms": 11158.6,
+              "blk5_plain_ms": 42.1,
+              "blk6_plain_ms": 29.6,
+              "blk7_prefetch_ms": 263.0,
+              "cold_evidence_ratios": {
+                "blk4": 11159,
+                "blk5": 53,
+                "blk6": 37,
+                "blk7": 292
+              },
+              "drive_MB_s": 250,
+              "plain_arm_rates_MB_s": [
+                1040,
+                1477
+              ]
+            },
+            "metric": "cold_ms_for_8_real_experts_with_forward_walk",
+            "observed_not_claimed": [
+              "why the design was wrong: comparing arms on different blocks assumes equal residency, which cannot be forced here. Purging the page cache needs privileges this session does not have, and probing a region to confirm it is cold warms it",
+              "the design that fixes it: pair WITHIN one untouched block by splitting its experts into two disjoint sets, one walked and one not, so both arms share a tensor, a moment and a residency state while touching different pages; counterbalance which set is walked across two such blocks",
+              "virgin territory identified from this session's own records rather than by probing: shard 2 beyond about 40.5 GB"
+            ],
+            "realised": [
+              "F3 FIRES, and this round's own instrument caught it: the control arms ran at 1040 and 1477 MB/s, four to six times the drive, and their cold-evidence ratios of 53 and 37 are two orders below the 9879 of the genuinely cold run, so their pages were already resident",
+              "an independent confirmation that the design was wrong: the two prefetched arms differ from EACH OTHER by 42x, so a 43.8 MB measurement here is dominated by what happens to be resident rather than by the arm"
+            ],
+            "streak_note": "recounted by hand: rounds 12 to 17 each carried 0, and this round answers nothing, so the streak becomes 1",
+            "unrealised": [
+              "the question is UNANSWERED and no figure from this round may be used",
+              "the arm that landed inside the predicted band, 263 ms, is explicitly NOT reported as a success, because its control is void and its own twin disagrees with it 42-fold"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": null,
+            "verdict": "inconclusive",
+            "what_it_changes": "nothing is learnt about the lever, and the measurement design for it is now specified. Recorded rather than discarded, because a void arm inside its predicted band is exactly the kind of result that becomes a false claim if left unwritten"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 18
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
