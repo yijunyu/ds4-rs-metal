@@ -72,3 +72,77 @@ the model to run.
 - Offsets are drawn at random inside the expert tensor region of shards 2-5, aligned to
   the slice size, read with `pread`, and timed individually so the distribution -- not just
   the mean -- is reported. Bytes are counted from what `pread` returned.
+
+---
+
+# Outcome -- the first instrument failed its own self-check, and the drive is 42x short
+
+## The instrument, first
+
+**F2 fired.** `F_NOCACHE` did **not** bypass the page cache: the same offsets returned
+**14.6 GB/s** with the flag set against **12.4 GB/s** warm -- faster, not slower. Resident
+pages were served from memory regardless of the flag. By the rule registered above, that
+instrument is **VOID**.
+
+The round was not rescued by reinterpreting its output. A different instrument was built:
+read every offset **twice** and classify a sample cold only when the first read takes more
+than 10x the second. It proves itself on every sample -- the separation came out **44x to
+234x**, and **79 of 80** samples classified cold. The page cache was never purged, which
+the campaign's standing constraint forbids, and the 29 GB `llama-server` belonging to
+another session was checked and left running.
+
+## The numbers
+
+| slice | cold median | warm second read | separation |
+|---|---|---|---|
+| 1 MB | **0.0918 GB/s** | 21.48 GB/s | 234x |
+| **10 MB** (the engine's size) | **0.2182 GB/s** (0.2223 aggregate) | 13.22 GB/s | 61x |
+| 64 MB | **0.2537 GB/s** | 11.30 GB/s | 45x |
+
+**Predicted 0.75 GB/s, band [0.4, 1.2]. REFUTED -- 3.4x below the band floor.** The basis
+was wrong in its premise: the USB bus is not the limit, the device is. `/dev/disk8s1` is a
+25 TiB external APFS volume with 20 TiB free, which is an array, not the single SSD the
+prediction imagined.
+
+**F3 fired:** slice size matters, and the lever is bounded. 1 MB costs 2.38x; 64 MB buys
+only 1.16x. No amount of read coalescing closes the gap below.
+
+**F1 and F4 did not fire,** F1 decisively in the opposite direction.
+
+## What it means for path (1)
+
+| quantity | value |
+|---|---|
+| expert bytes per token | 3.849 GB |
+| off-disk per token, uniform routing over a 115.4 GB cache in a 184.73 GB pool | **1.4436 GB** |
+| **decode ceiling** = 0.2223 / 1.4436 | **0.154 tok/s** |
+| shortfall against the registered 6.49 tok/s | **42x** |
+
+The gap is not in the engine. A perfectly written streaming `inkling2` path would run at
+about **0.15 tok/s** on these weights on this drive.
+
+Restated as a property of routing rather than of code -- to reach a given rate, the share
+of each token's expert bytes that must *already* be resident is:
+
+| target | disk may supply | warm fraction needed |
+|---|---|---|
+| 6.49 tok/s | 0.0343 GB/token | **99.11%** |
+| 1.00 tok/s | 0.2223 GB/token | 94.22% |
+| 0.50 tok/s | 0.4446 GB/token | 88.45% |
+
+**At most 62.5% of the expert pool can be resident at all.** So 6.49 tok/s requires routing
+that concentrates 99% of its mass into 62% of the experts. That is a measurable claim about
+the model -- and it cannot be measured here, because Small cannot be loaded on this host.
+
+## And moving the weights does not obviously fix it
+
+6.49 tok/s at uniform routing needs **9.37 GB/s**, which is at or above what an Apple
+Fabric internal SSD delivers -- and the internal volume has **69 GiB available** against
+190.6 GB of weights, so it would first need 820 GiB freed. The arithmetic is here so nobody
+spends a day clearing disk on the assumption that it closes the gap.
+
+## The method rule this round earned
+
+An instrument must prove itself **on the same data it will be trusted on**. `F_NOCACHE` is
+widely described as bypassing the cache; on this path it did not. Only the per-sample
+double-read separation established that these were device reads at all.

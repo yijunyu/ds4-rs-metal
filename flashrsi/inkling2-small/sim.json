@@ -757,6 +757,114 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 11 derived that the streaming engine would need about 9.4 GB/s off the drive to sustain 6.49 tok/s, but the drive had never been measured, so the operators chosen path rested on an unmeasured device",
+      "attempts": [
+        {
+          "action": "Measured sustained random-read bandwidth on the external USB volume holding the weights at 1, 10 and 64 MB slices, with a per-sample cold-read classifier built after the first instrument failed its own registered self-check, then computed the decode ceiling and the break-even warm fraction",
+          "rationale": "If the device cannot feed the access pattern, the engine is the wrong thing to build next no matter how well it is written, and that is knowable in minutes rather than after 5,000 lines",
+          "predicted": {
+            "band": [
+              0.4,
+              1.2
+            ],
+            "basis": "a USB-attached SSD on this class of machine is practically capped by the bus (USB 3.2 Gen 2, about 1.1 GB/s of payload), and 10 MB slices are large enough that seek overhead is a small fraction, so random should land near sequential",
+            "claim": "the drive the weights live on sustains about 0.75 GB/s at the 9.5-12.4 MB slice size the streaming engine would use, which makes the streaming decode ceiling about 0.52 tok/s and the warm fraction needed for 6.49 tok/s about 97 percent",
+            "derived": {
+              "max_decode_tok_s_streaming": {
+                "band": [
+                  0.28,
+                  0.83
+                ],
+                "value": 0.52
+              },
+              "warm_fraction_needed_for_6.49_pct": {
+                "band": [
+                  95.2,
+                  97.4
+                ],
+                "value": 97.0
+              }
+            },
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the drive is fast: >= 9.4 GB/s makes the bandwidth wall vanish and leaves path (1) unobstructed",
+              "F2 the instrument does not work: the same offsets read with F_NOCACHE and warm must differ by more than 2x, or the round is VOID rather than negative, because the campaign may not purge the page cache",
+              "F3 slice size does not matter: if 1, 10 and 64 MB all read alike the figure is a bus limit and the engine slice geometry is not a lever",
+              "F4 the warm path is not fast enough either: if page-cache hits do not return many GB/s the ceiling is lower still for a third reason"
+            ],
+            "magnitude": "0.75",
+            "metric": "drive_random_read_GB_s"
+          },
+          "observed": {
+            "delta": "-0.528 against a predicted 0.75",
+            "instrument": "python3 -I, pread at random slice-aligned offsets in shard 4 (48.8 GB); per-sample cold classification by a double read with a 10x threshold; bytes counted from what pread returned; the page cache never purged, per the standing constraint",
+            "measured": {
+              "best_possible_resident_share_of_expert_pool_pct": 62.5,
+              "cold_10MB_aggregate_GB_s": 0.2223,
+              "cold_10MB_median_GB_s": 0.2182,
+              "cold_1MB_median_GB_s": 0.0918,
+              "cold_64MB_median_GB_s": 0.2537,
+              "drive": "/dev/disk8s1, APFS, Protocol USB, External, 25 TiB with 20 TiB free",
+              "internal_disk": "926 GiB Apple Fabric SSD, Solid State yes, but only 69 GiB AVAILABLE -- it cannot hold 190.6 GB without freeing 820 GiB that is in use",
+              "max_tok_s_uniform_routing": 0.154,
+              "off_disk_per_token_uniform_GB": 1.4436,
+              "samples_classified_cold": "79 of 80",
+              "separation_first_vs_second_x": {
+                "10MB": 60.6,
+                "1MB": 234.0,
+                "64MB": 44.6
+              },
+              "shortfall_vs_6.49_x": 42,
+              "warm_pct_needed": {
+                "0.5_tok_s": 88.45,
+                "1.0_tok_s": 94.22,
+                "6.49_tok_s": 99.11
+              },
+              "warm_second_read_median_GB_s": {
+                "10MB": 13.22,
+                "1MB": 21.48,
+                "64MB": 11.3
+              }
+            },
+            "metric": "drive_random_read_GB_s",
+            "observed_not_claimed": "no expert routing distribution (it cannot be measured for Small here), no unified-memory bandwidth for the fully-warm case, and no claim that a faster drive would reach 6.49 -- that needs the routing distribution the host cannot produce",
+            "realised": [
+              "F1 does NOT fire, decisively in the opposite direction: the drive is 42x short of the requirement, not above it",
+              "F4 does NOT fire: page-cache hits return 11.3-21.5 GB/s through pread, so the warm path is not the binding limit (and that figure is a syscall copy path, NOT the unified-memory bandwidth an engine kernel would see, which this round does not measure)",
+              "the second instrument proves itself on EVERY sample: first and second reads of the same offset separate by 44x to 234x, and 79 of 80 samples classify as cold, so the figures are device reads rather than an assumption about residency",
+              "the standing constraint was honoured: the page cache was never purged, and the 29 GB llama-server belonging to another session was checked and left running"
+            ],
+            "streak_note": "Computed BY HAND as the spec demands. By the spec rule as written -- two consecutive rounds record NO realised prediction -- the streak is 0: rounds 10, 11 and 12 each recorded realised claims. By the stricter reading the spec itself flags (ANY entry in observed.unrealised marks a round unrealised) rounds 11 and 12 would make a streak of 2 and the stop would fire again. Both readings are reported; neither is leaned on, because the campaign is already stopped on clause three.",
+            "unrealised": [
+              "the metric prediction is REFUTED: 0.2223 GB/s measured against a band of [0.4,1.2], 3.4x below the band floor. The basis was wrong in its premise -- the bus is not the limit, the device is",
+              "F2 FIRES on the FIRST instrument: F_NOCACHE did not bypass the cache. The same offsets returned 14.6 GB/s with F_NOCACHE set against 12.4 GB/s warm, i.e. FASTER, so already-resident pages were served from memory regardless of the flag. By the rule registered before measuring, that instrument is VOID. The round was not salvaged by reinterpreting its output; a different instrument was built -- read each offset twice and classify a sample cold only when the first read is more than 10x the second -- which self-verifies per sample",
+              "F3 FIRES: slice size matters. 1 MB slices run at 0.0918 GB/s, 2.38x worse than 10 MB; 64 MB reach 0.2537 GB/s, only 1.16x better. So the engine slice geometry IS a lever, and a bounded one: at most 1.16x from reading bigger",
+              "derived max_decode_tok_s_streaming is 0.154, outside the predicted band [0.28,0.83] and 42x short of 6.49",
+              "derived warm_fraction_needed_for_6.49 is 99.11 percent, outside the predicted band [95.2,97.4]"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 0.2223,
+            "verdict": "partial",
+            "what_it_changes": [
+              "path (1) as chosen cannot reach the registered KPI on this host: 0.154 tok/s against 6.49, a 42x shortfall, and the gap is not in the engine -- it is the drive. Writing 5,000-6,000 lines would produce a working streaming engine that misses the target by a factor of forty",
+              "the requirement is now stated as a property of routing rather than of code: 6.49 tok/s needs 99.11 percent of each token expert bytes already resident, while at most 62.5 percent of the 184.73 GB pool can be resident at all. So the target is reachable only if routing concentrates 99 percent of its mass into 62 percent of the experts -- a claim about the model that is measurable, but not on this host, since Small cannot be loaded here",
+              "moving the weights to internal storage does not obviously fix it either, and the arithmetic is worth having before anyone tries: 6.49 tok/s needs 9.37 GB/s at uniform routing, which is at or above what an Apple Fabric internal SSD delivers -- and there are only 69 GiB free on it against 190.6 GB of weights",
+              "the slice-geometry lever is measured and bounded: 10 MB is the right order (1 MB costs 2.38x) and going to 64 MB buys only 1.16x, so no amount of read coalescing closes a 42x gap",
+              "a method rule earned the hard way: an instrument must prove itself on the same data it will be trusted on. F_NOCACHE is widely described as bypassing the cache and on this path it did not; only the double-read separation, measured per sample, established that the numbers were device reads at all"
+            ]
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

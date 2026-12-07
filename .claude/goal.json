@@ -60,8 +60,12 @@
           "what": "Round 11: read the tensor table path (1) was priced on. Streaming working set is 9.688 GB (5.839 resident + 3.849 per-token slices), NOT the 42.8 GB predicted -- 11.9x headroom, fits to ctx 262144. Per-expert slices are contiguous whole quant blocks, so the GLM-5 no-copy machinery transfers. But round 5's decomposition was wrong in BOTH terms with compensating errors, inkling2 carries operators GLM-5 lacks (sinks, relative position, QK-clip, four 4-wide convs with decode state), and 8 of 48 blocks are structurally different, so the engine needs two block variants"
         },
         {
+          "done": true,
+          "what": "Round 12: measured the drive instead of assuming it. 0.2223 GB/s at 10 MB random cold reads on the external USB volume (predicted 0.75, refuted). Decode ceiling 0.154 tok/s, 42x short of 6.49. 6.49 would need 99.11 percent of each token's expert bytes already resident while at most 62.5 percent of the pool can be resident at all. The first instrument, F_NOCACHE, failed its own registered self-check and was replaced by a per-sample double-read classifier separating 44-234x"
+        },
+        {
           "done": false,
-          "what": "Measure the drive and the expert routing distribution: under uniform routing a token needs ~1.45 GB off disk, so 6.49 tok/s demands ~9.4 GB/s in 9.5-12.4 MB random slices. If that holds, path (1) builds an engine that cannot reach the target -- worth knowing before 5,000 lines"
+          "what": "OPERATOR: path (1) as chosen cannot reach the KPI on this host -- the wall is the drive, not the engine. The remaining options are a faster store for 190.6 GB (internal has 69 GiB free of 926), a quantisation that fits RAM, or measuring the expert routing distribution somewhere Small can actually load (910c, where round 10 priced the transfer at ~12 hours)"
         }
       ],
       "stopped": {
