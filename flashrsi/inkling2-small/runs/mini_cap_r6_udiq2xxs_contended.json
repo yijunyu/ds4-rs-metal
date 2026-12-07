@@ -1,0 +1,57 @@
+{
+ "model": "/Volumes/Data/inkling2/Inkling-2-Mini-Uncensored-AD-IQ2_M.gguf",
+ "set_sha256": "a3d7808f109ce936a8017f2b48ca4f98c35f89647f014292efa39df104cf73ab",
+ "n_tasks": 20,
+ "passed": 2,
+ "failed": 0,
+ "errors": 0,
+ "score": 0.1,
+ "scored": 2,
+ "score_note": "errors count as NOT passed but are reported separately: a run with errors is not comparable to a clean one",
+ "extraction_verified": true,
+ "extraction_note": "verified 2026-12-07 against a real Inkling-2-Mini transcript: the > prompt echo, the [Start thinking]..[End thinking] block, the timings line and the exit notice are all removed. A reply whose thinking block is UNTERMINATED means n_predict ran out and the task is scored error, not fail.",
+ "per_category": {
+  "arith": {
+   "pass": 2,
+   "n": 2
+  },
+  "code": {
+   "pass": 0,
+   "n": 0
+  },
+  "format": {
+   "pass": 0,
+   "n": 0
+  },
+  "logic": {
+   "pass": 0,
+   "n": 0
+  },
+  "premise": {
+   "pass": 0,
+   "n": 0
+  },
+  "recall": {
+   "pass": 0,
+   "n": 0
+  }
+ },
+ "rows": [
+  {
+   "id": "ar1",
+   "cat": "arith",
+   "result": "pass",
+   "reply": "30492",
+   "secs": 409.8,
+   "tps": 20.4
+  },
+  {
+   "id": "ar2",
+   "cat": "arith",
+   "result": "pass",
+   "reply": "131072",
+   "secs": 12.1,
+   "tps": 24.8
+  }
+ ]
+}

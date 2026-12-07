@@ -1,0 +1,7 @@
+leased_run: RE-ENTRY. acquire refused with: crsi: device: ultrahub has 0 free chip(s) of 1, but inkling2-small needs 1; held: chip 0: 31733/131072 MB used. A free slot in the pool is not a free chip on the host.
+leased_run: inkling2-small holds the slot on ultrahub until 2026-12-07T20:42:48Z
+leased_run: reason given: stage A probe: one task, deterministic pass/fail at temp 0; no tok/s claimed. Co-tenant is another lane's glm53_token (11.6 GB) which the pool cannot exclude.
+leased_run: 64m of lease left, need 10m -- proceeding (reentry=1)
+host at start: 58109.6 MB free, total = 13312.00M  used = 12036.25M  free = 1275.75M  (encrypted), resident: ./target/release/examples/glm53_token=31.0GB
+  ar1: error (engine failure signature in transcript: 'Error: Compute error.')
+0.0000 passed=0/20 errors=1 scored=1/20 extraction_verified=True

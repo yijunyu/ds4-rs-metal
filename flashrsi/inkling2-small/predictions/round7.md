@@ -107,3 +107,44 @@ error. Proved: exit 69 for `--ctx 2048`, and `-c 8192` verified to reach the bin
   and the honest statement is per-arm.
 - not claimed: any tok/s figure (another lane holds 31 GB), and nothing about Inkling-2-Small,
   which remains unmeasurable on this host.
+
+## Stage B result -- 19 of 20, and what it is not
+
+`runs/mini_cap_r7_udiq2xxs.json`, ctx 8192, 20 scored, **19 pass, 1 fail, 0 errors**, about
+seven minutes, audited clean by `audit_capability_json.py`. Host at start: 81.6 GB free, no
+other large model resident.
+
+| | arith | logic | format | code | premise | recall |
+|---|---|---|---|---|---|---|
+| UD-IQ2_XXS @ ctx 8192 | 3/3 | 2/2 | 4/4 | 5/5 | 2/2 | 3/4 |
+
+The single failure is `rc4`, spelling `accommodate` backwards: the model replied
+`e t a r e d o m m o c c a`, which is the reversal of a misspelling with an extra `r e`.
+The checker's pattern is the correct reversal, so this is a genuine wrong answer and not an
+instrument artifact. `fp1`, the false-premise task that exhausted 1536 tokens earlier and
+errored at 4096 in the other arm, **passed** here.
+
+### Prediction check, claim by claim
+
+- **Realised**: stage B passes in [17, 20] -> 19. No task returned an engine failure -> 0
+  errors. The band discipline held again where a point forecast would not have: 19 was not
+  the centre I would have named.
+- **Refuted**: stage A's primary, that `ar1` would generate when run alone. It errored, which
+  is what retired the contention explanation and sent the round to P1 -- the prediction being
+  wrong is how the cause was found, and the falsifier for it had been written down first.
+- **Also refuted, earlier in the round**: that UD-IQ2_XXS was the only Mini GGUF here, and
+  with it the provenance "correction" round 6 committed. Retracted in full.
+
+### What is NOT claimed
+
+- **No comparison with the other arm.** The AD-IQ2_M arm scored 19 pass / 0 fail / 1 error at
+  the engine's DEFAULT context; this arm scored 19 pass / 1 fail / 0 errors at ctx 8192. Two
+  different contexts are two different measurements, and the two arms failed on different
+  tasks for different reasons. Both reading 19 is a coincidence of the count, not a measured
+  tie. A clean comparison needs the AD arm re-run at ctx 8192.
+- **Nothing about the engine's default context in general.** Measured: this file would not
+  start without an explicit `-c` in 21 of 21 attempts, across host states from 80 MB to 58 GB
+  free; the AD file demonstrably did start without one. That is a per-file difference with no
+  mechanism established here, and no claim is made about which allocation differs.
+- **No tok/s.** Not from this window and not from these runs.
+- **Nothing about Inkling-2-Small**, whose registered KPI remains unmeasurable on this host.

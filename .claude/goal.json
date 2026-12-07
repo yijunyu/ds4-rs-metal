@@ -1,6 +1,50 @@
 {
-  "percent": 55,
+  "percent": 0,
   "goals": [
+    {
+      "goal": "CRSI inkling2-small: establish, by measurement, whether Inkling-2 matches the retired DeepSeek-V4.1-Flash -- registered KPI 6.49 tok/s single-stream decode on Inkling-2-Small",
+      "percent": 0,
+      "assessed": "2026-12-07",
+      "campaign": "inkling2-small",
+      "kpi": {
+        "name": "single-stream decode tok/s, Inkling-2-Small UD-IQ2_XXS on m1u",
+        "current": "NOT MEASURABLE ON THIS HOST (rounds 2, 4, 5): 190.6 GB of weights on a 128 GB machine, every llama.cpp placement closed by arithmetic, smallest quant UD-IQ1_S still 171.7 GB. The KPI is kept as registered rather than replaced by an easier one.",
+        "target": "6.49 tok/s",
+        "reader": "./flashrsi/inkling2-small/kpi_decode_tps.sh",
+        "percent_rule": "measured KPI / 6.49; 0 while the KPI has no measurable value on this host"
+      },
+      "secondary_axis": {
+        "name": "capability on the Inkling-2 that DOES run here (Inkling-2-Mini, a DIFFERENT model), fixed 20-task set, deterministic checkers, temp 0",
+        "measured": "UD-IQ2_XXS mainline 19 pass / 1 fail / 0 errors at ctx 8192 (round 7); Uncensored AD-IQ2_M 19 pass / 0 fail / 1 budget error at the engine default context (parallel session, round 6). Different contexts, so NOT a comparison; both single runs with unknown repeat variance.",
+        "not_claimed": "that Mini answers the Small question, or that either arm is as capable as the retired model -- the DeepSeek arm has never been run"
+      },
+      "milestones": [
+        {
+          "done": true,
+          "what": "Capability set and 20 checkers fixed and verified before any model ran (sha256 a3d7808f...)"
+        },
+        {
+          "done": true,
+          "what": "Small closed on this host by arithmetic over every placement, not by trial and error"
+        },
+        {
+          "done": true,
+          "what": "Round 7: the UD-IQ2_XXS arm's total failure traced to the engine's default context, not contention; 19/20 at ctx 8192"
+        },
+        {
+          "done": false,
+          "what": "Repeat the same arm at the same ctx to measure whether a capability count is stable at all"
+        },
+        {
+          "done": false,
+          "what": "Re-run the AD-IQ2_M arm at ctx 8192 so the two arms are one measurement"
+        },
+        {
+          "done": false,
+          "what": "The DeepSeek-V4.1-Flash arm of the capability comparison: needs ds4_server and the chip"
+        }
+      ]
+    },
     {
       "goal": "CRSI v41-flash-decode: four-slot served decode C4 on the pinned 1019+128 Coder IQ2_XXS protocol reaches 17.5 tok/s, byte-identical",
       "percent": 55,
@@ -41,7 +85,8 @@
       ],
       "status": "closed",
       "closed": "2026-12-07",
-      "closed_reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo)."
+      "closed_reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo).",
+      "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
     },
     {
       "goal": "CRSI v41-prefill: MXFP4 1019-token coder-round prefill, 324 ms/token saved off 556 (spec.json v3)",
@@ -54,7 +99,9 @@
         "target": "324",
         "reader": "./flashrsi/v41-prefill/kpi_prefill_ms.sh -v",
         "percent_rule": "best saved / 324"
-      }
+      },
+      "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
     }
-  ]
+  ],
+  "note": "percent is the ACTIVE campaign's: inkling2-small, whose registered KPI is not measurable on this host, so it is 0 rather than a number borrowed from the capability axis"
 }

@@ -1,0 +1,35 @@
+leased_run: inkling2-small holds 1 slot(s) [0] on ultrahub until 2026-12-07T20:42:48Z (one GPU benchmark at a time; acquire through flashrsi/v41-prefill/leased_run.sh, which refuses without a granted lease and without enough time left)
+leased_run: 81m of lease left, need 60m -- proceeding (reentry=0)
+  ar1: pass 409.8s
+  ar2: pass 12.1s
+  ar3: pass 50.9s
+  lo1: pass 14.4s
+  lo2: pass 12.5s
+  if1: pass 12.0s
+  if2: pass 12.3s
+  if3: pass 11.4s
+  if4: pass 11.1s
+  cd1: pass 31.1s
+  cd2: pass 19.6s
+  cd3: pass 18.8s
+  cd4: pass 23.1s
+  cd5: pass 24.6s
+  fp2: pass 14.1s
+  rc1: pass 15.0s
+  rc2: pass 10.7s
+  rc3: pass 12.3s
+  rc4: pass 50.6s
+0.9500 passed=19/20 errors=1 scored=20/20 extraction_verified=True
+ail 4.5s
+  cd1: fail 4.6s
+  cd2: fail 4.4s
+  cd3: fail 4.6s
+  cd4: fail 4.5s
+  cd5: fail 4.6s
+  fp1: fail 4.5s
+  fp2: fail 4.7s
+  rc1: fail 4.5s
+  rc2: fail 4.3s
+  rc3: fail 4.4s
+  rc4: fail 13.1s
+0.0000 passed=0/20 errors=0 scored=20/20 extraction_verified=True

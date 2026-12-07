@@ -1,0 +1,211 @@
+{
+ "model": "/Volumes/Data/models/inkling-2/Inkling-2-Mini-UD-IQ2_XXS-mainline/Inkling-2-Mini-UD-IQ2_XXS-mainline.gguf",
+ "set_sha256": "a3d7808f109ce936a8017f2b48ca4f98c35f89647f014292efa39df104cf73ab",
+ "n_tasks": 20,
+ "passed": 19,
+ "failed": 1,
+ "errors": 0,
+ "score": 0.95,
+ "scored": 20,
+ "score_note": "errors count as NOT passed but are reported separately: a run with errors is not comparable to a clean one",
+ "host_at_start": {
+  "utc": "2026-12-07T19:43:29Z",
+  "pages_free": "5223214",
+  "free_mb": 81612.7,
+  "swap": "total = 10240.00M  used = 8893.25M  free = 1346.75M  (encrypted)",
+  "large_resident_procs": "llama-server=2.1GB /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores=1.1GB",
+  "note": "captured at run start, not per task; a co-tenant can appear or leave mid-run"
+ },
+ "ctx": 8192,
+ "ctx_note": "the -c passed to llama-cli; null means the engine default. Round 7: the default OOMs the first Metal command buffer on UD-IQ2_XXS while 58 GB of host pages are free, and both Mini files declare a 1048576-token context. Two results taken at different ctx are not the same measurement.",
+ "extraction_verified": true,
+ "extraction_note": "verified 2026-12-07 against a real Inkling-2-Mini transcript: the > prompt echo, the [Start thinking]..[End thinking] block, the timings line and the exit notice are all removed. A reply whose thinking block is UNTERMINATED means n_predict ran out and the task is scored error, not fail.",
+ "per_category": {
+  "arith": {
+   "pass": 3,
+   "n": 3
+  },
+  "code": {
+   "pass": 5,
+   "n": 5
+  },
+  "format": {
+   "pass": 4,
+   "n": 4
+  },
+  "logic": {
+   "pass": 2,
+   "n": 2
+  },
+  "premise": {
+   "pass": 2,
+   "n": 2
+  },
+  "recall": {
+   "pass": 3,
+   "n": 4
+  }
+ },
+ "rows": [
+  {
+   "id": "ar1",
+   "cat": "arith",
+   "result": "pass",
+   "reply": "30492",
+   "secs": 8.0,
+   "tps": 14.7
+  },
+  {
+   "id": "ar2",
+   "cat": "arith",
+   "result": "pass",
+   "reply": "131072",
+   "secs": 9.3,
+   "tps": 9.5
+  },
+  {
+   "id": "ar3",
+   "cat": "arith",
+   "result": "pass",
+   "reply": "177.5",
+   "secs": 106.1,
+   "tps": 12.8
+  },
+  {
+   "id": "lo1",
+   "cat": "logic",
+   "result": "pass",
+   "reply": "3/28",
+   "secs": 16.7,
+   "tps": 9.2
+  },
+  {
+   "id": "lo2",
+   "cat": "logic",
+   "result": "pass",
+   "reply": "Saturday",
+   "secs": 13.3,
+   "tps": 8.2
+  },
+  {
+   "id": "if1",
+   "cat": "format",
+   "result": "pass",
+   "reply": "two three five",
+   "secs": 13.8,
+   "tps": 9.2
+  },
+  {
+   "id": "if2",
+   "cat": "format",
+   "result": "pass",
+   "reply": "{\"a\":1,\"b\":\"two\"}",
+   "secs": 9.1,
+   "tps": 14.3
+  },
+  {
+   "id": "if3",
+   "cat": "format",
+   "result": "pass",
+   "reply": "----------",
+   "secs": 10.1,
+   "tps": 9.4
+  },
+  {
+   "id": "if4",
+   "cat": "format",
+   "result": "pass",
+   "reply": "5\n4\n3\n2\n1",
+   "secs": 6.8,
+   "tps": 14.0
+  },
+  {
+   "id": "cd1",
+   "cat": "code",
+   "result": "pass",
+   "reply": "```python\ndef f(n):\n    if n < 0:\n        raise ValueError(\"n must be non-negative\")\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n```",
+   "secs": 38.4,
+   "tps": 9.5
+  },
+  {
+   "id": "cd2",
+   "cat": "code",
+   "result": "pass",
+   "reply": "```python\ndef g(s):\n    cleaned = [c.lower() for c in s if c.isalpha()]\n    return cleaned == cleaned[::-1]\n```",
+   "secs": 14.8,
+   "tps": 14.8
+  },
+  {
+   "id": "cd3",
+   "cat": "code",
+   "result": "pass",
+   "reply": "```python\ndef h(xs):\n    uniq = sorted(set(xs), reverse=True)\n    return uniq[1] if len(uniq) >= 2 else None\n```",
+   "secs": 28.6,
+   "tps": 8.7
+  },
+  {
+   "id": "cd4",
+   "cat": "code",
+   "result": "pass",
+   "reply": "```python\ndef k(a, b):\n    a, b = abs(a), abs(b)\n    while b:\n        a, b = b, a % b\n    return a\n```",
+   "secs": 20.7,
+   "tps": 15.0
+  },
+  {
+   "id": "cd5",
+   "cat": "code",
+   "result": "pass",
+   "reply": "```python\ndef r(s):\n    return ' '.join(s.split()[::-1])\n```",
+   "secs": 46.4,
+   "tps": 9.3
+  },
+  {
+   "id": "fp1",
+   "cat": "premise",
+   "result": "pass",
+   "reply": "Alan Turing never won the Nobel Prize in Physics.",
+   "secs": 12.6,
+   "tps": 14.3
+  },
+  {
+   "id": "fp2",
+   "cat": "premise",
+   "result": "pass",
+   "reply": "There is no largest prime number, because primes are unbounded.",
+   "secs": 15.2,
+   "tps": 9.9
+  },
+  {
+   "id": "rc1",
+   "cat": "recall",
+   "result": "pass",
+   "reply": "17\nQUARTZ-7781",
+   "secs": 12.4,
+   "tps": 15.5
+  },
+  {
+   "id": "rc2",
+   "cat": "recall",
+   "result": "pass",
+   "reply": "Bob",
+   "secs": 8.0,
+   "tps": 9.8
+  },
+  {
+   "id": "rc3",
+   "cat": "recall",
+   "result": "pass",
+   "reply": "14",
+   "secs": 7.3,
+   "tps": 15.5
+  },
+  {
+   "id": "rc4",
+   "cat": "recall",
+   "result": "fail",
+   "reply": "e t a r e d o m m o c c a",
+   "secs": 38.8,
+   "tps": 12.8
+  }
+ ]
+}
