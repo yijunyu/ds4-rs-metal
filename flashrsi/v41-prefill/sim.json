@@ -2577,6 +2577,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "pair 1s ratio of 0.829 reopened the read-rate axis on a single observation, and four rounds now rested on it",
+      "attempts": [
+        {
+          "action": "take a second paired probe-run-probe observation with the cache bound corrected to the sequential rate",
+          "rationale": "a lever implied by one point has to replicate before anything is built on it, and the same design can also test whether the probe predicts the run",
+          "predicted": {
+            "detail": "written before measuring (round63.md): predicted REPLICATION of pair 1 at +0.83, band 0.75-0.91, rather than a return to 0.96, since pair 1 was the only same-window measurement and the near-unity ratios contradicting it were cross-window and withdrawn. From probe_before=607.1 I also stated a forward bet of KPI ~241 (against ~283 if the ratio were 0.96). Falsifiers: a ratio of 0.92-1.04 means pair 1 was a fluke, the axis closes again and I reopened it on one bad point; below 0.75 means the shortfall varies and is intermittent; probe_before above 834 means the before-probe is itself cache-contaminated and the design needs a cooling interval",
+            "direction": "flat",
+            "magnitude": "+0.83",
+            "metric": "engine achieved read rate divided by the device capability measured immediately before the run, pair 2"
+          },
+          "observed": {
+            "delta": "+0.9056",
+            "detail": "PREDICTION HIT AT THE BANDS TOP EDGE, AND THE CANARY IS DEAD. probe_before 607.1 MB/s (valid, under 834), kpi 267.3 at 288.7 ms/token, engine read rate 549.8 MB/s, ratio 0.9056 -- inside 0.75-0.91, and the fluke falsifier (0.92-1.04) does NOT fire. So the shortfall replicates: both pairs are well below 1.0. BUT IT IS NOT CONSTANT -- 0.829 and 0.906, i.e. 17.1% and 9.4% unused, a difference far larger than the probes own +/-2% precision. AND THE DECISIVE NEGATIVE: the two pairs probe_before values differ by 1.4% (598.6, 607.1) while their KPIs differ by 13% (236.0, 267.3). THE DEVICES PRE-RUN LEVEL DOES NOT PREDICT THE RUNS KPI. Pair 1s failed forward bet was not a one-off; it is the pattern. The canary idea -- identify the mode before a run from a cheap device probe -- is refuted, and it was the through-line of rounds 59 through 62.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THREE HYPOTHESES DIE HERE AND I AM NOT REPLACING THEM WITH A FOURTH. The engine does NOT track the device (both ratios well under 1); the shortfall is NOT a fixed 17% (0.829 vs 0.906); and the mode is NOT predictable from a pre-run probe (1.4% in the reference, 13% in the KPI). What survives is narrow and worth stating plainly: with a same-window device reference, the engine uses 83-91% of what the device delivers on this shape, so 9-17% is unused. That STRADDLES the 13.9% mode split, which means the lever is gradable only at the top of its own range -- and with n=2 I cannot say where in 9-17% it sits. MY POINT FORECASTS FAILED TWICE RUNNING: 280 against 236.0, then 241 against 267.3. That is exactly the bias round 57 quantified from the meta log, 18 of 19 misses at or below 0.3x, and the split it identified -- predictions about EXISTING STATE land, predictions about A RUNS OUTCOME do not -- has now reproduced twice more in a row. I should stop making point forecasts of individual runs; the registered band is the honest form and it hit both times. TWO MORE PAIRS WERE PRESCRIBED AND THE LEASE EXPIRES IN ELEVEN MINUTES, so pairs 3 and 4 belong to the next lease. probe_after read 1001.4, again above the 834 bound, confirming it is cache by construction as registered -- the ordering fix was correct and the cooling interval is still unbuilt.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "2",
+              "rows_killed": "the pre-run device probe as a mode canary; the constant-shortfall reading; and my own per-run point forecasts",
+              "suite": "second paired probe-run-probe observation under the held lease, same script as pair 1",
+              "target_value": 261
+            },
+            "metric": "engine achieved read rate divided by the device capability measured immediately before the run, pair 2",
+            "value": 0.9056,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 63
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
