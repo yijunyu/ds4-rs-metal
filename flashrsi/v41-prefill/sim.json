@@ -1962,6 +1962,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "three rounds had been voided against a band wrong for this regime and two KPI comparisons refused this session, so the campaign could not grade its own levers",
+      "attempts": [
+        {
+          "action": "five consecutive identical runs with concurrent load recorded per row, and compute the relative half-width",
+          "rationale": "a campaign that cannot see an effect smaller than its own spread cannot grade a lever, so the spread had to be measured before any further lever",
+          "predicted": {
+            "detail": "written before measuring (round48.md): five consecutive runs, same binary, same cold-path flags, nothing changed between them, concurrent load recorded on every row. Predicted a relative half-width (max-min)/(2*mean) of +0.06, band 0.02-0.20, plus a gradable point prediction that NO run would fall below +200 -- on the reasoning that 173.3 was load-driven rather than intrinsic. Falsifiers: above 0.25 forces every lever to N runs an arm or a switch to deterministic observables; below 0.02 is suspiciously tight for a 156 GB streaming workload and the runs must first be checked for reusing cached state; a recurrence below +200 means the distribution is bimodal and a mean is the wrong summary",
+            "direction": "flat",
+            "magnitude": "+0.06",
+            "metric": "relative half-width of the KPI over 5 consecutive identical runs"
+          },
+          "observed": {
+            "delta": "+0.0853",
+            "detail": "BOTH PREDICTIONS HIT. Five runs: 233.6, 264.9, 224.6, 227.0, 230.7. Mean 236.2, min 224.6, max 264.9, half-width 0.0853 -- inside the 0.02-0.20 band, above the +0.06 point. Secondary hit: the lowest is 224.6, so nothing fell below +200 and 173.3 did not recur. Four of five cluster inside +/-2% (224.6-233.6) with 264.9 the single high value. All five ran with neighbours_at_start=0, so the spread is NOT another lanes load -- a hypothesis I had raised and now withdraw. THE BAND RESTORES GRADING: a half-width of 8.5% means a single-pair KPI comparison can resolve effects larger than about 17%.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE CAMPAIGNS APPARENT PROGRESS DOES NOT SURVIVE THIS MEASUREMENT, and that is the rounds most important result. The 5-run controlled mean is 236.2 against a recorded baseline of 261.0, and 261.0 sits INSIDE the observed range 224.6-264.9. So baseline and current are statistically INDISTINGUISHABLE: after 47 rounds there is no measurable KPI movement in either direction. The +11 I had been reporting came from comparing a value at the TOP of the range (277.1) against another single value; that gain does not exist. I had also been quoting 277.1 and before it 268.3 as THE KPI, bare, which this round shows is the range edge rather than the centre. I DO NOT DROP THE 264.9 OUTLIER: discarding a point from n=5 without an identified cause manufactures the band one wants. I ALSO withdraw pooling 173.3 with these: it lies entirely outside this sequences range, so it is a cross-condition value, and the historical 54% spread that voided rounds 29, 30 and 32 was computed exactly that way -- by pooling values taken under different conditions. NOT CLAIMED: that a usable band makes the target reachable. Rounds 43-45 put the cold-path ceiling near +300 against +324, and the read alone costs 237 s of a 236.4 s target budget. A narrower band does not move a ceiling. The structure of the values (173 low, 224-234 mid, 264-277 high) looks banded rather than scattered, which would make mean-plus-half-width the wrong summary, but n is far too small to assert that and it is logged as a question.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "5",
+              "rows_killed": "n/a",
+              "suite": "5 consecutive kpi_prefill_ms.sh runs, cold-path flags, V41_ROUND_CAP=5400, load and neighbour count recorded per row",
+              "target_value": 324
+            },
+            "metric": "relative half-width of the KPI over 5 consecutive identical runs",
+            "value": 0.0853,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 48
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
