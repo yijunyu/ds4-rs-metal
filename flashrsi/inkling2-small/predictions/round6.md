@@ -45,3 +45,43 @@ justified by that measurement. Nothing else about the task set changed: it is th
 - Errors are scored `error`, never a silent pass or fail. That distinction is what turned
   the earlier 19/20 into a budget finding instead of a false capability claim.
 - The checkers are deterministic; no model grades another model.
+
+## Addendum, 19:20 UTC -- written before the run, when the chip became reachable
+
+Two harness edits were needed first, and both were proven offline before any device time:
+
+- **lease re-entry** (`flashrsi/v41-prefill/leased_run.sh`). `crsi device acquire` refuses on
+  ANY chip usage and cannot tell the holder from a stranger, so this campaign could not
+  re-enter the slot it already held until 20:42:48Z. The guard now reads
+  `crsi device status`, re-enters only its OWN grant, and demands
+  `LEASE_REENTRY_REASON` in writing. All four branches were made to fire: no reason -> 5,
+  non-holder -> 2, not enough time left -> 3, holder with reason -> runs.
+- **checkpointing** (`capability_run.py`). The summary is now written after EVERY task and
+  `--resume` declines to re-run a task already scored. Proven with an offline stub binary:
+  20/20 written, then a 7-row partial resumed without re-running those seven. What is
+  scored did not change -- same set, same sha256, same checkers, same 4096 budget.
+
+The re-entry reason recorded for this run: **the KPI of this round is a deterministic
+pass/fail count at temp 0, not a rate.** A co-tenant changes how long the run takes, not
+which answers the checkers accept. A tok/s reading taken in the same window would NOT be
+admissible and none is claimed from it. The neighbour is another lane's `llama-server`
+(PID 33065, Qwen3.6-35B, ~29 GB, 0% CPU); Mini needs 8.5 GB on a 128 GB host.
+
+### Wall-time prediction, so the lease can be sized
+
+- band: **12-45 minutes** for all 20 tasks, magnitude ~20 min. Basis: the earlier Mini run
+  measured 13.6 tok/s generation and 32.9 tok/s prompt; thinking is typically 150-800
+  tokens, so 11-60 s of generation per task, plus a model load per task that the page
+  cache should serve after the first (8.5 GB on a box with ~99 GB free).
+- `fp1` is the one task expected to be expensive: if it uses the whole 4096-token budget
+  that is ~300 s on its own.
+- falsifier: if the total exceeds the 82 minutes of lease left, the run is killed at the
+  boundary and resumed in the next window from the checkpoint -- which is what the
+  checkpointing was added for, and the partial file must be read as partial (`scored` < 20).
+
+### Provenance correction made before the run
+
+The extractor comment claimed the verified transcript came from "Inkling-2-Mini IQ2_M".
+There is no IQ2_M Mini on this host; the only Mini GGUF is UD-IQ2_XXS, 8,486,237,632 bytes.
+The comment now names the file that exists. This changes no measurement, but the earlier
+19/20 figure is hereby attributed to UD-IQ2_XXS, not to a quant that was never present.

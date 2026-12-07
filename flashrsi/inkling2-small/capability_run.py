@@ -95,6 +95,30 @@ def check(c, text):
             return r.stdout.strip() == str(c["want"])
     raise ValueError(f"unknown check kind {c['kind']}")
 
+def summarise(doc, rows, gguf, raw):
+    """Build the summary from the rows scored SO FAR, so it can be written after
+    every task. `failed` counts only scored rows; `scored` says how many of the n
+    tasks the file covers, so a partial file can never be read as a complete run."""
+    npass = sum(1 for r in rows if r["result"] == "pass")
+    nerr  = sum(1 for r in rows if r["result"] == "error")
+    n = len(doc["tasks"])
+    summary = {
+        "model": gguf,
+        "set_sha256": hashlib.sha256(raw).hexdigest(),
+        "n_tasks": n, "passed": npass, "failed": len(rows) - npass - nerr, "errors": nerr,
+        "score": round(npass / n, 4),
+        "scored": len(rows),
+        "score_note": "errors count as NOT passed but are reported separately: a run with errors is not comparable to a clean one",
+        "extraction_verified": True,
+        "extraction_note": "verified 2026-12-07 against a real Inkling-2-Mini transcript: the > prompt echo, the [Start thinking]..[End thinking] block, the timings line and the exit notice are all removed. A reply whose thinking block is UNTERMINATED means n_predict ran out and the task is scored error, not fail.",
+        "per_category": {c: {"pass": sum(1 for r in rows if r["cat"] == c and r["result"] == "pass"),
+                             "n": sum(1 for r in rows if r["cat"] == c)}
+                         for c in sorted({t["cat"] for t in doc["tasks"]})},
+        "rows": rows,
+    }
+    return summary
+
+
 def main():
     gguf, out = sys.argv[1], sys.argv[2]
     binp = "/Users/yijun/llama-inkling-wt/build/bin/llama-cli"
@@ -102,6 +126,7 @@ def main():
     a = sys.argv[3:]
     if "--bin" in a: binp = a[a.index("--bin") + 1]
     if "--n" in a:   npred = int(a[a.index("--n") + 1])
+    resume = "--resume" in a
     for p in (gguf, binp, SET):
         if not os.path.exists(p):
             print(f"MISSING {p}", file=sys.stderr); sys.exit(65)
@@ -109,7 +134,35 @@ def main():
     raw = open(SET, "rb").read()
     doc = json.loads(raw)
     rows, npass, nerr = [], 0, 0
+
+    # (added 2026-12-07, round 6) Checkpoint after EVERY task, and allow --resume.
+    # Twenty tasks at up to a 900 s timeout each can outlast a lease window, and
+    # writing out.json only at the end means a kill at the lease boundary destroys
+    # every transcript already paid for -- which is how this campaign's raw round
+    # 1-5 transcripts were lost. Nothing about WHAT is scored changes: same set, same
+    # checkers, same budget; --resume only declines to re-run a task already scored
+    # in <out>.
+    done = {}
+    if resume and os.path.exists(out):
+        try:
+            for r in json.load(open(out)).get("rows", []):
+                done[r["id"]] = r
+        except Exception as e:
+            print(f"resume: cannot read {out}: {e}", file=sys.stderr); sys.exit(66)
+        print(f"resume: {len(done)} task(s) already scored, re-running none of them",
+              file=sys.stderr)
+
+    def flush():
+        json.dump(summarise(doc, rows, gguf, raw), open(out, "w"), indent=1)
+
     for t in doc["tasks"]:
+        if t["id"] in done:
+            r = done[t["id"]]
+            rows.append(r)
+            npass += int(r["result"] == "pass")
+            nerr  += int(r["result"] == "error")
+            print(f"  {t['id']}: {r['result']} (from {out}, not re-run)", file=sys.stderr)
+            continue
         t0 = time.time()
         try:
             r = subprocess.run([binp, "-m", gguf, "-st", "-p", t["prompt"],
@@ -122,12 +175,14 @@ def main():
                              "why": f"n_predict {npred} ran out mid-thought; a budget shortfall, NOT a wrong answer",
                              "tps": decode_tps(r.stdout)})
                 nerr += 1
+                flush()
                 continue
             if not reply:
                 rows.append({"id": t["id"], "cat": t["cat"], "result": "error",
                              "why": "empty reply after extraction",
                              "stdout_len": len(r.stdout)})
                 nerr += 1
+                flush()
                 continue
             ok = check(t["check"], reply)
             npass += int(ok)
@@ -135,27 +190,19 @@ def main():
                          "result": "pass" if ok else "fail",
                          "reply": reply[:400], "secs": round(time.time() - t0, 1),
                          "tps": decode_tps(r.stdout)})
+            print(f"  {t['id']}: {rows[-1]['result']} {rows[-1]['secs']}s", file=sys.stderr)
+            flush()
         except subprocess.TimeoutExpired:
             rows.append({"id": t["id"], "cat": t["cat"], "result": "error",
                          "why": "generation timeout 900 s"})
             nerr += 1
+            flush()
 
-    n = len(doc["tasks"])
-    summary = {
-        "model": gguf,
-        "set_sha256": hashlib.sha256(raw).hexdigest(),
-        "n_tasks": n, "passed": npass, "failed": n - npass - nerr, "errors": nerr,
-        "score": round(npass / n, 4),
-        "score_note": "errors count as NOT passed but are reported separately: a run with errors is not comparable to a clean one",
-        "extraction_verified": True,
-        "extraction_note": "verified 2026-12-07 against a real Inkling-2-Mini transcript: the > prompt echo, the [Start thinking]..[End thinking] block, the timings line and the exit notice are all removed. A reply whose thinking block is UNTERMINATED means n_predict ran out and the task is scored error, not fail.",
-        "per_category": {c: {"pass": sum(1 for r in rows if r["cat"] == c and r["result"] == "pass"),
-                             "n": sum(1 for r in rows if r["cat"] == c)}
-                         for c in sorted({t["cat"] for t in doc["tasks"]})},
-        "rows": rows,
-    }
+    summary = summarise(doc, rows, gguf, raw)
     json.dump(summary, open(out, "w"), indent=1)
-    print(f"{summary['score']:.4f} passed={npass}/{n} errors={nerr} extraction_verified={summary['extraction_verified']}")
+    n = len(doc["tasks"])
+    print(f"{summary['score']:.4f} passed={summary['passed']}/{n} errors={summary['errors']} scored={summary['scored']}/{n} extraction_verified={summary['extraction_verified']}")
+
 
 if __name__ == "__main__":
     main()
