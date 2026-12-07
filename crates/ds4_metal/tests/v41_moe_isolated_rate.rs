@@ -79,8 +79,15 @@ fn the_isolated_routed_moe_rate_decides_whether_the_excess_is_format_or_wrapper(
     // B mapping, because layer 0's gate is not IQ2_XXS. Pick the first layer
     // whose three expert tensors all use the arm this probe knows how to drive,
     // and refuse rather than fall back to a guessed format.
-    let mut layer: Option<u32> = None;
+    // DS4_BENCH_MOE_LAYER=<n> forces one layer (any supported recipe), so each of
+    // the export's recipes (IQ1_M triple: layer 0; IQ2_XXS triple: 10; IQ2_XS: 39)
+    // can be priced on its own.
+    let forced: Option<u32> = std::env::var("DS4_BENCH_MOE_LAYER").ok().and_then(|v| v.parse().ok());
+    let mut layer: Option<u32> = forced;
     for l in 0..shape.n_layer as usize {
+        if layer.is_some() {
+            break;
+        }
         let (gt, ut, dt) = src.expert_types(l).expect("expert types");
         // Any recipe the encoder has an arm for, preferring the plain IQ2_XXS
         // triple. This export carries IQ1_M / IQ2_XXS / IQ2_XS and NO Q2_K, so
