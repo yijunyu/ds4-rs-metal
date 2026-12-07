@@ -57,5 +57,12 @@
   "flashrsi/inkling2-small/kpi_decode_tps.sh",
   "flashrsi/v41-prefill/leased_run.sh"
  ],
- "continuing_note": "'continued_from' is lineage, not a continuing contract: this campaign has a target to BEAT (6.49, the retired model's measured single-slot decode on this host), not a floor to re-earn each cycle. Set false after crsi go reported BLOCKED on a missing floor."
+ "continuing_note": "'continued_from' is lineage, not a continuing contract: this campaign has a target to BEAT (6.49, the retired model's measured single-slot decode on this host), not a floor to re-earn each cycle. Set false after crsi go reported BLOCKED on a missing floor.",
+ "sim_round_numbering": "The capability set and its checker verification (2026-12-07, commit before this note) are NOT a SIM round. crsi sim record requires --predicted, and that round had no registered prediction: it was instrument construction. Recording it would have meant misrepresenting it either way -- a direction of 'flat' makes unrealised() read a prediction I never made as REALISED, and an entry in observed.unrealised asserts that a prediction was refuted. unrealised() (main.rs:433) HAS a branch for an attempt with no prediction, but only crsi import can reach it; sim record cannot express one. So the work lives in git, and SIM round 1 is the first actual measurement: the five-repeat band. TOOL GAP for the next campaign: sim record should accept a no-prediction attempt the way unrealised() already anticipates.",
+ "capability_set": {
+  "file": "flashrsi/inkling2-small/capability_set_v1.json",
+  "sha256": "a3d7808f109ce936a8017f2b48ca4f98c35f89647f014292efa39df104cf73ab",
+  "fixed": "2026-12-07 before either model ran",
+  "checkers_verified": "20 of 20, each against one known-right and one known-wrong answer; cd5 failed the first pass on a degenerate test input and was amended"
+ }
 }
