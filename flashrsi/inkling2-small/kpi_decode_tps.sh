@@ -23,5 +23,26 @@ if [ "$have" -ne "$WANT_BYTES" ]; then
   echo "MISSING complete set: have $have bytes, want $WANT_BYTES" >&2; exit 65
 fi
 
-"$BIN" -m "$M" -p 0 -n 128 -r 3 -o json 2>/dev/null \
+# TOKEN COUNT DERIVED FROM A MEASUREMENT, not chosen for roundness. On
+# 2026-12-07 this model's volume (/dev/disk8s1, USB) delivered 40 MB/s at 31 KB
+# per transfer while llama.cpp page-faulted its weights in, and the header gives
+# 3.15 GB of active expert weights per token. So a token costs about 79 s of
+# device time here, and the original -n 128 -r 3 -- 384 tokens -- needed about
+# ten hours and could not finish inside a four-hour lease.
+#
+# -n 8 -r 1 is about 11 minutes of generation per invocation. That is admissible
+# ONLY IF the rate is flat in n, which is the open question round 2 exists to
+# settle: nothing is ever resident here, so every token should cost the same,
+# but "should" is not measured. Until it is, a number from this reader is a
+# SHORT-RUN rate and must be labelled one.
+NTOK="${INK_NTOK:-8}"
+REPS="${INK_REPS:-1}"
+
+# llama-bench's own stderr is KEPT. It was sent to /dev/null, and when a run took
+# 55 minutes there was no way to tell whether it was still loading the model or
+# already generating -- so the question of whether it was safe to stop could not
+# be answered at all. A harness must not discard what is needed to interpret its
+# own run.
+ERR="${INK_ERRLOG:-/dev/stderr}"
+"$BIN" -m "$M" -p 0 -n "$NTOK" -r "$REPS" -o json 2>"$ERR" \
   | python3 -I "$(dirname "$0")/parse_bench.py"
