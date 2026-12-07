@@ -2126,6 +2126,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "rounds 49-51 showed the read alone exceeds the targets whole budget, so the target rested on an unexamined premise, and the script and spec recorded two different target numbers",
+      "attempts": [
+        {
+          "action": "audit spec.jsons target fields for +324s derivation and for the live target_value",
+          "rationale": "a target that the measurement cannot meet is either wrong or aimed at hardware that is meant to change, and only its recorded basis distinguishes those",
+          "predicted": {
+            "detail": "written before reading the spec (round52.md): predicted that +324s recorded derivation assumes a read rate at or above sequential dds 0.958 GB/s, reasoning that 324 implies a 236.4 s budget which over 147.06 GB is 0.62 GB/s if the read were the only cost -- almost exactly the measured rate -- and that a target set from the sequential rate instead would land near the same total, the two differing by 1.5x in the read while agreeing within a few percent in the total, so only the record could tell them apart",
+            "direction": "up",
+            "magnitude": "+1",
+            "metric": "whether +324s derivation assumes a read rate at or above 0.958 GB/s"
+          },
+          "observed": {
+            "delta": "0",
+            "detail": "PREDICTION WRONG, AND THE TARGET I HAVE BEEN REPORTING AGAINST ALL SESSION IS NOT THE LIVE ONE. The derivation assumes 0.740 GB/s, not 0.958: spec.json replaces_v3 says the v3 target of 324 corresponds to one pass over 148.77 GB at 740 MB/s, and that 740 MB/s is a figure from the campaigns OWN synthetic benchmark using F_NOCACHE and one fd per thread, which round 27 measured does not transfer to the engines path. gate_result_round_28 records verdict FAILED, no configuration reached 600 MB/s, consequence the 324 target does not survive, the campaign closes device-bound. THE LIVE target_value IS 261.0, set as the DEMONSTRATED floor -- the mean of seven readings on the engines own path, 254.7/257.0/259.9/261.2/263.3/264.5/266.0, mean 260.9 -- and target_note_2026_12_06 records that it was MET at round 34 at kpi 261.2.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "I HAVE MIS-REPORTED THE TARGET IN EVERY TURN OF THIS SESSION. I stated KPI against target 324 each time; the live target_value is 261.0, and 324 is what spec.json itself calls the PRE-RESET target, retired on 2026-12-06 because its basis did not transfer. That does not make my rounds 49-51 arithmetic wrong -- the read does exceed a 236.4 s budget -- but it answers a question the spec had already closed, and the campaign had already closed it the same way: device-bound. A SECOND FINDING, NEW AND UNCOMFORTABLE: the seven readings that DEFINE the floor of 261.0 span 254.7-266.0 with mean 260.9, while this sessions ten readings span 224.6-264.9 with mean about 241 -- 7.6% LOWER on the means, consistently across ten observations against seven. That is inside one bands half-width, so it is not a demonstrated regression, but target_value 261.0 can no longer be called MET either: the readings that met it are not reproduced by ten fresh ones. Which of the two families is the current engine I cannot say from here, because round 51 established the arms differ in five flags and the floor familys arm is not recorded alongside its numbers. THE ONE THING THE SPEC IS EXPLICIT ABOUT, AND I SHOULD HAVE READ IT 28 ROUNDS AGO: target_note_2026_12_06 says 261.0 was re-based by a previous session FROM 324 and that meeting it means performing at the baseline, not beating it. So neither number is a live goal that the engine can both reach and be credited for. CHOOSING BETWEEN THEM IS THE USERS, and this round exists to put the spec text under that choice rather than my paraphrase.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "7",
+              "rows_killed": "my own session-long framing of target 324 as the live target",
+              "suite": "source audit of spec.json target fields, no run spent",
+              "target_value": 261
+            },
+            "metric": "whether +324s derivation assumes a read rate at or above 0.958 GB/s",
+            "value": 0,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 52
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
