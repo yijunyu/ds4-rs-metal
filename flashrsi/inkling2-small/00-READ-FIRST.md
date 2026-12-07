@@ -75,3 +75,16 @@ That lease text also records a prior instance of this exact failure: *"the check
 silent about tilers because the charter pointed at ~/ascend-rs-priv, not because there was
 no overlap."* **The gate has been silent for the wrong reason before.** Here it was silent
 because the script is not in the repository at all.
+
+## Where these records live -- do not push this repository
+
+This working copy's `origin` is **`https://github.com/yijunyu/ds4-rs-metal.git`, the
+public repo.** The campaign's commits are on branch **`v41-flash`**, which has no remote
+counterpart; `git branch -r --contains HEAD` returns nothing, and `origin/main` carries
+435 files and **zero** under `flashrsi/`. **Nothing has leaked.**
+
+But these records carry host names, author-absolute paths and process vocabulary, so one
+`git push` -- `--all`, or this branch by name -- would publish them. CLAUDE.md's hygiene
+rule is scoped to `crates/ds4_engine|ds4_metal|ds4_server`, which are copied verbatim into
+this same public repo; **`flashrsi/` is not covered by it, so nothing here would warn
+you.** Commit freely; push nothing without the owner saying so.
