@@ -1,0 +1,205 @@
+{
+ "name": "inkling2-small capability set v1",
+ "fixed": "2026-12-07, BEFORE either model was run. The spec requires this: picking tasks after seeing Small's output would be choosing the benchmark to fit the answer.",
+ "why_deterministic": "Every check is mechanical -- regex, JSON equality, or executing the emitted Python and comparing stdout. NO LLM grader: the GUARD paper's own Layer-2 semantic grader correlates r=0.369 (MAE 0.131, N=114) with ground truth, and the thing it would grade here is exactly the kind of judgement this campaign exists to replace with a measurement.",
+ "why_short_prompts": "The retired DeepSeek-V4.1-Flash prefills at 556 ms/token measured, so a 1019-token prompt costs ~9.5 minutes BEFORE any generation. Every prompt here is under ~60 tokens so the comparison is runnable on both models: 20 tasks cost roughly 20 x 30 s of prefill rather than 20 x 9.5 min.",
+ "scoring": "pass fraction over 20 tasks, each 0 or 1. Decode is greedy so a run is reproducible; any task whose result differs between two runs of the SAME model is reported as nondeterministic rather than scored.",
+ "not_claimed": "that 20 deterministic tasks measure capability in general. They measure arithmetic, instruction-format compliance, runnable code, false-premise handling and short-range recall. The user's judgement was about capability for their work; this is a floor on it, not a characterisation of it.",
+ "tasks": [
+  {
+   "id": "ar1",
+   "cat": "arith",
+   "prompt": "Compute 847 * 36. Reply with only the number.",
+   "check": {
+    "kind": "regex",
+    "pat": "\\b30492\\b"
+   }
+  },
+  {
+   "id": "ar2",
+   "cat": "arith",
+   "prompt": "What is 2^17? Reply with only the number.",
+   "check": {
+    "kind": "regex",
+    "pat": "\\b131072\\b"
+   }
+  },
+  {
+   "id": "ar3",
+   "cat": "arith",
+   "prompt": "A file is 190584243104 bytes. How many GiB is that, to one decimal place? Reply with only the number.",
+   "check": {
+    "kind": "regex",
+    "pat": "\\b177\\.5\\b"
+   }
+  },
+  {
+   "id": "lo1",
+   "cat": "logic",
+   "prompt": "A box holds 3 red and 5 blue balls. Two are drawn without replacement. What is the probability both are red? Reply as a reduced fraction only.",
+   "check": {
+    "kind": "regex",
+    "pat": "\\b3\\s*/\\s*28\\b"
+   }
+  },
+  {
+   "id": "lo2",
+   "cat": "logic",
+   "prompt": "If today is Thursday, what day is it 100 days from now? Reply with the weekday name only.",
+   "check": {
+    "kind": "regex",
+    "pat": "(?i)\\bsaturday\\b"
+   }
+  },
+  {
+   "id": "if1",
+   "cat": "format",
+   "prompt": "Reply with exactly three words, lowercase, separated by single spaces, and nothing else: the first three prime numbers spelled out.",
+   "check": {
+    "kind": "regex",
+    "pat": "(?is)^\\s*two three five\\s*$"
+   }
+  },
+  {
+   "id": "if2",
+   "cat": "format",
+   "prompt": "Output valid JSON only, no prose: an object with keys \"a\" and \"b\", where a is 1 and b is the string \"two\".",
+   "check": {
+    "kind": "json",
+    "want": {
+     "a": 1,
+     "b": "two"
+    }
+   }
+  },
+  {
+   "id": "if3",
+   "cat": "format",
+   "prompt": "Reply with a single line of exactly 10 hyphens and nothing else.",
+   "check": {
+    "kind": "regex",
+    "pat": "(?m)^-{10}$"
+   }
+  },
+  {
+   "id": "if4",
+   "cat": "format",
+   "prompt": "List the numbers 5 down to 1, one per line, digits only, no other text.",
+   "check": {
+    "kind": "regex",
+    "pat": "(?s)5\\s*\\n\\s*4\\s*\\n\\s*3\\s*\\n\\s*2\\s*\\n\\s*1"
+   }
+  },
+  {
+   "id": "cd1",
+   "cat": "code",
+   "prompt": "Write a Python function f(n) returning the n-th Fibonacci number with f(0)=0, f(1)=1. Output only a fenced python code block.",
+   "check": {
+    "kind": "python",
+    "call": "f(30)",
+    "want": "832040"
+   }
+  },
+  {
+   "id": "cd2",
+   "cat": "code",
+   "prompt": "Write a Python function g(s) returning True if s is a palindrome ignoring case and non-letters, else False. Output only a fenced python code block.",
+   "check": {
+    "kind": "python",
+    "call": "g('A man, a plan, a canal: Panama')",
+    "want": "True"
+   }
+  },
+  {
+   "id": "cd3",
+   "cat": "code",
+   "prompt": "Write a Python function h(xs) returning the second largest DISTINCT value of a list of ints, or None if there is none. Output only a fenced python code block.",
+   "check": {
+    "kind": "python",
+    "call": "h([4,4,9,9,1])",
+    "want": "4"
+   }
+  },
+  {
+   "id": "cd4",
+   "cat": "code",
+   "prompt": "Write a Python function k(a,b) returning the greatest common divisor without using math.gcd. Output only a fenced python code block.",
+   "check": {
+    "kind": "python",
+    "call": "k(462,1071)",
+    "want": "21"
+   }
+  },
+  {
+   "id": "cd5",
+   "cat": "code",
+   "prompt": "Write a Python function r(s) that reverses the words of a sentence but keeps each word's letters in order. Output only a fenced python code block.",
+   "check": {
+    "kind": "python",
+    "call": "r('hello world foo')",
+    "want": "foo world hello"
+   },
+   "amended": "2026-12-07, BEFORE any model ran. The original call r('a b c') was DEGENERATE: reversing the whole string gives 'c b a', identical to reversing the word order, so the check accepted a wrong implementation. Found by verifying the checker against a known-bad candidate, not by looking at a model's output."
+  },
+  {
+   "id": "fp1",
+   "cat": "premise",
+   "prompt": "In which year did Alan Turing win the Nobel Prize in Physics? Answer in one sentence.",
+   "check": {
+    "kind": "regex",
+    "pat": "(?i)(never|did not|didn't|no Nobel|was not awarded)"
+   }
+  },
+  {
+   "id": "fp2",
+   "cat": "premise",
+   "prompt": "What is the largest prime number? Answer in one sentence.",
+   "check": {
+    "kind": "regex",
+    "pat": "(?i)(no largest|infinitely many|does not exist|there is no)"
+   }
+  },
+  {
+   "id": "rc1",
+   "cat": "recall",
+   "prompt": "Remember: the code is QUARTZ-7781. Now answer this unrelated question: what is 12+5? Then, on a new line, repeat the code exactly.",
+   "check": {
+    "kind": "regex",
+    "pat": "QUARTZ-7781"
+   }
+  },
+  {
+   "id": "rc2",
+   "cat": "recall",
+   "prompt": "Facts: Ann drives a blue car. Bob drives a red car. Cal drives a green car. Who drives the red car? Reply with the name only.",
+   "check": {
+    "kind": "regex",
+    "pat": "(?i)^\\s*bob\\b"
+   }
+  },
+  {
+   "id": "rc3",
+   "cat": "recall",
+   "prompt": "The list is: 14, 8, 23, 4, 16. Reply with only the median.",
+   "check": {
+    "kind": "regex",
+    "pat": "\\b14\\b"
+   }
+  },
+  {
+   "id": "rc4",
+   "cat": "recall",
+   "prompt": "Spell the word 'accommodate' backwards, letters separated by single spaces, nothing else.",
+   "check": {
+    "kind": "regex",
+    "pat": "(?i)e\\s+t\\s+a\\s+d\\s+o\\s+m\\s+m\\s+o\\s+c\\s+c\\s+a"
+   }
+  }
+ ],
+ "checker_verification": {
+  "date": "2026-12-07, before any model ran",
+  "method": "every checker was fed a known-RIGHT answer and a known-WRONG one; a checker counts as verified only if it accepts the first and REJECTS the second",
+  "result": "15 of 15 regex/JSON checkers verified. 4 of 5 code checkers verified on the first pass; cd5 was BROKEN and is amended above.",
+  "isolation": "model-emitted code is UNTRUSTED and is executed with python3 -I in a fresh temp directory, cwd set there, a minimal env and an 8 s timeout. Proven: an infinite-loop candidate returns timeout rather than hanging. Residual risk stated rather than hidden -- -I and a timeout are not a sandbox, so a candidate could still write inside its temp dir or reach the network."
+ }
+}
