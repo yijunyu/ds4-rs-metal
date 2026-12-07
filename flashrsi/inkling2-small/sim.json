@@ -1361,6 +1361,91 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 17 attributed a 22-fold cost overrun to the kernel's strided traversal and round 18's test of the resulting lever was void, so neither the lever nor the attribution had been established",
+      "attempts": [
+        {
+          "action": "ran five arms on one tensor's untouched experts with the first deliberately sacrificial, pairing within a region so both arms shared a tensor, a moment and a residency state while touching disjoint pages, counterbalanced by position",
+          "rationale": "residency cannot be forced here, so the only sound comparison is within one region; and a sacrificial first arm was added because the suspected confound was a first-run cost, which a discarded arm can absorb and thereby locate",
+          "predicted": {
+            "band": [
+              88.0,
+              175.0
+            ],
+            "basis": "21.9 MB at the drive's measured 250 MB/s is 88 ms; a one-byte-per-page walk may not get full readahead, so the band's top is half that rate. The plain arm should stay near half of round 17's eight-expert figure, about 4.4 s",
+            "claim": "walking a view's pages forwards before dispatch removes the penalty and recovers the drive's rate",
+            "direction": "down",
+            "falsifiers": [
+              "F1 both arms similar: order is not the cause, round 17's explanation falls and the lever does not exist",
+              "F2 prefetched 0.5-2 s: order is part of it and something else carries the rest",
+              "F3 either plain arm far below 4 s: the pages were not untouched and the round is void again"
+            ],
+            "magnitude": 130.0,
+            "metric": "cold_ms_for_4_real_experts_21.9MB_prefetched_vs_plain"
+          },
+          "observed": {
+            "delta": "the plain arm, 117.3 ms, falls BETWEEN the two prefetched arms at 112.1 and 191.1, so the arm makes no difference",
+            "instrument": "five processes against one tensor whose experts 4 to 360 no run here had touched; first arm sacrificial on resident pages; each arm reports its own first-to-second-access ratio",
+            "measured": {
+              "MB_s_range": [
+                115,
+                195
+              ],
+              "bytes_of_those_arms_MB": [
+                43.8,
+                21.9,
+                21.9
+              ],
+              "drive_MB_s": 248,
+              "one_off_first_disk_arm_ms": [
+                8891,
+                10791,
+                10101.9
+              ],
+              "plain_arm_1_ms": 10101.9,
+              "plain_arm_2_ms": 117.3,
+              "prefetch_arm_1_ms": 191.1,
+              "prefetch_arm_2_ms": 112.1,
+              "sacrificial_resident_ms": 2.2,
+              "valid_plain_ms": 117.3,
+              "valid_prefetch_ms": [
+                191.1,
+                112.1
+              ]
+            },
+            "metric": "cold_ms_for_4_real_experts_21.9MB_prefetched_vs_plain",
+            "observed_not_claimed": [
+              "RETRACTION of round 17's headline. Round 17 reported the fitted cost model refuted 21.8-fold because the kernel's strided traversal faults pages in a bad order. That is WRONG and is withdrawn: its 8,891 ms was the first arm of its batch to reach the drive. The explanation was plausible, mechanical and wrong",
+              "the real shape of the cost: about ten seconds, ONE-OFF per batch of processes, paid by the first arm that reaches the drive and independent of its bytes -- 8 experts cost 8.9 s, 4 experts cost 10.1 and 10.8 s. It survives a pipeline warmup, so it is the input path warming, not shader compilation",
+              "this session's own records already carried the same number in a list of first-run outliers, 23.3, 18.5, 16.6, 12.3 and 10.85 s, excluded four times before being let into an arm assignment. The rule existed and I did not apply it",
+              "with the one-off cost excluded, round 12's fitted model HOLDS and is conservative: 204 ms predicted for four experts against 112-191 measured, which is 115-195 MB/s against a drive measured at 248",
+              "round 17's correctness result is UNAFFECTED and stands: the addressed kernel agrees with an independently validated kernel to ten parts per million on the real model's weights"
+            ],
+            "realised": [
+              "F1 FIRES: the plain arm sits between the two prefetched arms, so the lever does not exist and the prediction is refuted",
+              "the confound was LOCATED rather than merely suspected: the sacrificial arm touched resident pages and paid 2.2 ms, absorbing nothing, while the next arm to reach the drive paid 10.1 s and later arms on equally untouched pages paid only their bytes"
+            ],
+            "streak_note": "recounted by hand: rounds 12 to 17 each carried 0, round 18 was void making 1, and this round refutes its own prediction and retracts a previous headline without reducing the cost, making 2",
+            "unrealised": [
+              "the predicted 25-50x lever does not exist",
+              "nothing here reduces the per-token cost"
+            ],
+            "unrealised_streak_by_hand": 2,
+            "value": 117.3,
+            "verdict": "regressed",
+            "what_it_changes": "the per-token floor is rebuilt without the phantom penalty: 8 experts across 48 layers at 9.54 MB an expert is 3.85 GB a token, which at the measured 195 MB/s is 18.8 s a token or 0.053 tok/s. The engine is not the thing in the way, and no streaming or ordering trick addresses it"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 19
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
