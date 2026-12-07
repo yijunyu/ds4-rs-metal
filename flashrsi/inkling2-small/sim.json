@@ -1,0 +1,64 @@
+{
+  "campaign": "inkling2-small",
+  "entries": [
+    {
+      "root_cause": "Inkling-2-Small's decode rate on m1u had never been measured, and the campaign's target was borrowed from the retired engine's 6.492 tok/s without knowing what sets the rate here",
+      "attempts": [
+        {
+          "action": "Measured the read path feeding a llama-bench decode run under a granted lease: the model's volume and protocol, its throughput and transfer size during the run, the process's CPU share and residency, and the active bytes per token from the GGUF header",
+          "rationale": "If decode on a non-fitting model is bound by weight delivery, then the quantity that sets tok/s is the effective read bandwidth, which is a property of the access pattern and the bus rather than of the model. Measuring the read path therefore explains the rate instead of merely reporting it",
+          "predicted": {
+            "band": [
+              3.5,
+              7.5
+            ],
+            "basis": "6.492 scaled by active bytes per token, 3.4/4.0",
+            "magnitude": 5.5,
+            "metric": "decode_tok_s_median_of_5",
+            "secondary": {
+              "band": [
+                0.03,
+                0.3
+              ],
+              "magnitude": 0.12,
+              "metric": "relative_spread"
+            },
+            "want": "up"
+          },
+          "observed": {
+            "measured_instead": {
+              "active_bytes_per_token_gb": 3.15,
+              "cpu_share": 0.017,
+              "iops": 1290,
+              "read_rate_mb_s": 40,
+              "resident_gb": 0.0,
+              "transfer_kb": 31,
+              "volume": "/dev/disk8s1 USB"
+            },
+            "metric": "decode_tok_s_median_of_5",
+            "realised": [
+              "the two arms do not cache the same way and that asymmetry governs the result -- declared in round1.md before measuring, and it is the mechanism",
+              "decode on this model is bound by weight delivery, not compute: 1.7% CPU"
+            ],
+            "unrealised": [
+              "the 5.5 magnitude: it scaled a baseline that had an explicit 39.7 GB expert cache, while the same prediction file declared that cache absent here. Naming a confound and then predicting as though it were absent is an error, not a caveat",
+              "the registered falsifier named cold page-cache re-reads as the likely cause below 3.5; the page cache does thrash, but the operative cause is the 16 KB mmap fault granularity over USB, which yields 40 MB/s where the retired engine 4 MiB reads yielded 500-600",
+              "the active-bytes figure itself: predicted 4.0 GB per token, measured 3.15 from the header"
+            ],
+            "value": null,
+            "verdict": "inconclusive",
+            "why": "no tok/s was produced: the configured 384-token run needs about 10 hours at the measured delivery rate and was still in flight; it was not killed because Metal work may be in flight"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 1
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    }
+  ]
+}
