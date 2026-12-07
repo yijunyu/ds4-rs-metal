@@ -2020,6 +2020,36 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "two waits per chained layer: phase-A carrier wait only to host-read vectors that chain B re-uploads",
+      "attempts": [
+        {
+          "action": "DS4_V41_CHAIN_B_DEVICE_IN=1: chain B encoded into the phase-A carrier from device buffers",
+          "rationale": "32 of 40 layers do not settle on the host; their phase-A outputs can stay on the device",
+          "predicted": {
+            "detail": "CHAIN_B_DEVICE_IN: cbs 184 -> ~152, C4 +5..+10% over A",
+            "direction": "up",
+            "magnitude": "+0.5",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "best unchanged 9.236; B-A +6.4% and +5.0%",
+            "metric": "C4",
+            "notes": "ABBA 7.270 / 7.734 / 7.891 / 7.515, all sha b3d28506bea89b19; cbs/call 184 -> 152 exactly; slow window (load ~3-4). One window only; opt-in until re-run.",
+            "value": 7.891,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 43
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
