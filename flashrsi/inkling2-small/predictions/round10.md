@@ -82,3 +82,53 @@ operator's go-ahead, since it spends someone else's shared box.
    GGUF shard, and verify by byte count, not by the tool's own summary.
 4. If Arm A fails: Arm B, 8 parallel streams of random bytes (never user data) to
    /data, total <= 256 MB, timed by wall clock on completion of the slowest stream.
+
+---
+
+# Arm A measured, and the prediction it refutes -- then Arm B, re-aimed, predicted before measuring
+
+**Arm A's egress claim REALISED, its cost claim REFUTED.**
+
+910c has direct egress, no proxy: `hf-mirror.com` 200, `modelscope.cn` 302,
+`pypi.tuna.tsinghua.edu.cn` 302, and only `huggingface.co` 000 -- the single endpoint the
+round-9 addendum tested and generalised. Both mirrors serve the exact repo: the shard-1
+`content-length` is **11,953,184**, equal to the local file's byte count, and the flat
+path 404s, so the layout was verified rather than guessed.
+
+But the rate, measured rather than assumed:
+
+| route | measured | 423.6 GB costs |
+|---|---|---|
+| 910c pulls from hf-mirror.com | **0.10 MB/s** (31,426,546 B on disk in 300.3 s) | **46.8 days** |
+| 910c pulls from modelscope.cn | **1.05 MB/s** (62,946,034 B on disk in 60.0 s) | **4.67 days** |
+| this host pushes to 910c (round 9) | 0.50 MB/s | 9.9 days |
+
+So the predicted band **[0.05, 2.0] days is UNREALISED**: the best measured route is
+4.67 days. The reasoning that produced the band -- "a datacentre-ordinary 50 MB/s" -- was
+an assumption about a class of machine, which is the same shape of error as the one this
+round set out to correct. hf-mirror being 5x **worse** than pushing from here was not
+predicted at all.
+
+`path2_cost_days`: **9.9 -> 4.67**, a 2.1x improvement that does **not** reach the 10x
+threshold declared above. On the evidence so far the recommendation does not invert.
+
+## Arm B, re-aimed at the route that is now best
+
+The original Arm B asked whether 0.50 MB/s was this host's uplink or one stream. That
+route is no longer the best one, so the same mechanism question is put to the one that is.
+
+**Claim: 8 parallel ranged connections to modelscope.cn aggregate between 3 and 12 MB/s.**
+
+- **Basis.** 1.05 MB/s from a 320-core box on a datacentre link is not a plausible path
+  limit; ~1 MB/s is the signature of a **per-connection** CDN cap. If that is the
+  mechanism, N connections give roughly N times. If instead the box's egress is shaped at
+  1 MB/s, parallelism gives ~1x and the streams merely divide it.
+- **Decision threshold, unchanged and declared before this measurement:** 423.6 GB in
+  under a day needs **4.91 MB/s**. At or above that, path (2) stops being priced out and
+  the recommendation handed to the operator **inverts** -- a day of downloading on a box
+  that already has 2010 GB of RAM, against a 5,000-6,000 line engine path.
+- **Falsifier:** aggregate <= 1.5 MB/s means 1.05 is the path, not the connection, and
+  path (2) stays priced out at 4.67 days.
+- **Method.** 8 distinct byte ranges of the same shard, 60 s cap, bytes summed from
+  `stat` on the 8 files -- not from curl's own summary. Total fetched stays under ~100 MB,
+  on someone else's shared box and a public mirror.
