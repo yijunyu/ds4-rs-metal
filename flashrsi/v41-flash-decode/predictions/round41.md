@@ -53,3 +53,25 @@ Re-stated prediction (replaces the CB-count line above):
 - ms/call -10..-20 at round-40 latency; C4 +2..+5% over A (A = default, fused top-k on).
 - byte identity b3d28506bea89b19 on every B arm (else B void and the flag is wrong).
 - falsifiers: indexer_score wall drops < 8 ms; sha change; B - A < +1.5% on clean pairs.
+
+## Observed (2026-12-07 02:57-03:37Z, lease held; per-arm quiet gate)
+Binary ds4-server-r41 (2159019). A = default (fused top-k on), B = A + DS4_V41_BATCH_INDEXER=1.
+| arm | flags | C4 | batch wall | ms/call | cbs/call | indexer_score wall (gpu) |
+|---|---|---|---|---|---|---|
+| 1 | A | 7.600 | 70.3 s | 520.5 | 184.0 | 38-52 ms (7.4-7.7) |
+| 2 | B | 8.121 | 66.1 s | 487.1 | 184.0 | 20.0 ms (1.8) |
+| 3 | B | 9.236 | 58.4 s | 428.6 | 184.0 | 18.1-18.7 ms (1.8) |
+| 4 | A | void  | -- | -- | -- | waited 03:06-03:37 for the v41-prefill server (srv=1, 360-650 MB/s) and was stopped rather than run contaminated |
+All B arms byte-identical, b3d28506bea89b19 (arm 1 too).
+
+Reading:
+- mechanism as predicted: cbs/call unchanged (184.0), indexer_score wall 38-52 -> 18-20 ms
+  (prediction: <= 20 ms); the GPU time charged to the site falls to 1.8 ms because the
+  slots' buffers now overlap with the host's next-slot work.
+- clean pair (arms 1/2): B +6.9% over A. Arm 3 (B, quietest window, load1 2.7) read 9.236,
+  the highest C4 on this campaign, above round 40's 9.198.
+- the second A arm is missing, so the effect rests on ONE pair (+6.9%, inside the predicted
+  +2..+5% band's upper edge and above it); the ratio has not been re-run at a second setting.
+
+Verdict: improved. New best C4 9.236 (single arm, byte-identical). Caveat: one clean pair.
+Next: re-run one A/B pair to settle the size, then make BATCH_INDEXER default-on.

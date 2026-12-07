@@ -1960,6 +1960,36 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "indexer score+sort waits once per slot per indexer layer inside phase A",
+      "attempts": [
+        {
+          "action": "DS4_V41_BATCH_INDEXER=1: two-pass phase A, all slots submit, then collect",
+          "rationale": "38 ms/step of indexer+compressor submit/wait at round-40 latency; slots are independent",
+          "predicted": {
+            "detail": "BATCH_INDEXER: indexer_score wall 34 -> <=20 ms, C4 +2..+5% over A",
+            "direction": "up",
+            "magnitude": "+0.3",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "+0.038 vs best 9.198",
+            "metric": "C4",
+            "notes": "A 7.600 / B 8.121 / B 9.236 / A void (v41-prefill server). cbs/call 184 both; indexer_score wall 38-52 -> 18-20 ms; all sha b3d28506bea89b19. One clean pair +6.9%.",
+            "value": 9.236,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 41
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
