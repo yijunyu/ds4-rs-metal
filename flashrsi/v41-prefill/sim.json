@@ -2167,6 +2167,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 52 found the seven readings defining the floor of 261.0 are not reproduced by ten fresh ones, which is either a regression to revert or an arm difference to name",
+      "attempts": [
+        {
+          "action": "audit every change to the prefill path and to the KPI script since round 34 for anything default-on",
+          "rationale": "a regression and an arm difference call for opposite actions, and the git log distinguishes them without spending a run",
+          "predicted": {
+            "detail": "written before reading the log (round53.md): predicted ZERO default-on changes to the prefill path since round 34, reasoning that everything this session landed there is flagged and default-off -- DS4_CHUNK_MADV_ASYNC, kept off because it measured 2.7% worse, and DS4_FILL_NO_READAHEAD -- plus instruments audited at ~13 microseconds against a ~100 s spread. Falsifiers: any default-on change is the prime suspect and this becomes a bisect; a change to kpi_prefill_ms.sh means the two families came from two different INSTRUMENTS and the metric moved under the campaign; and if the floor familys readings cannot be dated, the arm explanation is unfalsifiable and the floor must be re-measured in a NAMED arm",
+            "direction": "flat",
+            "magnitude": "0",
+            "metric": "default-on changes to the prefill path since round 34"
+          },
+          "observed": {
+            "delta": "0",
+            "detail": "MAGNITUDE CONFIRMED FOR ENGINE BEHAVIOUR, REASONING INCOMPLETE -- AND THE GAP IS EXPLAINED BY MY OWN ARM. No default-on engine change landed in the window: DS4_CHUNK_MADV_ASYNC and DS4_FILL_NO_READAHEAD are both off, and DS4_MXFP4_MM_ID has been default-on since round 13, so it is in every family alike. What I failed to consider is that a DEFAULT-OFF instrument can be switched on BY THE ARM: commit 200b4fc, round 35, added the `if kprof { chunk_kprof_add_gpu(.., commit_wait_gpu_us()) }` calls, which did not exist when the floor family was measured at or before round 34. Round 48s five cold runs carried DS4_CHUNK_KPROF=1 and therefore PAID for those GPU waits; the floor family could not have. That accounts for the cold familys extra deficit, 236.2 against 246.7, and it is the same 6.4% round 51 found.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "NO REGRESSION IS DEMONSTRATED, AND THE FLOOR HAS ALREADY BEEN RE-MEASURED IN A NAMED ARM. Round 50s five clean runs ARE the re-measurement my own falsifier asked for: no added flags, the KPI exactly as written, 228.7-263.4, mean 246.7, half-width 0.070. So THE DEMONSTRATED FLOOR IN THE KPIS OWN ARM IS 246.7, and 261.0 -- whose seven readings have no arm recorded beside them -- cannot be compared to it and should be treated as a reading, not a floor. The residual 5.4% between 246.7 and 260.9 stays UNATTRIBUTED and I am not going to manufacture a cause for it: it is inside one bands half-width, and the floor familys own spread was 4.3% peak-to-peak over seven consecutive readings against 15% over my five, so the likelier reading is that the floor was set from an unusually tight and high consecutive family -- which is what a 7-reading mean does -- rather than that the engine lost 5%. WHAT I GOT WRONG IN ROUNDS 41-44: I described the session landings as all flagged and all off and treated that as proof they could not affect a measurement. It is proof they cannot affect a SHIPPING run. It says nothing about a measurement taken in an arm that enables one, which is exactly what rounds 35-48 did, and the instrument-made-the-hotspot finding of round 51 is the same mistake seen from the other side.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "16",
+              "rows_killed": "261.0 as a floor: its arm is unrecorded and it predates the round-35 instrumentation",
+              "suite": "git log audit of the prefill path and the KPI script since round 34, no run spent",
+              "target_value": 261
+            },
+            "metric": "default-on changes to the prefill path since round 34",
+            "value": 0,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 53
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
