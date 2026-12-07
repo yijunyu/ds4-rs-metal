@@ -17159,10 +17159,19 @@ impl<'a> BatchScope<'a> {
                 }
             }
             let covered = seen.iter().filter(|&&b| b).count();
+            // THE EXPERT UNION, counted rather than inferred. tpe_max is only a
+            // ONE-SIDED proxy for it: a max near the uniform mean proves near-uniform
+            // routing and hence a full union, but a large max says nothing about how
+            // many experts went unused. The union is the number that decides whether
+            // reading the whole 256-expert set a layer is waste or is exactly right,
+            // so it gets counted. Diagnostic path only, already behind the flag.
+            let union = tpe_v.iter().filter(|&&c| c > 0).count();
             eprintln!("[map0] K={k_positions} gate_kernel={gate_kernel} down_kernel={down_kernel} d_ffn={d_ffn} \
                        tpe_sum={tpe_sum} (expect {}) tpe_max={tpe_max} \
-                       mismatch={mismatch} oob={oob} dup={dup} covered={covered}/{}",
-                k_positions * 6, k_positions * 6);
+                       mismatch={mismatch} oob={oob} dup={dup} covered={covered}/{} \
+                union={union}/{n_experts} ({:.0}%)",
+                k_positions * 6, k_positions * 6,
+                100.0 * union as f64 / n_experts as f64);
         }
 
         // 2-4. Gate + up + SwiGLU. DS4_MOE_FUSED_MMID=1 fuses all three into one
