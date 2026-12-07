@@ -132,3 +132,36 @@ route is no longer the best one, so the same mechanism question is put to the on
 - **Method.** 8 distinct byte ranges of the same shard, 60 s cap, bytes summed from
   `stat` on the 8 files -- not from curl's own summary. Total fetched stays under ~100 MB,
   on someone else's shared box and a public mirror.
+
+---
+
+# Arm B realised -- and it landed ON the threshold, which is not an answer
+
+8 parallel ranged connections to modelscope.cn: **4.93 MB/s aggregate** (296,867,161 B
+summed from `stat` over 8 files, 60.3 s), a **4.69x** speedup over the single stream.
+Inside the predicted band [3, 12] MB/s. The mechanism is settled: **1.05 MB/s is a
+per-connection cap, not 910c's path.**
+
+But 4.93 against a threshold of 4.91 is a margin of **0.4%**, which is noise, not a
+verdict. Reporting "path (2) takes one day, so the recommendation inverts" off a 0.4%
+margin would be exactly the kind of claim this campaign exists to refuse. Two of the eight
+streams were visibly throttled (6.4 MB and 10.5 MB against a 40-57 MB cohort), so the
+aggregate is not yet the path's limit either.
+
+## Arm C -- does it keep scaling? (predicted before measuring)
+
+**Claim: 16 connections aggregate 7-12 MB/s** -- sub-linear, because two of eight were
+already being shaped, so the 16-stream total should land above 8-stream but well below 2x.
+
+- **Decision rule, declared now:** >= 9.8 MB/s puts 423.6 GB under **12 hours** and makes
+  the inversion decisive rather than marginal. 5.5-9.8 MB/s leaves it "about half a day",
+  still a clear inversion. <= 5.5 MB/s means 8 streams already saturated the path and the
+  honest answer to the operator is "about one day, measured at the margin".
+- **Falsifier:** an aggregate at or below the 8-stream 4.93 MB/s refutes "per-connection
+  cap" as the whole story and says a shared limit is now binding.
+
+## Also checked, because half a comparison is not one
+
+The comparison needs **both** models on 910c. `path2_cost_days` has been priced on
+423.6 GB throughout, so whether DeepSeek-V4.1-Flash is on the same mirror decides whether
+that figure describes a real plan or only the Inkling half of it.
