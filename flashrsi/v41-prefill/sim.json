@@ -2700,6 +2700,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "eleven device measurements ran unleased across rounds 48, 50 and 65, and two runs started with a third of the lease time they needed",
+      "attempts": [
+        {
+          "action": "audit every device-executing script for a lease check, then commit a guard that refuses to launch without a granted lease and enough time left",
+          "rationale": "a resolution to be careful has now failed three times in this campaign, so the check has to be a thing a measurement cannot start without",
+          "predicted": {
+            "detail": "written before measuring (round66.md): predicted that +1.00 of this sessions device-executing scripts contain no lease check, band 0.80-1.00, because none was written with a guard, and noting that leased.sh is NAMED for the lease but whether a check is IN it is something to verify rather than recall. Falsifiers: below 0.8 means the discipline was partly in place and round 65 was a regression from my own practice rather than its absence, a worse finding; a real check inside leased.sh means the guard already exists and the fix is to route everything through it",
+            "direction": "flat",
+            "magnitude": "+1.00",
+            "metric": "fraction of device-executing campaign scripts with no lease check"
+          },
+          "observed": {
+            "delta": "+1.00",
+            "detail": "EXACT HIT: 5 of 5, zero lease commands. band.sh, clean.sh, leased.sh, paired.sh and modes.py are the scripts that actually execute device reads, and NONE contains crsi device acquire or status -- leased.shs four apparent matches were the word lease in prose and variable names, exactly the thing the prediction said to verify rather than recall. So the second falsifier does NOT fire and no guard existed anywhere. DELIVERABLE: flashrsi/v41-prefill/leased_run.sh, committed into the campaign rather than left in a scratchpad that a reboot clears. It captures the acquires status on the NEXT statement rather than after a pipe, refuses with exit 2 when the acquire fails, and enforces the second failure too -- rounds 62 and 63 each began a ~22 minute run with ~7 minutes of lease left -- by parsing the expiry the acquire prints and refusing when fewer than the needed minutes remain. ALL THREE DECISION PATHS ARE PROVEN TO FIRE, not just written: the live refusal returned exit 2 and did not run its command, and synthetic expiries of +5m, +40m and an unparseable string returned exit 3, PROCEEDS, and exit 4.",
+            "guards": {
+              "census_moved": "5 device-executing scripts, from a wrong denominator of 33",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THREE INSTRUMENT ERRORS IN THREE CONSECUTIVE TURNS, ALL MINE, ALL ABOUT THIS ONE QUESTION. First, round 65 ran unleased because I wrote no guard. Second, I then measured crsi device acquires exit status as $? AFTER A PIPE THROUGH head, read 0, and was about to record a harness defect in crsi that does not exist -- measured properly it exits 1. Third, this rounds own first audit grepped for pread and T7 Shield and lease across every scratchpad script and reported 33 device-touching files, because the rec*.sh RECORDERS carry those words in their observation PROSE. That is the self-scanning-census trap from my own notes: a census grepping text that describes measurements credits the description as the measurement. The real denominator is 5. I AM NOT CLAIMING THE GUARD WOULD HAVE CHANGED ANY NUMBER: the eleven unleased readings of rounds 48, 50 and 65 are broadly confirmed by the leased ones. It protects the other workload on the host, which is why it matters today -- the chip went 24 -> 43 -> 51 -> 69 GB across this turn, so somebody is ramping hard on ultrahub and there is no device round this turn. THE GUARDS PASS-THROUGH PATH IS UNPROVEN AGAINST A REAL GRANTED LEASE; only its refusal and its three expiry branches are proven.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "5",
+              "rows_killed": "the 33-file denominator; leased.sh as a guarded script; and the non-existent crsi exit-code defect",
+              "suite": "audit of the 5 device-executing campaign scripts, plus a live refusal test and three synthetic expiry tests of the new guard",
+              "target_value": 261
+            },
+            "metric": "fraction of device-executing campaign scripts with no lease check",
+            "value": 1.0,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 66
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
