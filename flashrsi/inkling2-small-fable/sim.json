@@ -5,8 +5,8 @@
     "policy": "claude-opus-5",
     "at": "2026-12-07T12:26:31Z",
     "resynced": {
-      "at": "2026-12-07T13:02:49.860Z",
-      "source_attempts": 1,
+      "at": "2026-12-07T16:13:31.491Z",
+      "source_attempts": 2,
       "how": "manual copy of flashrsi/inkling2-small/sim.json entries; crsi transfer refuses an existing target id"
     }
   },
@@ -64,6 +64,86 @@
             "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
             "policy": "claude-opus-5",
             "round": 1
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "Round 1 produced no tok/s because the configured 384 tokens needed about ten hours, so the campaign needed to know whether a SHORT run is admissible -- i.e. whether the decode rate is flat in the number of tokens generated",
+      "attempts": [
+        {
+          "action": "Set the reader's token count from the measured device rate (n=8, r=1) and kept llama-bench's stderr so the phase could be identified, then ran it under a granted lease and watched the phase with ioreg -c AGXAccelerator",
+          "rationale": "If nothing is ever resident, no token benefits from a previous token's reads, so every token costs the same and a short run measures the same rate as a long one. That would make the band affordable. The claim is testable by comparing n=8 with n=16",
+          "predicted": {
+            "band": [
+              0.85,
+              1.15
+            ],
+            "basis": "3.15 GB per token at the 40 MB/s measured in round 1, about 79 s per token, so 8 tokens is about 11 minutes of generation",
+            "magnitude": 1,
+            "metric": "ratio_n16_over_n8",
+            "secondary": {
+              "band": [
+                0.004,
+                0.05
+              ],
+              "magnitude": 0.013,
+              "metric": "decode_tok_s_at_n8"
+            },
+            "want": "flat"
+          },
+          "observed": {
+            "hard_bound": {
+              "caveat": "END-TO-END including model load and a full re-read between passes; NOT a steady-state decode rate, and must not be quoted as one",
+              "end_to_end_tok_s_upper_bound": 0.0017,
+              "note": "warmup plus one repetition",
+              "seconds_elapsed": 9393,
+              "tokens_expected": 16
+            },
+            "metric": "ratio_n16_over_n8",
+            "phases_identified_by_gpu_counter": [
+              {
+                "gpu_pct": "0-1",
+                "mb_s": "109-228",
+                "phase": "load",
+                "transfer_kb": "480-916"
+              },
+              {
+                "gpu_pct": "93-98",
+                "minutes": 30,
+                "phase": "generation"
+              },
+              {
+                "gpu_pct": "0-1",
+                "phase": "re-read between passes",
+                "transfer_kb": "large"
+              },
+              {
+                "gpu_pct": "94-98",
+                "minutes": 20,
+                "phase": "generation"
+              }
+            ],
+            "realised": [
+              "a measurement in this configuration has no abort: SIGTERM could not be delivered to a process in state U, uninterruptible wait on USB page faults, so the size of a run must be affordable before it starts",
+              "the phase is identifiable without privileges from ioreg -c AGXAccelerator, and reading it is what separated load from generation"
+            ],
+            "unrealised": [
+              "the primary metric was unobtainable, so whether the rate is flat in n remains UNSETTLED -- the round did not answer its own question",
+              "the token count that justified n=8 was derived from the 40 MB/s figure that round 1 later RETRACTED as a load-phase number, and it also assumed a single pass. Generation alone took about 50 minutes of GPU-active time across two passes. A derivation inherits the error in the number it is derived from, and calling it derived rather than chosen did not protect it",
+              "the secondary band 0.004-0.05 cannot be judged: the only figure available, 0.0017, is end-to-end including load and so is not the quantity the band was set for"
+            ],
+            "value": null,
+            "verdict": "inconclusive",
+            "why": "NOT PRODUCED. The n=8 run did not finish in 2h36m and outlived its four-hour lease, so n=16 never ran and no ratio exists. This is a decisive negative about measurability, not a pending task: the smallest configuration the campaign could justify does not yield a number within one lease on this host"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 2
           },
           "source": "prospective",
           "scope": "domain"
