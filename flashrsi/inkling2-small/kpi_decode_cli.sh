@@ -18,6 +18,9 @@ set -u
 M="${INK_SMALL:-/Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS/Inkling-2-Small-UD-IQ2_XXS-00001-of-00005.gguf}"
 BIN="${INK_CLI:-/Users/yijun/llama-inkling-wt/build/bin/llama-cli}"
 NTOK="${INK_NTOK:-4}"
+# Extra engine flags for the round under test, e.g. --cpu-moe. Kept as a
+# parameter so a round varies exactly one thing and the transcript records it.
+EXTRA="${INK_EXTRA:-}"
 OUT="${INK_OUT:-/dev/null}"
 WANT_BYTES=190584243104
 
@@ -46,7 +49,7 @@ DEADLINE="${INK_DEADLINE:-3600}"
 # The process is NOT killed on failure: a run page-faulting over USB sits in
 # uninterruptible wait and cannot be signalled. The reader returns; the process
 # is left to exit on its own. Wait on the artifact, never on the pid.
-"$BIN" -m "$M" -st -p "Count from one to twenty." --temp 0 -s 1 -n "$NTOK" --no-warmup > "$T" 2>&1 &
+"$BIN" -m "$M" -st -p "Count from one to twenty." --temp 0 -s 1 -n "$NTOK" --no-warmup $EXTRA > "$T" 2>&1 &
 pid=$!
 waited=0
 while :; do

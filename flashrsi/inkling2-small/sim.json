@@ -139,6 +139,56 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "Round 2's transcript showed the first Metal command buffer failing with out of memory, so the open question became whether ANY configuration runs this model on a 128 GB host, not how fast it runs",
+      "attempts": [
+        {
+          "action": "Ran llama-cli with --cpu-moe, which keeps all MoE expert weights on the CPU, under a granted lease, with the reader scanning the transcript for engine errors while in flight and the process memory watched",
+          "rationale": "The experts are about 151 GB of the 190.6 GB, so moving them off the Metal working set would leave roughly 39 GB, well inside the 115448.73 MB the engine reports. If the obstacle is the Metal allocation, this removes it",
+          "predicted": {
+            "declared_risk": "the prediction assumes the experts STREAM from USB on the CPU side; if llama.cpp allocates them instead, --cpu-moe will swap catastrophically or fail, and that failure belongs to the allocator and the host memory state, not to the model",
+            "magnitude": 1,
+            "metric": "runs_without_oom",
+            "required_counter": "the transcript must show expert tensors assigned to a CPU buffer, or the switch may have been accepted without moving anything",
+            "secondary": {
+              "band": [
+                0.005,
+                1.0
+              ],
+              "magnitude": 0.05,
+              "metric": "decode_tok_s"
+            },
+            "want": "true"
+          },
+          "observed": {
+            "conclusion": "On this 128 GB host the experts must be resident to be computed on the CPU and resident to be computed on the GPU, and 151 GB is resident in neither place. The model does not run here in either configuration tried",
+            "delta": "the KPI still has no value: this change did not produce one",
+            "metric": "decode_tok_s",
+            "realised": [
+              "the risk declared before measuring was the one that happened: the CPU backend allocates rather than streams, so this was a predicted possible outcome and not a surprise",
+              "the Metal out-of-memory from round 2 did NOT recur: no engine error fired in 25 minutes with the scan running every 10 s, so moving the experts off the Metal working set did remove THAT obstacle"
+            ],
+            "required_counter_satisfied": "YES, and by stronger evidence than the one specified. The tensor-assignment log line is suppressed by llama-cli -st, but the control is decisive: WITHOUT --cpu-moe the process held RSS 0.0 GB, everything mmapped or in Metal; WITH it the process held 79.4 GB of host memory. A 79 GB host-side allocation IS the proof the experts moved to the CPU backend",
+            "unrealised": [
+              "the primary claim that it RUNS is false. The obstacle moved from the Metal allocator to the host allocator; it did not go away",
+              "the secondary rate was never measurable, so the 0.005-1.0 band is unjudged",
+              "the reasoning that 151 GB of experts would merely stream, which was the whole basis for expecting it to run, was wrong about how llama.cpp places CPU MoE weights"
+            ],
+            "value": null,
+            "verdict": "no-effect",
+            "why": "--cpu-moe ALLOCATES the experts into host RAM rather than streaming them. Process RSS reached 79.4 GB and was still climbing toward the 151 GB the experts need, on a 128 GB host where another lane held 14.3 GB. Pages free fell to 3610, about 14 MB, and swap stood at 40183 of 40960 MB. The run was stopped before it exhausted a shared machine; it could not have produced a usable number, only an out-of-memory in a different allocator"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 4
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
