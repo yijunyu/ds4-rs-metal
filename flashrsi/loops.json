@@ -197,6 +197,41 @@
    "standing": "C 6.492/6.20 MET (single slot); C4 6.946/17.5 (four-slot); text gate verified to catch gross errors but insensitive to BF16 rounding at 64 and 128 tokens (rows 195-196)",
    "closed": "2026-12-07",
    "closed_reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo)."
+  },
+  {
+   "campaign": "inkling2-small",
+   "session": "inkling2-small",
+   "worktree": "/Users/yijun/ds4-rs-metal",
+   "current_worktree": "/Users/yijun/ds4-rs-metal",
+   "active": true,
+   "owned": [
+    "flashrsi/inkling2-small/"
+   ],
+   "shared": [],
+   "read_only": [],
+   "landing": "records only; the engine is upstream llama.cpp and is not edited by this lane",
+   "conflict": null,
+   "policy": "claude-opus-5",
+   "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+   "kpi": "single-stream decode tok/s; target 6.49 = DeepSeek-V4.1-Flash's MEASURED single-slot served decode on this host (6.492). Secondary: capability parity on a task set fixed before either model runs.",
+   "kpi_reader": "./flashrsi/inkling2-small/kpi_decode_tps.sh",
+   "kpi_deterministic": false,
+   "harness": [
+    "flashrsi/inkling2-small/spec.json",
+    "flashrsi/inkling2-small/sim.json",
+    "flashrsi/inkling2-small/kpi_decode_tps.sh",
+    "flashrsi/v41-prefill/leased_run.sh"
+   ],
+   "sim": "flashrsi/inkling2-small/sim.json",
+   "continued_from": "v41-prefill",
+   "policy_source": "opened 2026-12-07 on the user's decision to retire DeepSeek-V4.1-Flash because Inkling-2-Small is EXPECTED to be as capable. loops.json records that expectation as 'user judgement, not a measurement in this repo'; the user chose, as this campaign's KPI, to turn it into a measurement. The engine needs no work: upstream llama.cpp master already carries LLM_ARCH_INKLING2, INKLING2_LOOP, src/models/inkling2.cpp and the Inkling-2-Small chat template.",
+   "worktree_note": "The records live here, beside the retired campaign whose measured numbers are the target. The engine is llama.cpp at ~/llama-inkling-wt (shallow, detached at master 225a534) and this lane does not edit it.",
+   "declared_before_measuring": "190.6 GB of weights on a 128 GB host: no Small quant fits, even UD-IQ1_S at 171.7 GB. So this is a streaming workload on m1u, with 31% more to read per pass than V4.1-Flash's 145 GiB -- which predicts SLOWER per token, not faster. Written before the first measurement.",
+   "device": {
+    "host": "ultrahub",
+    "slots": 1,
+    "purpose": "one GPU benchmark at a time; acquire through flashrsi/v41-prefill/leased_run.sh, which refuses without a granted lease and without enough time left"
+   }
   }
  ]
 }
