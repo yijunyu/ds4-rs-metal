@@ -310,3 +310,73 @@ lane's `ds4-server` was running on this box (another session, another model, por
 8811). It was left alone -- shared box, never kill unowned work -- but it means the
 54% spread is **not** cleanly "the regime's". Separating regime from neighbour load
 needs exclusive access, or concurrent load recorded beside every row.
+
+---
+
+## Rounds 48-49: the band, and the read measured instead of derived
+
+### The band (round 48, 5 consecutive identical runs)
+
+233.6, 264.9, 224.6, 227.0, 230.7 -- mean **236.2**, half-width **0.0853**. Four of
+five sit inside +/-2%; 264.9 is the single high value and is **not dropped**, because
+discarding a point from n=5 without a cause manufactures the band one wants.
+
+**A half-width of 8.5% means a single-pair KPI comparison resolves only effects above
+about 17%.** That is why three earlier rounds were voided wrongly: the band they were
+judged against, +/-2.2%, was computed by pooling values taken under *different*
+conditions, and 173.3 -- which lies entirely outside this sequence's range -- was one
+of them.
+
+**The campaign's apparent progress does not survive this.** The controlled mean is
+236.2 against a recorded baseline of **261.0**, and 261.0 sits *inside* the observed
+range. Baseline and current are statistically indistinguishable: **after 47 rounds
+there is no measurable KPI movement in either direction.** The "+11" reported earlier
+came from comparing 277.1, a value at the *top* of the range, against another single
+value.
+
+All five runs had **no neighbouring `ds4-server`**, so the spread is not another lane's
+load -- a hypothesis raised in this session and withdrawn here.
+
+### The read, measured (round 49)
+
+The main thread's 9,097 prefill samples decompose **with nothing left over**:
+
+| frame | samples | share |
+|---|---|---|
+| `madvise` (three tensor sites) | 7,923 | **87.1%** |
+| `commit_wait_gpu_us` | 583 | **6.4%** |
+| `chunk_attn_core_comp_idx` | 359 | 3.9% |
+| `chunk_pool_bind` (fill) | 161 | 1.8% |
+| `commit_wait_stage` | 62 | 0.7% |
+| misc (dealloc, drop) | 9 | 0.1% |
+
+The largest non-read frame is a **wait**: the main thread spends 6.4% waiting for GPU
+completion while the GPU does **0.3-0.7%** of the stage's work, so that wait is
+submission and completion latency, not compute. Worth ~21 s. **A real lever, and a
+small one.**
+
+A guess registered in this round's prediction was wrong in the way registering it was
+meant to catch: `iokit_user_client_trap` was ranked first, from round 40's
+top-of-stack list -- **which pooled every thread.** It does not appear on the main
+thread at all.
+
+### What this overturns
+
+An earlier split in this file -- 237 s of read plus 60-92 s of overhead -- came from
+**subtracting a read time derived as 147.06 GB / 0.62 GB/s.** The sample measures the
+split directly. At 87.1% of measured totals of 296.6-337.7 s the read is **258-294 s,
+and everything else is only ~43 s.**
+
+**The target's entire budget is 236.4 s. The read alone exceeds it by 22-58 s.**
+
+So in this regime the target is unreachable **independently of overhead** -- zeroing
+all 43 s still misses -- and both read axes were already closed: not faster (0.51-0.62
+GB/s against sequential `dd`'s 0.958 is the access pattern's ceiling), not smaller
+(the full 256-expert union is needed).
+
+### The one thing that is not closed
+
+Every arm above carries `DS4_SLAB_NOCACHE=1`, which `kpi_prefill_ms.sh` **does not
+set**. The regime the KPI actually specifies has never been measured. Round 50 measures
+it, and its own falsifier is that a clean mean inside 216-256 would make **every
+regime caveat in this file noise**.
