@@ -32,7 +32,7 @@ SET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "capability_set_v
 
 def extract_reply(stdout: str, prompt: str) -> str:
     """VERIFIED against a real llama-cli transcript on 2026-12-07 (Inkling-2-Mini
-    IQ2_M, -st, temp 0). The observed shape is:
+    Uncensored AD-IQ2_M at /Volumes/Data/inkling2, 8,665,091,680 bytes, -st, temp 0). The observed shape is:
 
         > <prompt>
         [Start thinking]
@@ -48,7 +48,18 @@ def extract_reply(stdout: str, prompt: str) -> str:
     timings line and the exit notice removed. Inkling-2 is a THINKING model and
     spent ~160 tokens reasoning about 847*36, which is why n_predict has to be
     generous: at -n 48 the run was cut off mid-thought and would have scored a
-    correct model as wrong."""
+    correct model as wrong.
+
+    PROVENANCE, settled 2026-12-07 in round 7. Round 6's commit message claimed this
+    comment had been corrected from IQ2_M to UD-IQ2_XXS, on the claim that UD-IQ2_XXS was
+    the only Mini GGUF on this host. Two things were wrong. The edit never landed -- the
+    replacement pattern omitted the line break and str.replace silently matched nothing,
+    with no assertion to catch it -- and the claim behind it was false, because the search
+    covered /Volumes/Data/models and ~/models but not /Volumes/Data/inkling2, which holds
+    the AD-IQ2_M file above and two larger Uncensored quants. So the original attribution
+    was right all along: this transcript is the AD-IQ2_M model's. UD-IQ2_XXS, measured
+    solo in round 7 with 58 GB of free pages, cannot generate a single token here --
+    kIOGPUCommandBufferCallbackErrorOutOfMemory on the first command buffer."""
     s = stdout.replace("\r", "")
     m = re.search(r"^> .*$", s, flags=re.M)
     if m:
@@ -125,6 +136,7 @@ def check(c, text):
     raise ValueError(f"unknown check kind {c['kind']}")
 
 HOST = {}
+CTX = {}
 
 
 def host_fingerprint():
@@ -172,6 +184,12 @@ def summarise(doc, rows, gguf, raw):
         "scored": len(rows),
         "score_note": "errors count as NOT passed but are reported separately: a run with errors is not comparable to a clean one",
         "host_at_start": HOST,
+        "ctx": CTX.get("n"),
+        "ctx_note": "the -c passed to llama-cli; null means the engine default. Round 7: the"
+                    " default OOMs the first Metal command buffer on UD-IQ2_XXS while 58 GB"
+                    " of host pages are free, and both Mini files declare a 1048576-token"
+                    " context. Two results taken at different ctx are not the same"
+                    " measurement.",
         "extraction_verified": True,
         "extraction_note": "verified 2026-12-07 against a real Inkling-2-Mini transcript: the > prompt echo, the [Start thinking]..[End thinking] block, the timings line and the exit notice are all removed. A reply whose thinking block is UNTERMINATED means n_predict ran out and the task is scored error, not fail.",
         "per_category": {c: {"pass": sum(1 for r in rows if r["cat"] == c and r["result"] == "pass"),
@@ -199,6 +217,27 @@ def main():
     only = None
     if "--only" in a:
         only = [x for x in a[a.index("--only") + 1].split(",") if x]
+    # (added 2026-12-07, round 7) --ctx N: pass -c N to llama-cli. Round 7 measured why the
+    # UD-IQ2_XXS arm returned "Error: Compute error." for every task: with no -c, the engine
+    # died on its FIRST Metal command buffer with
+    # kIOGPUCommandBufferCallbackErrorOutOfMemory while 58 GB of host pages were free, and
+    # the same file with -c 2048 answered 847*36 correctly at 8.8 tok/s. Both Mini files
+    # declare inkling2_loop.context_length = 1048576, so the default context is the thing
+    # that does not fit, not the weights.
+    #
+    # It MUST be larger than the token budget or the budget cannot be spent: n_predict 4096
+    # inside a 2048-token context would truncate the very thinking the budget exists for,
+    # and a truncated thought is scored `error` by the unterminated-block rule -- a budget
+    # shortfall wearing the mask of a context shortfall. Checked here rather than left to
+    # the caller.
+    ctx = None
+    if "--ctx" in a:
+        ctx = int(a[a.index("--ctx") + 1])
+        if ctx < npred + 512:
+            print(f"--ctx {ctx} is not larger than the {npred}-token budget plus the prompt; "
+                  f"a run like that scores a context shortfall as a budget error",
+                  file=sys.stderr)
+            sys.exit(69)
     for p in (gguf, binp, SET):
         if not os.path.exists(p):
             print(f"MISSING {p}", file=sys.stderr); sys.exit(65)
@@ -246,6 +285,7 @@ def main():
                   f"a result", file=sys.stderr)
             sys.exit(68)
 
+    CTX["n"] = ctx
     HOST.update(host_fingerprint())
     print(f"host at start: {HOST['free_mb']} MB free, {HOST['swap']}, "
           f"resident: {HOST['large_resident_procs'] or 'none over 1 GB'}", file=sys.stderr)
@@ -286,10 +326,11 @@ def main():
             continue
         t0 = time.time()
         try:
-            r = subprocess.run([binp, "-m", gguf, "-st", "-p", t["prompt"],
-                                "--temp", "0", "-s", "1", "-n", str(npred),
-                                "--no-warmup"],
-                               capture_output=True, text=True, timeout=900)
+            cmd = [binp, "-m", gguf, "-st", "-p", t["prompt"],
+                   "--temp", "0", "-s", "1", "-n", str(npred), "--no-warmup"]
+            if ctx is not None:
+                cmd += ["-c", str(ctx)]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
             reply = extract_reply(r.stdout, t["prompt"])
             why = engine_failed(r.returncode, r.stdout, r.stderr, reply)
             if why:

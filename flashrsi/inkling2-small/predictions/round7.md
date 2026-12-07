@@ -60,3 +60,50 @@ down. That is exactly the gap the new `host_at_start` field closes from this rou
   reading was taken in instead of guessing about it.
 - `--only` is selection only: `n_tasks` stays 20 and `scored` says how many ran, so a probe
   cannot be read as a result.
+
+## Stage A result, and the prediction for stage B (written before stage B ran)
+
+**Stage A refuted the contention explanation.** `ar1` alone, with 58 GB of free pages and
+only another lane's `glm53_token` (31 GB) on the box, returned `Error: Compute error.` again
+in 68 s. The new classification scored it `error`, not `fail`, and the new `stderr_tail`
+carried what the old runner threw away:
+
+```
+decode() failed: Compute error.
+ggml_metal_synchronize: error: command buffer 0 failed with status 5
+error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)
+```
+
+So the engine dies on its **first** Metal command buffer, out of GPU memory, while the host
+has 58 GB free. Contention is refuted as the cause of round 6's void run, exactly as the
+falsifier written above said it would be.
+
+**Probe P1 found the cause.** The same file, same binary, one prompt, `-c 2048`: it answered
+`30492` correctly at 8.8 tok/s. Both Mini files declare
+`inkling2_loop.context_length = 1048576`, and the runner never passed `-c`, so the engine's
+default context -- not the 8.5 GB of weights -- is what does not fit. Artifact:
+`runs/r7_p1_ctx2048.diag.txt`.
+
+**Instrument consequence**: `--ctx N` now reaches `llama-cli` as `-c N` and is recorded in
+the result file, and it REFUSES a context that is not larger than the token budget (exit 69)
+-- a 4096-token budget inside a 2048-token context would truncate the thinking the budget
+exists for, and the unterminated-block rule would then score a context shortfall as a budget
+error. Proved: exit 69 for `--ctx 2048`, and `-c 8192` verified to reach the binary's argv.
+
+### Stage B prediction
+
+- primary: with `--ctx 8192`, **passes in [17, 20] and errors in [0, 2]**. A band, and wider
+  on the low side than the pre-stage-A band of [18, 20], because this arm is now known to
+  have never produced a scored answer on this host: the only evidence for it is one prompt.
+- secondary: **no task returns an engine failure.** If any does, the context fix is partial
+  and the next question is which allocation still does not fit, not how capable the model is.
+- falsifier: **passes < 17** means the UD-IQ2_XXS quantisation is materially weaker than the
+  AD-IQ2_M one at the same tasks, which would be a finding about the quantisation and must
+  be reported as one, with the caveat below.
+- **not comparable, stated before the numbers exist**: the other session's AD-IQ2_M arm
+  scored 19/20 at the engine's DEFAULT context. This arm will run at 8192. Two runs at
+  different context sizes are not the same measurement, and for a clean comparison the
+  AD arm has to be re-run at 8192 as well. Until it is, a 19-vs-N comparison is not quoted,
+  and the honest statement is per-arm.
+- not claimed: any tok/s figure (another lane holds 31 GB), and nothing about Inkling-2-Small,
+  which remains unmeasurable on this host.

@@ -1,0 +1,43 @@
+leased_run: RE-ENTRY. acquire refused with: crsi: device: ultrahub has 0 free chip(s) of 1, but inkling2-small needs 1; held: chip 0: 1294/131072 MB used. A free slot in the pool is not a free chip on the host.
+leased_run: inkling2-small holds the slot on ultrahub until 2026-12-07T20:42:48Z
+leased_run: reason given: round 7 diagnosis probe P1: one prompt, looking only at whether the engine generates at all; no score and no rate claimed
+leased_run: 61m of lease left, need 8m -- proceeding (reentry=1)
+
+
+Loading model... |-\|/-\|/-\|/-\|/-\|/-\|/-\|/-\|/-\|/-\|/-\|/-\|/ 
+
+▄▄ ▄▄
+██ ██
+██ ██  ▀▀█▄ ███▄███▄  ▀▀█▄    ▄████ ████▄ ████▄
+██ ██ ▄█▀██ ██ ██ ██ ▄█▀██    ██    ██ ██ ██ ██
+██ ██ ▀█▄██ ██ ██ ██ ▀█▄██ ██ ▀████ ████▀ ████▀
+                                    ██    ██
+                                    ▀▀    ▀▀
+
+build      : b1-225a534
+model      : /Volumes/Data/models/inkling-2/Inkling-2-Mini-UD-IQ2_XXS-mainline/Inkling-2-Mini-UD-IQ2_XXS-mainline.gguf
+ftype      : IQ2_XXS - 2.0625 bpw
+modalities : text
+
+available commands:
+  /exit or Ctrl+C     stop or exit
+  /regen              regenerate the last response
+  /clear              clear the chat history
+  /read <file>        add a text file
+  /glob <pattern>     add text files using globbing pattern
+
+
+
+> Compute 847 * 36. Reply with only the number.
+
+[Start thinking]
+
+The user wants only the number. Compute 847*36. 800*36=28800. 47*36=1692 (40*36=1440, 7*36=252, total 1692). Sum=30492. Check: 847*30=25410, 847*6=5082, sum=30492. Reply only number.
+[End thinking]
+
+30492
+
+[ Prompt: 41.0 t/s | Generation: 8.8 t/s ]
+
+
+Exiting...

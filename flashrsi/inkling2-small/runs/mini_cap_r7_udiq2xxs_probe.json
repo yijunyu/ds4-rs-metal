@@ -1,0 +1,59 @@
+{
+ "model": "/Volumes/Data/models/inkling-2/Inkling-2-Mini-UD-IQ2_XXS-mainline/Inkling-2-Mini-UD-IQ2_XXS-mainline.gguf",
+ "set_sha256": "a3d7808f109ce936a8017f2b48ca4f98c35f89647f014292efa39df104cf73ab",
+ "n_tasks": 20,
+ "passed": 0,
+ "failed": 0,
+ "errors": 1,
+ "score": 0.0,
+ "scored": 1,
+ "score_note": "errors count as NOT passed but are reported separately: a run with errors is not comparable to a clean one",
+ "host_at_start": {
+  "utc": "2026-12-07T19:38:42Z",
+  "pages_free": "3719016",
+  "free_mb": 58109.6,
+  "swap": "total = 13312.00M  used = 12036.25M  free = 1275.75M  (encrypted)",
+  "large_resident_procs": "./target/release/examples/glm53_token=31.0GB",
+  "note": "captured at run start, not per task; a co-tenant can appear or leave mid-run"
+ },
+ "extraction_verified": true,
+ "extraction_note": "verified 2026-12-07 against a real Inkling-2-Mini transcript: the > prompt echo, the [Start thinking]..[End thinking] block, the timings line and the exit notice are all removed. A reply whose thinking block is UNTERMINATED means n_predict ran out and the task is scored error, not fail.",
+ "per_category": {
+  "arith": {
+   "pass": 0,
+   "n": 1
+  },
+  "code": {
+   "pass": 0,
+   "n": 0
+  },
+  "format": {
+   "pass": 0,
+   "n": 0
+  },
+  "logic": {
+   "pass": 0,
+   "n": 0
+  },
+  "premise": {
+   "pass": 0,
+   "n": 0
+  },
+  "recall": {
+   "pass": 0,
+   "n": 0
+  }
+ },
+ "rows": [
+  {
+   "id": "ar1",
+   "cat": "arith",
+   "result": "error",
+   "why": "engine failure signature in transcript: 'Error: Compute error.'",
+   "reply": "Error: Compute error.",
+   "stderr_tail": "lots: decode() failed: Compute error.\n1.04.791.769 E ggml_metal_synchronize: error: command buffer 0 failed with status 5\n1.04.791.776 E error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)\n1.04.792.269 E ggml_metal_synchronize: error: command buffer 0 failed with status 5\n1.04.792.272 E error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)\n",
+   "secs": 68.2,
+   "tps": 0.0
+  }
+ ]
+}
