@@ -85,3 +85,32 @@ The extractor comment claimed the verified transcript came from "Inkling-2-Mini 
 There is no IQ2_M Mini on this host; the only Mini GGUF is UD-IQ2_XXS, 8,486,237,632 bytes.
 The comment now names the file that exists. This changes no measurement, but the earlier
 19/20 figure is hereby attributed to UD-IQ2_XXS, not to a quant that was never present.
+
+---
+
+# Declared while the run is in flight, 19:25Z -- a contamination risk, before the result
+
+Two capability-shaped runs are on this GPU at once:
+
+- pid 18911, **mine**: `Inkling-2-Mini-Uncensored-AD-IQ2_M.gguf`, prompt `Compute 847 * 36`.
+- pid 17595, **not mine**: `Inkling-2-Mini-UD-IQ2_XXS-mainline.gguf`, prompt `A file is 19...`
+  -- another lane running a different Mini variant on similar tasks. It took no lease.
+
+This campaign holds the lease; the other run does not, and the lease cannot exclude it. That
+is the structural finding recorded earlier, now biting in the other direction.
+
+**Why it matters here, and it is not only about timing.** The runner puts a **900 s timeout**
+on each engine call and scores a task that exceeds it with `generation timeout 900 s`.
+Contention can therefore turn a task that would have PASSED into a timeout, and a timeout
+read as a capability result would be wrong. So:
+
+- **any task scored as a timeout in this run is void**, not a capability finding, and must be
+  re-run alone before it is counted either way;
+- a pass is still a pass -- contention does not make a deterministic checker accept a wrong
+  answer;
+- so this run can only UNDERSTATE the score, never overstate it. A 20/20 would stand; a
+  19/20 with a timeout would not.
+
+Also: the lease has **81 minutes** left and the runner's own comment notes that twenty tasks
+at up to 900 s each can outlast a lease window. If the run outlives the lease, that is
+recorded as what happened rather than quietly accepted, as in rounds 1 and 2.
