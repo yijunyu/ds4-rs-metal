@@ -118,5 +118,25 @@
       "accept Mini as the practical answer and run the DS4-V4.1-Flash arm against IT, with the different-model caveat carried",
       "close the campaign on the derived result"
     ]
+  },
+  "measured_tensor_breakdown_2026_12_07": {
+    "method": "headers only, all five shards, 1092 tensors, per-dtype byte sum; self-checking because the sum equals the byte-verified file total 190,584,243,104",
+    "experts_gb": 184.7,
+    "non_expert_gb": 5.8,
+    "per_expert_per_layer_mb_blk0": 9.54,
+    "active_per_token_gb": 3.66,
+    "expert_tensors": 96,
+    "expert_tensor_names": [
+      "blk.N.ffn_down_exps.weight",
+      "blk.N.ffn_gate_up_exps.weight (FUSED gate+up, ne=[4608,4608,384])"
+    ],
+    "expert_dtypes": [
+      "IQ2_S",
+      "IQ2_XXS",
+      "IQ3_XXS",
+      "IQ4_XS"
+    ],
+    "supersedes": "the earlier experts_gb 151.0, non_expert_gb 39.6 and 3.15 GB per token under kpi_unmeasurable_on_this_host, which were derived from an ASSUMED 8.2 MB per expert and never measured. The 190.6 GB total was always byte-verified and is unchanged, so every conclusion resting on it stands; the corrected parts make the case sharper because the experts alone are 184.7 GB.",
+    "contiguity": "one expert's data IS a contiguous byte range: the expert index is the slowest-varying dimension on every _exps tensor, and ne0 is block-aligned for every expert dtype. This is what the streaming design rests on."
   }
 }

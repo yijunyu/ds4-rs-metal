@@ -280,3 +280,41 @@ sustained in 9.5-12.4 MB random reads.** That is arithmetic on measured quantiti
 one named assumption, not a measurement of the drive -- and measuring the drive and the
 routing distribution is the next thing worth doing, because if the requirement holds, path
 (1) would deliver a working engine that still misses the target.
+
+---
+
+# CORRECTION, 2026-12-07 22:20Z -- three numbers used all day were wrong
+
+Measured from the **tensor table** of all five shards (1,092 tensors, headers only), by
+`flashrsi/inkling2-stream/gguf_inventory.py` in the private tree. The accounting is
+self-checking: the per-dtype byte sum is **190.6 GB, equal to the byte-verified file
+total**, so nothing is unaccounted for.
+
+| used all day | MEASURED | source of the error |
+|---|---|---|
+| experts **151 GB** | **184.7 GB** | derived from an assumed 8.2 MB per expert |
+| non-expert **39.6 GB** | **5.8 GB** | the residue of that wrong expert figure |
+| active per token **3.15 GB** | **≈3.66 GB** | same assumption, propagated |
+| per expert **8.2 MB** | **9.54 MB** (blk.0; varies by layer, four dtypes) | never measured until now |
+
+The expert tensors are `ffn_down_exps` (IQ3_XXS at blk.0) and **`ffn_gate_up_exps`**, which
+is **fused** -- gate and up in one tensor, `ne = [4608, 4608, 384]` -- so there are 2
+expert tensors per block and 96 in all, not 3 and 144. Expert dtypes across the model:
+**IQ2_S, IQ2_XXS, IQ3_XXS, IQ4_XS**, a mixed UD quant.
+
+**What this does NOT change.** The model is 190,584,243,104 bytes, byte-verified, against
+128 GB; that figure was always measured and is untouched. Every conclusion that rests on
+it stands: the first-command-buffer out-of-memory, the host allocation on the CPU path, the
+sum over every `--n-cpu-moe` split, and the stop condition.
+
+**Where it makes the case sharper.** Round 5's derivation wrote the split as
+`N x 3.15 + (48-N) x 3.15 + 39.6`. The sum was right by construction but the parts were
+wrong, and the corrected parts are more decisive, not less: **the experts ALONE are
+184.7 GB**, so no placement of them fits a 128 GB machine, and the GPU-side remainder is
+5.8 GB rather than 39.6 GB -- which means the failure was never about the non-expert
+weights crowding the device.
+
+**Historical files are deliberately NOT rewritten.** `predictions/round*.md` and the
+`sim.json` entries record what was predicted and believed when each round ran; correcting
+them in place would misrepresent the record. This correction is appended where it is read
+forward from.
