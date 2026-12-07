@@ -2249,6 +2249,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "spec.jsons target_v5_conditional has waited since round 29 for an I/O busy fraction, and the only one ever fed to it came from an instrument that could not see 93% of the I/O",
+      "attempts": [
+        {
+          "action": "compute the busy fraction and the idle-derived target from the clean-normalised sampling profile and apply the conditional as written",
+          "rationale": "the spec already wrote the rule for setting this target, so the honest act is to feed it the right measurement rather than to argue a number",
+          "predicted": {
+            "detail": "written before computing (round55.md): predicted the conditionals idle-derived target at +268, band 260-275, from the clean-normalised main-thread shares over 9097-583=8514 samples. Falsifiers: a busy fraction below 0.85 licenses a raise and the campaign reopens on real idle time; an idle-derived target above 324 would mean retiring 324 in round 28 was the error, reversing this sessions whole reading; a result below the demonstrated floor of 246.7 would mean the conditional cannot be applied as written",
+            "direction": "up",
+            "magnitude": "+268",
+            "metric": "the target spec.jsons target_v5_conditional yields from the measured idle time"
+          },
+          "observed": {
+            "delta": "+268.2",
+            "detail": "HIT, BUT A WEAK ONE, AND THE CONDITIONAL ANSWERS ITSELF. Clean-normalised over 8514 samples: madvise 7923 = 93.1%, attention 359 = 4.2%, fill 161 = 1.9%, stage wait 62 = 0.7%, misc 9 = 0.1%. So the I/O BUSY FRACTION IS 0.931 and idle is 0.069; at the clean mean of 309.3 ms/token the read-only time is 287.8 ms, a KPI of 268.2 against a predicted 268. THE HIT IS WEAK EVIDENCE AND I SAY SO: this is the same arithmetic I had already sketched as ~267 in round 51, so predicting its output is a self-consistency check, not an independent test. THE RULE RESOLVES ITSELF: 0.931 is not well under 1.0, so the conditional REFUSES a raise, and the target stays at the demonstrated floor -- which, re-measured in the KPIs own arm over five flagless runs, is 246.7 and not 261.0.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "268.2 IS NOT A TARGET I ADOPT, AND THE CONDITIONAL DOES NOT ADOPT IT EITHER. It is what the rule WOULD set if a raise were licensed, and the same measurement that produces it, busy 0.931, is what refuses the licence. It is the CEILING of this configuration: reaching it means removing every non-read microsecond including the 4.2% attention compute, and a 4% lever cannot be graded by a KPI with a +/-7% half-width. SO THE SPECS OWN RULE, FED THE NUMBER IT HAS BEEN WAITING FOR SINCE ROUND 40, CLOSES THE CAMPAIGN DEVICE-BOUND AT THE DEMONSTRATED FLOOR -- the same verdict round 28 reached, now resting on the right instrument instead of a pread wrapper that could not see 93% of the I/O. The recommendation I hand over, and it is a recommendation: set target_value to 246.7 with its arm and half-width recorded beside it, keep 268.2 as the configurations ceiling for reference, and retire 261.0 to a reading. WHETHER TO DO THAT, to spend rounds at 4% granularity on deterministic observables instead of this KPI, or to close the lane, IS THE USERS CALL. The round-52 stop condition remains fired on its own terms; I take no further KPI attempts.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "5",
+              "rows_killed": "the 17.2% busy fraction from round 29: it wrapped pread_span and could not see the 93% in madvise",
+              "suite": "arithmetic on the round-40 sampling profile, clean-normalised, applied to spec.jsons target_v5_conditional; no run spent",
+              "target_value": 261
+            },
+            "metric": "the target spec.jsons target_v5_conditional yields from the measured idle time",
+            "value": 268.2,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 55
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
