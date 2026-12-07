@@ -2044,6 +2044,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "26 rounds of arms carried three flags the KPI script does not set, so the campaign had never graded in the regime its own KPI specifies",
+      "attempts": [
+        {
+          "action": "five consecutive runs of the KPI script with no added flags, the round-48 protocol with one variable changed",
+          "rationale": "removing flags the instrument never asked for is not a goal change but reading the instrument as written, and it was the last thing standing between the campaign and a verdict",
+          "predicted": {
+            "detail": "written before measuring (round50.md): every arm from round 24 on carried DS4_SLAB_NOCACHE=1, DS4_EXPERT_MADVISE=0 and DS4_MXFP4_MM_ID=1, none of which kpi_prefill_ms.sh sets, so for 26 rounds the campaign graded in a regime its own KPI does not specify. Predicted a clean 5-run mean of +290, band 240-400, reasoning that a clean arm showed per-fill rates of 1.95-2.27 GB/s against sequential dds 0.958 but a 156 GB model on a 137 GB machine cannot hold its working set so the help must be partial. Falsifiers: a clean mean inside 216-256 means the NOCACHE distinction does not matter and every regime caveat I attached to this campaigns numbers for a dozen rounds was noise; above 324 means the target is reachable in its own regime; above 400 means the KPI is a cache-history metric",
+            "direction": "up",
+            "magnitude": "+290",
+            "metric": "mean KPI over 5 consecutive clean runs, no added flags"
+          },
+          "observed": {
+            "delta": "+246.7",
+            "detail": "THE REGIME FALSIFIER FIRED, AGAINST ME. Five clean runs: 250.3, 228.7, 262.1, 228.9, 263.4. Mean 246.7, half-width 0.0703. The cold mean was 236.2 with half-width 0.0853: the means differ by 4.4% and the two value RANGES overlap almost completely, 224.6-264.9 against 228.7-263.4. So DS4_SLAB_NOCACHE does not matter to this KPI, and the regime caveat I attached to this campaigns numbers for a dozen rounds -- and repeatedly raised to the user as a goal-level question THEY had to settle -- was noise I manufactured. My magnitude was inside the band but 43 too high, for the reason the prediction named as its own weakness: I weighted per-fill rates of 1.95-2.27 GB/s that come from per-fill timing, not from an effective whole-pass rate.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE CAMPAIGNS CEILING, NOW IN THE KPIS OWN REGIME. At the clean mean the prefill is 309.3 ms/token, of which the read is 87.1% = 269.4 ms/token, leaving 39.9 ms/token of everything else. ZEROING ALL OF IT gives 269.4 ms/token, a KPI of about 287. THE TARGET 324 REQUIRES 232.6 ms/token FOR THE WHOLE PREFILL, so even a total win on every non-read frame falls 37 SHORT, and closing that would need the read itself 13.7% faster -- which rounds 43-45 closed on both axes (not faster: 0.51-0.62 GB/s against sequential dds 0.958 is the access patterns ceiling; not smaller: the full 256-expert union is needed). THE TARGET IS UNREACHABLE IN THIS CONFIGURATION, and that verdict now rests on the KPI as written rather than on an arm I chose. SEPARATELY, A SCOPE CORRECTION I OWE: I reported in round 48 that 47 rounds produced no measurable movement, comparing 236.2 against 261.0 as a baseline. 261.0 is NOT the baseline -- spec.json gives 556 ms/token, which is the formulas own BASE_MS, so the baseline is KPI 0, and 261.2/261.0 is a mid-campaign measurement. The campaign moved 0 -> ~247, i.e. 76% of the way to 324 and a 45% faster prefill. What is flat is its last ~20 rounds: every value from mid-campaign on lies inside one band, 224-277. The claim was right about the late rounds and wrong about the campaign. WHAT IS LEFT: commit_wait_gpu_us at 6.4%, about 21 ms/token, worth ~21 KPI points and not enough to reach the target. Whether to spend rounds on a lever that cannot close the gap, or to re-derive the target, is the users call and not mine.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "5",
+              "rows_killed": "the regime distinction itself: DS4_SLAB_NOCACHE changes this KPI by 4.4%, inside its own band",
+              "suite": "5 consecutive kpi_prefill_ms.sh runs with NO added flags, load and neighbour count per row",
+              "target_value": 324
+            },
+            "metric": "mean KPI over 5 consecutive clean runs, no added flags",
+            "value": 246.7,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 50
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
