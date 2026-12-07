@@ -10895,8 +10895,14 @@ impl V41Bridge {
         Ok(buf)
     }
 
-    fn indexer_score_one_with_key(
+    /// Encode the (optionally chained) indexer score and the fused top-k into `cb`.
+    /// `kept`: the score and top-k buffers are read on the host only later (the
+    /// batched indexer's second pass), so they must not come from the recycling
+    /// pool, which a wait in between may hand to another stage.
+    #[allow(clippy::too_many_arguments)]
+    fn indexer_encode_select(
         &self,
+        cb: &metal::CommandBufferRef,
         q: &[f32],
         weights: &[f32],
         key_cache: &[f32],
@@ -10907,7 +10913,8 @@ impl V41Bridge {
         scale: f32,
         chain: Option<IndexerChain<'_>>,
         fuse_top: Option<u32>,
-    ) -> Result<(Vec<f32>, Option<Vec<i32>>)> {
+        kept: bool,
+    ) -> Result<IndexerOut> {
         if chain.is_none() && q.len() != (n_head * head_dim) as usize {
             bail!("indexer score: {} q floats for {n_head} x {head_dim}", q.len());
         }
@@ -10942,12 +10949,15 @@ impl V41Bridge {
             Some(b) => b.clone(),
             None => mk(key_cache),
         };
-        let sbuf = self.out_buffer(n_rows as u64 * 4, shared);
+        let sbuf = if kept {
+            self.out_buffer_kept(n_rows as u64 * 4, shared)
+        } else {
+            self.out_buffer(n_rows as u64 * 4, shared)
+        };
         let max = pso.max_total_threads_per_threadgroup() as u64;
         if 32 * 4 > max {
             bail!("the direct indexer score pipeline caps at {max} threads, under his 128");
         }
-        let cb = self.command_buffer_at("indexer_score");
         // Stages one to three, when the caller chained them: q matvec, then the rope
         // and quantize over its result, then the per-head weight matvec. Each opens
         // its own encoder, which is what orders them.
@@ -11026,7 +11036,7 @@ impl V41Bridge {
                     let start = (blk * nth) as usize;
                     let end = ((blk + 1) * nth).min(n_rows as u64) as usize;
                     let want = if npr == 1 { top } else { (top as usize).min(end - start) as u32 };
-                    match self.encode_argsort_block(cb, &sbuf, start as u64 * 4, (end - start) as u32, want)? {
+                    match self.encode_argsort_block(cb, &sbuf, start as u64 * 4, (end - start) as u32, want, kept)? {
                         Some(b) => blocks.push((start, want, b)),
                         None => {
                             ok = false;
@@ -11038,12 +11048,13 @@ impl V41Bridge {
             }
             None => None,
         };
-        cb.commit();
-        self.wait_and_charge_gpu(&cb);
-        self.wait_deferred();
-        if cb.status() == metal::MTLCommandBufferStatus::Error {
-            bail!("the indexer score command buffer failed");
-        }
+        Ok(IndexerOut { sbuf, n_rows, top_buf })
+    }
+
+    /// Read back what [`Self::indexer_encode_select`] wrote, after its buffer completed.
+    fn indexer_read(&self, o: &IndexerOut) -> (Vec<f32>, Option<Vec<i32>>) {
+        let (sbuf, n_rows) = (&o.sbuf, o.n_rows);
+        let top_buf = o.top_buf.as_ref().map(|(t, b)| (*t, b.as_slice()));
         let mut got = vec![0.0f32; n_rows as usize];
         unsafe {
             std::ptr::copy_nonoverlapping(
@@ -11064,7 +11075,7 @@ impl V41Bridge {
                 return read(&blocks[0].2, top as usize);
             }
             let mut merged: Vec<(f32, i32)> = Vec::new();
-            for (start, want, b) in &blocks {
+            for (start, want, b) in blocks {
                 for idx in read(b, *want as usize) {
                     let global = *start as i32 + idx;
                     merged.push((got[global as usize], global));
@@ -11074,7 +11085,70 @@ impl V41Bridge {
             merged.truncate(top as usize);
             merged.into_iter().map(|(_, i)| i).collect()
         });
-        Ok((got, ids))
+        (got, ids)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn indexer_score_one_with_key(
+        &self,
+        q: &[f32],
+        weights: &[f32],
+        key_cache: &[f32],
+        key_dev: Option<&metal::Buffer>,
+        n_rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        scale: f32,
+        chain: Option<IndexerChain<'_>>,
+        fuse_top: Option<u32>,
+    ) -> Result<(Vec<f32>, Option<Vec<i32>>)> {
+        let cb = self.command_buffer_at("indexer_score");
+        let o = self.indexer_encode_select(
+            cb, q, weights, key_cache, key_dev, n_rows, n_head, head_dim, scale, chain, fuse_top, false,
+        )?;
+        cb.commit();
+        self.wait_and_charge_gpu(&cb);
+        self.wait_deferred();
+        if cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the indexer score command buffer failed");
+        }
+        Ok(self.indexer_read(&o))
+    }
+
+    /// DS4_V41_BATCH_INDEXER, pass one: encode and COMMIT one slot's indexer score
+    /// and fused top-k, without waiting. The slots' buffers queue back to back and
+    /// [`Self::indexer_select_collect`] reads each after the queue drained it, so
+    /// N slots pay one wait instead of N.
+    #[allow(clippy::too_many_arguments)]
+    pub fn indexer_select_submit(
+        &self,
+        key_cache: &[f32],
+        key_dev: &metal::Buffer,
+        n_rows: u32,
+        n_head: u32,
+        head_dim: u32,
+        scale: f32,
+        chain: IndexerChain<'_>,
+        top: u32,
+    ) -> Result<IndexerPending> {
+        let cb = self.command_buffer_at("indexer_score");
+        let out = self.indexer_encode_select(
+            cb, &[], &[], key_cache, Some(key_dev), n_rows, n_head, head_dim, scale, Some(chain), Some(top), true,
+        )?;
+        cb.commit();
+        Ok(IndexerPending { cb: cb.to_owned(), out })
+    }
+
+    /// Pass two: wait for one submitted slot (free once a later one completed) and
+    /// read its scores and selection. Indices are None for a shape the fused sort
+    /// does not cover; the caller then sorts the scores itself.
+    pub fn indexer_select_collect(&self, p: IndexerPending) -> Result<(Vec<f32>, Option<Vec<i32>>)> {
+        self.wait_and_charge_gpu(&p.cb);
+        self.wait_deferred();
+        if p.cb.status() == metal::MTLCommandBufferStatus::Error {
+            bail!("the batched indexer score command buffer failed");
+        }
+        Ok(self.indexer_read(&p.out))
     }
 
     /// Encode one block of the descending argsort over a DEVICE score buffer into
@@ -11087,6 +11161,7 @@ impl V41Bridge {
         offset: u64,
         n: u32,
         top: u32,
+        kept: bool,
     ) -> Result<Option<metal::Buffer>> {
         if top == 0 || top > n {
             bail!("fused top-k: {top} of {n}");
@@ -11118,7 +11193,11 @@ impl V41Bridge {
             causal_start: 0,
             causal_ratio: 0,
         };
-        let obuf = self.out_buffer(top as u64 * 4, MTLResourceOptions::StorageModeShared);
+        let obuf = if kept {
+            self.out_buffer_kept(top as u64 * 4, MTLResourceOptions::StorageModeShared)
+        } else {
+            self.out_buffer(top as u64 * 4, MTLResourceOptions::StorageModeShared)
+        };
         let enc = cb.new_compute_command_encoder();
         self.set_pipeline(enc, &argsort);
         enc.set_bytes(
@@ -11625,6 +11704,20 @@ pub struct CompressorOut {
     pub score: Option<Vec<f32>>,
     /// `(indexer key, latent)`, both roped and quantized.
     pub published: Option<(Vec<f32>, Vec<f32>)>,
+}
+
+/// What one indexer score encode left on the device: the score buffer and, when
+/// the top-k was fused, the per-block sorted index buffers `(start, want, buf)`.
+pub struct IndexerOut {
+    sbuf: metal::Buffer,
+    n_rows: u32,
+    top_buf: Option<(u32, Vec<(usize, u32, metal::Buffer)>)>,
+}
+
+/// A slot's indexer, committed but not yet read (DS4_V41_BATCH_INDEXER).
+pub struct IndexerPending {
+    cb: metal::CommandBuffer,
+    out: IndexerOut,
 }
 
 /// The indexer's three stages before the score, to encode into its own command buffer.

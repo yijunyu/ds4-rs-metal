@@ -36,3 +36,20 @@ Gate: DS4_V41_BATCH_INDEXER=1, default off until measured.
 - C4 +3..+6% over the default at equal latency; byte identity unchanged.
 - falsifiers: cbs/call does not fall by >= 20; any sha change; B - A < +1.5% on two
   clean pairs.
+
+## Addendum before measuring (01:20Z) -- what was built, prediction re-stated
+Built: decode_step_batch's phase-A slot loop runs twice on indexer layers when
+DS4_V41_BATCH_INDEXER=1 (and the fused top-k is on). Pass 1 per slot: project, compressor,
+then v41_bridge indexer_select_submit -- encode chain + score + fused sorts and COMMIT,
+no wait (score/sort buffers are non-pooled so no later stage can recycle them). Pass 2 per
+slot: indexer_select_collect (wait on that slot's buffer; free after the first) then the
+unchanged gather / attention / output chain. Non-indexer layers and the flag-off path run
+one pass, as before.
+One submission per slot remains (each slot's compressor waits in between, so the four
+cannot share an uncommitted buffer safely); what is removed is three of the four WAITS
+per indexer layer and the GPU idling behind them.
+Re-stated prediction (replaces the CB-count line above):
+- cbs/call stays ~184 (+/-4); indexer_score site wall 34 -> <= 20 ms.
+- ms/call -10..-20 at round-40 latency; C4 +2..+5% over A (A = default, fused top-k on).
+- byte identity b3d28506bea89b19 on every B arm (else B void and the flag is wrong).
+- falsifiers: indexer_score wall drops < 8 ms; sha change; B - A < +1.5% on clean pairs.

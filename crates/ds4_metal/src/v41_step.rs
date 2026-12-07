@@ -2223,15 +2223,46 @@ pub fn decode_step_batch<T: StepTap>(
             metal::Buffer,
             Option<metal::CommandBuffer>,
         )> = Vec::new();
+        // DS4_V41_BATCH_INDEXER=1 (opt-in): on an indexer layer phase A runs in two
+        // passes. Pass 1 does every slot's project, compressor and indexer SUBMIT;
+        // pass 2 collects each slot's selection and runs its gather, attention and
+        // output chain. N slots then pay one indexer wait instead of N. Every value a
+        // slot computes is its own, so only the order of independent work changes.
+        let batch_indexer = n_tokens > 1
+            && std::env::var("DS4_V41_BATCH_INDEXER").as_deref() == Ok("1")
+            && std::env::var("DS4_V41_INDEXER_TOPK_FUSED").as_deref() != Ok("0")
+            && indexer.as_ref().map_or(false, |t| t.4);
+        struct SlotMid {
+            residual: Vec<f32>,
+            window_dev: metal::Buffer,
+            proj: crate::v41_bridge::HcProject,
+            attn_split: Vec<f32>,
+            norm: Vec<f32>,
+            pending: crate::v41_bridge::IndexerPending,
+        }
+        let mut mids: Vec<Option<SlotMid>> = (0..n_tokens).map(|_| None).collect();
+        let passes: &[u8] = if batch_indexer { &[1, 2] } else { &[0] };
+        for &pass in passes {
         for i in 0..n_tokens {
             let slot = slot_of[i];
             let state = &mut *states[i];
+            let (mut residual, window_dev, proj, attn_split, norm) = if pass == 2 {
+                let m = mids[i].take().context("batched indexer: no pass-one state for this slot")?;
+                let (scores, fused_ids) = bridge.indexer_select_collect(m.pending)?;
+                tap.see(pos, il, Stage::IndexScores, &scores)?;
+                state.selected_comp = match fused_ids {
+                    Some(ids) => ids,
+                    None => bridge.indexer_topk(&scores, n_comp.min(512))?,
+                };
+                (m.residual, m.window_dev, m.proj, m.attn_split, m.norm)
+            } else {
+            let mut pending_ix: Option<crate::v41_bridge::IndexerPending> = None;
             let engram_rows = engram_rows_per_slot[i];
             let pre_i: &mut Vec<f32> = pres[i];
             // Round 6 step 3: a slot whose mix+project ran in the layer's
             // batched pre-pass takes its residual, window and projection from
             // there; every other slot runs the per-slot code below unchanged.
-            let (mut residual, window_dev, proj) = if let Some((r, wb, mut p)) = pre_projected[i].take() {
+            let (mut residual, window_dev, mut proj) = if let Some((r, wb, mut p)) = pre_projected[i].take() {
                 if batch_project_open {
                     // The buffer the per-slot project would have returned: the
                     // batched one for the first slot (it opened nothing else,
@@ -2301,7 +2332,7 @@ pub fn decode_step_batch<T: StepTap>(
             )?;
             (residual, window_dev, proj)
             };
-            if let Some(back) = proj.cb_open {
+            if let Some(back) = proj.cb_open.take() {
                 // The project encoded nothing and handed the carrier straight
                 // back. Re-seating it is not bookkeeping: without it the slot
                 // would fall through with `carrier` empty, open a fresh buffer
@@ -2310,9 +2341,9 @@ pub fn decode_step_batch<T: StepTap>(
                 debug_assert!(proj.cb.is_none());
                 carrier = Some(back);
             }
-            let attn_split = proj.split;
-            let norm = proj.norm;
-            let qr = proj.qr;
+            let attn_split = std::mem::take(&mut proj.split);
+            let norm = std::mem::take(&mut proj.norm);
+            let qr = std::mem::take(&mut proj.qr);
             if need_host {
                 tap.see(pos, il, Stage::AttnNorm, &norm)?;
                 tap.see(pos, il, Stage::AttnSplit, &attn_split)?;
@@ -2464,70 +2495,110 @@ pub fn decode_step_batch<T: StepTap>(
                     (iq, iw)
                 };
                 let key_dev = bridge.sync_key_cache(slot, own, &state.index_cache[own], idx_dim)?;
-                let (scores, fused_ids) = if std::env::var("DS4_V41_INDEXER_TOPK_FUSED").as_deref() != Ok("0") {
-                    bridge.indexer_select_one_dev(
-                        &iq,
-                        &iw,
+                if pass == 1 {
+                    // DS4_V41_BATCH_INDEXER pass one: commit this slot's score + top-k and
+                    // move on; pass two reads it after the queue has drained every slot.
+                    pending_ix = Some(bridge.indexer_select_submit(
                         &state.index_cache[own],
                         &key_dev,
                         n_comp,
                         idx_heads,
                         idx_dim,
                         1.0 / 64.0,
-                        if idx_chained {
-                            Some(IndexerChain {
-                                q_weight: &iqw,
-                                q_kind: iqk,
-                                qr: &qr,
-                                qr_dim: shape.n_lora_q,
-                                w_weight: &ipw,
-                                w_kind: ipk,
-                                norm: &norm,
-                                norm_dim: d,
-                                pos,
-                                compressed: ratio != 0,
-                                quant_format: 2,
-                            })
-                        } else {
-                            None
+                        IndexerChain {
+                            q_weight: &iqw,
+                            q_kind: iqk,
+                            qr: &qr,
+                            qr_dim: shape.n_lora_q,
+                            w_weight: &ipw,
+                            w_kind: ipk,
+                            norm: &norm,
+                            norm_dim: d,
+                            pos,
+                            compressed: ratio != 0,
+                            quant_format: 2,
                         },
                         n_comp.min(512),
-                    )?
+                    )?);
                 } else {
-                    (bridge.indexer_score_one_dev(
-                        &iq,
-                        &iw,
-                        &state.index_cache[own],
-                        &key_dev,
-                        n_comp,
-                        idx_heads,
-                        idx_dim,
-                        1.0 / 64.0,
-                        if idx_chained {
-                            Some(IndexerChain {
-                                q_weight: &iqw,
-                                q_kind: iqk,
-                                qr: &qr,
-                                qr_dim: shape.n_lora_q,
-                                w_weight: &ipw,
-                                w_kind: ipk,
-                                norm: &norm,
-                                norm_dim: d,
-                                pos,
-                                compressed: ratio != 0,
-                                quant_format: 2,
-                            })
-                        } else {
-                            None
-                        },
-                    )?, None)
-                };
-                tap.see(pos, il, Stage::IndexScores, &scores)?;
-                state.selected_comp = match fused_ids {
-                    Some(ids) => ids,
-                    None => bridge.indexer_topk(&scores, n_comp.min(512))?,
-                };
+                    let (scores, fused_ids) = if std::env::var("DS4_V41_INDEXER_TOPK_FUSED").as_deref() != Ok("0") {
+                        bridge.indexer_select_one_dev(
+                            &iq,
+                            &iw,
+                            &state.index_cache[own],
+                            &key_dev,
+                            n_comp,
+                            idx_heads,
+                            idx_dim,
+                            1.0 / 64.0,
+                            if idx_chained {
+                                Some(IndexerChain {
+                                    q_weight: &iqw,
+                                    q_kind: iqk,
+                                    qr: &qr,
+                                    qr_dim: shape.n_lora_q,
+                                    w_weight: &ipw,
+                                    w_kind: ipk,
+                                    norm: &norm,
+                                    norm_dim: d,
+                                    pos,
+                                    compressed: ratio != 0,
+                                    quant_format: 2,
+                                })
+                            } else {
+                                None
+                            },
+                            n_comp.min(512),
+                        )?
+                    } else {
+                        (bridge.indexer_score_one_dev(
+                            &iq,
+                            &iw,
+                            &state.index_cache[own],
+                            &key_dev,
+                            n_comp,
+                            idx_heads,
+                            idx_dim,
+                            1.0 / 64.0,
+                            if idx_chained {
+                                Some(IndexerChain {
+                                    q_weight: &iqw,
+                                    q_kind: iqk,
+                                    qr: &qr,
+                                    qr_dim: shape.n_lora_q,
+                                    w_weight: &ipw,
+                                    w_kind: ipk,
+                                    norm: &norm,
+                                    norm_dim: d,
+                                    pos,
+                                    compressed: ratio != 0,
+                                    quant_format: 2,
+                                })
+                            } else {
+                                None
+                            },
+                        )?, None)
+                    };
+                    tap.see(pos, il, Stage::IndexScores, &scores)?;
+                    state.selected_comp = match fused_ids {
+                        Some(ids) => ids,
+                        None => bridge.indexer_topk(&scores, n_comp.min(512))?,
+                    };
+                }
             }
+            if pass == 1 {
+                mids[i] = Some(SlotMid {
+                    residual,
+                    window_dev,
+                    proj,
+                    attn_split,
+                    norm,
+                    pending: pending_ix.context("batched indexer: pass one submitted nothing")?,
+                });
+                continue;
+            }
+            (residual, window_dev, proj, attn_split, norm)
+            };
 
             let attended = n_comp.min(512);
             let comp_kv = if n_comp != 0 && !gather_chained {
@@ -2761,6 +2832,7 @@ pub fn decode_step_batch<T: StepTap>(
                 sel_was_chained,
                 logits_sep,
             });
+        }
         }
 
         if !deferred_router.is_empty() {
