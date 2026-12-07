@@ -1,291 +1,338 @@
 {
-  "campaign": "inkling2-small",
-  "entries": [
+ "campaign": "inkling2-small",
+ "entries": [
+  {
+   "root_cause": "Inkling-2-Small's decode rate on m1u had never been measured, and the campaign's target was borrowed from the retired engine's 6.492 tok/s without knowing what sets the rate here",
+   "attempts": [
     {
-      "root_cause": "Inkling-2-Small's decode rate on m1u had never been measured, and the campaign's target was borrowed from the retired engine's 6.492 tok/s without knowing what sets the rate here",
-      "attempts": [
-        {
-          "action": "Measured the read path feeding a llama-bench decode run under a granted lease: the model's volume and protocol, its throughput and transfer size during the run, the process's CPU share and residency, and the active bytes per token from the GGUF header",
-          "rationale": "If decode on a non-fitting model is bound by weight delivery, then the quantity that sets tok/s is the effective read bandwidth, which is a property of the access pattern and the bus rather than of the model. Measuring the read path therefore explains the rate instead of merely reporting it",
-          "predicted": {
-            "band": [
-              3.5,
-              7.5
-            ],
-            "basis": "6.492 scaled by active bytes per token, 3.4/4.0",
-            "magnitude": 5.5,
-            "metric": "decode_tok_s_median_of_5",
-            "secondary": {
-              "band": [
-                0.03,
-                0.3
-              ],
-              "magnitude": 0.12,
-              "metric": "relative_spread"
-            },
-            "want": "up"
-          },
-          "observed": {
-            "measured_instead": {
-              "active_bytes_per_token_gb": 3.15,
-              "cpu_share": 0.017,
-              "iops": 1290,
-              "read_rate_mb_s": 40,
-              "resident_gb": 0.0,
-              "transfer_kb": 31,
-              "volume": "/dev/disk8s1 USB"
-            },
-            "metric": "decode_tok_s_median_of_5",
-            "realised": [
-              "the two arms do not cache the same way and that asymmetry governs the result -- declared in round1.md before measuring, and it is the mechanism",
-              "decode on this model is bound by weight delivery, not compute: 1.7% CPU"
-            ],
-            "unrealised": [
-              "the 5.5 magnitude: it scaled a baseline that had an explicit 39.7 GB expert cache, while the same prediction file declared that cache absent here. Naming a confound and then predicting as though it were absent is an error, not a caveat",
-              "the registered falsifier named cold page-cache re-reads as the likely cause below 3.5; the page cache does thrash, but the operative cause is the 16 KB mmap fault granularity over USB, which yields 40 MB/s where the retired engine 4 MiB reads yielded 500-600",
-              "the active-bytes figure itself: predicted 4.0 GB per token, measured 3.15 from the header"
-            ],
-            "value": null,
-            "verdict": "inconclusive",
-            "why": "no tok/s was produced: the configured 384-token run needs about 10 hours at the measured delivery rate and was still in flight; it was not killed because Metal work may be in flight"
-          },
-          "provenance": {
-            "domain": "inkling2-small",
-            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
-            "policy": "claude-opus-5",
-            "round": 1
-          },
-          "source": "prospective",
-          "scope": "domain"
-        }
-      ]
-    },
-    {
-      "root_cause": "Round 1 produced no tok/s because the configured 384 tokens needed about ten hours, so the campaign needed to know whether a SHORT run is admissible -- i.e. whether the decode rate is flat in the number of tokens generated",
-      "attempts": [
-        {
-          "action": "Set the reader's token count from the measured device rate (n=8, r=1) and kept llama-bench's stderr so the phase could be identified, then ran it under a granted lease and watched the phase with ioreg -c AGXAccelerator",
-          "rationale": "If nothing is ever resident, no token benefits from a previous token's reads, so every token costs the same and a short run measures the same rate as a long one. That would make the band affordable. The claim is testable by comparing n=8 with n=16",
-          "predicted": {
-            "band": [
-              0.85,
-              1.15
-            ],
-            "basis": "3.15 GB per token at the 40 MB/s measured in round 1, about 79 s per token, so 8 tokens is about 11 minutes of generation",
-            "magnitude": 1.0,
-            "metric": "ratio_n16_over_n8",
-            "secondary": {
-              "band": [
-                0.004,
-                0.05
-              ],
-              "magnitude": 0.013,
-              "metric": "decode_tok_s_at_n8"
-            },
-            "want": "flat"
-          },
-          "observed": {
-            "hard_bound": {
-              "caveat": "END-TO-END including model load and a full re-read between passes; NOT a steady-state decode rate, and must not be quoted as one",
-              "end_to_end_tok_s_upper_bound": 0.0017,
-              "note": "warmup plus one repetition",
-              "seconds_elapsed": 9393,
-              "tokens_expected": 16
-            },
-            "metric": "ratio_n16_over_n8",
-            "phases_identified_by_gpu_counter": [
-              {
-                "gpu_pct": "0-1",
-                "mb_s": "109-228",
-                "phase": "load",
-                "transfer_kb": "480-916"
-              },
-              {
-                "gpu_pct": "93-98",
-                "minutes": 30,
-                "phase": "generation"
-              },
-              {
-                "gpu_pct": "0-1",
-                "phase": "re-read between passes",
-                "transfer_kb": "large"
-              },
-              {
-                "gpu_pct": "94-98",
-                "minutes": 20,
-                "phase": "generation"
-              }
-            ],
-            "realised": [
-              "a measurement in this configuration has no abort: SIGTERM could not be delivered to a process in state U, uninterruptible wait on USB page faults, so the size of a run must be affordable before it starts",
-              "the phase is identifiable without privileges from ioreg -c AGXAccelerator, and reading it is what separated load from generation"
-            ],
-            "unrealised": [
-              "the primary metric was unobtainable, so whether the rate is flat in n remains UNSETTLED -- the round did not answer its own question",
-              "the token count that justified n=8 was derived from the 40 MB/s figure that round 1 later RETRACTED as a load-phase number, and it also assumed a single pass. Generation alone took about 50 minutes of GPU-active time across two passes. A derivation inherits the error in the number it is derived from, and calling it derived rather than chosen did not protect it",
-              "the secondary band 0.004-0.05 cannot be judged: the only figure available, 0.0017, is end-to-end including load and so is not the quantity the band was set for"
-            ],
-            "value": null,
-            "verdict": "inconclusive",
-            "why": "NOT PRODUCED. The n=8 run did not finish in 2h36m and outlived its four-hour lease, so n=16 never ran and no ratio exists. This is a decisive negative about measurability, not a pending task: the smallest configuration the campaign could justify does not yield a number within one lease on this host"
-          },
-          "provenance": {
-            "domain": "inkling2-small",
-            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
-            "policy": "claude-opus-5",
-            "round": 2
-          },
-          "source": "prospective",
-          "scope": "domain"
-        }
-      ]
-    },
-    {
-      "root_cause": "Round 2's transcript showed the first Metal command buffer failing with out of memory, so the open question became whether ANY configuration runs this model on a 128 GB host, not how fast it runs",
-      "attempts": [
-        {
-          "action": "Ran llama-cli with --cpu-moe, which keeps all MoE expert weights on the CPU, under a granted lease, with the reader scanning the transcript for engine errors while in flight and the process memory watched",
-          "rationale": "The experts are about 151 GB of the 190.6 GB, so moving them off the Metal working set would leave roughly 39 GB, well inside the 115448.73 MB the engine reports. If the obstacle is the Metal allocation, this removes it",
-          "predicted": {
-            "declared_risk": "the prediction assumes the experts STREAM from USB on the CPU side; if llama.cpp allocates them instead, --cpu-moe will swap catastrophically or fail, and that failure belongs to the allocator and the host memory state, not to the model",
-            "magnitude": 1,
-            "metric": "runs_without_oom",
-            "required_counter": "the transcript must show expert tensors assigned to a CPU buffer, or the switch may have been accepted without moving anything",
-            "secondary": {
-              "band": [
-                0.005,
-                1.0
-              ],
-              "magnitude": 0.05,
-              "metric": "decode_tok_s"
-            },
-            "want": "true"
-          },
-          "observed": {
-            "conclusion": "On this 128 GB host the experts must be resident to be computed on the CPU and resident to be computed on the GPU, and 151 GB is resident in neither place. The model does not run here in either configuration tried",
-            "delta": "the KPI still has no value: this change did not produce one",
-            "metric": "decode_tok_s",
-            "realised": [
-              "the risk declared before measuring was the one that happened: the CPU backend allocates rather than streams, so this was a predicted possible outcome and not a surprise",
-              "the Metal out-of-memory from round 2 did NOT recur: no engine error fired in 25 minutes with the scan running every 10 s, so moving the experts off the Metal working set did remove THAT obstacle"
-            ],
-            "required_counter_satisfied": "YES, and by stronger evidence than the one specified. The tensor-assignment log line is suppressed by llama-cli -st, but the control is decisive: WITHOUT --cpu-moe the process held RSS 0.0 GB, everything mmapped or in Metal; WITH it the process held 79.4 GB of host memory. A 79 GB host-side allocation IS the proof the experts moved to the CPU backend",
-            "unrealised": [
-              "the primary claim that it RUNS is false. The obstacle moved from the Metal allocator to the host allocator; it did not go away",
-              "the secondary rate was never measurable, so the 0.005-1.0 band is unjudged",
-              "the reasoning that 151 GB of experts would merely stream, which was the whole basis for expecting it to run, was wrong about how llama.cpp places CPU MoE weights"
-            ],
-            "value": null,
-            "verdict": "no-effect",
-            "why": "--cpu-moe ALLOCATES the experts into host RAM rather than streaming them. Process RSS reached 79.4 GB and was still climbing toward the 151 GB the experts need, on a 128 GB host where another lane held 14.3 GB. Pages free fell to 3610, about 14 MB, and swap stood at 40183 of 40960 MB. The run was stopped before it exhausted a shared machine; it could not have produced a usable number, only an out-of-memory in a different allocator"
-          },
-          "provenance": {
-            "domain": "inkling2-small",
-            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
-            "policy": "claude-opus-5",
-            "round": 4
-          },
-          "source": "prospective",
-          "scope": "domain"
-        }
-      ]
-    },
-    {
-      "root_cause": "Rounds 2 and 4 each failed in a different allocator, and the pattern invited trying a third placement flag; the campaign needed a bound rather than another trial",
-      "attempts": [
-        {
-          "action": "Derived the memory requirement of every --n-cpu-moe split from the GGUF header and the engine's own reported Metal working set, instead of running one",
-          "rationale": "If placement cannot change the total, and the total is what must fit, then no placement flag can succeed and trying them one by one is wasted device time",
-          "predicted": {
-            "basis": "CPU holds N x 3.15 GB, GPU holds (48-N) x 3.15 + 39.6 GB, sum 190.6 GB for every N; Apple Silicon shares one physical memory so the sum is the constraint",
-            "magnitude": 0,
-            "metric": "any_placement_split_fits",
-            "note": "this is a DERIVATION; nothing was measured in this round",
-            "want": "false"
-          },
-          "observed": {
-            "closes": "every placement configuration of llama.cpp on this host: full GPU (round 2), full CPU (round 4), and every split (this derivation)",
-            "delta": "the KPI still has no value; this round measured nothing and closed a direction instead",
-            "leaves": "a streaming engine that never makes the weights resident, of the kind the retired engine used for a 145 GiB model on this same machine and which does not implement inkling2; a host with more memory; or a different model, where Inkling-2-Mini fits and reads 19 of 20",
-            "metric": "decode_tok_s",
-            "realised": [
-              "the sum 190.6 GB is independent of N, so no --n-cpu-moe split fits 128 GB and the flag is excluded WITHOUT spending a lease on it",
-              "unified memory was not assumed but measured in round 4: a CPU-side expert allocation drove pages free to about 14 MB exactly as a Metal allocation would",
-              "the expert arithmetic cross-checks two independent ways to 3.15 GB -- 384 experts of 8.2 MB per layer, and 8 active experts over 48 layers -- because 384/8 equals the block count",
-              "the same arithmetic excludes UD-IQ1_S at 171.7 GB, the smallest quantisation offered, so the quantisation axis is closed too"
-            ],
-            "unrealised": [],
-            "value": null,
-            "verdict": "no-effect"
-          },
-          "provenance": {
-            "domain": "inkling2-small",
-            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
-            "policy": "claude-opus-5",
-            "round": 5
-          },
-          "source": "prospective",
-          "scope": "domain"
-        }
-      ]
-    },
-    {
-      "root_cause": "the capability axis had one arm measured on Inkling-2-Mini and no check that a generation had actually happened before its reply was scored",
-      "attempts": [
-        {
-          "action": "Added lease re-entry for the lease holder and per-task checkpointing with resume, then ran the fixed 20-task capability set on the UD-IQ2_XXS Mini arm under the re-entered lease; when every task came back as an engine compute error, classified engine failure as error rather than fail and put a one-writer lock on the output file",
-          "rationale": "If the scored text can be an engine error message, then a run that never generated anything is recorded in the same shape as a model that answered everything wrongly, and the capability axis cannot be trusted at all; and if two sessions can write one output path, the artifact behind a recorded claim does not survive long enough to be re-read",
-          "predicted": {
-            "band": [
-              20,
-              20
-            ],
-            "basis": "the one earlier error was fp1 exhausting a 1536-token thinking budget and the budget is now 4096; the other nineteen passed",
-            "direction": "up",
-            "magnitude": "+1",
-            "metric": "capability_pass_count_of_20",
-            "secondary": {
-              "band": [
-                12,
-                45
-              ],
-              "magnitude": "+0",
-              "metric": "wall_clock_minutes_all_20"
-            }
-          },
-          "observed": {
-            "delta": "0",
-            "fixed_in_this_round": [
-              "engine failure now scores error, not fail (non-zero exit or a transcript signature)",
-              "a one-writer O_EXCL lock on the output file, refusing the second writer with exit 67"
-            ],
-            "metric": "capability_pass_count_of_20",
-            "realised": [
-              "checkpointing earned its keep: the per-task flush is why a 20-row artifact existed to be read at all, and --resume and the lease re-entry both worked as designed",
-              "the four lease-guard branches and the three runner branches each fired when made to, before being trusted"
-            ],
-            "still_open": "why the compute errors -- contention is a candidate, not a conclusion, since this model and binary reached 19 of 20 earlier today; the arm must be re-run ALONE",
-            "stop_rule": "stop_consecutive_unrealised is 2 and must be counted by hand; round 5 recorded realised claims, so this is the first",
-            "unrealised": [
-              "the runner distinguishes an engine failure from a wrong answer -- it did not: returncode was unchecked and the engine error line passed the reply extractor as an answer, so 20 engine failures were scored as 20 wrong answers",
-              "the re-entry reason I wrote, that a co-tenant changes duration and not which answers the checkers accept -- the window produced no valid generation at all, so a contended window can destroy a measurement rather than only lengthen it",
-              "the output path is mine alone -- another session wrote the same file from the same directory and this arm finished artifact was overwritten about a minute after it was read"
-            ],
-            "unrealised_streak_by_hand": 1,
-            "value": null,
-            "verdict": "inconclusive",
-            "why_void": "all twenty generations returned Error: Compute error. at 0.0 tok/s, so no generation happened; the runner scored them fail and printed 0/20, which is not a capability reading"
-          },
-          "provenance": {
-            "domain": "inkling2-small",
-            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
-            "policy": "claude-opus-5",
-            "round": 6
-          },
-          "source": "prospective",
-          "scope": "domain"
-        }
-      ]
+     "action": "Measured the read path feeding a llama-bench decode run under a granted lease: the model's volume and protocol, its throughput and transfer size during the run, the process's CPU share and residency, and the active bytes per token from the GGUF header",
+     "rationale": "If decode on a non-fitting model is bound by weight delivery, then the quantity that sets tok/s is the effective read bandwidth, which is a property of the access pattern and the bus rather than of the model. Measuring the read path therefore explains the rate instead of merely reporting it",
+     "predicted": {
+      "band": [
+       3.5,
+       7.5
+      ],
+      "basis": "6.492 scaled by active bytes per token, 3.4/4.0",
+      "magnitude": 5.5,
+      "metric": "decode_tok_s_median_of_5",
+      "secondary": {
+       "band": [
+        0.03,
+        0.3
+       ],
+       "magnitude": 0.12,
+       "metric": "relative_spread"
+      },
+      "want": "up"
+     },
+     "observed": {
+      "measured_instead": {
+       "active_bytes_per_token_gb": 3.15,
+       "cpu_share": 0.017,
+       "iops": 1290,
+       "read_rate_mb_s": 40,
+       "resident_gb": 0.0,
+       "transfer_kb": 31,
+       "volume": "/dev/disk8s1 USB"
+      },
+      "metric": "decode_tok_s_median_of_5",
+      "realised": [
+       "the two arms do not cache the same way and that asymmetry governs the result -- declared in round1.md before measuring, and it is the mechanism",
+       "decode on this model is bound by weight delivery, not compute: 1.7% CPU"
+      ],
+      "unrealised": [
+       "the 5.5 magnitude: it scaled a baseline that had an explicit 39.7 GB expert cache, while the same prediction file declared that cache absent here. Naming a confound and then predicting as though it were absent is an error, not a caveat",
+       "the registered falsifier named cold page-cache re-reads as the likely cause below 3.5; the page cache does thrash, but the operative cause is the 16 KB mmap fault granularity over USB, which yields 40 MB/s where the retired engine 4 MiB reads yielded 500-600",
+       "the active-bytes figure itself: predicted 4.0 GB per token, measured 3.15 from the header"
+      ],
+      "value": null,
+      "verdict": "inconclusive",
+      "why": "no tok/s was produced: the configured 384-token run needs about 10 hours at the measured delivery rate and was still in flight; it was not killed because Metal work may be in flight"
+     },
+     "provenance": {
+      "domain": "inkling2-small",
+      "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+      "policy": "claude-opus-5",
+      "round": 1
+     },
+     "source": "prospective",
+     "scope": "domain"
     }
-  ]
+   ]
+  },
+  {
+   "root_cause": "Round 1 produced no tok/s because the configured 384 tokens needed about ten hours, so the campaign needed to know whether a SHORT run is admissible -- i.e. whether the decode rate is flat in the number of tokens generated",
+   "attempts": [
+    {
+     "action": "Set the reader's token count from the measured device rate (n=8, r=1) and kept llama-bench's stderr so the phase could be identified, then ran it under a granted lease and watched the phase with ioreg -c AGXAccelerator",
+     "rationale": "If nothing is ever resident, no token benefits from a previous token's reads, so every token costs the same and a short run measures the same rate as a long one. That would make the band affordable. The claim is testable by comparing n=8 with n=16",
+     "predicted": {
+      "band": [
+       0.85,
+       1.15
+      ],
+      "basis": "3.15 GB per token at the 40 MB/s measured in round 1, about 79 s per token, so 8 tokens is about 11 minutes of generation",
+      "magnitude": 1.0,
+      "metric": "ratio_n16_over_n8",
+      "secondary": {
+       "band": [
+        0.004,
+        0.05
+       ],
+       "magnitude": 0.013,
+       "metric": "decode_tok_s_at_n8"
+      },
+      "want": "flat"
+     },
+     "observed": {
+      "hard_bound": {
+       "caveat": "END-TO-END including model load and a full re-read between passes; NOT a steady-state decode rate, and must not be quoted as one",
+       "end_to_end_tok_s_upper_bound": 0.0017,
+       "note": "warmup plus one repetition",
+       "seconds_elapsed": 9393,
+       "tokens_expected": 16
+      },
+      "metric": "ratio_n16_over_n8",
+      "phases_identified_by_gpu_counter": [
+       {
+        "gpu_pct": "0-1",
+        "mb_s": "109-228",
+        "phase": "load",
+        "transfer_kb": "480-916"
+       },
+       {
+        "gpu_pct": "93-98",
+        "minutes": 30,
+        "phase": "generation"
+       },
+       {
+        "gpu_pct": "0-1",
+        "phase": "re-read between passes",
+        "transfer_kb": "large"
+       },
+       {
+        "gpu_pct": "94-98",
+        "minutes": 20,
+        "phase": "generation"
+       }
+      ],
+      "realised": [
+       "a measurement in this configuration has no abort: SIGTERM could not be delivered to a process in state U, uninterruptible wait on USB page faults, so the size of a run must be affordable before it starts",
+       "the phase is identifiable without privileges from ioreg -c AGXAccelerator, and reading it is what separated load from generation"
+      ],
+      "unrealised": [
+       "the primary metric was unobtainable, so whether the rate is flat in n remains UNSETTLED -- the round did not answer its own question",
+       "the token count that justified n=8 was derived from the 40 MB/s figure that round 1 later RETRACTED as a load-phase number, and it also assumed a single pass. Generation alone took about 50 minutes of GPU-active time across two passes. A derivation inherits the error in the number it is derived from, and calling it derived rather than chosen did not protect it",
+       "the secondary band 0.004-0.05 cannot be judged: the only figure available, 0.0017, is end-to-end including load and so is not the quantity the band was set for"
+      ],
+      "value": null,
+      "verdict": "inconclusive",
+      "why": "NOT PRODUCED. The n=8 run did not finish in 2h36m and outlived its four-hour lease, so n=16 never ran and no ratio exists. This is a decisive negative about measurability, not a pending task: the smallest configuration the campaign could justify does not yield a number within one lease on this host"
+     },
+     "provenance": {
+      "domain": "inkling2-small",
+      "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+      "policy": "claude-opus-5",
+      "round": 2
+     },
+     "source": "prospective",
+     "scope": "domain"
+    }
+   ]
+  },
+  {
+   "root_cause": "Round 2's transcript showed the first Metal command buffer failing with out of memory, so the open question became whether ANY configuration runs this model on a 128 GB host, not how fast it runs",
+   "attempts": [
+    {
+     "action": "Ran llama-cli with --cpu-moe, which keeps all MoE expert weights on the CPU, under a granted lease, with the reader scanning the transcript for engine errors while in flight and the process memory watched",
+     "rationale": "The experts are about 151 GB of the 190.6 GB, so moving them off the Metal working set would leave roughly 39 GB, well inside the 115448.73 MB the engine reports. If the obstacle is the Metal allocation, this removes it",
+     "predicted": {
+      "declared_risk": "the prediction assumes the experts STREAM from USB on the CPU side; if llama.cpp allocates them instead, --cpu-moe will swap catastrophically or fail, and that failure belongs to the allocator and the host memory state, not to the model",
+      "magnitude": 1,
+      "metric": "runs_without_oom",
+      "required_counter": "the transcript must show expert tensors assigned to a CPU buffer, or the switch may have been accepted without moving anything",
+      "secondary": {
+       "band": [
+        0.005,
+        1.0
+       ],
+       "magnitude": 0.05,
+       "metric": "decode_tok_s"
+      },
+      "want": "true"
+     },
+     "observed": {
+      "conclusion": "On this 128 GB host the experts must be resident to be computed on the CPU and resident to be computed on the GPU, and 151 GB is resident in neither place. The model does not run here in either configuration tried",
+      "delta": "the KPI still has no value: this change did not produce one",
+      "metric": "decode_tok_s",
+      "realised": [
+       "the risk declared before measuring was the one that happened: the CPU backend allocates rather than streams, so this was a predicted possible outcome and not a surprise",
+       "the Metal out-of-memory from round 2 did NOT recur: no engine error fired in 25 minutes with the scan running every 10 s, so moving the experts off the Metal working set did remove THAT obstacle"
+      ],
+      "required_counter_satisfied": "YES, and by stronger evidence than the one specified. The tensor-assignment log line is suppressed by llama-cli -st, but the control is decisive: WITHOUT --cpu-moe the process held RSS 0.0 GB, everything mmapped or in Metal; WITH it the process held 79.4 GB of host memory. A 79 GB host-side allocation IS the proof the experts moved to the CPU backend",
+      "unrealised": [
+       "the primary claim that it RUNS is false. The obstacle moved from the Metal allocator to the host allocator; it did not go away",
+       "the secondary rate was never measurable, so the 0.005-1.0 band is unjudged",
+       "the reasoning that 151 GB of experts would merely stream, which was the whole basis for expecting it to run, was wrong about how llama.cpp places CPU MoE weights"
+      ],
+      "value": null,
+      "verdict": "no-effect",
+      "why": "--cpu-moe ALLOCATES the experts into host RAM rather than streaming them. Process RSS reached 79.4 GB and was still climbing toward the 151 GB the experts need, on a 128 GB host where another lane held 14.3 GB. Pages free fell to 3610, about 14 MB, and swap stood at 40183 of 40960 MB. The run was stopped before it exhausted a shared machine; it could not have produced a usable number, only an out-of-memory in a different allocator"
+     },
+     "provenance": {
+      "domain": "inkling2-small",
+      "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+      "policy": "claude-opus-5",
+      "round": 4
+     },
+     "source": "prospective",
+     "scope": "domain"
+    }
+   ]
+  },
+  {
+   "root_cause": "Rounds 2 and 4 each failed in a different allocator, and the pattern invited trying a third placement flag; the campaign needed a bound rather than another trial",
+   "attempts": [
+    {
+     "action": "Derived the memory requirement of every --n-cpu-moe split from the GGUF header and the engine's own reported Metal working set, instead of running one",
+     "rationale": "If placement cannot change the total, and the total is what must fit, then no placement flag can succeed and trying them one by one is wasted device time",
+     "predicted": {
+      "basis": "CPU holds N x 3.15 GB, GPU holds (48-N) x 3.15 + 39.6 GB, sum 190.6 GB for every N; Apple Silicon shares one physical memory so the sum is the constraint",
+      "magnitude": 0,
+      "metric": "any_placement_split_fits",
+      "note": "this is a DERIVATION; nothing was measured in this round",
+      "want": "false"
+     },
+     "observed": {
+      "closes": "every placement configuration of llama.cpp on this host: full GPU (round 2), full CPU (round 4), and every split (this derivation)",
+      "delta": "the KPI still has no value; this round measured nothing and closed a direction instead",
+      "leaves": "a streaming engine that never makes the weights resident, of the kind the retired engine used for a 145 GiB model on this same machine and which does not implement inkling2; a host with more memory; or a different model, where Inkling-2-Mini fits and reads 19 of 20",
+      "metric": "decode_tok_s",
+      "realised": [
+       "the sum 190.6 GB is independent of N, so no --n-cpu-moe split fits 128 GB and the flag is excluded WITHOUT spending a lease on it",
+       "unified memory was not assumed but measured in round 4: a CPU-side expert allocation drove pages free to about 14 MB exactly as a Metal allocation would",
+       "the expert arithmetic cross-checks two independent ways to 3.15 GB -- 384 experts of 8.2 MB per layer, and 8 active experts over 48 layers -- because 384/8 equals the block count",
+       "the same arithmetic excludes UD-IQ1_S at 171.7 GB, the smallest quantisation offered, so the quantisation axis is closed too"
+      ],
+      "unrealised": [],
+      "value": null,
+      "verdict": "no-effect"
+     },
+     "provenance": {
+      "domain": "inkling2-small",
+      "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+      "policy": "claude-opus-5",
+      "round": 5
+     },
+     "source": "prospective",
+     "scope": "domain"
+    }
+   ]
+  },
+  {
+   "root_cause": "the capability axis had one arm measured on Inkling-2-Mini and no check that a generation had actually happened before its reply was scored",
+   "attempts": [
+    {
+     "action": "Added lease re-entry for the lease holder and per-task checkpointing with resume, then ran the fixed 20-task capability set on the UD-IQ2_XXS Mini arm under the re-entered lease; when every task came back as an engine compute error, classified engine failure as error rather than fail and put a one-writer lock on the output file",
+     "rationale": "If the scored text can be an engine error message, then a run that never generated anything is recorded in the same shape as a model that answered everything wrongly, and the capability axis cannot be trusted at all; and if two sessions can write one output path, the artifact behind a recorded claim does not survive long enough to be re-read",
+     "predicted": {
+      "band": [
+       20,
+       20
+      ],
+      "basis": "the one earlier error was fp1 exhausting a 1536-token thinking budget and the budget is now 4096; the other nineteen passed",
+      "direction": "up",
+      "magnitude": "+1",
+      "metric": "capability_pass_count_of_20",
+      "secondary": {
+       "band": [
+        12,
+        45
+       ],
+       "magnitude": "+0",
+       "metric": "wall_clock_minutes_all_20"
+      }
+     },
+     "observed": {
+      "delta": "0",
+      "fixed_in_this_round": [
+       "engine failure now scores error, not fail (non-zero exit or a transcript signature)",
+       "a one-writer O_EXCL lock on the output file, refusing the second writer with exit 67"
+      ],
+      "metric": "capability_pass_count_of_20",
+      "realised": [
+       "checkpointing earned its keep: the per-task flush is why a 20-row artifact existed to be read at all, and --resume and the lease re-entry both worked as designed",
+       "the four lease-guard branches and the three runner branches each fired when made to, before being trusted"
+      ],
+      "still_open": "why the compute errors -- contention is a candidate, not a conclusion, since this model and binary reached 19 of 20 earlier today; the arm must be re-run ALONE",
+      "stop_rule": "stop_consecutive_unrealised is 2 and must be counted by hand; round 5 recorded realised claims, so this is the first",
+      "unrealised": [
+       "the runner distinguishes an engine failure from a wrong answer -- it did not: returncode was unchecked and the engine error line passed the reply extractor as an answer, so 20 engine failures were scored as 20 wrong answers",
+       "the re-entry reason I wrote, that a co-tenant changes duration and not which answers the checkers accept -- the window produced no valid generation at all, so a contended window can destroy a measurement rather than only lengthen it",
+       "the output path is mine alone -- another session wrote the same file from the same directory and this arm finished artifact was overwritten about a minute after it was read"
+      ],
+      "unrealised_streak_by_hand": 1,
+      "value": null,
+      "verdict": "inconclusive",
+      "why_void": "all twenty generations returned Error: Compute error. at 0.0 tok/s, so no generation happened; the runner scored them fail and printed 0/20, which is not a capability reading"
+     },
+     "provenance": {
+      "domain": "inkling2-small",
+      "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+      "policy": "claude-opus-5",
+      "round": 6
+     },
+     "source": "prospective",
+     "scope": "domain"
+    }
+   ]
+  },
+  {
+   "root_cause": "fp1, the false-premise task, exhausted its thinking budget in every capability run, and the standing fix was to raise the budget: 320 then 1536 then 4096, the last justified by a measurement",
+   "attempts": [
+    {
+     "action": "Re-ran the fixed 20-task capability set on the runnable Inkling-2-Mini arm (Uncensored AD-IQ2_M) under the re-entered lease, after round 6's fixes: engine failure scores error rather than fail, and an O_EXCL one-writer lock on the output. Declared the contamination risk in writing before the result, because another lane's unleased run shared the GPU and the runner puts a 900 s timeout on each engine call",
+     "rationale": "Round 6 returned all-errors, so the set had never actually scored. With the budget at 4096 and the one earlier error attributed to a 1536-token shortfall, the registered prediction was 20/20 with zero errors",
+     "predicted": {
+      "band": [
+       20,
+       20
+      ],
+      "basis": "the one earlier error was fp1 exhausting a 1536-token budget; the budget is now 4096 and the other nineteen passed",
+      "direction": "up",
+      "magnitude": "+1",
+      "metric": "capability_pass_count_of_20"
+     },
+     "observed": {
+      "delta": "+0",
+      "metric": "capability_pass_count_of_20",
+      "realised": [
+       "the round-6 fixes earned their keep: a run that previously returned all-errors returned 20 scored rows",
+       "ZERO wrong answers in 20 tasks: every category clean, arith 3/3, code 5/5, format 4/4, logic 2/2, recall 4/4, premise 1/2",
+       "the contamination rule declared before the result voided nothing, because no row hit the 900 s timeout; it was checked rather than assumed",
+       "contention was real and measured: ar1 took 409.8 s against 12.1 s for a sibling arithmetic task, 45 percent of the 900 s timeout, while another lane unleased run shared the GPU, and it passed anyway",
+       "secondary, Mini only: decode median 24.4 tok/s over 20 tasks, range 20.4 to 24.9"
+      ],
+      "unrealised": [
+       "the 20/20 prediction: 19 passes and 1 error",
+       "the registered falsifier FIRED: any task still erroring at 4096 means the budget reasoning was wrong, and fp1 still exhausted 4096 mid-thought",
+       "so three raises, 320 then 1536 then 4096, have not bounded it, and the third was justified by a measurement that did not bound this behaviour; on a false-premise question the thinking may be unbounded rather than merely long, which makes raise the budget the wrong lever",
+       "fp1 therefore remains UNDECIDED: by this campaign own rule a budget shortfall must not read as incapacity, so it is evidence of neither capability nor a gap"
+      ],
+      "value": 19,
+      "verdict": "partial",
+      "delta_correction": "First written as +19, which crsi flagged as a 19x magnitude miss against the predicted +1. The flag was right and the correction is mine: +19 measured from round 6's all-error run, 0 scored, while the PREDICTION's baseline was the 19 passes of the run before it, going to 20. Against the prediction's own baseline the delta is +0. Two baselines were mixed in one record and the result was overstated 19-fold."
+     },
+     "provenance": {
+      "domain": "inkling2-small",
+      "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+      "policy": "claude-opus-5",
+      "round": 7
+     },
+     "source": "prospective",
+     "scope": "domain"
+    }
+   ]
+  }
+ ]
 }
