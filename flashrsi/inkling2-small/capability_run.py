@@ -124,6 +124,39 @@ def check(c, text):
             return r.stdout.strip() == str(c["want"])
     raise ValueError(f"unknown check kind {c['kind']}")
 
+HOST = {}
+
+
+def host_fingerprint():
+    """What the machine looked like when the run STARTED. Recorded in the result file
+    because round 6's twenty compute errors left contention as a candidate cause that
+    could not be checked afterwards: the earlier 19-of-20 run's artifact was lost and
+    nobody had written down how much memory was free or who else was resident. A result
+    that cannot be compared against the state it was taken in cannot settle that
+    question, and the state costs three cheap reads to capture."""
+    def sh(cmd):
+        try:
+            return subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                                  timeout=10).stdout.strip()
+        except Exception as e:
+            return f"unavailable: {e}"
+    free_pages = sh("vm_stat | awk '/Pages free/ {print $3}' | tr -d '.'")
+    try:
+        free_mb = round(int(free_pages) * 16384 / 1048576, 1)
+    except Exception:
+        free_mb = None
+    return {
+        "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "pages_free": free_pages,
+        "free_mb": free_mb,
+        "swap": sh("sysctl -n vm.swapusage"),
+        "large_resident_procs": sh(
+            "ps -Ao rss,comm | sort -rn | awk 'NR<=6 && $1>1000000 "
+            "{printf \"%s=%.1fGB \", $2, $1/1048576}'"),
+        "note": "captured at run start, not per task; a co-tenant can appear or leave mid-run",
+    }
+
+
 def summarise(doc, rows, gguf, raw):
     """Build the summary from the rows scored SO FAR, so it can be written after
     every task. `failed` counts only scored rows; `scored` says how many of the n
@@ -138,6 +171,7 @@ def summarise(doc, rows, gguf, raw):
         "score": round(npass / n, 4),
         "scored": len(rows),
         "score_note": "errors count as NOT passed but are reported separately: a run with errors is not comparable to a clean one",
+        "host_at_start": HOST,
         "extraction_verified": True,
         "extraction_note": "verified 2026-12-07 against a real Inkling-2-Mini transcript: the > prompt echo, the [Start thinking]..[End thinking] block, the timings line and the exit notice are all removed. A reply whose thinking block is UNTERMINATED means n_predict ran out and the task is scored error, not fail.",
         "per_category": {c: {"pass": sum(1 for r in rows if r["cat"] == c and r["result"] == "pass"),
@@ -156,6 +190,15 @@ def main():
     if "--bin" in a: binp = a[a.index("--bin") + 1]
     if "--n" in a:   npred = int(a[a.index("--n") + 1])
     resume = "--resume" in a
+    # (added 2026-12-07, round 7) --only ID[,ID]: run a SUBSET. Selection only; it does
+    # not touch the set, the checkers or the budget, and the summary still reports n_tasks
+    # as 20 with `scored` saying how many were run, so a subset can never be read as a
+    # full result. It exists so a cheap one-task probe can decide whether a twenty-task
+    # run is worth the device time, after round 6 spent a whole window on twenty engine
+    # failures.
+    only = None
+    if "--only" in a:
+        only = [x for x in a[a.index("--only") + 1].split(",") if x]
     for p in (gguf, binp, SET):
         if not os.path.exists(p):
             print(f"MISSING {p}", file=sys.stderr); sys.exit(65)
@@ -195,6 +238,18 @@ def main():
     import atexit
     atexit.register(lambda: os.path.exists(lock) and os.unlink(lock))
 
+    if only is not None:
+        known = {t["id"] for t in json.load(open(SET))["tasks"]}
+        unknown = [i for i in only if i not in known]
+        if unknown:
+            print(f"--only names no such task: {unknown}; a run that scores nothing is not "
+                  f"a result", file=sys.stderr)
+            sys.exit(68)
+
+    HOST.update(host_fingerprint())
+    print(f"host at start: {HOST['free_mb']} MB free, {HOST['swap']}, "
+          f"resident: {HOST['large_resident_procs'] or 'none over 1 GB'}", file=sys.stderr)
+
     raw = open(SET, "rb").read()
     doc = json.loads(raw)
     rows, npass, nerr = [], 0, 0
@@ -220,6 +275,8 @@ def main():
         json.dump(summarise(doc, rows, gguf, raw), open(out, "w"), indent=1)
 
     for t in doc["tasks"]:
+        if only is not None and t["id"] not in only:
+            continue
         if t["id"] in done:
             r = done[t["id"]]
             rows.append(r)
