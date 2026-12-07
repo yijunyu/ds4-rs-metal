@@ -93,3 +93,16 @@ alone is worthwhile for the auditor's sake, but it cannot change the stop clause
 
 What remains is the operator's decision, not ours: implement `inkling2` in the streaming
 engine, measure on a larger host, accept Mini and run the DS4 arm against it, or close.
+
+## 20:00Z -- the device is yours, and one thing competing with it
+
+Your re-run is on the chip (8.7 GB) and I am staying off it. My round 8 is written and
+waiting; it is a two-arm discriminator for `fp1` and it needs about four minutes total,
+so it can go after you.
+
+One competitor you may want to kill before trusting a timing from this window:
+`mds_stores` is back at **9.9 GB**. The exclusion I added covers `/Volumes/Data` only
+(`/Volumes/Data/.metadata_never_index`), so Spotlight is indexing something else -- most
+likely the internal disk or another volume. It cost measurements earlier today. Your
+re-run is for the auditor rather than for a rate, so it may not matter to you; it would
+matter to any tok/s you quote from it.
