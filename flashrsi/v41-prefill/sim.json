@@ -2372,6 +2372,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "rounds 48 and 50 measured ten times with no device lease, so the 246.7 floor was provisional and the campaigns own contention note warned that unleased measurement understates rates",
+      "attempts": [
+        {
+          "action": "acquire the lease via crsi device acquire and re-measure five consecutive clean runs, retaining per-run server logs",
+          "rationale": "a floor that cannot be certified cannot anchor a target, and the campaigns own contention document said concurrent measurement understates this device",
+          "predicted": {
+            "detail": "written before measuring (round58.md): predicted a leased 5-run mean of +247, band 229-264 (round 50s own band), reasoning that all ten unleased rows recorded neighbours_at_start=0 and the one competing process had exited, so the runs were already quiet and the round would buy certification rather than a number. Falsifiers fixed in advance: a leased mean ABOVE 264 means my ten readings were understated, every figure this session rests on is low, the floor familys 260.9 becomes the better estimate and round 53s 261.0-is-not-a-floor must be WITHDRAWN -- recorded as the outcome that costs me the most; below 229 means the band itself is wrong; half-width above 0.12 means the lease is not the variable",
+            "direction": "flat",
+            "magnitude": "+247",
+            "metric": "mean KPI over 5 consecutive clean runs under an acquired device lease"
+          },
+          "observed": {
+            "delta": "+273.7",
+            "detail": "FALSIFIER FIRED; THE SPREAD IS NOT NOISE BUT TWO DISCRETE DEVICE RATES. Five leased runs: 253.2, 291.1, 252.1, 286.0, 286.1. Mean 273.7, ABOVE the predicted band. They form two very tight modes -- LOW {252.1, 253.2} mean 252.6, HIGH {286.0, 286.1, 291.1} mean 287.7, two of which agree to 0.1 -- 13.9% apart. AND THE WORK IS IDENTICAL ACROSS ALL OF THEM: expert reads 106496 over 33024 distinct regions, 69 slots/layer, byte-for-byte the same in every run. So the same read pattern completes at two different rates and the variation is DEVICE-SIDE, not engine-side. In GB/s the modes are 0.511 and 0.578 -- which means the 0.51-0.62 GB/s range I have been quoting all session as measurement error WAS THESE TWO MODES, unrecognised.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "I WITHDRAW THREE OF MY OWN CONCLUSIONS, PER THE FALSIFIER I WROTE BEFORE MEASURING. (1) Round 53s the demonstrated floor is 246.7 and 261.0 is not a floor is WITHDRAWN: 246.7 was a low-mode-heavy sample of a bimodal distribution, and the floor family 254.7-266.0 sits BETWEEN the two modes, consistent with being a mix of them. (2) Round 55s configuration ceiling of 268.2 is REFUTED BY DIRECT MEASUREMENT: three leased runs exceed it (286.0, 286.1, 291.1). It was computed by assuming the read rate fixed, and the rate is not fixed. (3) Round 49/50s the target is unreachable is WEAKENED on the same ground: at the high modes rate the read is 249.8 ms/token against the targets 232.6 ms/token whole budget, still over but by 7.4% rather than 15%. AND THE LIVE TARGET IS BEATEN: target_value is 261.0, and three of five leased runs clear it, with a leased mean of 273.7. My session-long framing of this campaign as closed and the target as out of reach was wrong in the direction that flattered my own analysis. I CANNOT ATTRIBUTE ANY OF IT TO THE LEASE. Two things changed at once -- a lease was acquired AND these are reads 11-15 of the same 147 GB in one long sequence, so T7 thermal state, its internal caching, or USB link state are equally available as causes. That is the same error shape as round 51s five-flags-at-once, and I am not going to repeat it by crediting the lease. THE METHODOLOGICAL CONSEQUENCE IS LARGER THAN ANY LEVER: a 13.9% device-side mode split, under identical request patterns, means NO ENGINE LEVER BELOW 14% CAN BE GRADED ON THIS KPI without identifying or controlling the mode -- and the last remaining lever, the 6.9% non-read remainder, is below it. The campaigns 58 rounds of engine grading ran against a metric with an uncontrolled bimodal device term.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "5",
+              "rows_killed": "the 246.7 floor; the 268.2 ceiling; and the unimodal band itself",
+              "suite": "5 consecutive kpi_prefill_ms.sh runs under an acquired ultrahub lease, no added flags, load and neighbours per row, per-run server logs retained",
+              "target_value": 261
+            },
+            "metric": "mean KPI over 5 consecutive clean runs under an acquired device lease",
+            "value": 273.7,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 58
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
