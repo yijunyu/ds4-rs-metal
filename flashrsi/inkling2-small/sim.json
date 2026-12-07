@@ -1446,6 +1446,97 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 19 concluded the prefetch lever does not exist from a single valid control arm, and the recorder flagged that verdict for carrying no uncertainty",
+      "attempts": [
+        {
+          "action": "ran eight further arms on the same tensor's untouched experts, ordered plain-prefetch-prefetch-plain-plain-prefetch-prefetch-plain after a sacrificial arm, and tested the difference exactly rather than by eye",
+          "rationale": "the recorder's no_uncertainty flag named exactly the weakness: a no-difference verdict from one sample a side, one of three an outlier, has no standing, and the cheapest fix is more arms in a counterbalanced order",
+          "predicted": {
+            "band": [
+              -10.0,
+              10.0
+            ],
+            "basis": "round 19's single control arm fell between its two prefetched arms, which is what no effect looks like",
+            "claim": "with a real sample the arms are indistinguishable, as round 19 concluded",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 a clean separation either way: round 19's verdict was an artefact of n=1 and must be corrected",
+              "F2 a difference inside the noise: round 19 stands but weakly",
+              "F3 the first-arm cost appearing again: it is one-off and must be excluded again, not reinterpreted"
+            ],
+            "magnitude": 0.0,
+            "metric": "prefetched_minus_plain_ms_4_experts_21.9MB"
+          },
+          "observed": {
+            "delta": "prefetched is 21.7 ms or 16.7% faster, not indistinguishable",
+            "instrument": "nine processes against one tensor's untouched experts, counterbalanced by position, first arm sacrificial; difference tested by an exact permutation test over all 35 splits",
+            "measured": {
+              "diff_ms": 21.7,
+              "diff_pct": 16.7,
+              "drive_MB_s": 248,
+              "exact_p": 0.029,
+              "first_disk_arm_ms": 10837.6,
+              "one_off_seen": [
+                8891,
+                10101.9,
+                10791,
+                10837.6
+              ],
+              "plain_MB_s": 169,
+              "plain_mean_ms": 129.8,
+              "plain_n": 3,
+              "plain_sd": 5.5,
+              "plain_values": [
+                123.6,
+                132.2,
+                133.7
+              ],
+              "prefetch_MB_s": 203,
+              "prefetch_mean_ms": 108.1,
+              "prefetch_n": 4,
+              "prefetch_sd": 4.7,
+              "prefetch_values": [
+                110.3,
+                105.2,
+                113.6,
+                103.3
+              ],
+              "se": 3.93,
+              "separation": "complete",
+              "t": 5.5
+            },
+            "metric": "prefetched_minus_plain_ms_4_experts_21.9MB",
+            "observed_not_claimed": [
+              "the recorder's no_uncertainty flag is what produced this correction. The weakness it named was the only reason this round ran, and the conclusion it protected was wrong by a factor that a single extra arm would have shown",
+              "what round 19 got right and keeps: the retraction of the 22-fold traversal penalty. The ten-second cost is one-off per batch, now seen four times at two read sizes, and a 17% lever does not revive it"
+            ],
+            "realised": [
+              "F1 FIRES: the separation is complete, the slowest prefetched arm beating the fastest control, so round 19's no-effect verdict is CORRECTED",
+              "F3 fires as expected and is excluded, not reinterpreted: the first arm to reach the drive cost 10.8 s, the fourth sighting of the one-off cost and the second read size at which it is the same",
+              "no position effect: every prefetched arm beats every control arm wherever in the order it ran"
+            ],
+            "streak_note": "recounted by hand: round 18 was void and round 19 refuted its own prediction, making 2; this round lands a real measured improvement and corrects a wrong verdict, so the streak returns to 0",
+            "unrealised": [
+              "this round's own prediction of no difference is refuted",
+              "the lever is 16.7%, so round 18's original 25-50x prediction stays refuted by about 150x"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": -21.7,
+            "verdict": "improved",
+            "what_it_changes": "the engine gains a real 17% on its dominant cost: 3.85 GB a token at 203 MB/s is 19.0 s against 22.8 without. The verdict does not move, because 19.0 s a token is 0.053 tok/s against a target of 6.49"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 20
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
