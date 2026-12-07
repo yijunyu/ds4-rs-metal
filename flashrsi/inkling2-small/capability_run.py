@@ -12,7 +12,15 @@ Discipline this file is built to:
     silently and never 1; the summary reports passes, failures AND errors apart.
   * Model-emitted code is UNTRUSTED: python3 -I, fresh temp dir, minimal env,
     hard timeout. That is a bound, not a sandbox, and the set says so.
-  * UNVERIFIED, and marked so in the output: the extraction of the assistant's
+  * The token budget is set from a MEASUREMENT, not a guess: on 2026-12-07
+    Inkling-2-Mini exhausted 1536 tokens of thinking on one false-premise task
+    (fp1) without reaching an answer, while the other nineteen finished. 4096 is
+    the budget that measurement justifies, and a task that still exhausts it is
+    reported as a budget error with the number named.
+  * (fixed 2026-12-07) The summary line printed a hardcoded
+    `extraction_verified=False` while the JSON it described said True. A reported
+    value must come from the thing it describes; it now reads the summary.
+  * VERIFIED against a real transcript: the extraction of the assistant's
     reply from llama-cli's stdout. The exact transcript shape has not been seen
     yet -- the chip was held by another workload when this was written -- so
     `extraction_verified` is false in the output until a real transcript is read
@@ -90,7 +98,7 @@ def check(c, text):
 def main():
     gguf, out = sys.argv[1], sys.argv[2]
     binp = "/Users/yijun/llama-inkling-wt/build/bin/llama-cli"
-    npred = 1536
+    npred = 4096
     a = sys.argv[3:]
     if "--bin" in a: binp = a[a.index("--bin") + 1]
     if "--n" in a:   npred = int(a[a.index("--n") + 1])
@@ -111,7 +119,7 @@ def main():
             reply = extract_reply(r.stdout, t["prompt"])
             if "[Start thinking]" in r.stdout and "[End thinking]" not in r.stdout:
                 rows.append({"id": t["id"], "cat": t["cat"], "result": "error",
-                             "why": f"n_predict {npred} ran out mid-thought; not a wrong answer",
+                             "why": f"n_predict {npred} ran out mid-thought; a budget shortfall, NOT a wrong answer",
                              "tps": decode_tps(r.stdout)})
                 nerr += 1
                 continue
@@ -147,7 +155,7 @@ def main():
         "rows": rows,
     }
     json.dump(summary, open(out, "w"), indent=1)
-    print(f"{summary['score']:.4f} passed={npass}/{n} errors={nerr} extraction_verified=False")
+    print(f"{summary['score']:.4f} passed={npass}/{n} errors={nerr} extraction_verified={summary['extraction_verified']}")
 
 if __name__ == "__main__":
     main()
