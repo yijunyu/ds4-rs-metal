@@ -1067,6 +1067,96 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "slice 11 settled the feed as per-expert views, but every geometry measured was 0.92 GB or larger while an expert is about 10 MB, so the design that was chosen had never been priced at its own size",
+      "attempts": [
+        {
+          "action": "ran 384 cold single-expert views through the eviction probe, then swept 1, 2, 4 and 8 experts per view to separate a per-view fixed cost from the marginal bytes",
+          "rationale": "pricing the chosen design before writing its kernel keeps the remaining tasks off a divided estimate, and the sweep is what turns a single number into a formula that can be checked against points it was not fitted to",
+          "predicted": {
+            "band": [
+              25.0,
+              60.0
+            ],
+            "basis": "slice 11 showed an evicted view's first access reads the view, so for 9.54 MB that is 9.54 MB; at the drive's measured 258 MB/s that is 39 ms",
+            "claim": "a per-expert view costs about its own bytes with no fixed floor, so the chosen per-expert feed has a floor near 0.067 tok/s",
+            "derived": {
+              "tok_s_floor_for_384_views_per_token": {
+                "band": [
+                  0.043,
+                  0.107
+                ],
+                "value": 0.067
+              }
+            },
+            "direction": "flat",
+            "falsifiers": [
+              "F1 about 0.2-1 s per view: a per-view floor far above the bytes, 384 a token is 77-384 s, and the design needs fewer larger views, contradicting slice 11",
+              "F2 about 3.9 s per view: slice 9's fixed cost is real and size-independent after all, 384 a token is 25 minutes, route dead",
+              "F3 fills in the tens of MICROseconds at tens of GB/s: the regions were already warm and the run says nothing, the trap that voided 8 of slice 11's fills"
+            ],
+            "magnitude": 39.0,
+            "metric": "cold_first_access_ms_for_one_9.54MB_expert_view"
+          },
+          "observed": {
+            "delta": "+28.4 ms against a predicted 39.0, i.e. 1.7x and just outside the band [25,60]",
+            "instrument": "bench_sparse_eviction with one slice per view: 384 non-resident no-copy views of 9,538,560 B each, cold regions at a 35 GB base offset across four shards, each filled then revisited, exact u32 checksum per slice. Then a shape sweep at 1, 2, 4 and 8 experts per view",
+            "measured": {
+              "MB_s_for_the_views_own_bytes": 142,
+              "cold_ms_per_single_expert_view": {
+                "ci95": [
+                  68.86,
+                  71.33
+                ],
+                "mean": 70.1,
+                "median": 67.4,
+                "n": 383,
+                "outliers_excluded": 1,
+                "sd": 12.35,
+                "se": 0.631
+              },
+              "fitted_formula": "29 ms per view + bytes / 250 MB/s",
+              "shape_sweep_view_MB_to_median_ms": {
+                "19.1": 108.2,
+                "38.2": 185.3,
+                "76.3": 335.2,
+                "9.5": 67.4
+              },
+              "warm_revisit_ms_median": 19.7
+            },
+            "metric": "cold_first_access_ms_for_one_9.54MB_expert_view",
+            "observed_not_claimed": [
+              "unpredicted and sharper than the round's question: the sweep at 1, 2, 4 and 8 experts per view gives a marginal slope of 4.29, 4.04 and 3.92 ms/MB, about the drive's own 250 MB/s, and an INTERCEPT of 29 ms per view. The formula 29 ms + bytes/250 MB/s predicts the points it was not fitted to within 2 percent: 105.6 against 108.2, 182.0 against 185.3, 334.4 against 335.2. This project now has a predictive cost model rather than isolated numbers",
+              "that 29 ms IS the fixed component slice 9 reported as 3.9 s. Slice 9's figure was its large views' own bytes, as slices 10 and 11 established, and the real intercept is two orders of magnitude smaller",
+              "so 42 percent of the per-token cost is per-view overhead -- 384 x 29 ms = 11.1 s against 15.4 s of data -- and it cannot be amortised, because slice 11 showed an evicted view re-reads itself, so a cached buffer whose pages are gone pays again",
+              "the lever this exposes is bounded: bigger views run at 142 to 228 MB/s, but a layer's 8 active experts are scattered across 384, so a covering view is the whole tensor, which slice 11 priced at 48x worse, and speculatively reading a neighbour pays only if the neighbour is active, which at 8-of-384 it rarely is"
+            ],
+            "realised": [
+              "F2 does NOT fire and F1 does NOT fire: 67.4 ms is tens of milliseconds, so there is no seconds-scale per-view floor and the per-expert feed is not dead",
+              "F3 does NOT fire: every one of 384 fills exceeded 52 ms, so none was served warm",
+              "the qualitative claim holds -- cost tracks the view's bytes -- and the design's floor is now MEASURED at the geometry the engine would use rather than divided from a sequential rate"
+            ],
+            "streak_note": "recounted by hand: rounds 12, 13 and 14 each carried 0, and this round realises its qualitative claim and all three falsifier checks while refuting its magnitude and its derived floor, so the streak stays 0",
+            "unrealised": [
+              "the magnitude is out by 1.7x: 67.4 ms against a band of [25,60]. 142 MB/s for a 9.54 MB view is only 55 percent of the drive's sequential 258, and 1.6x worse than round 12's 223 MB/s for 10 MB reads through pread, so the GPU fault path costs more than a syscall read at the same size and the prediction's basis did not allow for that",
+              "the derived floor of 0.067 tok/s is REFUTED: 0.038 measured, below the band [0.043,0.107]"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 67.4,
+            "verdict": "partial",
+            "what_it_changes": "the chosen design's floor is 26.5 s/token = 0.038 tok/s, measured at its own geometry through its own path, which is 171x short of 6.49 and lower than both earlier figures in this campaign (0.154 from a since-corrected 1.45 GB/token, and 0.058-0.067 from the sequential rate) because neither knew about the 29 ms per-view overhead. The engine work remains worth doing for what it makes measurable, and cannot approach the target on this host"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 15
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
