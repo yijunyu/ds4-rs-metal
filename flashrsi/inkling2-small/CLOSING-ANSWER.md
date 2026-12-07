@@ -58,3 +58,31 @@ The Inkling-2 that **does** run here is **Mini**, 8.1 GB:
 **This does not answer the original question.** Mini is not Small, and the
 DeepSeek-V4.1-Flash arm **never ran** -- so no "as capable as" statement exists, in either
 direction. Anyone quoting one is quoting a judgement, not a measurement.
+
+---
+
+# Addendum, 20:40Z -- which of the two remaining paths actually exists
+
+The answer above left two ways to make the judgement checkable: implement `inkling2` in
+the streaming engine, or measure on a host with more memory. The second was worth pricing
+before anyone chose, so the fleet's memory was measured rather than assumed.
+
+| host | RAM | enough for 190.6 GB (Small) / 233.0 GB (DS4)? |
+|---|---|---|
+| m1u (this box) | **128 GB** | no / no |
+| adablue | **62 GB** | no / no |
+| mini | **16 GB** | no / no |
+| ops | **not probed** -- `ssh` returned "Connection closed by UNKNOWN port 65535" | unknown |
+
+So **no reachable host qualifies**, and the largest memory in the fleet is the 128 GB this
+campaign already proved insufficient. That does not make the second path impossible: `ops`
+is an Ascend box and that class of machine often carries several hundred GB of host RAM,
+but it could not be reached from here, so its memory is **unknown, not small** -- a probe
+through whatever route it does answer on would settle it.
+
+**What this changes for the decision.** Unless `ops` or some host outside
+`~/coord/agents.json` turns out to have the memory and a route, implementing `inkling2` in
+the streaming engine is not one option among two -- it is the only path that exists on
+this fleet. Note what that engine already demonstrated: it held a 145 GiB model on this
+same 128 GB machine by never making the weights resident, which is the exact capability
+both of these models need.
