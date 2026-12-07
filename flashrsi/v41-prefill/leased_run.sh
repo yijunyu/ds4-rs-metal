@@ -23,7 +23,7 @@ if [ $rc -ne 0 ]; then
   echo "leased_run: REFUSED, command not run: $out" >&2
   exit 2
 fi
-echo "leased_run: $out"
+echo "leased_run: $out" >&2
 
 # the acquire prints "... until <ISO8601>"; require NEED minutes of it
 until_s=$(printf '%s' "$out" | sed -nE 's/.*until ([0-9T:-]+Z).*/\1/p')
@@ -35,7 +35,7 @@ if [ -n "$until_s" ]; then
       echo "leased_run: only ${left}m of lease left, need ${NEED}m; command not run" >&2
       exit 3
     fi
-    echo "leased_run: ${left}m of lease left, need ${NEED}m -- proceeding"
+    echo "leased_run: ${left}m of lease left, need ${NEED}m -- proceeding" >&2
   else
     echo "leased_run: could not parse '$until_s'; refusing rather than guessing" >&2
     exit 4

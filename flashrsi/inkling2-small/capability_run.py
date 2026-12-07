@@ -23,15 +23,43 @@ import json, re, subprocess, sys, tempfile, os, hashlib, time
 SET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "capability_set_v1.json")
 
 def extract_reply(stdout: str, prompt: str) -> str:
-    """Best effort, and declared unverified. Drop everything up to the prompt's
-    last occurrence, then strip common chat-template markers."""
-    s = stdout
-    i = s.rfind(prompt.strip()[:60])
-    if i >= 0:
-        s = s[i + len(prompt.strip()[:60]):]
+    """VERIFIED against a real llama-cli transcript on 2026-12-07 (Inkling-2-Mini
+    IQ2_M, -st, temp 0). The observed shape is:
+
+        > <prompt>
+        [Start thinking]
+        ...chain of thought...
+        [End thinking]
+
+        30492
+
+        [ Prompt: 32.9 t/s | Generation: 13.6 t/s ]
+        Exiting...
+
+    So: everything after the '> <prompt>' echo, with the thinking block, the
+    timings line and the exit notice removed. Inkling-2 is a THINKING model and
+    spent ~160 tokens reasoning about 847*36, which is why n_predict has to be
+    generous: at -n 48 the run was cut off mid-thought and would have scored a
+    correct model as wrong."""
+    s = stdout.replace("\r", "")
+    m = re.search(r"^> .*$", s, flags=re.M)
+    if m:
+        s = s[m.end():]
+    s = re.sub(r"\[Start thinking\].*?\[End thinking\]", "", s, flags=re.S)
+    s = re.sub(r"\[Start thinking\].*\Z", "", s, flags=re.S)   # truncated: no answer
+    s = re.sub(r"^\s*\[ Prompt:.*$", "", s, flags=re.M)
+    s = re.sub(r"^\s*Exiting\.\.\..*$", "", s, flags=re.M)
     s = re.sub(r"<\|[^|>]*\|>", "", s)
-    s = re.sub(r"^\s*(assistant|model)\s*[:\n]", "", s, flags=re.I)
     return s.strip()
+
+
+def decode_tps(stdout: str):
+    """llama-cli prints '[ Prompt: X t/s | Generation: Y t/s ]'. Y is the decode
+    rate for THIS run; returned so a capability run also yields a speed reading
+    rather than needing a separate one."""
+    m = re.search(r"Generation:\s*([0-9.]+)\s*t/s", stdout)
+    return float(m.group(1)) if m else None
+
 
 def check(c, text):
     if c["kind"] == "regex":
@@ -62,7 +90,7 @@ def check(c, text):
 def main():
     gguf, out = sys.argv[1], sys.argv[2]
     binp = "/Users/yijun/llama-inkling-wt/build/bin/llama-cli"
-    npred = 320
+    npred = 1536
     a = sys.argv[3:]
     if "--bin" in a: binp = a[a.index("--bin") + 1]
     if "--n" in a:   npred = int(a[a.index("--n") + 1])
@@ -81,6 +109,12 @@ def main():
                                 "--no-warmup"],
                                capture_output=True, text=True, timeout=900)
             reply = extract_reply(r.stdout, t["prompt"])
+            if "[Start thinking]" in r.stdout and "[End thinking]" not in r.stdout:
+                rows.append({"id": t["id"], "cat": t["cat"], "result": "error",
+                             "why": f"n_predict {npred} ran out mid-thought; not a wrong answer",
+                             "tps": decode_tps(r.stdout)})
+                nerr += 1
+                continue
             if not reply:
                 rows.append({"id": t["id"], "cat": t["cat"], "result": "error",
                              "why": "empty reply after extraction",
@@ -91,7 +125,8 @@ def main():
             npass += int(ok)
             rows.append({"id": t["id"], "cat": t["cat"],
                          "result": "pass" if ok else "fail",
-                         "reply": reply[:400], "secs": round(time.time() - t0, 1)})
+                         "reply": reply[:400], "secs": round(time.time() - t0, 1),
+                         "tps": decode_tps(r.stdout)})
         except subprocess.TimeoutExpired:
             rows.append({"id": t["id"], "cat": t["cat"], "result": "error",
                          "why": "generation timeout 900 s"})
@@ -104,8 +139,8 @@ def main():
         "n_tasks": n, "passed": npass, "failed": n - npass - nerr, "errors": nerr,
         "score": round(npass / n, 4),
         "score_note": "errors count as NOT passed but are reported separately: a run with errors is not comparable to a clean one",
-        "extraction_verified": False,
-        "extraction_note": "the assistant-reply extraction from llama-cli stdout has not been checked against a real transcript; until it is, a low score may be the extractor's fault rather than the model's",
+        "extraction_verified": True,
+        "extraction_note": "verified 2026-12-07 against a real Inkling-2-Mini transcript: the > prompt echo, the [Start thinking]..[End thinking] block, the timings line and the exit notice are all removed. A reply whose thinking block is UNTERMINATED means n_predict ran out and the task is scored error, not fail.",
         "per_category": {c: {"pass": sum(1 for r in rows if r["cat"] == c and r["result"] == "pass"),
                              "n": sum(1 for r in rows if r["cat"] == c)}
                          for c in sorted({t["cat"] for t in doc["tasks"]})},
