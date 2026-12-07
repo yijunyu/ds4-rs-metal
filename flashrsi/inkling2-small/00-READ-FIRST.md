@@ -132,3 +132,33 @@ weights crowding the device.
 `sim.json` entries record what was predicted and believed when each round ran; correcting
 them in place would misrepresent the record. This correction is appended where it is read
 forward from.
+
+## Reconciliation, 2026-12-07 22:15Z -- two sessions measured this independently and agree except on one figure
+
+Round 12's session parsed the same tensor table separately (see `predictions/round11.md`)
+and **confirms** the correction above on the two numbers that matter most: experts
+**184,732,876,800 B = 184.73 GB**, non-expert **5,839,318,272 B = 5.84 GB**. Two
+independent parsers, same answer.
+
+**The per-token figure differs: 3.66 GB above, 3.849 GB measured per block.** The cause is
+visible once the blocks are grouped by their dtype pair, and it is the familiar one -- one
+sample standing for the class:
+
+| blocks | gate_up | down | per expert | top-8 per block |
+|---|---|---|---|---|
+| **0-39** (40 blocks) | IQ2_XXS | IQ3_XXS | 9,538,560 B (9.54 MB) | 76,308,480 B |
+| **40-47** (8 blocks) | IQ2_S | IQ4_XS | 12,441,600 B (12.44 MB) | 99,532,800 B |
+
+`48 x 8 x 9,538,560` = 3.6628 GB, which is block 0's expert size applied to all 48 blocks.
+Summing each block with **its own** dtype gives `40 x 76,308,480 + 8 x 99,532,800` =
+**3,848,601,600 B = 3.8486 GB**, 5.07% higher. The last 8 blocks carry the heavier quant,
+which is exactly the layer variation the correction above noted but did not then carry into
+the per-token sum.
+
+**Use 3.849 GB** for anything that multiplies by the token rate. It is what round 12's
+bandwidth arithmetic uses, and at 0.2223 GB/s off this drive the difference is 5% on a
+42x shortfall -- so it changes no conclusion, only the figure.
+
+Both parsers reconcile to each shard's data section exactly: 190,572,195,072 B of tensor
+bytes against 190,572,219,648 B of data sections, the 24,576 B difference being 32-byte
+alignment over 1,092 tensors.
