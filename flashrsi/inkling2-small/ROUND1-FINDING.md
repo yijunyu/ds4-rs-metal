@@ -105,3 +105,52 @@ Also corrected: the wrapper killed at 13:12 was `leased_run.sh`, not the repeat 
 script's path as an argument. The loop continued, and repeat 2 therefore started -- with the
 short configuration, since the reader had been changed by then. That accident is what
 produced the load-phase numbers above.
+
+---
+
+# RETRACTION, same day: both granularity figures are withdrawn
+
+Repeat 2 reached the generation phase and **GPU utilization read 93-94%**. That is what
+generating looks like on this machine. Round 1's observations -- the ones the mechanism was
+built on -- were taken at **GPU 0-1%**, so they were NOT the generation phase. They were the
+load.
+
+Measured, three phases now distinguished by the GPU rather than guessed:
+
+| phase | GPU | transfer | throughput |
+|---|---|---|---|
+| round 1, 45-56 min | **0-1%** | 31 KB | 40 MB/s |
+| repeat 2, load | 0-1% | 480-916 KB | 109-228 MB/s |
+| **repeat 2, generation** | **93-94%** | **359 KB** | **79 MB/s** |
+
+So:
+
+- **The "~15x granularity penalty" is withdrawn.** It compared a load-phase number against
+  another drive's figure.
+- **The "2.7x" correction to it is also withdrawn.** It compared round 1's load against
+  repeat 2's load and called the difference granularity -- and the two loads differed in
+  something else as well: during round 1 a neighbouring workload held 45-80 GB and the
+  system had just written 190 GB, so **memory pressure is a live alternative explanation for
+  the 31 KB transfers** and it was not ruled out.
+
+A correction that repeats the original error in a smaller font is not a correction. Both
+numbers go.
+
+**What survives, and why:**
+
+- `/Volumes/Data` is an APFS container whose physical store is `disk7s2`, and disk7 is a
+  SABRENT USB drive. So the iostat readings were of the right device; that attribution was
+  checked, not assumed.
+- There is no non-USB location on this host that can hold the model (73 GiB free internally).
+- ggml reports `recommendedMaxWorkingSetSize = 115448.73 MB` against a 190.6 GB model, so
+  the model cannot be resident. That is measured from the engine's own output.
+- Generation on this host runs at **79 MB/s of device delivery with the GPU at 93%**, which
+  is the first figure here that is both phase-identified and single-source.
+- Decode is bound by weight delivery rather than compute: that still holds, and the GPU
+  figure sharpens it -- the GPU is busy 93% of the time it is given work, and the work
+  arrives as fast as 79 MB/s allows.
+
+**The method lesson**: the phase was identifiable the whole time, from a counter that needs
+no privileges (`ioreg -c AGXAccelerator`, "Device Utilization %"). Three rounds of reasoning
+rested on an unlabelled phase because that counter was not read until the question became
+whether a process could be killed. Read the phase before attributing anything to it.
