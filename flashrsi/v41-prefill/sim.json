@@ -2085,6 +2085,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 49 nominated a 6.4% lever that the KPI cannot resolve, so its instrument had to be a deterministic timer, and placing one meant reading the call sites",
+      "attempts": [
+        {
+          "action": "audit all twelve commit_wait_gpu_us call sites and check whether the madvise sites share the same gating",
+          "rationale": "a lever worth 8.5% sits inside the bands half-width, so it had to be measured deterministically or not at all -- and the first question for a deterministic timer is which flag the code it times is behind",
+          "predicted": {
+            "detail": "ROUND 49 ASSUMED IT, WHICH IS WHAT THIS ROUND REFUTES. Round 49 nominated commit_wait_gpu_us as the campaigns last lever -- 583 of 9097 main-thread samples, 6.4%, about 21 KPI points -- on the premise that it is work the engine does when it runs. The audit was prompted by designing its instrument: a 21-point lever is 8.5%, which is INSIDE the bands 7-8.5% half-width, so the KPI cannot resolve it and a deterministic timer was needed instead. Reading the call sites to place that timer was the measurement",
+            "direction": "flat",
+            "magnitude": "+0.064",
+            "metric": "whether commit_wait_gpu_us exists in the shipping path"
+          },
+          "observed": {
+            "delta": "0",
+            "detail": "REFUTED, AND THE INSTRUMENT MADE THE HOTSPOT. Every call to commit_wait_gpu_us() is inside an `if kprof {}` block -- `if kprof { chunk_kprof_add_gpu(\"4_ffn_moe\", scope.commit_wait_gpu_us()); }` and eleven siblings in single_buffer_encoder.rs. The sampled run carried DS4_CHUNK_KPROF=1, so those 583 samples exist ONLY because I had the profiler on. In a shipping run, and in round 50s five clean KPI runs, those GPU waits never happen. The lever is not a lever: it is not in the path. What survives: the madvise sites are gated by `if ssd_stream && chunk_pool_needs_refill(..)` and NOT by kprof, so round 49s 87% main conclusion stands untouched, and the real non-read remainder in a clean run is ~6.6% -- attention 3.9%, fill 1.8%, stage wait 0.7%.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THIS ALSO CORRECTS ROUND 50, WHICH I RECORDED ONE TURN AGO. I described that round as the round-48 protocol with ONE variable changed. It was not: I removed FIVE flags at once -- DS4_SLAB_NOCACHE, DS4_EXPERT_MADVISE, DS4_MXFP4_MM_ID, DS4_CHUNK_KPROF and DS4_POOL_TIMING. So the 4.4% between the five-flag arm (236.2) and the no-flag arm (246.7) CANNOT BE ATTRIBUTED TO NOCACHE, and the profilers own cost is now the leading candidate for it. The claim DS4_SLAB_NOCACHE does not matter to this KPI is therefore UNSUPPORTED -- not refuted, unattributed. What round 50 does support, and it is what the campaign needed, is narrower: the KPI AS WRITTEN reads 246.7, the arm the campaign had been grading in reads 236.2, and the two are within one band, so the regime worry was not worth the dozen rounds of caveats or the goal-level question I put to the user. The practical conclusion was right; my reasoning for it credited one of five changes. ALSO UNCHANGED: the targets unreachability, which rests on the 87% read (258-294 s against a 236.4 s budget) and not on any of this. With the 6.4% lever gone the configurations ceiling is LOWER than round 50 put it -- zeroing the ~6.6% real remainder gives about 267, not 287, against a target of 324.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "12",
+              "rows_killed": "commit_wait_gpu_us as a lever: profiler-only, absent from the shipping path",
+              "suite": "source audit of all twelve commit_wait_gpu_us call sites and the madvise sites gating, no run spent",
+              "target_value": 324
+            },
+            "metric": "whether commit_wait_gpu_us exists in the shipping path",
+            "value": 0,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 51
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
