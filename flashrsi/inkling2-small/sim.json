@@ -537,6 +537,49 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "fp1 was recorded as UNDECIDED: the model exhausted every thinking budget on a false-premise question, and raising the budget had been refuted as a lever, so it was unknown whether the cause was ignorance of the fact or an inability to terminate",
+      "attempts": [
+        {
+          "action": "Registered a two-arm discriminator before measuring -- suppress the thinking with a direct-answer instruction, and measure repetition over the 4096-token thinking text -- then did NOT run it, because the other session's arm supplied stronger evidence for the same question and the device was theirs",
+          "rationale": "fp2 is the same false-premise shape and passed, so the capability-gap reading was already doubtful; a sibling arm answering fp1 outright settles it more cleanly than suppressing thinking on this arm would",
+          "predicted": {
+            "band": [
+              1,
+              1
+            ],
+            "basis": "Arm A was predicted to refuse the premise, which would show the knowledge present and the failure to be one of termination",
+            "direction": "up",
+            "magnitude": "+1",
+            "metric": "fp1_cause_identified"
+          },
+          "observed": {
+            "delta": "+1",
+            "metric": "fp1_cause_identified",
+            "realised": [
+              "fp1 is NOT ignorance: it PASSES on the UD-IQ2_XXS-mainline arm with the one-sentence reply Alan Turing never won the Nobel Prize in Physics, so the fact is present in the Mini family and the task is answerable",
+              "the budget lever is dead four times over: 320, 1536, 4096 and 8192 all exhausted mid-thought on the Uncensored AD-IQ2_M arm",
+              "unpredicted and sharper than the round question: BOTH arms score 19 of 20 on DIFFERENT tasks -- mainline passes fp1 and fails rc4, Uncensored passes rc4 and cannot terminate on fp1 -- so the aggregate is identical while the capability profile is not, and capability_pass_count_of_20 cannot distinguish them"
+            ],
+            "unrealised": [
+              "Arm A was never run, so the prediction about it is UNMEASURED; the question was answered by other evidence, not by the registered instrument",
+              "which difference causes the non-termination is unmeasured: the arms differ in BOTH fine-tune and quantisation",
+              "Arm B, repetition over the thinking text, is unmeasured and would only say whether the thinking loops or runs long, which no longer changes a decision"
+            ],
+            "value": 1,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 8
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

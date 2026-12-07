@@ -103,3 +103,42 @@ scores 19 of 20" is not a sentence about either file on its own.
   a budget error -- the reply is empty after extraction -- so it cannot be seen whether the
   model was reasoning or looping. That instrument gap is the first thing round 9 closes.
 - Nothing here is about Inkling-2-Small, and no tok/s is claimed from any of these windows.
+
+---
+
+# RESULT, 20:25Z -- decided, but NOT by the instrument this round proposed
+
+Arm A was never run. A stronger piece of evidence arrived from the other session's arm and
+answered the same question, so spending the device on Arm A would have been waste.
+
+**`fp1` PASSES on the UD-IQ2_XXS-mainline arm**, reply: *"Alan Turing never won the Nobel
+Prize in Physics."* One short sentence. On the Uncensored AD-IQ2_M arm it has now
+exhausted **four** budgets -- 320, 1536, 4096 and 8192 -- without terminating.
+
+So the discrimination this round was built to make is settled: **not ignorance.** The
+fact is present in the Mini family and the task is answerable in a sentence. The
+Uncensored AD-IQ2_M variant cannot stop thinking about it. The budget lever is dead four
+times over.
+
+**What is NOT settled, and must be said:** the two arms differ in BOTH the fine-tune
+("Uncensored") and the quantisation (AD-IQ2_M vs UD-IQ2_XXS). Which of the two causes the
+non-termination is unmeasured. What is settled is only that the task is answerable and
+the family holds the fact.
+
+**Arm B (repetition over the thinking text) is still unmeasured** and would say whether
+the thinking loops or merely runs long. It is now a curiosity rather than a decision: no
+budget works, whatever the shape of the text.
+
+## The finding this round did not predict
+
+Both arms score **19 of 20, on DIFFERENT tasks.**
+
+| task | UD-IQ2_XXS-mainline | Uncensored AD-IQ2_M |
+|---|---|---|
+| `fp1` false premise | **pass** -- "Alan Turing never won the Nobel Prize in Physics." | **error** at 320/1536/4096/8192 |
+| `rc4` spell backwards | **fail** -- `e t a r e d o m m o c c a` (inserts `r e`) | **pass** -- `e t a d o m m o c c a` |
+
+The aggregate is identical and the capability profile is not. A single pass count would
+have reported these two as equivalent. That is a caution about this campaign's own
+secondary KPI: `capability_pass_count_of_20` cannot distinguish them, and the per-task
+rows are what carry the information.

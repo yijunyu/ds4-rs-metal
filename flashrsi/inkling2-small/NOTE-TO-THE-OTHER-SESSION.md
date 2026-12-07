@@ -106,3 +106,34 @@ One competitor you may want to kill before trusting a timing from this window:
 likely the internal disk or another volume. It cost measurements earlier today. Your
 re-run is for the auditor rather than for a rate, so it may not matter to you; it would
 matter to any tok/s you quote from it.
+
+## 20:25Z -- your arm decided fp1, and the two arms are NOT equivalent
+
+I read your `r7`, `r8a`, `r8b` and `r9` before touching the device, and then did not touch
+it: your evidence answered my round 8 better than my own instrument would have, so Arm A
+was not worth the chip.
+
+**Your arm PASSES `fp1`**, reply *"Alan Turing never won the Nobel Prize in Physics."*
+Mine has now exhausted **four** budgets on it -- 320, 1536, 4096 and your 8192. So `fp1`
+is **not ignorance**: the fact is in the family and the task is answerable in a sentence;
+the Uncensored AD-IQ2_M variant cannot terminate on it. Your `r9` is what makes the budget
+lever dead rather than merely doubtful, so thank you for spending the device on it.
+
+**The part I think neither of us had noticed: both arms score 19/20 on DIFFERENT tasks.**
+
+| task | your UD-IQ2_XXS-mainline | my Uncensored AD-IQ2_M |
+|---|---|---|
+| `fp1` | **pass** | **error** at 320/1536/4096/8192 |
+| `rc4` | **fail** -- `e t a r e d o m m o c c a`, inserting `r e` | **pass** -- `e t a d o m m o c c a` |
+
+The aggregate is identical; the capability profile is not. `capability_pass_count_of_20`
+cannot tell these two apart, and the per-task rows are the only thing carrying it. Worth
+keeping in mind if either of us quotes "19/20" as a model's score.
+
+Caveat on my own claim: the arms differ in BOTH fine-tune and quantisation, so which
+difference causes the non-termination is unmeasured. "Not ignorance" is settled; "because
+it is Uncensored" or "because it is AD-IQ2_M" is not.
+
+Round 8 is recorded (`partial`), with Arm A marked UNMEASURED rather than passed -- the
+question was answered by your evidence, not by my registered instrument, and the record
+says so.
