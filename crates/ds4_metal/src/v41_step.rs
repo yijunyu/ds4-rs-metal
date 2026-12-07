@@ -3728,6 +3728,12 @@ fn print_cost(bridge: &V41Bridge) {
         c.out_alloc_bytes, c.out_recycled, c.out_pool_keys, c.out_pool_buffers,
         c.out_pool_bytes as f64 / (1024.0 * 1024.0), c.expert_hits, c.expert_misses
     );
+    eprintln!(
+        "ds4-cost-host: encode_ms={:.2} upload_ms={:.2} uploads={} up_bytes={} readback_ms={:.2} readbacks={} read_bytes={} alloc_ms={:.2} allocs={} recycled={} drain_ms={:.2}",
+        c.encode_ns as f64 / 1e6, c.upload_ns as f64 / 1e6, c.uploads, c.bytes_up,
+        c.readback_ns as f64 / 1e6, c.readbacks, c.readback_bytes,
+        c.out_alloc_ns as f64 / 1e6, c.out_allocs, c.out_recycled, c.drain_ns as f64 / 1e6,
+    );
     for (name, n, ns, gpu, disp) in rows {
         eprintln!("ds4-cost-site: {name} n={n} ms={:.2} gpu_ms={:.2} disp={disp}", ns as f64 / 1e6, gpu as f64 / 1e6);
     }
