@@ -3734,6 +3734,9 @@ fn print_cost(bridge: &V41Bridge) {
         c.readback_ns as f64 / 1e6, c.readbacks, c.readback_bytes,
         c.out_alloc_ns as f64 / 1e6, c.out_allocs, c.out_recycled, c.drain_ns as f64 / 1e6,
     );
+    for (len, site, n, ns) in crate::v41_bridge::take_upload_hist().into_iter().take(12) {
+        eprintln!("ds4-upload-hist: len={len} site={site} n={n} mib={:.1} ms={:.2}", (len * n) as f64 / 1048576.0, ns as f64 / 1e6);
+    }
     for (name, n, ns, gpu, disp) in rows {
         eprintln!("ds4-cost-site: {name} n={n} ms={:.2} gpu_ms={:.2} disp={disp}", ns as f64 / 1e6, gpu as f64 / 1e6);
     }

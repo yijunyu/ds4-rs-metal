@@ -496,6 +496,11 @@ pub struct V41Bridge {
     cb_opened: Mutex<Option<std::time::Instant>>,
     /// BF16 weights already widened to F32, keyed on (address, length).
     widened: Mutex<HashMap<(usize, usize), Arc<Vec<u8>>>>,
+    /// DS4_V41_WIDENED_BUF (default on): the Metal buffer for each `widened`
+    /// vector, keyed on the VECTOR's (address, length). Without it every bind of a
+    /// widened weight fell through `weight_buffer` to a full upload, because the
+    /// vector is heap memory outside every registered mapping: ~1.5 GB/call.
+    widened_bufs: Mutex<HashMap<(usize, usize), metal::Buffer>>,
     /// Per-layer expert-keyed slot pools, built on first use. Empty unless
     /// DS4_V41_EXPERT_CACHE names a slot count, so the default path is untouched.
     expert_pool: Mutex<HashMap<u32, LayerPool>>,
@@ -1238,6 +1243,7 @@ impl V41Bridge {
             upload_pool: Mutex::new(HashMap::new()),
             upload_cursor: Mutex::new(HashMap::new()),
             widened: Mutex::new(HashMap::new()),
+            widened_bufs: Mutex::new(HashMap::new()),
             expert_pool: Mutex::new(HashMap::new()),
             open_host_ns: Mutex::new(0),
             expert_slabs: Mutex::new([None, None, None]),
@@ -1994,6 +2000,7 @@ impl V41Bridge {
         // span registry one line up, in a cache that had not yet been reached because
         // nothing outside the tests reuses a bridge across models.
         self.widened.lock().unwrap().clear();
+        self.widened_bufs.lock().unwrap().clear();
         self.expert_pool.lock().unwrap().clear();
         // `windows` is the worst of the three: it holds `new_buffer_with_bytes_no_copy`
         // buffers that ALIAS the mapping's raw virtual addresses, so a stale entry is not
@@ -2330,7 +2337,40 @@ impl V41Bridge {
                 return (buf.clone(), (p - page_base) as u64);
             }
         }
+        // A widened weight is a vector the bridge itself owns for its lifetime (the
+        // `widened` map holds an Arc), so its device copy can be made once and kept.
+        // Matched on the exact (address, length) of a live map entry, so no other
+        // slice can hit it while that vector is alive.
+        if widened_buf_on() {
+            let key = (p, w.len());
+            if let Some(b) = self.widened_bufs.lock().unwrap().get(&key) {
+                return (b.clone(), 0);
+            }
+            let owned = self
+                .widened
+                .lock()
+                .unwrap()
+                .values()
+                .any(|v| v.as_ptr() as usize == p && v.len() == w.len());
+            if owned {
+                let b = self.counted_buffer_kept_with_data(w);
+                self.widened_bufs.lock().unwrap().insert(key, b.clone());
+                return (b, 0);
+            }
+        }
         (self.counted_buffer_with_data(w.as_ptr() as *const _, w.len() as u64, shared), 0)
+    }
+
+    /// A kept (never pooled, never recycled) buffer holding a copy of `w`.
+    fn counted_buffer_kept_with_data(&self, w: &[u8]) -> metal::Buffer {
+        let b = self.out_buffer_kept(w.len() as u64, MTLResourceOptions::StorageModeShared);
+        unsafe {
+            std::ptr::copy_nonoverlapping(w.as_ptr(), b.contents() as *mut u8, w.len());
+        }
+        let mut c = self.cost.lock().unwrap();
+        c.bytes_up += w.len() as u64;
+        c.uploads += 1;
+        b
     }
 
     /// Add `buf` to the bridge's residency set (created and attached to the
@@ -2418,6 +2458,24 @@ impl V41Bridge {
             self.device.new_buffer_with_data(ptr, len, options)
         };
         let ns = started.elapsed().as_nanos() as u64;
+        if upload_hist_on() {
+            let site = self.live_site.load(std::sync::atomic::Ordering::Relaxed);
+            let label = if site < BridgeCost::SITES { BridgeCost::LABELS[site] } else { "-" };
+            let mut h = UPLOAD_HIST.lock().unwrap();
+            let e = h.entry((len, label)).or_insert((0, 0));
+            if e.0 == 0 && len >= 1 << 20 {
+                let bt = std::backtrace::Backtrace::force_capture().to_string();
+                let frames: Vec<&str> = bt
+                    .lines()
+                    .filter(|l| l.contains("v41_") && !l.contains("counted_buffer_with_data"))
+                    .take(6)
+                    .map(|l| l.trim())
+                    .collect();
+                eprintln!("ds4-upload-site: len={len} site={label} :: {}", frames.join(" <- "));
+            }
+            e.0 += 1;
+            e.1 += ns;
+        }
         {
             let mut c = self.cost.lock().unwrap();
             c.bytes_up += len;
@@ -11718,6 +11776,31 @@ pub struct CompressorOut {
 
 /// What one indexer score encode left on the device: the score buffer and, when
 /// the top-k was fused, the per-block sorted index buffers `(start, want, buf)`.
+/// DS4_V41_UPLOAD_HIST=1: uploads per (byte length, open site), drained by
+/// [`take_upload_hist`] -- a diagnostic for what the per-call upload volume is.
+static UPLOAD_HIST: std::sync::LazyLock<Mutex<HashMap<(u64, &'static str), (u64, u64)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn widened_buf_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_V41_WIDENED_BUF").as_deref() != Ok("0"))
+}
+
+fn upload_hist_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS4_V41_UPLOAD_HIST").as_deref() == Ok("1"))
+}
+
+/// Drain the upload histogram: (len, site, count, ns), largest total bytes first.
+pub fn take_upload_hist() -> Vec<(u64, &'static str, u64, u64)> {
+    let mut v: Vec<_> = std::mem::take(&mut *UPLOAD_HIST.lock().unwrap())
+        .into_iter()
+        .map(|((l, s), (n, ns))| (l, s, n, ns))
+        .collect();
+    v.sort_by(|a, b| (b.0 * b.2).cmp(&(a.0 * a.2)));
+    v
+}
+
 pub struct IndexerOut {
     sbuf: metal::Buffer,
     n_rows: u32,
