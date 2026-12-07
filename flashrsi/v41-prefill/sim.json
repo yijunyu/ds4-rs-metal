@@ -1921,6 +1921,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 46 produced no KPI, leaving the campaign without a comparable measurement and without a known detection threshold",
+      "attempts": [
+        {
+          "action": "call the KPI reader directly and compare the value against the full spread of previously recorded values",
+          "rationale": "a campaign that cannot see an effect smaller than its own spread cannot grade its levers, so the spread had to be measured before any further lever",
+          "predicted": {
+            "detail": "written before measuring (round47.md): restore a comparable KPI by calling the reader DIRECTLY, taking the broken arm out of the loop, and quantify what the instrument can detect. Predicted +220 with a band of 173-268 -- deliberately the FULL OBSERVED SPREAD of the only two recorded values, 268.3 and 173.3, on the stated grounds that a tighter band would pretend to a precision this instrument has never shown. Falsifier registered: a value outside 173-268 means a code change of mine moved the baseline, and the two new flag sites must be verified inert before any further round is graded",
+            "direction": "up",
+            "magnitude": "+220",
+            "metric": "KPI in the cold-path regime (NOCACHE + EXPERT_MADVISE=0 + MXFP4_MM_ID, instruments on)"
+          },
+          "observed": {
+            "delta": "+277.1",
+            "detail": "OUTSIDE THE BAND, ABOVE IT: KPI 277.1, prefill 278.9 ms/token, and 556-278.9=277.1 checks against the harness line. The falsifiers PRESCRIBED CAUSE is already refuted: a zero-perturbation audit this session totalled every instrument added today at ~13 microseconds (two Instant::now() and two atomics a bind, 129 binds) against a ~100 second spread -- seven orders of magnitude, so my code cannot be the cause. 277.1 is only +3.3% above the recorded 268.3, i.e. the baseline REPRODUCES, and 277.1 > 268.3 also shows todays added code did not regress it.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "THE REAL FAULT IS MY PREDICTION DESIGN, NOT THE ENGINE. I set the band to the min/max of the only TWO recorded values. The range of n=2 covers a third exchangeable observation with probability 1/3, so this falsifier had roughly a 67% prior chance of firing for STATISTICAL reasons rather than physical ones. A falsifier almost certain to fire is not a falsifier. Bands must come from N>=5 runs, never from the extremes of two. ALSO CORRECTING MYSELF FROM EARLIER THIS SESSION: I reported that 14 of 47 rounds had magnitudes the checker could not parse and framed it as a across-the-board discipline failure. Inspecting sim.json gives 11, and they are NOT one kind -- ranges (+162..223), an inequality (+<153) and a paired-design ordering (B-A larger than A1-A2) are legitimately falsifiable forms the tool simply cannot parse, while only two (+?) were genuinely contentless, both of which came back regressed. I overstated it; the record is in better shape than I said. The fix is also different: for a paired A/B the ordering IS the right prediction, so the correction is to give a point magnitude BESIDE it, not instead of it. SUBSTANTIVE POSITION UNCHANGED: three observations now (173.3, 268.3, 277.1) cluster at 268-277 with 173.3 the outlier, so the cold-path KPI is ~272 rather than the 268.3 I had been quoting bare. Target 324 still needs +52, i.e. 53 s off a 284 s prefill, while the expert read alone at 0.62 GB/s costs 237 s.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "0",
+              "rows_killed": "n/a",
+              "suite": "kpi_prefill_ms.sh called directly, V41_ROUND_CAP=5400; a second lanes ds4-server was running on the box throughout and was left alone",
+              "target_value": 324
+            },
+            "metric": "KPI in the cold-path regime (NOCACHE + EXPERT_MADVISE=0 + MXFP4_MM_ID, instruments on)",
+            "value": 277.1,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 47
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

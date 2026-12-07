@@ -46,3 +46,4 @@
 {"ts":"2026-12-06T23:22:04Z","campaign":"v41-flash-decode","kind":"magnitude_miss","detail":"predicted +0.6, observed -0.31 (-0.5x)"}
 {"ts":"2026-12-06T23:33:57Z","campaign":"v41-prefill","kind":"magnitude_miss","detail":"predicted +0.05, observed +0 (0.0x)"}
 {"ts":"2026-12-06T23:42:22Z","campaign":"v41-prefill","kind":"unparseable_magnitude","detail":"magnitude \"n/a - derivation round\" is not a signed number; write it as one (\"-1\", \"+0.8\") to have it checked"}
+{"ts":"2026-12-07T00:59:30Z","campaign":"v41-flash-decode","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
