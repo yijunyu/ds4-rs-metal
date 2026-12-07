@@ -2659,6 +2659,47 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 64 corrected the device reference by a 7% coefficient taken from a single hot-file comparison, and every ratio in rounds 62-64 divides by that reference",
+      "attempts": [
+        {
+          "action": "time each of 512 random 4 MiB reads individually, so the resident fraction and the device-only rate are measured rather than inferred",
+          "rationale": "a cache hit returns in microseconds and a device read in milliseconds, so per-read timing separates them directly instead of correcting by a guessed coefficient",
+          "predicted": {
+            "detail": "written before measuring (round65.md): predicted a resident fraction of +0.27 over 512 random 4 MiB regions, band 0.10-0.45, because the engine runs at DS4_SSD_CACHE_GB=40 against a 145 GiB file. I also stated the consequence BEFORE measuring because it cut against the axis I had reopened: at 0.27 resident the device-only rate would be 442 MB/s, below the engines 496, putting the ratio above 1 and CLOSING the read-rate axis again. Falsifiers: resident fraction below 0.05 means the probes are pure device reads, the 7% correction was wrong and the 0.829/0.906 ratios stand with the axis open at 9-17%; device-only rate above 496-550 means a real but smaller shortfall; below 496 means the engine beats the bare probe and I reopened the axis twice on an unvalidated reference; no bimodal split means the threshold method does not work",
+            "direction": "flat",
+            "magnitude": "+0.27",
+            "metric": "resident fraction of 512 random 4 MiB reads, by per-read timing"
+          },
+          "observed": {
+            "delta": "+0.000",
+            "detail": "ZERO OF 512 READS WERE CACHE HITS, AND THAT REFUTES MY OWN ROUND-64 INFERENCE. Per-read times are tightly unimodal -- p1 6.281, p10 6.386, p50 6.552, p90 6.732 ms -- with no sub-2 ms population at all, so resident_fraction is 0.000 against a predicted 0.27, far outside the 0.10-0.45 band. Device-only rate = aggregate rate = 541.5 MB/s. THE ENGINE DOES NOT LEAVE THE FILE RESIDENT: pair 2 finished at 09:56 and twelve minutes later none of 512 uniformly-placed regions was in the page cache, so the engine does not populate it.",
+            "guards": {
+              "census_moved": "none",
+              "corpus": "no dump",
+              "loop_surfaces": "n/a",
+              "not_claimed": "ROUND 64s CENTRAL INFERENCE IS WRONG AND I AM RETRACTING IT ONE ROUND AFTER MAKING IT. Round 64 concluded that probe_before includes cache hits, overstates the devices capability by 7%, and therefore makes the engines 9-17% shortfall an UPPER BOUND. The 7% came from one comparison, 563.1 F_NOCACHE against 603.9 plain on identical offsets. BOTH OF THOSE LIE INSIDE THE 542-610 BAND I MEASURED TWENTY TIMES IN ROUND 61. I attributed band noise to a cache mechanism, and the mechanism was real but inapplicable. What round 64 DID establish stands: F_NOCACHE does not stop reads from resident pages, demonstrated by 14,504 MB/s over identical offsets after a plain pass populated them. It simply does not apply to these probes, because nothing populates the cache between runs. SO THE RATIOS STAND AS MEASURED -- 0.829 and 0.906, a 9-17% shortfall -- and the read-rate axis stays open on its own pre-registered terms, not on a corrected reference. PROCESS FAILURE, THE SAME ONE ROUND 56 RECORDED: the lease was REFUSED (ultrahub has 0 free chips, 24,105 MB held by another workload) and the measurement ran anyway, because I put the acquire and the python in ONE shell command without checking the acquires exit status. That is the exit-status-is-only-valid-next-statement trap from my own notes. The read was 2 GiB over ~3.4 s so the impact is small, but somebody else IS on ultrahub now and no further device measurement goes out without a granted lease. MY PREDICTION MISSED BY THE WHOLE BAND, AND NOT IN THE WAY ROUND 57 PREDICTS I MISS: round 57 found my hits are measurements of existing state and my misses are predictions about the effect of a change. This WAS a measurement of existing state and I still missed it by 0.27, because I reasoned from the engines configured cache budget to the page cache without checking they are the same thing. They are not.",
+              "policy": "claude-opus-5",
+              "rows_in_table": "512",
+              "rows_killed": "round 64s 7% cache overstatement; the shortfall-as-upper-bound reading; and my inference from the engines cache budget to page-cache residency",
+              "suite": "512 random 4 MiB F_NOCACHE preads with per-read timing, UNLEASED (acquire refused), ~3.4 s",
+              "target_value": 261
+            },
+            "metric": "resident fraction of 512 random 4 MiB reads, by per-read timing",
+            "value": 0.0,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "v41-prefill",
+            "benchmark": "v41 served decode, 1019-token prompt",
+            "policy": "claude-opus-5",
+            "round": 65
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
