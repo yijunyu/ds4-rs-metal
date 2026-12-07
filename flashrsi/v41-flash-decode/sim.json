@@ -2080,6 +2080,36 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "187 ms/call of host time with the GPU idle, composition unknown",
+      "attempts": [
+        {
+          "action": "ds4-cost-host line + DS4_V41_UPLOAD_HIST upload histogram with first-sight backtraces",
+          "rationale": "measure before restructuring the layer loop",
+          "predicted": {
+            "detail": "diagnostic: encode largest (60-120 ms), upload+readback+alloc < 25 ms",
+            "direction": "none",
+            "magnitude": "0",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "best unchanged 9.236",
+            "metric": "C4",
+            "notes": "DIAGNOSTIC; prediction falsified on ranking: upload 77 ms/call, 1.92 GB/call; 1.5 GB of it is widened BF16 weights re-uploaded on every bind (indexer 640 MiB, router 600 MiB, compressor 280 MiB)",
+            "value": 8.806,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 45
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
