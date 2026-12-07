@@ -162,3 +162,78 @@ blocks, 384 experts with top-8 routing, 3.15 GB of experts touched per token.
 this fleet, and it is a multi-day engine job whose risky part is already solved and
 measured, not a configuration change. The operator should choose it knowing that, not
 knowing my earlier phrasing.
+
+---
+
+# Addendum 4, round 10 -- the 9.9 days was wrong, and it was my inference that was wrong
+
+Addendum 2 above says 910c "has **no internet egress**", citing
+`urlopen("https://huggingface.co")` -> `[Errno 101] Network is unreachable`, and prices
+path (2) at 9.9 days because the 423.6 GB must therefore be pushed from this machine at
+0.50 MB/s. **One endpoint was tested and the conclusion was written about the host.**
+
+Measured from 910c, 2026-12-07:
+
+| endpoint | result |
+|---|---|
+| `hf-mirror.com` | **HTTP 200** |
+| `modelscope.cn` | **HTTP 302** |
+| `pypi.tuna.tsinghua.edu.cn` | **HTTP 302** |
+| `huggingface.co` | 000 -- the one endpoint addendum 2 tried |
+
+No proxy environment, no `pip.conf`: the egress is **direct**. And the weights are really
+there, verified by byte count rather than by repo name -- both mirrors return
+`content-length 11953184` for `UD-IQ2_XXS/Inkling-2-Small-UD-IQ2_XXS-00001-of-00005.gguf`,
+equal to the local shard, while the same filename without the directory prefix 404s.
+
+## The corrected price, measured at three levels of parallelism
+
+Every figure is bytes on disk from `stat`, divided by wall clock -- never curl's own
+summary. The 8- and 16-stream runs used byte ranges 1 GiB apart, so no two streams read
+the same bytes.
+
+| route | rate | 423.6 GB (both models) | 190.6 GB (Inkling only) |
+|---|---|---|---|
+| 910c pulls, hf-mirror, 1 stream | 0.10 MB/s | 46.8 days | 21.1 days |
+| this host pushes (addendum 2) | 0.50 MB/s | 9.9 days | 4.4 days |
+| 910c pulls, modelscope, 1 stream | 1.05 MB/s | 4.67 days | 2.10 days |
+| 910c pulls, modelscope, **8 streams** | **4.93 MB/s** | **1.00 day** | **11.9 hours** |
+| 910c pulls, modelscope, 16 streams | 4.37 MB/s | 1.12 days | 12.1 hours |
+
+Three things in that table were not predicted and matter:
+
+1. **hf-mirror is five times worse than pushing from here.** Had it been the only mirror
+   tried, this addendum would have concluded the opposite of the truth.
+2. **~1 MB/s is a per-connection cap, not 910c's path** -- 8 streams give 4.69x.
+3. **But the scaling stops.** 16 streams give **0.89x** of the 8-stream figure, with 10 of
+   16 streams shaped under 15 MB. A **shared** limit binds at about 4.4-4.9 MB/s. The
+   round's registered falsifier for "per-connection cap" therefore fired, and the honest
+   ceiling is "about 5 MB/s", not "as many streams as you like".
+
+## What this does and does not change for the decision
+
+**Changes:** path (2) is no longer priced out by its link. It is about **one day** of
+downloading for both models, or **half a day** for Inkling-2-Small alone, onto a box that
+already has 2010 GB of RAM and 718 GB free on `/data`. Against path (1) -- a 5,000-6,000
+line model path in the streaming engine by the GLM-5 precedent -- that is the cheaper
+option by a wide margin, and the recommendation in addendum 3 **inverts**.
+
+**Does not change, and must be said in the same breath:**
+
+- The inversion is **marginal against its own declared threshold**. The round declared
+  before measuring that under-a-day needs 4.91 MB/s; the 8-stream run gave 4.93, a 0.4%
+  margin, and the 16-stream retest came in *below* it. "About one day" is the claim; "under
+  a day" is not.
+- **DeepSeek-V4.1-Flash on a domestic mirror is UNCONFIRMED.**
+  `unsloth/DeepSeek-V4.1-Flash-GGUF` is `record not found` on ModelScope and 404 on
+  hf-mirror; the `-1017` variant probe returned a 302 with a 1116-byte body, which is a
+  page, not a file. So the 423.6 GB figure describes a plan that is **half verified**. The
+  Inkling half is confirmed. If DS4 has to be pushed from this host it is 233.0 GB at
+  0.50 MB/s = 5.4 days unless parallel push scales the way parallel pull does, which is
+  **unmeasured**.
+- 910c is a **shared 320-core box** whose rules route work through `task-submit`, and
+  `/data` is not writable at its root (`HOME=/data/yuyijun` is). Spending it is the
+  operator's call.
+- Nothing here measures capability. The 20-task set is host-independent, so if the weights
+  land the comparison becomes runnable -- but **it has not been run**, and no "as capable
+  as" statement exists in either direction.

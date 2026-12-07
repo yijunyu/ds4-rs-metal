@@ -10,6 +10,11 @@
       "attempts": 0,
       "evidence": []
     },
+    "path-pricing": {
+      "status": "open",
+      "attempts": 1,
+      "evidence": []
+    },
     "read-path": {
       "status": "open",
       "attempts": 4,

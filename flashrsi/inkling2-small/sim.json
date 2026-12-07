@@ -580,6 +580,92 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the price of path (2) -- the only reachable host with enough memory -- was recorded as 9.9 days on the assumption that the weights must be pushed from this machine, and that assumption rested on one failed endpoint read as the phrase no internet egress",
+      "attempts": [
+        {
+          "action": "Probed 910c egress against three domestic endpoints instead of one, verified the repo layout by byte count rather than by name, then measured the download rate on the two mirrors that answered at 1, 8 and 16 parallel ranged connections, with the inversion threshold declared before each measurement",
+          "rationale": "If the cause is a blocked domain rather than an absent route, the 423.6 GB never crosses this host 0.50 MB/s uplink and the figure that decides between the two paths is off by an order of magnitude; the campaign is stopped on its KPI, so the only thing a round can still move is the price the operator is choosing on",
+          "predicted": {
+            "band": [
+              0.05,
+              2.0
+            ],
+            "basis": "910c was recorded as having no internet egress on the strength of ONE failed urlopen to huggingface.co, a universal conclusion from a single endpoint on a Chinese-network host where domestic mirrors are normally reachable and that one domain normally is not; a 320-core box that cannot be maintained by pip is implausible",
+            "claim": "at least one of modelscope.cn, hf-mirror.com, pypi.tuna.tsinghua.edu.cn answers from 910c, so the 423.6 GB need not cross this machine uplink, and the price of path (2) is set by 910c own download rate instead of 0.50 MB/s",
+            "declared_thresholds": {
+              "arm_b_band": [
+                3.0,
+                12.0
+              ],
+              "arm_c_band": [
+                7.0,
+                12.0
+              ],
+              "decisive": "9.8 MB/s puts it under 12 hours",
+              "inversion": "423.6 GB in under a day needs 4.91 MB/s; at or above it the recommendation handed to the operator inverts"
+            },
+            "direction": "down",
+            "falsifiers": [
+              "Arm A: if DNS resolves nothing and every TCP connect fails on all three endpoints, no-egress generalises and 9.9 days stands",
+              "Arm B: aggregate <= 1.5 MB/s means 1.05 is the path, not the connection",
+              "Arm C: an aggregate at or below the 8-stream value refutes per-connection cap as the whole story"
+            ],
+            "from": 9.9,
+            "magnitude": "-8.9",
+            "metric": "path2_cost_days"
+          },
+          "observed": {
+            "delta": "-8.9",
+            "instrument": "every rate is bytes on disk from stat over the written files divided by wall clock, never curl own summary; the 8- and 16-stream runs used 1 GiB-apart byte ranges so no two streams read the same bytes; totals were kept under ~300 MB per run on someone else shared box and a public mirror",
+            "measured": {
+              "best_days_423.6GB": 1.0,
+              "best_hours_190.6GB_inkling_only": 11.9,
+              "hf_mirror_days_423.6GB": 46.8,
+              "hf_mirror_single_MB_s": 0.1,
+              "host_910c": "aarch64, 320 cores, 2010 GB RAM, 1008 GB available, /data 718 G free, HOME=/data/yuyijun writable, /data root not writable (the first probe failed rc=23 for that reason, not for lack of space)",
+              "modelscope_16stream_MB_s": 4.37,
+              "modelscope_8stream_MB_s": 4.93,
+              "modelscope_days_423.6GB": 4.67,
+              "modelscope_single_MB_s": 1.05,
+              "push_from_here_MB_s_round9": 0.5
+            },
+            "metric": "path2_cost_days",
+            "observed_not_claimed": "that the capability comparison has been run, or that it will be. This round prices a path. Running it spends a shared 320-core box whose rules route work through task-submit, and that is the operator call, not a round",
+            "realised": [
+              "Arm A egress claim: 910c has DIRECT egress, no proxy and no pip.conf -- hf-mirror.com 200, modelscope.cn 302, pypi.tuna.tsinghua.edu.cn 302, and only huggingface.co 000, the single endpoint the round-9 addendum tested and generalised",
+              "the repo is really there and the layout was verified rather than guessed: both mirrors return content-length 11953184 for Inkling-2-Small-UD-IQ2_XXS-00001-of-00005.gguf, equal to the local shard byte count, while the same filename without the UD-IQ2_XXS/ prefix returns 404",
+              "the band [0.05,2.0] days is hit: the best measured route puts 423.6 GB at 1.00-1.12 days, down from the recorded 9.9",
+              "Arm B inside its band [3,12]: 8 ranged connections aggregate 4.93 MB/s, 4.69x the single stream, so ~1 MB/s is a per-connection limit and not 910c path"
+            ],
+            "unrealised": [
+              "the BASIS of the band was wrong: it assumed a datacentre-ordinary 50 MB/s, and the single-stream rates are 1.05 MB/s from modelscope (4.67 days) and 0.10 MB/s from hf-mirror (46.8 days). The band was reached by parallelism, a mechanism the prediction did not name",
+              "hf-mirror being FIVE TIMES WORSE than pushing from this host (0.10 vs 0.50 MB/s) was not predicted at all, and had it been the only mirror tested the round would have concluded the opposite of the truth",
+              "Arm C falsifier FIRED: 16 connections gave 4.37 MB/s, 0.89x the 8-stream figure, with 10 of 16 streams shaped under 15 MB. Per-connection capping is therefore not the whole story -- a SHARED limit binds at about 4.4-4.9 MB/s -- and the predicted 7-12 MB/s band is refuted",
+              "the inversion threshold is met only at the margin: 4.93 against a declared 4.91 is 0.4%, and the 16-stream retest came in BELOW it, so the honest figure is about one day, measured at the boundary, not a decisive win",
+              "DeepSeek-V4.1-Flash GGUF on a domestic mirror is UNCONFIRMED: unsloth/DeepSeek-V4.1-Flash-GGUF is record-not-found on ModelScope and 404 on hf-mirror, and the -1017 variant probe was ambiguous (a 302 with a 1116-byte body, i.e. not a file). So 423.6 GB describes a plan only half verified; the Inkling half, 190.6 GB at 4.93 MB/s = 11.9 hours, is confirmed"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 1.0,
+            "verdict": "partial",
+            "what_it_changes": [
+              "the recorded price of path (2) was wrong by an order of magnitude, and it was wrong because of an inference of mine, not a measurement: one blocked domain was read as a property of the host",
+              "the operator recommendation moves from the quote: path (1) is the only practical path, path (2) is a 9.9-day transfer to the quote: path (2) is about a day of downloading for both models, half a day for Inkling alone, against path (1) 5,000-6,000 line engine path -- but marginally, and contingent on the DS4 repo being mirrored, which is unconfirmed",
+              "a method rule: a negative from a single endpoint, host or path is not a property of the class. This is the THIRD instance in this campaign (a find that missed a directory; a directory name read as its contents; now one urlopen read as no egress), so it belongs in meta rather than in one round note",
+              "a second method rule: measuring the best available route is required for a cost lower bound, but it must be declared as such BEFORE the second route is tried, or it is indistinguishable from endpoint-shopping until the desired number appears. It was declared here, and Arm C still refuted the mechanism"
+            ]
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 10
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

@@ -32,10 +32,16 @@ here either.
 - The **DeepSeek-V4.1-Flash capability arm never ran**, so no "as capable as" statement
   exists in either direction. It cannot be run here: see above.
 - The two ways to make the original judgement checkable are **priced** in
-  CLOSING-ANSWER.md: a 2 TB host exists (910c) but its link is 0.50 MB/s, which makes the
-  423.6 GB transfer 9.9 days; and `inkling2` in the streaming engine is a ~5,000-6,000
-  line model path by the GLM-5 precedent, with the risky streaming machinery already
-  solved. **Choosing between them is the operator's decision, not a round.**
+  CLOSING-ANSWER.md, and **round 10 re-priced one of them by an order of magnitude**: the
+  2 TB host (910c) does have internet egress -- the earlier "no egress" came from a single
+  blocked endpoint -- and pulls from ModelScope at a measured **4.93 MB/s on 8 streams**,
+  so the transfer is about **one day** for both models and **11.9 hours** for
+  Inkling-2-Small alone, not 9.9 days. Path (1), `inkling2` in the streaming engine, is
+  still a ~5,000-6,000 line model path by the GLM-5 precedent. **So the recommendation
+  inverts: path (2) is now the cheaper one** -- marginally against its own declared
+  threshold, and with DeepSeek-V4.1-Flash's presence on a domestic mirror still
+  UNCONFIRMED. **Choosing between them is the operator's decision, not a round**, and it
+  spends someone else's shared box.
 
 ## The charter gate this repository mandates was absent, and it fails
 
