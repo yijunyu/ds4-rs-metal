@@ -228,6 +228,64 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the capability axis had one arm measured on Inkling-2-Mini and no check that a generation had actually happened before its reply was scored",
+      "attempts": [
+        {
+          "action": "Added lease re-entry for the lease holder and per-task checkpointing with resume, then ran the fixed 20-task capability set on the UD-IQ2_XXS Mini arm under the re-entered lease; when every task came back as an engine compute error, classified engine failure as error rather than fail and put a one-writer lock on the output file",
+          "rationale": "If the scored text can be an engine error message, then a run that never generated anything is recorded in the same shape as a model that answered everything wrongly, and the capability axis cannot be trusted at all; and if two sessions can write one output path, the artifact behind a recorded claim does not survive long enough to be re-read",
+          "predicted": {
+            "band": [
+              20,
+              20
+            ],
+            "basis": "the one earlier error was fp1 exhausting a 1536-token thinking budget and the budget is now 4096; the other nineteen passed",
+            "direction": "up",
+            "magnitude": "+1",
+            "metric": "capability_pass_count_of_20",
+            "secondary": {
+              "band": [
+                12,
+                45
+              ],
+              "magnitude": "+0",
+              "metric": "wall_clock_minutes_all_20"
+            }
+          },
+          "observed": {
+            "delta": "0",
+            "fixed_in_this_round": [
+              "engine failure now scores error, not fail (non-zero exit or a transcript signature)",
+              "a one-writer O_EXCL lock on the output file, refusing the second writer with exit 67"
+            ],
+            "metric": "capability_pass_count_of_20",
+            "realised": [
+              "checkpointing earned its keep: the per-task flush is why a 20-row artifact existed to be read at all, and --resume and the lease re-entry both worked as designed",
+              "the four lease-guard branches and the three runner branches each fired when made to, before being trusted"
+            ],
+            "still_open": "why the compute errors -- contention is a candidate, not a conclusion, since this model and binary reached 19 of 20 earlier today; the arm must be re-run ALONE",
+            "stop_rule": "stop_consecutive_unrealised is 2 and must be counted by hand; round 5 recorded realised claims, so this is the first",
+            "unrealised": [
+              "the runner distinguishes an engine failure from a wrong answer -- it did not: returncode was unchecked and the engine error line passed the reply extractor as an answer, so 20 engine failures were scored as 20 wrong answers",
+              "the re-entry reason I wrote, that a co-tenant changes duration and not which answers the checkers accept -- the window produced no valid generation at all, so a contended window can destroy a measurement rather than only lengthen it",
+              "the output path is mine alone -- another session wrote the same file from the same directory and this arm finished artifact was overwritten about a minute after it was read"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": null,
+            "verdict": "inconclusive",
+            "why_void": "all twenty generations returned Error: Compute error. at 0.0 tok/s, so no generation happened; the runner scored them fail and printed 0/20, which is not a capability reading"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 6
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

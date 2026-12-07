@@ -1,5 +1,15 @@
 {
   "cells": {
+    "capability-mini": {
+      "status": "open",
+      "attempts": 1,
+      "evidence": []
+    },
+    "instrument-classification": {
+      "status": "open",
+      "attempts": 0,
+      "evidence": []
+    },
     "read-path": {
       "status": "open",
       "attempts": 4,
