@@ -1,0 +1,6 @@
+leased_run: RE-ENTRY. acquire refused with: crsi: device: ultrahub has 0 free chip(s) of 1, but inkling2-small needs 1; held: chip 0: 3602/131072 MB used. A free slot in the pool is not a free chip on the host.
+leased_run: inkling2-small holds the slot on ultrahub until 2026-12-07T20:42:48Z
+leased_run: reason given: round 9: one task, budget ladder step, deterministic scoring at temp 0; no tok/s claimed
+leased_run: 33m of lease left, need 15m -- proceeding (reentry=1)
+host at start: 44028.8 MB free, total = 9216.00M  used = 7900.56M  free = 1315.44M  (encrypted), resident: /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores=12.5GB llama-server=3.5GB
+0.0000 passed=0/20 errors=1 scored=1/20 extraction_verified=True

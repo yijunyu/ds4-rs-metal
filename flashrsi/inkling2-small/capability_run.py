@@ -12,11 +12,16 @@ Discipline this file is built to:
     silently and never 1; the summary reports passes, failures AND errors apart.
   * Model-emitted code is UNTRUSTED: python3 -I, fresh temp dir, minimal env,
     hard timeout. That is a bound, not a sandbox, and the set says so.
-  * The token budget is set from a MEASUREMENT, not a guess: on 2026-12-07
-    Inkling-2-Mini exhausted 1536 tokens of thinking on one false-premise task
-    (fp1) without reaching an answer, while the other nineteen finished. 4096 is
-    the budget that measurement justifies, and a task that still exhausts it is
-    reported as a budget error with the number named.
+  * The token budget is 4096, and its JUSTIFICATION WAS RETRACTED in round 9.
+    Round 6 reasoned: fp1 exhausted 1536 tokens on AD-IQ2_M, so give it 4096.
+    Round 9 doubled it again to 8192 inside a 16384 context and kept the tail of
+    the thought: fp1 on that file was LOOPING, repeating two sentences about the
+    1951 Nobel Prize verbatim through 28193 characters. A loop has no appetite to
+    measure, so the 1536 figure never justified 4096 or anything else. 4096 now
+    stands on a different footing: it is enough for every task on both arms that
+    terminates at all (the other nineteen finish well inside it, the slowest in
+    about 106 s), and a task that exhausts it is reported as a LOOP or as a budget
+    error, which are different rows calling for different actions.
   * (fixed 2026-12-07) The summary line printed a hardcoded
     `extraction_verified=False` while the JSON it described said True. A reported
     value must come from the thing it describes; it now reads the summary.
@@ -26,7 +31,7 @@ Discipline this file is built to:
     `extraction_verified` is false in the output until a real transcript is read
     and this comment is replaced by what was observed.
 """
-import json, re, subprocess, sys, tempfile, os, hashlib, time
+import json, re, subprocess, sys, tempfile, os, hashlib, time, zlib
 
 SET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "capability_set_v1.json")
 
@@ -96,6 +101,37 @@ ENGINE_FAILURE = (
     "unable to load model",
     "error while handling",
 )
+
+
+def repetition(text, threshold=0.40, min_chars=300):
+    """Is this text repeating itself? Returns a verdict with the number behind it.
+
+    (added 2026-12-07, round 9) fp1 on AD-IQ2_M overran a 4096-token budget, then an 8192
+    one, and the tail showed the SAME two sentences about the 1951 Nobel Prize repeating
+    verbatim. The row said 'a budget shortfall, NOT a wrong answer', which is true about the
+    mechanism and misleading about the cause: raising the budget cannot end a loop, and the
+    4096 budget itself had been justified by reading an earlier instance of this same loop as
+    an appetite. A budget error and a loop call for different actions, so they need different
+    names.
+
+    The test is a zlib ratio, and the threshold was MEASURED rather than chosen (2026-12-07,
+    800-character samples): the real fp1 loop tail 0.242, a stub looping one numbered sentence
+    0.128, random words 0.627, the real ar1 thinking 0.78, ordinary prose 0.59. 0.40 sits
+    between the two groups with wide margin on both sides. A first attempt counted repeated
+    60-character shingles and MISSED the numbered stub entirely, because every line differed
+    by its number -- which is why this one carries its measurement.
+
+    Short text is not judged at all: a ratio on 182 characters means little, so anything under
+    min_chars returns None rather than a verdict."""
+    t = " ".join((text or "").split())
+    if len(t) < min_chars:
+        return None
+    b = t.encode()
+    r = len(zlib.compress(b, 9)) / len(b)
+    if r > threshold:
+        return None
+    return {"zlib_ratio": round(r, 3), "threshold": threshold, "chars": len(b),
+            "basis": "measured 2026-12-07: loops 0.13-0.24, non-loops 0.59-0.78"}
 
 
 def engine_failed(returncode, stdout, stderr, reply):
@@ -353,8 +389,17 @@ def main():
                 # The appetite cannot be measured from a row that threw the evidence away.
                 think = re.search(r"\[Start thinking\](.*)\Z", r.stdout, flags=re.S)
                 tail = (think.group(1)[-800:] if think else "")
+                rep = repetition(tail)
+                why = (f"n_predict {npred} ran out mid-thought while the thought was REPEATING "
+                       f"itself (zlib ratio {rep['zlib_ratio']} on {rep['chars']} chars, "
+                       f"threshold {rep['threshold']}): a LOOP, not an appetite -- a larger "
+                       f"budget will not end it"
+                       if rep else
+                       f"n_predict {npred} ran out mid-thought; a budget shortfall, NOT a wrong answer")
                 rows.append({"id": t["id"], "cat": t["cat"], "result": "error",
-                             "why": f"n_predict {npred} ran out mid-thought; a budget shortfall, NOT a wrong answer",
+                             "why": why,
+                             "loop_suspected": bool(rep),
+                             "repetition": rep,
                              "thinking_tail": tail,
                              "thinking_chars": len(think.group(1)) if think else 0,
                              "secs": round(time.time() - t0, 1),

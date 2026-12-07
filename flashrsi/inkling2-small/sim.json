@@ -483,6 +483,60 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "fp1 overran its token budget on AD-IQ2_M and the row called it a budget shortfall without any evidence of what the model was doing with the tokens",
+      "attempts": [
+        {
+          "action": "Doubled the budget to 8192 inside ctx 16384 for that one task, after making the runner keep the tail of an unterminated thought, then replaced the budget label with a loop label whose threshold was measured against five samples",
+          "rationale": "If the thinking is discarded, a loop and a genuine appetite leave identical rows, and the only available response to either is to raise the budget -- which cures one and cannot touch the other; keeping the tail makes the two distinguishable, and the distinction is what decides whether a number should move",
+          "predicted": {
+            "basis": "the other arm answered the same false-premise task in 12.6 s, on the order of a hundred tokens, so a model unfinished after 4096 is stuck rather than deep",
+            "claim": "it errors again and the thinking tail shows repetition",
+            "direction": "down",
+            "magnitude": "-1",
+            "metric": "fp1_terminates_within_8192_tokens",
+            "secondary": {
+              "band": [
+                15000,
+                40000
+              ],
+              "magnitude": "+28000",
+              "metric": "thinking_chars"
+            }
+          },
+          "observed": {
+            "delta": "0",
+            "instrument": "the runner now labels a repeating overrun a LOOP, with a zlib-ratio threshold MEASURED rather than chosen (loops 0.13-0.24, non-loops 0.59-0.78, threshold 0.40, no verdict under 300 chars); a first shingle-counting attempt missed a numbered-loop stub and was replaced; three cases proved including the real round-9 tail",
+            "metric": "fp1_terminates_within_8192_tokens",
+            "observed_not_claimed": "23.8 tok/s generation on a quiet box -- one reading, on Mini not Small, at ctx 16384, from a run whose purpose was not timing; a rate needs five repeats and a band",
+            "realised": [
+              "it errored again at a budget of 8192 and the tail repeats two sentences about the 1951 Nobel Prize verbatim",
+              "thinking_chars 28193 is inside the predicted [15000,40000]",
+              "neither falsifier fired: the thought is not coherent-but-cut, and it did not finish"
+            ],
+            "secs": 346.6,
+            "thinking_chars": 28193,
+            "unrealised": [],
+            "unrealised_streak_by_hand": 0,
+            "value": 0,
+            "verdict": "no-effect",
+            "what_it_changes": [
+              "a budget error and a loop are different things and this one was mislabelled: a larger budget cannot end a loop",
+              "the 4096-token budget itself was justified by an earlier instance of THIS loop (round 6 reasoned fp1 exhausted 1536 so 4096), which read a loop as an appetite, so that justification is retracted",
+              "AD-IQ2_M fails fp1 by looping on a false premise -- a per-task failure mode of that file, not a verdict on it; UD-IQ2_XXS answers the same task in 12.6 s"
+            ]
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 9
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

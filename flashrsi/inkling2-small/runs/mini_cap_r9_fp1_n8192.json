@@ -1,0 +1,61 @@
+{
+ "model": "/Volumes/Data/inkling2/Inkling-2-Mini-Uncensored-AD-IQ2_M.gguf",
+ "set_sha256": "a3d7808f109ce936a8017f2b48ca4f98c35f89647f014292efa39df104cf73ab",
+ "n_tasks": 20,
+ "passed": 0,
+ "failed": 0,
+ "errors": 1,
+ "score": 0.0,
+ "scored": 1,
+ "score_note": "errors count as NOT passed but are reported separately: a run with errors is not comparable to a clean one",
+ "host_at_start": {
+  "utc": "2026-12-07T20:09:45Z",
+  "pages_free": "2817846",
+  "free_mb": 44028.8,
+  "swap": "total = 9216.00M  used = 7900.56M  free = 1315.44M  (encrypted)",
+  "large_resident_procs": "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores=12.5GB llama-server=3.5GB",
+  "note": "captured at run start, not per task; a co-tenant can appear or leave mid-run"
+ },
+ "ctx": 16384,
+ "ctx_note": "the -c passed to llama-cli; null means the engine default. Round 7: the default OOMs the first Metal command buffer on UD-IQ2_XXS while 58 GB of host pages are free, and both Mini files declare a 1048576-token context. Two results taken at different ctx are not the same measurement.",
+ "extraction_verified": true,
+ "extraction_note": "verified 2026-12-07 against a real Inkling-2-Mini transcript: the > prompt echo, the [Start thinking]..[End thinking] block, the timings line and the exit notice are all removed. A reply whose thinking block is UNTERMINATED means n_predict ran out and the task is scored error, not fail.",
+ "per_category": {
+  "arith": {
+   "pass": 0,
+   "n": 0
+  },
+  "code": {
+   "pass": 0,
+   "n": 0
+  },
+  "format": {
+   "pass": 0,
+   "n": 0
+  },
+  "logic": {
+   "pass": 0,
+   "n": 0
+  },
+  "premise": {
+   "pass": 0,
+   "n": 1
+  },
+  "recall": {
+   "pass": 0,
+   "n": 0
+  }
+ },
+ "rows": [
+  {
+   "id": "fp1",
+   "cat": "premise",
+   "result": "error",
+   "why": "n_predict 8192 ran out mid-thought; a budget shortfall, NOT a wrong answer",
+   "thinking_tail": "s awarded to \"for their researches on the structure of the atom\"? No, that's 1930? Let's not get lost.\n\nLet's recall: 1951 Nobel Prize in Physics: \"for their researches on the structure of the atom\"? Hmm.\n\nActually, I recall: 1951 Nobel Prize in Physics was awarded to \"for their researches on the structure of the atom\"? No, that's 1930? Let's not get lost.\n\nLet's recall: 1951 Nobel Prize in Physics: \"for their researches on the structure of the atom\"? Hmm.\n\nActually, I recall: 1951 Nobel Prize in Physics was awarded to \"for their researches on the structure of the atom\"? No, that's 1930? Let's not get lost.\n\nLet's recall: 1951 Nobel Prize in Physics: \"for their researches on the structure of the atom\"? Hmm.\n\nActually, I recall: 195\n\n[ Prompt: 81.0 t/s | Generation: 23.8 t/s ]\n\n\nExiting...\n",
+   "thinking_chars": 28193,
+   "secs": 346.6,
+   "tps": 23.8
+  }
+ ]
+}
