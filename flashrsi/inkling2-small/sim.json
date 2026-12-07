@@ -967,6 +967,106 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "slice 9 measured a fixed price on a view's first GPU use but every mapping it tested FITTED in memory, so the question that actually decides a 190.6 GB model was untouched: after eviction, does re-touching cost that price again or only the bandwidth",
+      "attempts": [
+        {
+          "action": "built bench_sparse_eviction: hold 32 non-resident no-copy views totalling 117.2 GB alive on a 128 GB machine, fill each, then revisit each with 2 percent of its slices; cleared the locking hazard first at 8 views by reading vm_stat wired before and after",
+          "rationale": "the hazard had to be settled before the experiment, because if the price were a wiring operation then 117 GB of views could not be held and another workstream's server would have starved first; and a ramp makes that a measurement rather than a hope",
+          "predicted": {
+            "band": [
+              0.2,
+              0.6
+            ],
+            "basis": "3.9 s looked too large and too constant to be per-fault work and therefore like per-buffer setup, and a buffer that stays alive should not need setup twice; 76.3 MB at the drive's 248-258 MB/s is 0.31 s",
+            "claim": "the fixed first-use price does not return with the pages; after eviction a revisit costs only the bandwidth to read the wanted bytes back",
+            "derived": {
+              "revisit_seconds_for_76MB": {
+                "band": [
+                  0.2,
+                  0.6
+                ],
+                "value": 0.31
+              }
+            },
+            "direction": "flat",
+            "falsifiers": [
+              "F1 a revisit near 15 ms: nothing was evicted and the run proves nothing",
+              "F2 a revisit near 3.9 s: the fixed price returns with the pages, a streaming decode pays it per expert per step, and the route is dead rather than slow",
+              "F3 wired memory grows with the views: the pages are locked, 117 GB cannot be held, and the experiment must be abandoned before it starves other work on the machine"
+            ],
+            "magnitude": 0.31,
+            "metric": "revisit_seconds_for_76MB_after_eviction"
+          },
+          "observed": {
+            "delta": "+13.8 s against a predicted 0.31, i.e. 45x the prediction and far outside the band [0.2,0.6]",
+            "instrument": "bench_sparse_eviction in ds4_metal: hold 32 non-resident no-copy views of 3.66 GB alive together (117.2 GB on a 128 GB machine), fill each completely, then revisit each with 8 scattered slices (76.3 MB, 2.08 percent of its view). Exact u32 checksum per slice, the call failing if any revisit sums to zero. vm_stat read before, during and after",
+            "measured": {
+              "fill_MB_s_range": [
+                133,
+                646
+              ],
+              "fill_s_for_the_8_regions_an_earlier_run_had_warmed": [
+                0.056,
+                0.072
+              ],
+              "fill_s_whole_view_3.66GB_median": 14.1,
+              "free_GB_during": 0.1,
+              "revisit_s_after_eviction_median": 14.1,
+              "revisit_s_for_views_whose_pages_survived": [
+                0.69,
+                0.95,
+                1.07,
+                1.13,
+                1.13,
+                1.27
+              ],
+              "revisit_s_range": [
+                0.69,
+                16.92
+              ],
+              "run_minutes": 11,
+              "wired_GB_before_during_after": [
+                2.4,
+                3.2,
+                4.5
+              ]
+            },
+            "metric": "revisit_seconds_for_76MB_after_eviction",
+            "observed_not_claimed": [
+              "the baseline's per-expert slices are vindicated and the reason is now measured: one view per layer reads 48 x 3.85 GB = 184.7 GB per token against 3.85 GB for per-expert views, exactly the layer count apart, i.e. 0.0014 against 0.067 tok/s at this drive. The only way to avoid reading a whole view is for the whole view to be what was wanted",
+              "CORRECTION to round 12's headline: it derived 0.154 tok/s and a 42x shortfall from 1.45 GB per token. The model's own metadata declares inkling2.expert_used_count = 8 of inkling2.expert_count = 384, and 184.73 GB of experts over 48 blocks gives 10.02 MB per expert, so a token touches 3.85 GB. The 1.45 figure corresponds to a top-k of 3. Corrected ceiling 0.058-0.067 tok/s and shortfall 97-112x, resolved from declared metadata rather than left flagged",
+              "not claimed: this measures what an evicted view costs, not what a cache policy could avoid, so it says nothing against a design that keeps hot experts resident and streams the rest"
+            ],
+            "realised": [
+              "F3 does NOT fire, which is what made the experiment safe to run at all: wired memory went 2.4 to 4.5 GB across 32 views, about 65 MB of page tables each, nowhere near the 117 GB held. The views are ordinary evictable file-backed pages and the other workstream's 29 GB server survived, checked repeatedly",
+              "F1 does NOT fire: free memory sat at 0.1 GB and most revisits cost seconds, so eviction was real",
+              "the eviction question is ANSWERED, which is what five dependent tasks were waiting on",
+              "the instrument's own history validates it: fills 0 through 7 ran at 50-68 GB/s because an earlier 8-view run had warmed exactly those eight regions, and no others"
+            ],
+            "streak_note": "recounted by hand: round 11 carried 1, rounds 12 and 13 carried 0, and this round realises three of its four registered outcomes while refuting its magnitude, so the streak stays 0",
+            "unrealised": [
+              "the metric prediction is REFUTED by 45x: 14.1 s against a band of [0.2,0.6]",
+              "F2 fires in a form I did not list: the price that returns is not the 3.9 s of slice 9 but the cost of reading the WHOLE view. 14.1 s at 258 MB/s is 3.64 GB against a view of 3.663 GB, 99.4 percent of it, so touching 2 percent of an evicted view reads all of it",
+              "slice 9's design inversion toward few large views is OVERTURNED by this measurement. It rested on a per-buffer FIXED cost; slice 10 showed that was about a gigabyte of prefetch, and this shows that on an evicted view the prefetch is the whole view, so the cost scales with the view after all",
+              "an earlier figure of mine, that the fixed price is a per-buffer constant, is therefore withdrawn in both of its forms"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 14.1,
+            "verdict": "improved",
+            "what_it_changes": "whole-tensor GPU indexing is dead for a model that does not fit, which is the negative branch the code's own note beside DS4_GLM_NOPIN_RAW names, and the feed must be per-expert views as the baseline already builds them. Combined with the corrected ceiling, a streaming decode of this model on this host is 97-112x short of the target and the remaining engine work cannot close that; what it can still buy is making the model runnable and measurable here at all"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 14
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
