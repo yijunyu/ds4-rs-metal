@@ -38,7 +38,10 @@
           "done": false,
           "what": "Direction B: shared projections + shared expert (rows 228-229); BATCH_ROUTED_MOE exhausted (rounds 27-28); next: kernel efficiency or host-GPU overlap"
         }
-      ]
+      ],
+      "status": "closed",
+      "closed": "2026-12-07",
+      "closed_reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo)."
     },
     {
       "goal": "CRSI v41-prefill: MXFP4 1019-token coder-round prefill, 324 ms/token saved off 556 (spec.json v3)",

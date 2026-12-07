@@ -48,6 +48,11 @@
         "host": "ultrahub",
         "slots": 1,
         "purpose": "one leased slot while a round is open"
+      },
+      "retire_requested": {
+        "date": "2026-12-07",
+        "reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo).",
+        "note": "Left active for the owning session to close at a round boundary; its server and lease were not touched."
       }
     },
     {
@@ -95,6 +100,11 @@
         "host": "ultrahub",
         "slots": 1,
         "purpose": "one leased slot while a round is open"
+      },
+      "retire_requested": {
+        "date": "2026-12-07",
+        "reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo).",
+        "note": "Left active for the owning session to close at a round boundary; its server and lease were not touched."
       }
     },
     {
@@ -109,7 +119,7 @@
         "lease": "two lanes name ~/ds4-rs-metal and only one runs a loop at a time. v41-mem holds it while a crsi round is open: it edits crates/ds4_metal/src/ (the residency path) and bench/v41_served_bench.py, and leaves benchmarks/tilecov/feedback.db alone.",
         "declared": "2026-12-04"
       },
-      "active": true,
+      "active": false,
       "owned": [
         "flashrsi/v41-mem/"
       ],
@@ -142,13 +152,15 @@
         "host": "ultrahub",
         "slots": 1,
         "purpose": "one leased slot while a round is open; released after it measures"
-      }
+      },
+      "closed": "2026-12-07",
+      "closed_reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo)."
     },
     {
       "campaign": "v41-flash-decode",
       "session": "ds4-rs v41 lane (main session in /Users/yijun/ds4-rs-metal, branch v41-flash)",
       "worktree": "/Users/yijun/ds4-rs-metal",
-      "active": true,
+      "active": false,
       "owned": [
         "crates/ds4_metal/",
         "crates/ds4_engine/",
@@ -180,7 +192,9 @@
         "slots": 1,
         "purpose": "one GPU benchmark at a time; never beside the catalog lane's measurements; :8017 production stays up unless the user approves a stop window in that session"
       },
-      "standing": "C 6.492/6.20 MET (single slot); C4 6.946/17.5 (four-slot); text gate verified to catch gross errors but insensitive to BF16 rounding at 64 and 128 tokens (rows 195-196)"
+      "standing": "C 6.492/6.20 MET (single slot); C4 6.946/17.5 (four-slot); text gate verified to catch gross errors but insensitive to BF16 rounding at 64 and 128 tokens (rows 195-196)",
+      "closed": "2026-12-07",
+      "closed_reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo)."
     }
   ]
 }
