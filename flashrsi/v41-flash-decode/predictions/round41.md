@@ -1,0 +1,38 @@
+# Round 41 -- plan and prediction (written 2026-12-07 01:05Z, BEFORE any measurement)
+
+Policy: claude-opus-5.5.
+
+## Harness change landed first (no KPI claim)
+DS4_V41_INDEXER_TOPK_FUSED is now DEFAULT ON (=0 opts out), both v41_step.rs call sites.
+Justification: round 40 showed it byte-identical (b3d28506bea89b19, four arms) with strictly
+fewer submissions (235.2 -> 184.0 cbs/call) and B > A in both ABBA pairs. The KPI reader no
+longer needs the flag; the round-40 B arm IS the new default.
+
+## Where the step goes now (round 40 arm 2, 430.4 ms/call, 272.1 GPU, 184 CBs)
+| site | n | wall | gpu | wall-gpu |
+|---|---|---|---|---|
+| routed_moe     | 40 | 177.2 | 131.5 | 45.7 |
+| attn_project   | 40 | 136.0 | 106.9 | 29.1 |
+| indexer_score  | 32 |  34.1 |   7.3 | 26.8 |
+| attn_out_chain | 32 |  34.8 |  19.8 | 15.0 |
+| compressor     | 16 |  12.7 |   1.1 | 11.6 |
+indexer + compressor: 48 CBs, 46.8 ms wall for 8.4 ms GPU -- 38 ms (8.9%) is still
+per-slot submit/wait.
+
+## Cause
+indexer_score and compressor each submit and wait once PER SLOT inside phase A's slot
+loop (v41_step.rs decode_step_batch), because the slot's own gather + attention consume
+the selection immediately.
+
+## Action (multi-step; this round = step 1)
+Split phase A on the indexer layers into two passes: pass 1 runs every slot's project +
+compressor and ENCODES its indexer score+sort into one shared command buffer (no wait);
+one wait; pass 2 reads each slot's selection and runs gather/attention/output chain.
+Gate: DS4_V41_BATCH_INDEXER=1, default off until measured.
+
+## Prediction
+- indexer_score CBs 32 -> 8 per call; cbs/call 184 -> ~160; indexer_score wall
+  34 -> ~12 ms; ms/call 430 -> ~410 at round-40 latency.
+- C4 +3..+6% over the default at equal latency; byte identity unchanged.
+- falsifiers: cbs/call does not fall by >= 20; any sha change; B - A < +1.5% on two
+  clean pairs.

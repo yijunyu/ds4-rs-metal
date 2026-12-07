@@ -960,7 +960,7 @@ pub fn decode_step<T: StepTap>(
                 (iq, iw)
             };
             let key_dev = bridge.sync_key_cache(slot, own, &state.index_cache[own], idx_dim)?;
-            let (scores, fused_ids) = if std::env::var("DS4_V41_INDEXER_TOPK_FUSED").as_deref() == Ok("1") {
+            let (scores, fused_ids) = if std::env::var("DS4_V41_INDEXER_TOPK_FUSED").as_deref() != Ok("0") {
                 bridge.indexer_select_one_dev(
                     &iq,
                     &iw,
@@ -2464,7 +2464,7 @@ pub fn decode_step_batch<T: StepTap>(
                     (iq, iw)
                 };
                 let key_dev = bridge.sync_key_cache(slot, own, &state.index_cache[own], idx_dim)?;
-                let (scores, fused_ids) = if std::env::var("DS4_V41_INDEXER_TOPK_FUSED").as_deref() == Ok("1") {
+                let (scores, fused_ids) = if std::env::var("DS4_V41_INDEXER_TOPK_FUSED").as_deref() != Ok("0") {
                     bridge.indexer_select_one_dev(
                         &iq,
                         &iw,
