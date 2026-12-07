@@ -30,3 +30,18 @@ Gate DS4_V41_DEVICE_RESIDUAL=1; byte identity b3d28506bea89b19 is the correctnes
 - Whether DEVICE_ROUTE already keeps the selection on the device for every layer in D.
 - Whether the upload pool / out pool recycling assumes a wait per layer (comments say the
   phase-A wait "clears the upload cursor").
+
+## Findings (04:35Z)
+- need_host = !merge || capture || !merge_fuses || host_settle_on_attention(il, pos), and
+  host_settle_on_attention = kv_source(il) || scores_published_rows(il). Under config D the
+  cost log reads batch_chain_a_layers=32, batch_chain_b_layers=40: 8 layers settle on the
+  host (the compressor / indexer layers), 32 do not.
+- On the 32 non-settling layers both waits are still taken: phase A's carrier wait exists
+  so phase B can READ block / after_attn / ffn_split / ffn_norm and the router selection on
+  the host, and phase B's chain uploads them again. So the first step is narrower than
+  above: on a non-settling layer hand phase B the phase-A DEVICE buffers (AttnAfterBuffers
+  already exists: "attn_after: Option<AttnAfterBuffers>" in SlotPhaseA) and drop phase A's
+  wait; phase B then keeps its one wait. That halves the waits on 32 of 40 layers
+  (~32 round trips/call).
+- Prediction for that step (to be restated in round 43's file): cbs/call unchanged,
+  ms/call -20..-40 at round-41 latency, C4 +5..+10%.
