@@ -15,7 +15,7 @@
       },
       "secondary_axis": {
         "name": "capability on the Inkling-2 that DOES run here (Inkling-2-Mini, a DIFFERENT model), fixed 20-task set, deterministic checkers, temp 0",
-        "measured": "UD-IQ2_XXS mainline 19 pass / 1 fail / 0 errors at ctx 8192 (round 7); Uncensored AD-IQ2_M 19 pass / 0 fail / 1 budget error at the engine default context (parallel session, round 6). Different contexts, so NOT a comparison; both single runs with unknown repeat variance.",
+        "measured": "UD-IQ2_XXS mainline 19 pass / 1 fail (rc4) / 0 errors at ctx 8192, repeated row-for-row identical (rounds 7, 8a); Uncensored AD-IQ2_M 19 pass / 0 fail / 1 LOOP error (fp1) at ctx 8192 (round 8b, 9). Same context, so comparable: equal totals, different behaviour on two tasks.",
         "not_claimed": "that Mini answers the Small question, or that either arm is as capable as the retired model -- the DeepSeek arm has never been run"
       },
       "milestones": [
@@ -32,18 +32,50 @@
           "what": "Round 7: the UD-IQ2_XXS arm's total failure traced to the engine's default context, not contention; 19/20 at ctx 8192"
         },
         {
-          "done": false,
-          "what": "Repeat the same arm at the same ctx to measure whether a capability count is stable at all"
+          "done": true,
+          "what": "Round 8: the capability count is reproducible (row-for-row identical repeat, n=2) and both arms measured at one context: 19/20 each, disagreeing on two tasks in opposite directions"
         },
         {
-          "done": false,
+          "done": true,
+          "what": "Round 9: AD-IQ2_M's fp1 error is a LOOP, not a token appetite; the budget's old justification retracted and a measured loop test added"
+        },
+        {
+          "done": true,
           "what": "Re-run the AD-IQ2_M arm at ctx 8192 so the two arms are one measurement"
         },
         {
           "done": false,
           "what": "The DeepSeek-V4.1-Flash arm of the capability comparison: needs ds4_server and the chip"
+        },
+        {
+          "done": false,
+          "what": "Decide whether a Mini decode-rate axis is opened (one 23.8 tok/s reading exists, unclaimed; a rate needs five repeats and a band)"
+        },
+        {
+          "done": true,
+          "what": "Round 10: the 9.9-day price of path (2) was wrong by an order of magnitude -- 910c HAS egress (the old figure came from one blocked endpoint) and pulls at a measured 4.93 MB/s on 8 streams, so ~1 day for both models, 11.9 h for Inkling alone; the recommendation to the operator inverts, marginally, with the DS4 repo's mirror presence UNCONFIRMED"
+        },
+        {
+          "done": true,
+          "what": "Round 11: read the tensor table path (1) was priced on. Streaming working set is 9.688 GB (5.839 resident + 3.849 per-token slices), NOT the 42.8 GB predicted -- 11.9x headroom, fits to ctx 262144. Per-expert slices are contiguous whole quant blocks, so the GLM-5 no-copy machinery transfers. But round 5's decomposition was wrong in BOTH terms with compensating errors, inkling2 carries operators GLM-5 lacks (sinks, relative position, QK-clip, four 4-wide convs with decode state), and 8 of 48 blocks are structurally different, so the engine needs two block variants"
+        },
+        {
+          "done": false,
+          "what": "Measure the drive and the expert routing distribution: under uniform routing a token needs ~1.45 GB off disk, so 6.49 tok/s demands ~9.4 GB/s in 9.5-12.4 MB random slices. If that holds, path (1) builds an engine that cannot reach the target -- worth knowing before 5,000 lines"
         }
-      ]
+      ],
+      "stopped": {
+        "stop_condition_met": "clause 3 of the registered rule: the model proves unloadable on this host for a reason not fixable here (190.6 GB on a 128 GB unified-memory machine, every placement closed by arithmetic)",
+        "see": "flashrsi/inkling2-small/00-READ-FIRST.md then CLOSING-ANSWER.md",
+        "note": "crsi go still prints READY for this campaign; it does not read spec.json's stop_condition_met. Recorded in meta as claim_tally_inert."
+      },
+      "operator_decision_open": {
+        "question": "which path makes the retirement judgement checkable",
+        "path_1": "implement inkling2 in the streaming ds4_metal engine -- ~5,000-6,000 lines by the GLM-5 precedent; the risky streaming machinery is already solved and measured",
+        "path_2": "pull the weights onto 910c (2010 GB RAM, 718 G free) from ModelScope at 4.93 MB/s -- about 1 day for both models, 11.9 hours for Inkling-2-Small alone; blocked only on whether DeepSeek-V4.1-Flash is on a domestic mirror, which is unconfirmed",
+        "recommendation": "path 2, which round 10 inverted -- but it spends a shared 320-core box and the margin against the declared under-a-day threshold is 0.4%",
+        "chosen": "path 1 (2026-12-07): implement inkling2 in the streaming ds4_metal engine"
+      }
     },
     {
       "goal": "CRSI v41-flash-decode: four-slot served decode C4 on the pinned 1019+128 Coder IQ2_XXS protocol reaches 17.5 tok/s, byte-identical",

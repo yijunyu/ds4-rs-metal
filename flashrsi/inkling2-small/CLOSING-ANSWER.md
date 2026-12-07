@@ -237,3 +237,46 @@ option by a wide margin, and the recommendation in addendum 3 **inverts**.
 - Nothing here measures capability. The 20-task set is host-independent, so if the weights
   land the comparison becomes runnable -- but **it has not been run**, and no "as capable
   as" statement exists in either direction.
+
+---
+
+# Addendum 5, round 11 -- the operator chose path (1), and the tensor table revises its price
+
+Addendum 3 estimated path (1) at ~5,000-6,000 lines and said "the risky part is already
+solved", resting on round 5's geometry. Round 11 read the GGUF tensor table of all five
+shards, with every figure reconciled two independent ways against each shard's data
+section exactly. See `predictions/round11.md` for the full derivation.
+
+**The memory question: path (1) is sound, and by more than was claimed.**
+
+| | round 5 | measured |
+|---|---|---|
+| non-expert weights, resident | 39.6 GB | **5.839 GB** |
+| per-token top-8 expert slices | 3.15 GB | **3.849 GB** |
+| streaming working set | 42.75 GB | **9.688 GB** -- 11.9x under the 115.4 GB limit |
+
+It still fits at **ctx 262,144** (61.2 GB). Only the file's declared 1,048,576 does not
+(215.9 GB). And per-expert slices are contiguous, whole quant blocks (82,944 and 41,472
+blocks of 256, no remainder), each tensor inside a single shard -- so the GLM-5 no-copy
+slice machinery really does transfer. That part is now checked rather than asserted.
+
+Note that both of round 5's terms were wrong by ~33 GB with opposite signs while their sum
+matched the file to 0.1%. A decomposition that reproduces a known total is not thereby
+validated.
+
+**But "the risky part is already solved" is true of the memory machinery and false of the
+model.** `inkling2` carries operators GLM-5 does not: attention sinks, a relative-position
+mechanism beside RoPE, QK-clip, and four 4-wide causal convolutions that a decode loop must
+keep state for. And **8 of the 48 blocks are structurally different** -- three input norms
+and two conv projections exist in 8/48 blocks only, `attn_norm` in 40/48 -- so with
+`sliding_window 1024` declared, the engine needs **two block variants**, not one
+parameterised block. The 5,000-6,000 lines are still the right order; they are not in the
+place the estimate put them.
+
+**And the wall has moved from memory to bandwidth.** A token touches 3.849 GB of expert
+slices out of a 184.73 GB pool of which at most ~115 GB can be resident. Under uniform
+routing that is ~1.45 GB per token off the drive, so **6.49 tok/s would demand ~9.4 GB/s
+sustained in 9.5-12.4 MB random reads.** That is arithmetic on measured quantities under
+one named assumption, not a measurement of the drive -- and measuring the drive and the
+routing distribution is the next thing worth doing, because if the requirement holds, path
+(1) would deliver a working engine that still misses the target.
