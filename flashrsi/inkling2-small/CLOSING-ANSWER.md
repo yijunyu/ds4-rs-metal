@@ -86,3 +86,46 @@ the streaming engine is not one option among two -- it is the only path that exi
 this fleet. Note what that engine already demonstrated: it held a 145 GiB model on this
 same 128 GB machine by never making the weights resident, which is the exact capability
 both of these models need.
+
+---
+
+# Addendum 2, 20:50Z -- path (2) exists on 910c and is priced out by its link
+
+`ops` is still unreachable: its `ProxyJump laptop` fails at `localhost:2422`, connection
+refused, so the tunnel it needs is not up. But probing further found a host that does
+answer and **does** have the memory.
+
+**910c: aarch64, 320 cores, 2010 GB RAM, `/data` with 732 GB free of 16 TB.** Two
+thousand gigabytes holds Inkling-2-Small's 190.6 GB and DeepSeek-V4.1-Flash's 233.0 GB at
+once, with room to spare. And capability does not depend on the host, so the capability
+comparison the original question actually asks for **could** be run there even though the
+decode-rate KPI is defined on m1u.
+
+## A correction, made immediately
+
+A first look reported `/data/czq/DeepSeek-V4.1-Flash` as the weights already being
+present. **That was wrong.** The directory is **17 MB**: a `config.json`, a tech-report
+PDF and an `encoding/` folder. It is metadata, not a model, and it belongs to another
+user. A `find /data -maxdepth 3 -name '*.gguf'` returns **nothing**. Neither model is on
+910c in runnable form. The error was reading a directory NAME as its contents, which is
+the same mistake as trusting a commit id for content presence.
+
+## What that leaves, measured
+
+- 910c has **no internet egress**: `urlopen("https://huggingface.co")` fails with
+  `[Errno 101] Network is unreachable`. So it cannot fetch the weights itself.
+- Therefore both models must be pushed from here: 190.6 + 233.0 = **423.6 GB**.
+- The link was measured rather than guessed: **64 MB did not complete in 120 s**, so the
+  throughput is **below 0.53 MB/s**. This is a BOUND, not a point value -- the exact rate
+  is still being measured -- and at that bound 423.6 GB takes **over 9 days**.
+
+## The decision this leaves
+
+Path (2) is not impossible, it is **priced out**: a nine-day-plus transfer to a shared
+320-core box, under its rule that work goes through `task-submit`, to answer a question
+that path (1) answers on hardware already holding the weights. Unless the link is far
+better than its measured bound, or someone moves the drives physically,
+
+**implementing `inkling2` in the streaming `ds4_metal` engine is the only practical path**
+-- and that engine already did the hard part once, holding a 145 GiB model on this 128 GB
+machine by never making the weights resident.
