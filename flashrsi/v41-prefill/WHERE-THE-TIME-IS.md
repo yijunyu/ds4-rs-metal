@@ -380,3 +380,36 @@ Every arm above carries `DS4_SLAB_NOCACHE=1`, which `kpi_prefill_ms.sh` **does n
 set**. The regime the KPI actually specifies has never been measured. Round 50 measures
 it, and its own falsifier is that a clean mean inside 216-256 would make **every
 regime caveat in this file noise**.
+
+### CORRECTION, same day: "no movement in 47 rounds" was wrong in SCOPE
+
+The section above says the campaign shows **no measurable KPI movement in either
+direction**, by comparing the controlled mean 236.2 against "a recorded baseline of
+261.0". **261.0 is not the baseline.** `spec.json` says:
+
+> `"baseline": "556 ms/token (566997.9 ms / 1019) at the default 39.7 GB budget"`
+
+556 ms/token is the KPI formula's own `BASE_MS`, so **the baseline is KPI 0**. The
+value I called the baseline, 261.2/261.0, is a **mid-campaign measurement** -- it
+appears in `sim.json` as `261.2 (prefill 294.8 ms/token)` and in a three-run set
+`261.2/263.3/266.0`.
+
+So the trajectory is:
+
+| stage | KPI |
+|---|---|
+| baseline | **0** (556 ms/token) |
+| early rounds | ~188 (367.6 ms/token) |
+| mid-campaign, three runs | 261.2 / 263.3 / 266.0 |
+| round 48, five cold runs | 224.6-264.9, mean **236.2** |
+| round 50, first clean run | **250.3** (305.7 ms/token) |
+
+**The campaign moved 0 -> ~250, which is 77% of the way to 324 and a 45% faster
+prefill.** What is flat is its **last ~20 rounds**: every value from mid-campaign on
+lies inside one +/-8.5% band, 224-277. **The claim was right about the late rounds and
+wrong about the campaign**, because it took a mid-campaign measurement for the
+starting point.
+
+**Round 49's verdict does not depend on the baseline and still stands**: at 305.7
+ms/token the read is 87.1% = **266 ms/token**, while the target requires **232.6
+ms/token for the whole prefill**. The read alone exceeds the target's entire budget.
