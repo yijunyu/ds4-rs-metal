@@ -2050,6 +2050,36 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 43's CHAIN_B_DEVICE_IN gain was one window",
+      "attempts": [
+        {
+          "action": "BAAB re-run of CHAIN_B_DEVICE_IN",
+          "rationale": "second-setting rule before default-on",
+          "predicted": {
+            "detail": "CHAIN_B_DEVICE_IN B over A +3..+8% per clean pair in a second run",
+            "direction": "up",
+            "magnitude": "+0.4",
+            "metric": "C4"
+          },
+          "observed": {
+            "delta": "best unchanged 9.236; B-A +6.7% and +9.8%",
+            "metric": "C4",
+            "notes": "BAAB 8.268 / 7.752 / 7.648 / 8.399, all sha b3d28506bea89b19; cbs 152 vs 184. Second run, similar load. Made default-on.",
+            "value": 8.399,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "v41-flash-decode",
+            "benchmark": "pinned 1019+128 Coder protocol: six-shard GSQ-RCO Coder IQ2_XXS export at /Volumes/Data/coder/IQ2_XXS, ctx 262144, fixture of bench/v41_coder_round.py, greedy, one warm-up discarded, m1u (M1 Ultra 128 GB)",
+            "policy": "claude-opus-5.5",
+            "round": 44
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

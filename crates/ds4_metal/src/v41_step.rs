@@ -3210,7 +3210,7 @@ pub fn decode_step_batch<T: StepTap>(
         // went into this buffer after the previous slot's encoding, and the
         // single `wait_and_charge_gpu` below is what clears the upload cursor
         // for all of them.
-        // DS4_V41_CHAIN_B_DEVICE_IN=1 (opt-in): when every slot's phase A rode in the
+        // DS4_V41_CHAIN_B_DEVICE_IN (default ON since round 44; =0 opts out): when every slot's phase A rode in the
         // one open carrier and left its output chain on the device, the batched chain B
         // (router, routed MoE, wide shared expert, tail) is encoded into that SAME
         // buffer from the device buffers, and the layer pays one commit + wait instead
@@ -3218,7 +3218,7 @@ pub fn decode_step_batch<T: StepTap>(
         let mut chain_b_pre: Option<Vec<(crate::v41_bridge::RouterSelection, RoutedMoe)>> = None;
         let device_in = chain_b
             && n_tokens > 1
-            && std::env::var("DS4_V41_CHAIN_B_DEVICE_IN").as_deref() == Ok("1")
+            && std::env::var("DS4_V41_CHAIN_B_DEVICE_IN").as_deref() != Ok("0")
             && std::env::var("DS4_V41_CHAIN_B_SHEXP_N").as_deref() == Ok("1")
             && std::env::var("DS4_V41_Q5K_TOK").as_deref() != Ok("1")
             && carrier.is_some()
