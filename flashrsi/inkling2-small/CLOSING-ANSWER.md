@@ -393,3 +393,57 @@ a drive at all.
 
 The engine's own one-page record, with the four claims this campaign withdrew and what
 withdrew them, is `flashrsi/inkling2-stream/VERDICT.md` in the private tree.
+
+---
+
+# Addendum 6, 2026-12-08 -- the unconfirmed half of path (2) is CONFIRMED, by byte count
+
+Addendum 4 priced path (2) at about one day for both models and flagged the price as **half
+verified**: `unsloth/DeepSeek-V4.1-Flash-GGUF` was `record not found` on ModelScope and 404 on
+hf-mirror, and *"the `-1017` variant probe returned a 302 with a 1116-byte body, which is a
+page, not a file."*
+
+**It is there.** `unsloth/DeepSeek-V4.1-Flash-1017-GGUF` on ModelScope carries nine quant
+directories -- UD-IQ1_S, UD-IQ1_M, UD-IQ2_XXS, UD-IQ3_S, UD-IQ3_XXS, UD-Q2_K_XL, UD-Q3_K_XL,
+UD-Q4_K_XL, UD-Q8_K_XL -- plus `mmproj` files and the imatrix.
+
+| | on the mirror | this record's local figure |
+|---|---|---|
+| DS4-Flash **UD-IQ1_S** | 5 shards, **232,979,608,420 B = 233.0 GB** | 232,979,608,475 B |
+
+**The two agree to 55 bytes in 233 GB**, a relative difference of 2.4e-10, with the same
+five-shard layout and the same 5.8 MB header shard. UD-IQ2_XXS is also present at 300.5 GB
+over six shards.
+
+## Why the earlier probe missed it, which matters more than the answer
+
+The repository's **web** URL serves a 302 and an HTML page; the **file API** path serves the
+file. The earlier probe read the redirect as absence -- a label taken for a payload. The
+repository name it tried was, in the end, exactly right.
+
+## The corrected price, now fully verified
+
+| | at the measured 4.93 MB/s, 8 streams from 910c |
+|---|---|
+| Inkling-2-Small, 190.6 GB | **10.7 h** |
+| DS4-Flash UD-IQ1_S, 233.0 GB | **13.1 h** |
+| **both, 423.6 GB** | **23.9 h = 1.00 day** |
+
+910c's **2,010 GB** holds both models resident at once with 1,586 GB to spare, and `/data` has
+718 GB free, enough for the 423.6 GB on disk.
+
+## What this settles for the decision
+
+Both halves of path (2) are now verified: the weights exist on the mirror whose rate was
+measured, and the host has the memory. That matters beyond the transfer, because **residency
+is the only regime that reaches the KPI target** -- this campaign's engine work measured a
+streaming ceiling of 0.15-0.17 tok/s on a 128 GB machine against a target of 6.49, while
+resident weights clear it eightfold. A host that can hold the weights answers the decode KPI
+*and* makes the host-independent 20-task capability comparison runnable, which is the original
+question.
+
+The caveats that remain are the ones addendum 4 already named and none of them is a
+measurement: 910c is a shared 320-core box whose work goes through `task-submit`, `/data` is
+not writable at its root, the one-day figure has a 0.4 per cent margin against its own
+declared threshold with the 16-stream retest below it, and **spending that box is the
+operator's call.**
