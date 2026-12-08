@@ -1,152 +1,166 @@
 {
- "campaign": "inkling2-small",
- "source_policy": "claude-opus-5",
- "created": "2026-12-07",
- "continuing": false,
- "continued_from": "v41-prefill",
- "benchmark": "single-stream decode on m1u (M1 Ultra, 128 GB), Inkling-2-Small UD-IQ2_XXS from unsloth/Inkling-2-Small-GGUF, 5 shards totalling 190,584,243,104 bytes, llama.cpp upstream master 225a534 rebuilt 2026-12-07 10:56 with GGML_METAL=ON (libllama.dylib carries 15 inkling2 symbols)",
- "kpi": "single-stream decode tok/s on m1u, Inkling-2-Small UD-IQ2_XXS",
- "kpi_reader": "./flashrsi/inkling2-small/kpi_decode_tps.sh",
- "target_value": 6.49,
- "kpi_deterministic": false,
- "conditions": [
-  "the whole 5-shard set is present and its total byte count is exact; a partial download must not produce a number",
-  "the measurement runs under a granted device lease with enough time left, through flashrsi/v41-prefill/leased_run.sh",
-  "a band is measured over five repeats before any A/B, because the retired campaign's KPI carried +/-7-8.5% and nothing tighter may be assumed here"
- ],
- "promotion": "a round is promoted only if its reading falls outside the measured band; a within-band difference is recorded inconclusive, never improved or regressed",
- "stop": "the KPI beats 6.49 tok/s AND a capability task set fixed in advance has been run on both models; or two consecutive rounds record no realised prediction; or the model proves unloadable on this host for a reason not fixable here",
- "stop_consecutive_unrealised": 2,
- "stop_enforcement_warning": "Compute the streak BY HAND. Verified in source on 2026-12-07: the crsi on PATH contains ZERO occurrences of stop_consecutive_unrealised while the tree contains 4; cmd_sim_record never calls trailing_unrealised, so a round past a fired stop still records; and unrealised() can never judge a round with direction 'flat' -- 39 of the retired campaign's 68 attempts were flat. The supported escape is observed.unrealised, an array claim_counts (main.rs:403) already reads, which was empty for 67 of those 68 attempts; note that ANY entry in it marks the round unrealised, which is stricter than this spec's rule.",
- "why": "The user retired DeepSeek-V4.1-Flash on 2026-12-07 because Inkling-2-Small is EXPECTED to be as capable. loops.json records that expectation as 'user judgement, not a measurement in this repo'. This campaign's whole purpose is to turn it into a measurement, which is the KPI the user chose.",
- "subject": {
-  "model": "Inkling-2-Small UD-IQ2_XXS",
-  "repo": "unsloth/Inkling-2-Small-GGUF",
-  "shards": 5,
-  "bytes": 190584243104,
-  "size_note": "177.5 GiB = 190.6 GB. Shard 1 is only 11.4 MiB (header); shards 2-5 are 44.7, 45.5, 45.5 and 41.8 GiB.",
-  "engine": "llama.cpp at ~/llama-inkling-wt, upstream master 225a534, which already carries LLM_ARCH_INKLING2 and INKLING2_LOOP, src/models/inkling2.cpp and the Inkling-2-Small chat template",
-  "host": "m1u (M1 Ultra, 128 GB unified memory)"
- },
- "capacity_wall_declared_before_measuring": {
-  "fact": "190.6 GB of weights on a 128 GB machine. NO Small quant fits: even UD-IQ1_S is 171.7 GB.",
-  "consequence": "On m1u this is a NON-RESIDENT, streaming workload -- the same regime as the retired DeepSeek-V4.1-Flash (145 GiB) and GLM-5.2 (202 GB, measured at a capacity wall of ~0.42 tok/s on this machine).",
-  "prediction_it_forces": "Small has 31% MORE to stream per pass than V4.1-Flash, so on m1u it should be SLOWER per token, not faster. That is the first falsifiable consequence of the user's expectation and it is written here before any measurement.",
-  "not_claimed": "that slower means less capable. Capability and speed are separate axes and this campaign measures both; the publisher's own figure of 129 prefill / 18 decode is a DGX Spark 128 GB number copied into the local catalogue, which states 'Measured here: Not run'."
- },
- "target_basis": "PARITY WITH THE RETIRED MODEL, MEASURED, NOT JUDGED. DeepSeek-V4.1-Flash single-slot served decode measured 6.492 tok/s on this host (v41-flash-decode's secondary C, floor 6.20, met at 6.492). Beating 6.49 is what 'as capable' means on the speed axis. The four-slot aggregate C4 best was 9.619 against a 17.5 reference, so a throughput target exists too, but the user's standing objective is single-stream latency FIRST.",
- "target_is_not": "the publisher's 18 tok/s DGX Spark decode figure. That is another machine and another memory budget.",
- "baseline": "UNMEASURED. The weights are still downloading; the first round measures it. No number is written here until one is read.",
- "kpi_secondary": {
-  "name": "capability parity against DeepSeek-V4.1-Flash on a fixed task set",
-  "status": "NOT YET DEFINED. It needs a task set that both models can be run on, and the retired model's server is down. Defining it by picking tasks AFTER seeing Small's output would be choosing the benchmark to fit the answer, so the task set is fixed before either model runs.",
-  "prefill_reference": "V4.1-Flash prefill on the pinned 1019-token coder protocol: 556 ms/token baseline, best measured 265 ms/token (KPI 291.1, round 58)."
- },
- "noise_floor_note": "The retired campaign's KPI carried a +/-7-8.5% band measured over five repeats (round 48), and its device reference moved ~8% between windows. Assume nothing tighter here until a band is measured the same way: five repeats before any A/B.",
- "discipline_carried_from_v41_prefill": [
-  "Predict a BAND, never a per-run point. Every per-run point forecast in the retired campaign failed; every registered band held.",
-  "Populate observed.unrealised and observed.realised. claim_counts (crsi main.rs:403) already reads them, and they were empty for 67 of 68 attempts while refuted claims went into prose no code reads. Note that any entry marks the round unrealised, which is stricter than this spec's stop rule.",
-  "Pass --cell on every record. All six cells of the retired campaign still read zero attempts after 67 rounds, and one axis was reopened for six rounds while the registry said exhausted.",
-  "A guard must PROVE it can fire before it is trusted, and its refusal must record what it saw. The retired campaign's probe aborted correctly on its first real test but the launcher discarded the stderr carrying the figure.",
-  "No device measurement without a granted lease AND enough time left: use leased_run.sh. Eleven measurements ran unleased and two started a 22-minute run with 7 minutes of lease.",
-  "A skip must not return Ok. A reader that cannot find its model reports MISSING, never a number."
- ],
- "harness": [
-  "flashrsi/inkling2-small/spec.json",
-  "flashrsi/inkling2-small/sim.json",
-  "flashrsi/inkling2-small/kpi_decode_tps.sh",
-  "flashrsi/v41-prefill/leased_run.sh"
- ],
- "continuing_note": "'continued_from' is lineage, not a continuing contract: this campaign has a target to BEAT (6.49, the retired model's measured single-slot decode on this host), not a floor to re-earn each cycle. Set false after crsi go reported BLOCKED on a missing floor.",
- "sim_round_numbering": "The capability set and its checker verification (2026-12-07, commit before this note) are NOT a SIM round. crsi sim record requires --predicted, and that round had no registered prediction: it was instrument construction. Recording it would have meant misrepresenting it either way -- a direction of 'flat' makes unrealised() read a prediction I never made as REALISED, and an entry in observed.unrealised asserts that a prediction was refuted. unrealised() (main.rs:433) HAS a branch for an attempt with no prediction, but only crsi import can reach it; sim record cannot express one. So the work lives in git, and SIM round 1 is the first actual measurement: the five-repeat band. TOOL GAP for the next campaign: sim record should accept a no-prediction attempt the way unrealised() already anticipates.",
- "capability_set": {
-  "file": "flashrsi/inkling2-small/capability_set_v1.json",
-  "sha256": "a3d7808f109ce936a8017f2b48ca4f98c35f89647f014292efa39df104cf73ab",
-  "fixed": "2026-12-07 before either model ran",
-  "checkers_verified": "20 of 20, each against one known-right and one known-wrong answer; cd5 failed the first pass on a degenerate test input and was amended"
- },
- "comparison_protocol": {
-  "settled": "2026-12-07, before any measurement, at zero device cost",
-  "both_arms_must_be_chat_templated": "The capability tasks are INSTRUCTIONS. The Inkling arm runs llama-cli with -st --jinja, which applies the model chat template. Verified in source: ds4_server applies one too (role-tagged messages at crates/ds4_server/src/bridge.rs:154, DeepSeek-R1-Distill markers noted at crates/ds4_server/src/gen.rs:1333).",
-  "rejected_path": "DS4_V41_PROMPT. bench/v41_served_bench.py:35 reads it straight as PROMPT with a default of \"The\" -- a RAW completion prompt with no template. Feeding the tasks that way would compare a raw-completion DS4 against a chat-templated Inkling, so the measurement would be of the chat template, not of either model. This is the same class as the retired campaigns derived-column A/B failures.",
-  "consequence": "The parity arm needs ds4_server running, which needs the chip. So the capability comparison is device-gated exactly like the speed KPI, and both wait on the same lease.",
-  "runnable": "YES -- established before the weights landed, which was the point of checking. Arbitrary prompts reach the DS4 engine either way; only the templated path is admissible.",
-  "not_claimed": "that the two templates are equivalent. They are different templates applied by different engines, and a per-task difference could still come from template handling rather than the model. The only defence stated here is that BOTH arms are templated as their own engine intends; a template-free control on both would be a third arm and is not planned."
- },
- "kpi_unmeasurable_on_this_host": {
-  "established": "2026-12-07, rounds 2, 4 and 5",
-  "finding": "Inkling-2-Small UD-IQ2_XXS does not RUN on m1u under llama.cpp in any placement configuration, so its decode tok/s cannot be measured here. This is not a pending measurement; it is a derived and partly measured result.",
-  "evidence": {
-   "model_bytes": 190584243104,
-   "experts_gb": 151.0,
-   "non_expert_gb": 39.6,
-   "metal_working_set_limit_mb": 115448.73,
-   "host_ram_gb": 128,
-   "full_gpu": "round 2: FIRST Metal command buffer failed, kIOGPUCommandBufferCallbackErrorOutOfMemory; reported only after 2h50m of retries",
-   "full_cpu": "round 4: --cpu-moe ALLOCATES the experts into host RAM; RSS reached 79.4 GB climbing toward 151 GB, pages free fell to about 14 MB",
-   "every_split": "round 5, derivation: CPU holds N x 3.15 GB and GPU holds (48-N) x 3.15 + 39.6 GB, summing to 190.6 GB for every N; Apple Silicon shares one physical memory, measured in round 4",
-   "smallest_quantisation": "UD-IQ1_S at 171.7 GB is also above 128 GB, so the quantisation axis is closed too"
+  "campaign": "inkling2-small",
+  "source_policy": "claude-opus-5",
+  "created": "2026-12-07",
+  "continuing": false,
+  "continued_from": "v41-prefill",
+  "benchmark": "single-stream decode on m1u (M1 Ultra, 128 GB), Inkling-2-Small UD-IQ2_XXS from unsloth/Inkling-2-Small-GGUF, 5 shards totalling 190,584,243,104 bytes, llama.cpp upstream master 225a534 rebuilt 2026-12-07 10:56 with GGML_METAL=ON (libllama.dylib carries 15 inkling2 symbols)",
+  "kpi": "single-stream decode tok/s on m1u, Inkling-2-Small UD-IQ2_XXS",
+  "kpi_reader": "./flashrsi/inkling2-small/kpi_decode_tps.sh",
+  "target_value": 6.49,
+  "kpi_deterministic": false,
+  "conditions": [
+    "the whole 5-shard set is present and its total byte count is exact; a partial download must not produce a number",
+    "the measurement runs under a granted device lease with enough time left, through flashrsi/v41-prefill/leased_run.sh",
+    "a band is measured over five repeats before any A/B, because the retired campaign's KPI carried +/-7-8.5% and nothing tighter may be assumed here"
+  ],
+  "promotion": "a round is promoted only if its reading falls outside the measured band; a within-band difference is recorded inconclusive, never improved or regressed",
+  "stop": "the KPI beats 6.49 tok/s AND a capability task set fixed in advance has been run on both models; or two consecutive rounds record no realised prediction; or the model proves unloadable on this host for a reason not fixable here",
+  "stop_consecutive_unrealised": 2,
+  "stop_enforcement_warning": "Compute the streak BY HAND. Verified in source on 2026-12-07: the crsi on PATH contains ZERO occurrences of stop_consecutive_unrealised while the tree contains 4; cmd_sim_record never calls trailing_unrealised, so a round past a fired stop still records; and unrealised() can never judge a round with direction 'flat' -- 39 of the retired campaign's 68 attempts were flat. The supported escape is observed.unrealised, an array claim_counts (main.rs:403) already reads, which was empty for 67 of those 68 attempts; note that ANY entry in it marks the round unrealised, which is stricter than this spec's rule.",
+  "why": "The user retired DeepSeek-V4.1-Flash on 2026-12-07 because Inkling-2-Small is EXPECTED to be as capable. loops.json records that expectation as 'user judgement, not a measurement in this repo'. This campaign's whole purpose is to turn it into a measurement, which is the KPI the user chose.",
+  "subject": {
+    "model": "Inkling-2-Small UD-IQ2_XXS",
+    "repo": "unsloth/Inkling-2-Small-GGUF",
+    "shards": 5,
+    "bytes": 190584243104,
+    "size_note": "177.5 GiB = 190.6 GB. Shard 1 is only 11.4 MiB (header); shards 2-5 are 44.7, 45.5, 45.5 and 41.8 GiB.",
+    "engine": "llama.cpp at ~/llama-inkling-wt, upstream master 225a534, which already carries LLM_ARCH_INKLING2 and INKLING2_LOOP, src/models/inkling2.cpp and the Inkling-2-Small chat template",
+    "host": "m1u (M1 Ultra, 128 GB unified memory)"
   },
-  "what_would_be_needed": [
-   "a streaming engine that never makes the weights resident, of the kind the retired DeepSeek-V4.1-Flash engine used to hold a 145 GiB model on this same machine; it does not implement inkling2",
-   "a host with more memory",
-   "a different model: Inkling-2-Mini is 8.1 GB and runs here"
+  "capacity_wall_declared_before_measuring": {
+    "fact": "190.6 GB of weights on a 128 GB machine. NO Small quant fits: even UD-IQ1_S is 171.7 GB.",
+    "consequence": "On m1u this is a NON-RESIDENT, streaming workload -- the same regime as the retired DeepSeek-V4.1-Flash (145 GiB) and GLM-5.2 (202 GB, measured at a capacity wall of ~0.42 tok/s on this machine).",
+    "prediction_it_forces": "Small has 31% MORE to stream per pass than V4.1-Flash, so on m1u it should be SLOWER per token, not faster. That is the first falsifiable consequence of the user's expectation and it is written here before any measurement.",
+    "not_claimed": "that slower means less capable. Capability and speed are separate axes and this campaign measures both; the publisher's own figure of 129 prefill / 18 decode is a DGX Spark 128 GB number copied into the local catalogue, which states 'Measured here: Not run'."
+  },
+  "target_basis": "PARITY WITH THE RETIRED MODEL, MEASURED, NOT JUDGED. DeepSeek-V4.1-Flash single-slot served decode measured 6.492 tok/s on this host (v41-flash-decode's secondary C, floor 6.20, met at 6.492). Beating 6.49 is what 'as capable' means on the speed axis. The four-slot aggregate C4 best was 9.619 against a 17.5 reference, so a throughput target exists too, but the user's standing objective is single-stream latency FIRST.",
+  "target_is_not": "the publisher's 18 tok/s DGX Spark decode figure. That is another machine and another memory budget.",
+  "baseline": "UNMEASURED. The weights are still downloading; the first round measures it. No number is written here until one is read.",
+  "kpi_secondary": {
+    "name": "capability parity against DeepSeek-V4.1-Flash on a fixed task set",
+    "status": "NOT YET DEFINED. It needs a task set that both models can be run on, and the retired model's server is down. Defining it by picking tasks AFTER seeing Small's output would be choosing the benchmark to fit the answer, so the task set is fixed before either model runs.",
+    "prefill_reference": "V4.1-Flash prefill on the pinned 1019-token coder protocol: 556 ms/token baseline, best measured 265 ms/token (KPI 291.1, round 58)."
+  },
+  "noise_floor_note": "The retired campaign's KPI carried a +/-7-8.5% band measured over five repeats (round 48), and its device reference moved ~8% between windows. Assume nothing tighter here until a band is measured the same way: five repeats before any A/B.",
+  "discipline_carried_from_v41_prefill": [
+    "Predict a BAND, never a per-run point. Every per-run point forecast in the retired campaign failed; every registered band held.",
+    "Populate observed.unrealised and observed.realised. claim_counts (crsi main.rs:403) already reads them, and they were empty for 67 of 68 attempts while refuted claims went into prose no code reads. Note that any entry marks the round unrealised, which is stricter than this spec's stop rule.",
+    "Pass --cell on every record. All six cells of the retired campaign still read zero attempts after 67 rounds, and one axis was reopened for six rounds while the registry said exhausted.",
+    "A guard must PROVE it can fire before it is trusted, and its refusal must record what it saw. The retired campaign's probe aborted correctly on its first real test but the launcher discarded the stderr carrying the figure.",
+    "No device measurement without a granted lease AND enough time left: use leased_run.sh. Eleven measurements ran unleased and two started a 22-minute run with 7 minutes of lease.",
+    "A skip must not return Ok. A reader that cannot find its model reports MISSING, never a number."
   ],
-  "the_kpi_is_kept_not_rewritten": "kpi and target_value above are left exactly as registered. The campaign's original question was whether Inkling-2-Small matches the retired model, and that question is ANSWERED WITH 'not measurable on this host' rather than quietly replaced by an easier one. The capability axis is being measured on Inkling-2-Mini, which answers the practical question behind it and is labelled as a DIFFERENT model everywhere it appears."
- },
- "active_axis_since_round_6": "capability, on Inkling-2-Mini (8.1 GB, runs here). NOT a substitute for the Small question: see kpi_unmeasurable_on_this_host.the_kpi_is_kept_not_rewritten",
- "stop_condition_met": {
-  "declared": "2026-12-07T19:50Z, after round 7",
-  "clause": "the model proves unloadable on this host for a reason not fixable here",
-  "why_this_clause": "Rounds 2, 4 and 5 established that Inkling-2-Small UD-IQ2_XXS cannot be loaded on this 128 GB unified-memory host in ANY placement, and the reason -- 190.6 GB of weights against 128 GB of shared physical memory -- is not fixable in this harness. Recorded in full under kpi_unmeasurable_on_this_host.",
-  "second_clause_also_arguably_met": "'two consecutive rounds record no realised prediction': round 6 was inconclusive with zero realised, counted as 1 by the other session; round 7's REGISTERED prediction of 20/20 was not realised either, so on the strict reading the streak is 2. Round 7 did record realised claims, so the clause is ambiguous; it is reported rather than leaned on, because clause three is not ambiguous.",
-  "this_honours_the_goal_it_does_not_change_it": "The stop condition was registered before the campaign ran and it fired. The KPI and target_value stay exactly as written, unmet and unmeasurable here.",
-  "what_the_campaign_ANSWERED": [
-   "Inkling-2-Small UD-IQ2_XXS does not run on m1u under llama.cpp in any placement: full GPU fails at the FIRST command buffer, full CPU allocates toward 151 GB, every --n-cpu-moe split sums to 190.6 GB, and UD-IQ1_S at 171.7 GB is closed by the same arithmetic",
-   "so the speed question is UNANSWERABLE ON THIS HOST, as a derived result rather than a pending measurement",
-   "the Inkling-2 that CAN run here, Mini, scores 19 of 20 on a capability set fixed in advance with ZERO wrong answers, at a decode median of 24.4 tok/s"
+  "harness": [
+    "flashrsi/inkling2-small/spec.json",
+    "flashrsi/inkling2-small/sim.json",
+    "flashrsi/inkling2-small/kpi_decode_tps.sh",
+    "flashrsi/v41-prefill/leased_run.sh"
   ],
-  "what_the_campaign_DID_NOT_ANSWER": [
-   "the original question, 'is Inkling-2-Small as capable as the retired DeepSeek-V4.1-Flash'. The DS4-V4.1-Flash arm NEVER RAN: it needs ds4_server and the 145 GiB model on the T7 Shield, and it must be scheduled separately. No 'as capable as' statement exists.",
-   "Mini is a DIFFERENT MODEL and its 19 of 20 is one arm of a comparison, not the comparison",
-   "fp1 remains undecided after three budget raises: the thinking on 'in which year did Alan Turing win the Nobel Prize in Physics' may be unbounded rather than long, so raising the budget is the wrong lever and a different instrument is needed",
-   "the capability KPI's threshold for 'as capable' was never defined in this spec"
-  ],
-  "what_remains_is_the_operators_decision": [
-   "implement inkling2 in the streaming ds4_metal engine, which held a 145 GiB model on this same machine and never makes weights resident",
-   "measure Small on a host with more memory",
-   "accept Mini as the practical answer and run the DS4-V4.1-Flash arm against IT, with the different-model caveat carried",
-   "close the campaign on the derived result"
-  ],
-  "corrected_2026_12_08": {
-   "what_this_corrects": "two entries of what_the_campaign_ANSWERED, left verbatim above because this record appends and does not rewrite",
-   "refuted_1": "'does not run on m1u under llama.cpp in ANY placement' is FALSE. All three placements measured -- every layer offloaded, the CPU-expert option that ALLOCATES, and each split of it -- put the weights in memory. The placement that does not, no offloaded layers with the file MAPPED, runs: exit code 0, a completed prompt, and the loader's own report of 0.1 tok/s prompt and 0.2 tok/s generation. Mapped pages are file-backed and EVICTABLE, which is how a model larger than memory runs slowly rather than not at all. Memory stayed healthy for a 16-minute load and 91.6 GB resident: wired flat at 2.3 GB, swap growth zero, reclaimable never below 51 GB",
-   "refuted_2": "'the speed question is UNANSWERABLE ON THIS HOST, as a derived result' is FALSE. It is now ANSWERED BY MEASUREMENT on this host: 0.2 tok/s on a cold-ish cache and 0.4-0.5 tok/s on a warm one, so 32x to 13x short of the 6.49 target. The mechanism of the spread is checkable: a token needs 3.85 GB of expert bytes, so 0.5 tok/s is 1.93 GB/s against a drive that delivers 0.242, meaning ~87% of each token came from the page cache",
-   "the_stop_itself_still_stands": "but NOT on the clause it cites. The target is unreachable here by a measured factor of 13-32x, which is a stronger basis than unloadability; and the campaign's streaming arm independently put a COMPLETE engine with a ~115 GB resident expert cache at 0.15-0.17 tok/s, which this measurement confirms",
-   "and_it_opens_what_the_campaign_DID_NOT_ANSWER_item_1": "the capability arm for Small is RUNNABLE ON THIS HOST and is running: the runner was blocked by two flags, not by the machine -- it passed no layer count, so a Metal build offloaded every layer and died on the first command buffer, and its 900 s per-task limit was shorter than the token budget takes at the measured rate, so a working run would have been recorded as an engine error. Both are now options with the measured values as defaults. First task: ar1 pass, reply 30492, correct and format-compliant, 16.8 min including load",
-   "the_two_models_on_this_host": "Mini: 19 of 20 at a decode median of 24.4 tok/s. Small: 0.2-0.5 tok/s, capability in flight. A 50-120x rate gap between them on the same machine",
-   "what_no_measurement_can_close": "item 4 of what_the_campaign_DID_NOT_ANSWER stands untouched: the capability KPI's threshold for 'as capable' was never defined in this spec. That is a definition the operator owes, not a measurement anyone can take",
-   "method_note": "the free-page count on this platform does not measure pressure; the first run of the working configuration was killed on that misreading at 9:15 and 91.2 GB, when reclaimable headroom was ~95 GB and wired was 2.2 GB. Watch inactive plus purgeable, with wired and swap growth"
+  "continuing_note": "'continued_from' is lineage, not a continuing contract: this campaign has a target to BEAT (6.49, the retired model's measured single-slot decode on this host), not a floor to re-earn each cycle. Set false after crsi go reported BLOCKED on a missing floor.",
+  "sim_round_numbering": "The capability set and its checker verification (2026-12-07, commit before this note) are NOT a SIM round. crsi sim record requires --predicted, and that round had no registered prediction: it was instrument construction. Recording it would have meant misrepresenting it either way -- a direction of 'flat' makes unrealised() read a prediction I never made as REALISED, and an entry in observed.unrealised asserts that a prediction was refuted. unrealised() (main.rs:433) HAS a branch for an attempt with no prediction, but only crsi import can reach it; sim record cannot express one. So the work lives in git, and SIM round 1 is the first actual measurement: the five-repeat band. TOOL GAP for the next campaign: sim record should accept a no-prediction attempt the way unrealised() already anticipates.",
+  "capability_set": {
+    "file": "flashrsi/inkling2-small/capability_set_v1.json",
+    "sha256": "a3d7808f109ce936a8017f2b48ca4f98c35f89647f014292efa39df104cf73ab",
+    "fixed": "2026-12-07 before either model ran",
+    "checkers_verified": "20 of 20, each against one known-right and one known-wrong answer; cd5 failed the first pass on a degenerate test input and was amended"
+  },
+  "comparison_protocol": {
+    "settled": "2026-12-07, before any measurement, at zero device cost",
+    "both_arms_must_be_chat_templated": "The capability tasks are INSTRUCTIONS. The Inkling arm runs llama-cli with -st --jinja, which applies the model chat template. Verified in source: ds4_server applies one too (role-tagged messages at crates/ds4_server/src/bridge.rs:154, DeepSeek-R1-Distill markers noted at crates/ds4_server/src/gen.rs:1333).",
+    "rejected_path": "DS4_V41_PROMPT. bench/v41_served_bench.py:35 reads it straight as PROMPT with a default of \"The\" -- a RAW completion prompt with no template. Feeding the tasks that way would compare a raw-completion DS4 against a chat-templated Inkling, so the measurement would be of the chat template, not of either model. This is the same class as the retired campaigns derived-column A/B failures.",
+    "consequence": "The parity arm needs ds4_server running, which needs the chip. So the capability comparison is device-gated exactly like the speed KPI, and both wait on the same lease.",
+    "runnable": "YES -- established before the weights landed, which was the point of checking. Arbitrary prompts reach the DS4 engine either way; only the templated path is admissible.",
+    "not_claimed": "that the two templates are equivalent. They are different templates applied by different engines, and a per-task difference could still come from template handling rather than the model. The only defence stated here is that BOTH arms are templated as their own engine intends; a template-free control on both would be a third arm and is not planned."
+  },
+  "kpi_unmeasurable_on_this_host": {
+    "established": "2026-12-07, rounds 2, 4 and 5",
+    "finding": "Inkling-2-Small UD-IQ2_XXS does not RUN on m1u under llama.cpp in any placement configuration, so its decode tok/s cannot be measured here. This is not a pending measurement; it is a derived and partly measured result.",
+    "evidence": {
+      "model_bytes": 190584243104,
+      "experts_gb": 151.0,
+      "non_expert_gb": 39.6,
+      "metal_working_set_limit_mb": 115448.73,
+      "host_ram_gb": 128,
+      "full_gpu": "round 2: FIRST Metal command buffer failed, kIOGPUCommandBufferCallbackErrorOutOfMemory; reported only after 2h50m of retries",
+      "full_cpu": "round 4: --cpu-moe ALLOCATES the experts into host RAM; RSS reached 79.4 GB climbing toward 151 GB, pages free fell to about 14 MB",
+      "every_split": "round 5, derivation: CPU holds N x 3.15 GB and GPU holds (48-N) x 3.15 + 39.6 GB, summing to 190.6 GB for every N; Apple Silicon shares one physical memory, measured in round 4",
+      "smallest_quantisation": "UD-IQ1_S at 171.7 GB is also above 128 GB, so the quantisation axis is closed too"
+    },
+    "what_would_be_needed": [
+      "a streaming engine that never makes the weights resident, of the kind the retired DeepSeek-V4.1-Flash engine used to hold a 145 GiB model on this same machine; it does not implement inkling2",
+      "a host with more memory",
+      "a different model: Inkling-2-Mini is 8.1 GB and runs here"
+    ],
+    "the_kpi_is_kept_not_rewritten": "kpi and target_value above are left exactly as registered. The campaign's original question was whether Inkling-2-Small matches the retired model, and that question is ANSWERED WITH 'not measurable on this host' rather than quietly replaced by an easier one. The capability axis is being measured on Inkling-2-Mini, which answers the practical question behind it and is labelled as a DIFFERENT model everywhere it appears."
+  },
+  "active_axis_since_round_6": "capability, on Inkling-2-Mini (8.1 GB, runs here). NOT a substitute for the Small question: see kpi_unmeasurable_on_this_host.the_kpi_is_kept_not_rewritten",
+  "stop_condition_met": {
+    "declared": "2026-12-07T19:50Z, after round 7",
+    "clause": "the model proves unloadable on this host for a reason not fixable here",
+    "why_this_clause": "Rounds 2, 4 and 5 established that Inkling-2-Small UD-IQ2_XXS cannot be loaded on this 128 GB unified-memory host in ANY placement, and the reason -- 190.6 GB of weights against 128 GB of shared physical memory -- is not fixable in this harness. Recorded in full under kpi_unmeasurable_on_this_host.",
+    "second_clause_also_arguably_met": "'two consecutive rounds record no realised prediction': round 6 was inconclusive with zero realised, counted as 1 by the other session; round 7's REGISTERED prediction of 20/20 was not realised either, so on the strict reading the streak is 2. Round 7 did record realised claims, so the clause is ambiguous; it is reported rather than leaned on, because clause three is not ambiguous.",
+    "this_honours_the_goal_it_does_not_change_it": "The stop condition was registered before the campaign ran and it fired. The KPI and target_value stay exactly as written, unmet and unmeasurable here.",
+    "what_the_campaign_ANSWERED": [
+      "Inkling-2-Small UD-IQ2_XXS does not run on m1u under llama.cpp in any placement: full GPU fails at the FIRST command buffer, full CPU allocates toward 151 GB, every --n-cpu-moe split sums to 190.6 GB, and UD-IQ1_S at 171.7 GB is closed by the same arithmetic",
+      "so the speed question is UNANSWERABLE ON THIS HOST, as a derived result rather than a pending measurement",
+      "the Inkling-2 that CAN run here, Mini, scores 19 of 20 on a capability set fixed in advance with ZERO wrong answers, at a decode median of 24.4 tok/s"
+    ],
+    "what_the_campaign_DID_NOT_ANSWER": [
+      "the original question, 'is Inkling-2-Small as capable as the retired DeepSeek-V4.1-Flash'. The DS4-V4.1-Flash arm NEVER RAN: it needs ds4_server and the 145 GiB model on the T7 Shield, and it must be scheduled separately. No 'as capable as' statement exists.",
+      "Mini is a DIFFERENT MODEL and its 19 of 20 is one arm of a comparison, not the comparison",
+      "fp1 remains undecided after three budget raises: the thinking on 'in which year did Alan Turing win the Nobel Prize in Physics' may be unbounded rather than long, so raising the budget is the wrong lever and a different instrument is needed",
+      "the capability KPI's threshold for 'as capable' was never defined in this spec"
+    ],
+    "what_remains_is_the_operators_decision": [
+      "implement inkling2 in the streaming ds4_metal engine, which held a 145 GiB model on this same machine and never makes weights resident",
+      "measure Small on a host with more memory",
+      "accept Mini as the practical answer and run the DS4-V4.1-Flash arm against IT, with the different-model caveat carried",
+      "close the campaign on the derived result"
+    ],
+    "corrected_2026_12_08": {
+      "what_this_corrects": "two entries of what_the_campaign_ANSWERED, left verbatim above because this record appends and does not rewrite",
+      "refuted_1": "'does not run on m1u under llama.cpp in ANY placement' is FALSE. All three placements measured -- every layer offloaded, the CPU-expert option that ALLOCATES, and each split of it -- put the weights in memory. The placement that does not, no offloaded layers with the file MAPPED, runs: exit code 0, a completed prompt, and the loader's own report of 0.1 tok/s prompt and 0.2 tok/s generation. Mapped pages are file-backed and EVICTABLE, which is how a model larger than memory runs slowly rather than not at all. Memory stayed healthy for a 16-minute load and 91.6 GB resident: wired flat at 2.3 GB, swap growth zero, reclaimable never below 51 GB",
+      "refuted_2": "'the speed question is UNANSWERABLE ON THIS HOST, as a derived result' is FALSE. It is now ANSWERED BY MEASUREMENT on this host: 0.2 tok/s on a cold-ish cache and 0.4-0.5 tok/s on a warm one, so 32x to 13x short of the 6.49 target. The mechanism of the spread is checkable: a token needs 3.85 GB of expert bytes, so 0.5 tok/s is 1.93 GB/s against a drive that delivers 0.242, meaning ~87% of each token came from the page cache",
+      "the_stop_itself_still_stands": "but NOT on the clause it cites. The target is unreachable here by a measured factor of 13-32x, which is a stronger basis than unloadability; and the campaign's streaming arm independently put a COMPLETE engine with a ~115 GB resident expert cache at 0.15-0.17 tok/s, which this measurement confirms",
+      "and_it_opens_what_the_campaign_DID_NOT_ANSWER_item_1": "the capability arm for Small is RUNNABLE ON THIS HOST and is running: the runner was blocked by two flags, not by the machine -- it passed no layer count, so a Metal build offloaded every layer and died on the first command buffer, and its 900 s per-task limit was shorter than the token budget takes at the measured rate, so a working run would have been recorded as an engine error. Both are now options with the measured values as defaults. First task: ar1 pass, reply 30492, correct and format-compliant, 16.8 min including load",
+      "the_two_models_on_this_host": "Mini: 19 of 20 at a decode median of 24.4 tok/s. Small: 0.2-0.5 tok/s, capability in flight. A 50-120x rate gap between them on the same machine",
+      "what_no_measurement_can_close": "item 4 of what_the_campaign_DID_NOT_ANSWER stands untouched: the capability KPI's threshold for 'as capable' was never defined in this spec. That is a definition the operator owes, not a measurement anyone can take",
+      "method_note": "the free-page count on this platform does not measure pressure; the first run of the working configuration was killed on that misreading at 9:15 and 91.2 GB, when reclaimable headroom was ~95 GB and wired was 2.2 GB. Watch inactive plus purgeable, with wired and swap growth"
+    }
+  },
+  "measured_tensor_breakdown_2026_12_07": {
+    "method": "headers only, all five shards, 1092 tensors, per-dtype byte sum; self-checking because the sum equals the byte-verified file total 190,584,243,104",
+    "experts_gb": 184.7,
+    "non_expert_gb": 5.8,
+    "per_expert_per_layer_mb_blk0": 9.54,
+    "active_per_token_gb": 3.66,
+    "expert_tensors": 96,
+    "expert_tensor_names": [
+      "blk.N.ffn_down_exps.weight",
+      "blk.N.ffn_gate_up_exps.weight (FUSED gate+up, ne=[4608,4608,384])"
+    ],
+    "expert_dtypes": [
+      "IQ2_S",
+      "IQ2_XXS",
+      "IQ3_XXS",
+      "IQ4_XS"
+    ],
+    "supersedes": "the earlier experts_gb 151.0, non_expert_gb 39.6 and 3.15 GB per token under kpi_unmeasurable_on_this_host, which were derived from an ASSUMED 8.2 MB per expert and never measured. The 190.6 GB total was always byte-verified and is unchanged, so every conclusion resting on it stands; the corrected parts make the case sharper because the experts alone are 184.7 GB.",
+    "contiguity": "one expert's data IS a contiguous byte range: the expert index is the slowest-varying dimension on every _exps tensor, and ne0 is block-aligned for every expert dtype. This is what the streaming design rests on."
+  },
+  "operator_decisions_2026_12_08": {
+    "date": "2026-12-08",
+    "given_directly_to_the_recording_session": true,
+    "decisions": {
+      "1_move_the_weights": "APPROVED. Transfer of Inkling-2-Small UD-IQ2_XXS (190,584,243,104 B, 5 shards) from ModelScope to the 2010 GB host STARTED and confirmed running: tmux session inkfetch, single resumable stream, per-shard Sha256 verified. Shard 00001 completed and VERIFIED within 3 s of launch.",
+      "2_stop_the_services": "APPROVED by the operator. NOT YET EXECUTED: the signal was refused by this session's automated permission check, not by the operator. The exact command was handed back to the operator to run. Targets identified by binary path: pid 74410, the DeepSeek-V4.1-Flash-1017 Coder on :8017 at 26.6 GB; pid 74386, MiniCPM-V-4.7 on :8011 at 9.75 MB and therefore immaterial.",
+      "3_as_capable_threshold": "RESOLVED BY DECISION, NOT BY MEASUREMENT: the operator accepts Inkling-2-Mini's 19 of 20 at 24.4 tok/s as the practical capability answer. The threshold question recorded in what_the_campaign_DID_NOT_ANSWER item 4 is therefore CLOSED BY A DECISION. It was never defined and no run could have supplied it; what closes it is the operator choosing the sibling model's measured score as sufficient."
+    },
+    "what_this_does_to_the_campaign": {
+      "capability_axis": "CLOSED by decision: Mini 19/20 at 24.4 tok/s, audited, two independent arms.",
+      "rate_axis": "REOPENED by the transfer, and this is the point of it. Every rate this campaign measured -- 0.011 to 0.5 tok/s -- was measured where the page cache cannot hold a 190.6 GB model, with the hit rate rather than the engine picking the end. On a 2010 GB host the model is RESIDENT and that ceiling does not apply. The 6.49 target becomes answerable rather than merely unmet.",
+      "caveat": "the transfer is a price, not a measurement: about ten hours at a shared rate that moved 5.1x between 02:00Z and midday. It is resumable and hash-verified, so a slowdown costs time rather than the transfer."
+    }
   }
- },
- "measured_tensor_breakdown_2026_12_07": {
-  "method": "headers only, all five shards, 1092 tensors, per-dtype byte sum; self-checking because the sum equals the byte-verified file total 190,584,243,104",
-  "experts_gb": 184.7,
-  "non_expert_gb": 5.8,
-  "per_expert_per_layer_mb_blk0": 9.54,
-  "active_per_token_gb": 3.66,
-  "expert_tensors": 96,
-  "expert_tensor_names": [
-   "blk.N.ffn_down_exps.weight",
-   "blk.N.ffn_gate_up_exps.weight (FUSED gate+up, ne=[4608,4608,384])"
-  ],
-  "expert_dtypes": [
-   "IQ2_S",
-   "IQ2_XXS",
-   "IQ3_XXS",
-   "IQ4_XS"
-  ],
-  "supersedes": "the earlier experts_gb 151.0, non_expert_gb 39.6 and 3.15 GB per token under kpi_unmeasurable_on_this_host, which were derived from an ASSUMED 8.2 MB per expert and never measured. The 190.6 GB total was always byte-verified and is unchanged, so every conclusion resting on it stands; the corrected parts make the case sharper because the experts alone are 184.7 GB.",
-  "contiguity": "one expert's data IS a contiguous byte range: the expert index is the slowest-varying dimension on every _exps tensor, and ne0 is block-aligned for every expert dtype. This is what the streaming design rests on."
- }
 }

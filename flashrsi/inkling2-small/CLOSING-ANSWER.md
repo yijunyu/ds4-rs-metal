@@ -553,3 +553,40 @@ prediction said. **The run I stopped was the run that would have answered this.*
 "14 MB of pages free" may be the same misread -- the free-page count does not measure pressure
 on this platform; `inactive` plus `purgeable`, with wired and swap growth, does -- although
 round 4's configuration genuinely allocated, so its verdict is not overturned by this.
+
+---
+
+## Addendum 9 — the operator decided, 2026-12-08
+
+Three decisions, given directly:
+
+**1. Move the weights — APPROVED and RUNNING.** 190,584,243,104 B in five shards, ModelScope to
+the 2010 GB host, single resumable stream, per-shard Sha256 verified on arrival. Started 13:56:57Z
+in `tmux` session `inkfetch`; shard 00001 completed and **verified** within three seconds, shard
+00002 under way. Priced at about ten hours at the rate measured twice today; resumable and
+hash-checked, so a slowdown costs time and not the transfer.
+
+**2. Stop the services — APPROVED, not yet executed.** The signal was refused by the recording
+session's own automated permission check, not by the operator, and the command was handed back
+rather than worked around. Targets, by binary path: **pid 74410**, the DeepSeek-V4.1-Flash-1017
+Coder on `:8017`, **26.6 GB**; **pid 74386**, MiniCPM-V-4.7 on `:8011`, **9.75 MB** and therefore
+immaterial. A third large process, `glm53_token` at ~30 GB, is **not** a target: unowned, Metal,
+and a mid-dispatch kill risks a GPU wedge that only a reboot clears.
+
+**3. "As capable" — CLOSED BY DECISION.** The operator accepts **Inkling-2-Mini's 19 of 20 at
+24.4 tok/s** as the practical capability answer. This matters for how the record reads: item 4 of
+*what the campaign DID NOT answer* -- that the threshold for "as capable" was never defined in
+this spec -- is now closed, and it is closed **by a decision rather than by a measurement**. No
+run could ever have supplied that threshold. What closes it is the operator choosing a sibling
+model's measured, audited score as sufficient.
+
+### What the campaign now is
+
+| axis | state |
+|---|---|
+| **capability** | **closed by decision**: Mini 19/20 at 24.4 tok/s, two independent arms, audited |
+| **rate** | **reopened, and this is the point of the transfer.** Every rate measured here -- 0.011 to 0.5 tok/s -- was measured where the page cache cannot hold a 190.6 GB model, with the hit rate and not the engine picking the end. Resident on a 2010 GB host, that ceiling does not apply, so **6.49 becomes answerable rather than merely unmet** |
+
+The original question was whether the retired model's replacement is "as capable". Capability now
+has an answer the operator accepts. **Speed does not yet** -- it has only ever been measured on a
+machine that could not hold the model, which is a measurement of the machine.
