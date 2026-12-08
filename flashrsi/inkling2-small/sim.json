@@ -3483,6 +3483,79 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the capability runner recorded that this model cannot generate a single token here, with an out-of-memory callback on the FIRST GPU command buffer, and that verdict stood as the reason the capability arm never ran",
+      "attempts": [
+        {
+          "action": "read the runner's own invocation, found it passes no layer count so a Metal build offloads every layer, made the layer count and the per-task limit options with the measured values as defaults, and ran one task",
+          "rationale": "the error names a command buffer, which is the configuration slice 36 refuted; and a per-task limit of 900 s is shorter than the token budget takes at the measured rate, so a working run would have been recorded as an engine error",
+          "predicted": {
+            "band": [
+              0.0,
+              1.0
+            ],
+            "basis": "the same binary with no offloaded layers and the file mapped generated at 0.2 tok/s in the previous round",
+            "claim": "one task runs and scores once the layer count is zero and the limit is raised",
+            "direction": "up",
+            "falsifiers": [
+              "F1 it answers and the checker scores it: the arm was blocked by a flag",
+              "F2 the extractor misreads the transcript: it was verified against a DIFFERENT model's transcript",
+              "F3 it overruns the token budget: 4096 is not enough for this model's reasoning preamble",
+              "F4 it still fails: something else in the runner assumes the offloaded path"
+            ],
+            "magnitude": 1.0,
+            "metric": "capability tasks runnable on this host"
+          },
+          "observed": {
+            "delta": "from 0 tasks runnable to the whole set runnable; the first task passes",
+            "instrument": "the campaign's own capability runner, task set frozen 2026-12-07 before either model ran, regex checker, greedy decode, budget UNCHANGED at 4096 so the instrument stays comparable with the other arm",
+            "measured": {
+              "cat": "arith",
+              "correct": true,
+              "ctx": 8192,
+              "decode_tps": 0.5,
+              "format_compliant": true,
+              "full_set_estimate_hours": 5.6,
+              "ngl": 0,
+              "reply": "30492",
+              "result": "pass",
+              "seconds": 1008.6,
+              "task": "ar1"
+            },
+            "metric": "capability tasks runnable on this host",
+            "n": 1,
+            "observed_not_claimed": [
+              "THE RATE IS CACHE-DEPENDENT AND THE SPREAD MATTERS MORE THAN EITHER ENDPOINT: 0.5 tok/s here against 0.2 in the previous round. A token needs 3.85 GB of expert bytes, so 0.5 tok/s is 1.93 GB/s against a drive that delivers 0.242 -- about 87% of each token's bytes came from the page cache. A short arithmetic task re-selects the same experts token after token, and prior loads had warmed ~92 GB",
+              "so the observed range is 0.2-0.5 tok/s, which against 6.49 is 32x to 13x short. Both endpoints close the speed question; the honest statement is the range with its mechanism, not either number alone",
+              "the token budget was left at 4096 although its justification was retracted in round 9, because changing it would silently change the instrument the other arm must be compared on"
+            ],
+            "realised": [
+              "F1 fires: the arm was blocked by TWO FLAGS, neither a property of this machine -- no layer count passed, so a Metal build offloaded every layer and died on the first command buffer; and a 900 s per-task limit shorter than the budget takes at the measured rate, which would have recorded a working run as an engine error",
+              "the first task PASSES with the correct answer AND the requested format",
+              "the full set is a bounded run on this machine: ~5.6 h, less in practice since each task inherits the previous warm cache"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: still 0. The prediction named the mechanism, the registered first falsifier fired, and the task passed",
+            "unrealised": [
+              "F2, F3 and F4 do not fire: the extractor read the transcript correctly, the budget was not exhausted, and nothing else assumed the offloaded path"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 1.0,
+            "verdict": "improved",
+            "what_it_changes": "the capability arm is RUNNABLE and running: the remaining 19 tasks are under way on this machine, resumed from the scored first task, with no transfer and no finished engine"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 45
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
