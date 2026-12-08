@@ -5126,6 +5126,116 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the control ran on a build where gcc's -mcpu=native silently degraded to baseline ARMv8, compiling out every dotprod, i8mm, fp16, SVE and bf16 path the CPU advertises",
+      "attempts": [
+        {
+          "action": "built a second binary from the same source differing only in -march=armv8.6-a+sve+i8mm+bf16, verified the flag reached flags.make before compiling, and ran the identical sweep on the same socket and file",
+          "rationale": "a flag that is accepted and logged approvingly is not a flag honoured, and the only way to price it is an A/B where nothing else differs",
+          "predicted": {
+            "band": [
+              1.5,
+              4.0
+            ],
+            "basis": "ggml's ARM quant paths use vdotq_s32 and vmmlaq_s32; published gains for these kernels are commonly 2-3x over the NEON baseline",
+            "claim": "the flags were the binding constraint and the fast quant kernels restore a large multiple",
+            "direction": "up",
+            "falsifiers": [
+              "F1a 1.5-4.0x: the flags were the binding constraint and the bandwidth framing is rehabilitated",
+              "F1b below 1.1x: the i-quant kernels do not take these paths and the host really is this slow",
+              "F1c above 4.0x: larger than the literature, re-check both arms loaded the same file"
+            ],
+            "magnitude": 2.5,
+            "metric": "tg128 speedup from enabling the ARM feature flags",
+            "threshold_locked_before_this_result": "s >= 1.9 meets the target at both ends of the MoE band; s >= 1.3 meets it only at the optimistic end; s < 1.3 misses. Committed while this arm was running"
+          },
+          "observed": {
+            "delta": "1.54x on the kernel at one thread, but only 1.14x peak-to-peak, which is BELOW the 1.3x the locked threshold needed even at its optimistic end",
+            "instrument": "two builds from one source tree differing only in -march, same model file, same socket pinning, tg128 at 3 repetitions per point; every row in both arms printed 4.26 GiB and 8.19 B so neither arm is a different file",
+            "kpi_deterministic": false,
+            "measured": {
+              "achieved_decode_bandwidth_gbs": 24.88,
+              "after_arm_flags": {
+                "1": 1.9,
+                "16": 5.43,
+                "24": 5.4,
+                "32": 5.27,
+                "48": 5.03,
+                "8": 5.3,
+                "80": 3.58
+              },
+              "before_crippled": {
+                "1": 1.23,
+                "16": 4.7,
+                "24": 4.76,
+                "32": 4.62,
+                "48": 4.39,
+                "8": 4.52,
+                "80": 2.84
+              },
+              "fraction_of_memcpy": 0.226,
+              "implied_small_tok_s_after_moe_discount": [
+                3.88,
+                5.82
+              ],
+              "implied_small_tok_s_before_moe_discount": 6.465,
+              "memcpy_interpolated_at_16_threads_gbs": 110,
+              "parallel_efficiency_1_to_16": 0.179,
+              "peak_after": {
+                "threads": 16,
+                "tok_s": 5.43
+              },
+              "peak_before": {
+                "threads": 24,
+                "tok_s": 4.76
+              },
+              "peak_to_peak_speedup": 1.14,
+              "speedup_by_threads": {
+                "1": 1.54,
+                "16": 1.16,
+                "24": 1.13,
+                "32": 1.14,
+                "48": 1.15,
+                "8": 1.17,
+                "80": 1.26
+              }
+            },
+            "metric": "tg128 speedup from enabling the ARM feature flags",
+            "n": 7,
+            "observed_not_claimed": [
+              "THE ESTIMATE NOW MISSES THE TARGET. Best achievable on this host, dense control, is 5.43 tok/s implying 6.465 for the real model before any MoE correction, and 3.88 to 5.82 after the 0.6-0.9 gather discount. Against 6.49 that is a MISS of roughly 10 to 40 percent. The corner I named in round 61 as the one the measurement must be allowed to find is the corner it found",
+              "AND THE MoE DISCOUNT LIKELY CUTS THE WRONG WAY, which makes it worse rather than better: because decode here is compute-and-sync bound rather than bandwidth bound, and IQ2_XXS carries fewer bits per weight than IQ4_XS, the real model pays MORE dequantisation compute per byte read than the control. The pessimistic end of the band is the likelier one, not the optimistic end",
+              "this is an ESTIMATE FROM A DENSE CONTROL, not the measurement. The real number needs the weights, which are still arriving. Its worth is that it is falsifiable and recorded before the fact, so the eventual measurement can contradict it",
+              "the capacity wall is genuinely removed by the new placement; what replaces it is a compute and synchronisation wall. The transfer is not wasted -- it converts an unanswerable question into an answerable one -- but it is now unlikely to deliver the target"
+            ],
+            "realised": [
+              "F1a fires ONLY at one thread, where the speedup is 1.54x. That is the clean kernel-level arm with no threading confound, so the flags demonstrably work on the quant kernels",
+              "BUT THE ANSWER THAT MATTERS IS 1.14x PEAK-TO-PEAK, which fails the threshold locked before this result: 1.3x was needed at the optimistic end and 1.9x at both. The faster kernel buys almost nothing at the peak because the peak is not kernel-limited",
+              "THE REAL CEILING IS SYNCHRONISATION, AND IT IS SEVERE: one thread gives 1.90 and sixteen give 5.43, so sixteen times the threads buy 2.86 times the rate -- 18 percent parallel efficiency. Decode achieves 24.9 of 182 GB/s, 23 percent of the copy bandwidth at matched thread count. This host is not bandwidth-limited at decode and the whole bandwidth framing of round 59 over-promised",
+              "the peak moved one grid step, 24 to 16 threads, consistent with a faster kernel reaching the synchronisation wall sooner"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. The prediction's band was hit at one thread and missed at the peak; recorded as partial rather than claimed as either",
+            "unrealised": [
+              "F1b and F1c do not fire as stated; the result straddles them, 1.54x on the kernel and 1.14x on the achievable rate, which is why the verdict is partial rather than improved"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 1.14,
+            "verdict": "partial",
+            "what_it_changes": "the campaign's expectation for the resident measurement drops from 8.55-47.4 tok/s to 3.9-5.8, below target, and the next lever is no longer the kernel but the threading: 18 percent parallel efficiency on an eight-node box points at cross-node synchronisation, which pinning to a single NUMA node can test cheaply"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 63
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
