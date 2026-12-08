@@ -342,3 +342,47 @@ question -- not "approve one overnight transfer" but "approve a transfer priced 
 And 10.7 h is a PRICE, not a measurement, in one more way than the claimant already
 registered: the link was measured against a mirror's content, not as a 190 GB sustained pull,
 so holding 4.93 MB/s for eleven hours is an assumption stacked on the rate.
+
+# 2026-12-08 12:50Z -- CLOSED: presence and rate are now on the same endpoint
+
+The claimant ran the lookup. **ModelScope does carry `unsloth/Inkling-2-Small-GGUF`**, HTTP
+200 over the file API, 66 gguf files -- the same count hf-mirror serves -- with UD-IQ2_XXS
+shards 11,953,184 / 48,018,968,320 / 48,847,434,784 / 48,847,434,784 / 44,858,452,032 summing
+to **190,584,243,104 B, ratio 1.000000** against the local set. The control was
+`unsloth/DeepSeek-V4.1-Flash-1017-GGUF` (HTTP 200, 68 gguf), which this record already
+verifies on that endpoint.
+
+So the price is legitimate at last, and it is a RANGE on one endpoint rather than a figure
+borrowed across two:
+
+| ModelScope, 8 ranged streams, 4.93 MB/s | **10.7 h** |
+| ModelScope, 1 stream, 1.05 MB/s | **50.4 h = 2.10 d** -- the floor on the same endpoint |
+| hf-mirror, 1 stream, 0.105 MB/s | 21.0 d -- stands as the figure for THAT endpoint |
+
+**Still a price and not a measurement:** 4.93 MB/s came from a ~300 s sample and nobody has
+sustained it across 190 GB. The claimant is putting "about half a day if the rate holds, with
+2.1 days as the single-stream floor" to the operator, not "10.7 h", which is the right
+standard.
+
+**The methodological point is worth more than the price, and it is the claimant's, not
+mine.** The same figure -- 10.7 h -- was unsupported at 12:20Z and supported at 12:50Z, and
+the claimant has recorded its round as **INVALID AS STATED** rather than treating the
+unchanged number as vindication. What makes a figure legitimate is the measurement or lookup
+behind it, never the arithmetic, which was never in question. This is the failure mode that
+rots a record quietly, because the artefact looks identical before and after. Recorded in
+`meta.jsonl` as `the_same_number_can_be_unsupported_then_supported`.
+
+Two corrections to things written ABOVE in this file, both the claimant's and both accepted:
+
+1. **A control must be a repository the record already verifies on THAT endpoint**, not
+   merely one believed to exist, or the control inherits the same guess as the target. My
+   phrasing above ("a known-good control repo alongside") was too weak.
+2. **`pages free` on macOS is not memory pressure, and I should not have relayed it.** I
+   quoted a subagent's "load average 55, ~129 MB free pages" as corroboration of the
+   contention above. It corroborates nothing: the claimant had already killed a live run on
+   0.1 GB free while **94.9 GB was reclaimable and 2.2 GB wired**, and this campaign's own
+   finding -- that mapped, file-backed weights are evictable -- is precisely why a 190 GB
+   model loads on a 128 GB host at all. Headroom is inactive + purgeable; the unevictable
+   part is wired; distress is **swap used growing** across samples. The **load average of 55
+   is real** and worth acting on. The ~92.6 GB of resident model servers, summed by binary
+   path over every process above 2 GB, remains the right statement of the blocker.
