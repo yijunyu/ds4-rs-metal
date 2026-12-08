@@ -2677,6 +2677,73 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the one-page deliverable was amended three times across four rounds, each amendment written from the measurement at hand, which is where a stale figure survives while every individual round stays correct",
+      "attempts": [
+        {
+          "action": "extracted every number the page asserts, checked the load-bearing ones against the records, and recomputed each derived figure from the page's own inputs",
+          "rationale": "a page can be right in every paragraph and wrong where two paragraphs meet, and only a cross-check finds that",
+          "predicted": {
+            "band": [
+              0.0,
+              1.0
+            ],
+            "basis": "each of the three amendments was written in the same round as the measurement it records",
+            "claim": "no inconsistency, because each amendment carried its own measurement -- though that reasoning is precisely what lets drift through",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 a stale figure: fix it and record which amendment introduced it",
+              "F2 two paragraphs contradicting each other: the worst case, since each was right when written",
+              "F3 a number with no record behind it: something asserted that was never measured, and it must come out"
+            ],
+            "magnitude": 0.0,
+            "metric": "inconsistencies_in_the_deliverable"
+          },
+          "observed": {
+            "delta": "0 problems against a predicted 0",
+            "instrument": "mechanical extraction of every numeral in the page, presence check on 19 load-bearing figures, and recomputation of each derived number from the page's own inputs",
+            "measured": {
+              "ceiling_s_recomputed": 15.9,
+              "ceiling_tok_s_recomputed": 0.0629,
+              "layer_a_rate_recomputed": 177,
+              "layer_b_rate_recomputed": 179,
+              "load_bearing_checked": 19,
+              "problems": 0,
+              "shortfall_x_recomputed": 103,
+              "tok_s_recomputed": 0.0462,
+              "token_s_recomputed": 21.66
+            },
+            "metric": "inconsistencies_in_the_deliverable",
+            "n": 19,
+            "observed_not_claimed": [
+              "every number left in the page traces to a record, the retractions section included -- the 2.2 ms sacrificial arm, the refuted 21.8-fold claim, the 16.7 ms resolvable at t=2, the standard error of 8.4, and the p of 0.029 that is exactly 1/35",
+              "THE CAMPAIGN STOPS HERE: measurement, instrument and self-audit are all closed, no further round would change a number under the present goal, and the previous round measured that a run of refutations is not itself a signal, so there is nothing to chase. Opening rounds past this point would be the failure the idle_ready meta-signal names -- ready by contract, not ready in fact",
+              "two decisions remain with the operator and neither is a measurement: whether to install the tree's crsi on the shared path, and whether to move the goal to a model that fits or a machine that can hold this one"
+            ],
+            "realised": [
+              "the prediction holds, which it had not in the previous four rounds: no stale figure, no contradiction between paragraphs, and no number without a record behind it",
+              "none of F1, F2 or F3 fires"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 4 before this round, and this round realises its prediction with nothing unrealised, so the streak returns to 0. The campaign closes at 7 realised of 35 by the corrected count",
+            "unrealised": [],
+            "unrealised_streak_by_hand": 0,
+            "value": 0.0,
+            "verdict": "no-effect",
+            "what_it_changes": "the deliverable can be handed over as it stands, and the campaign has a clean stopping point rather than a drift into idle rounds"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 35
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
