@@ -440,7 +440,7 @@ def main():
             flush()
         except subprocess.TimeoutExpired:
             rows.append({"id": t["id"], "cat": t["cat"], "result": "error",
-                         "why": "generation timeout 900 s"})
+                         "why": f"generation timeout {task_timeout} s"})
             nerr += 1
             flush()
 
