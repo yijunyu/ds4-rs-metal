@@ -2107,6 +2107,91 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the engine reads a layer at 182 MB/s where one sequential reader of the device manages 247, so a factor of 1.37 looked available and it was not known whether any of it was the engine's to take",
+      "attempts": [
+        {
+          "action": "read the same byte count three ways, cold and in one batch on experts no other arm touched: one contiguous range, the engine's sixteen per-expert views, and a plain reader over the very same sixteen ranges",
+          "rationale": "the difference between the second and third arms isolates the kernel's traversal from the seeking the scatter forces, and only the traversal could ever be the engine's to fix; without that split the 1.37 would stay an open invitation to optimise something that does not exist",
+          "predicted": {
+            "band": [
+              350.0,
+              440.0
+            ],
+            "basis": "a contiguous read of this size should hit the device ceiling at 315 ms, and sixteen seeks on an array at roughly 5 ms each would add 80",
+            "claim": "the gap splits into about 80 ms of seeking between views and about 35 ms of kernel traversal, so a quarter of it is the engine's to fix",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the plain reader near the engine: the traversal is nearly free, the gap is seeking, the 1.37 is mostly unavailable and the engine is done",
+              "F2 the plain reader near the contiguous arm: seeking is free and the traversal costs the whole 115 ms, so a forward sweep per view is worth 1.3x and should be written",
+              "F3 the contiguous arm well above 315 ms: the ceiling does not hold at this size and every rate in this campaign needs restating against a size-matched baseline",
+              "F4 the engine BELOW the plain reader: it beats a sequential reader on identical ranges, meaning the fault path overlaps what that reader serialises"
+            ],
+            "magnitude": 395.0,
+            "metric": "layer_ms_contiguous_vs_views_vs_plain_reader"
+          },
+          "observed": {
+            "delta": "the plain reader cost 501.5 ms against a predicted 395, and the traversal component came out at MINUS 82 ms against a predicted plus 35",
+            "instrument": "three arms over the same 76.31 MB, cold, one batch, disjoint expert sets, sacrificial read first; the contiguous arm corroborated by the device rate measured independently in the previous round",
+            "measured": {
+              "contiguous_MB_s": 247,
+              "contiguous_ms": 309,
+              "contiguous_n": 1,
+              "device_rate_independent_MB_s": [
+                242,
+                249
+              ],
+              "engine_MB_s": 182,
+              "engine_faster_pct": 16,
+              "engine_faster_than_plain_ms": 81.8,
+              "engine_ms": 419.7,
+              "engine_n": 3,
+              "engine_se": 10.0,
+              "plain_reader_MB_s": 152,
+              "plain_reader_ms": 501.5,
+              "plain_reader_n": 3,
+              "plain_reader_se": 11.1,
+              "scatter_cost_ms": 110.7,
+              "scatter_share_of_layer_pct": 26,
+              "se_of_difference": 14.9,
+              "t": 5.5
+            },
+            "metric": "layer_ms_contiguous_vs_views_vs_plain_reader",
+            "n": 3,
+            "observed_not_claimed": [
+              "why it is unavailable, stated as a property rather than a difficulty: reaching the contiguous rate on these ranges would need a token's 8 experts of 384 to be contiguous on disk, and routing chooses them per token. Only re-laying out the file per token would do it",
+              "the engine is 16 per cent ahead of a straightforward reader on the access pattern it is obliged to use, which is the strongest statement this campaign can make about it",
+              "the engine side of the campaign is therefore CLOSED by measurement rather than by opinion"
+            ],
+            "realised": [
+              "F4 FIRES, and it was registered with its meaning before the run: the engine is 81.8 ms faster than a plain sequential reader over IDENTICAL ranges, t 5.5, so the fault path overlaps what that reader serialises",
+              "F1's conclusion holds by a different route: the traversal is not merely cheap but negative, so the whole 111 ms gap to the contiguous rate is the scatter",
+              "F3 did NOT fire: the contiguous arm hit 247 MB/s, matching the device rate measured independently last round, so the campaign's rates need no restating"
+            ],
+            "sd": 19.2,
+            "se": 11.1,
+            "streak_note": "recounted by hand: the previous round refuted its own prediction making 1, and this round's point estimates are refuted too, making 2 -- though both rounds answered the question they were asked, and this one fired a falsifier whose meaning was registered in advance",
+            "t": 5.5,
+            "unrealised": [
+              "both point estimates are wrong: the plain reader cost 27 per cent more than predicted and the traversal saves rather than costs",
+              "the 1.37x headroom is NOT available and no engine change will be written for it"
+            ],
+            "unrealised_streak_by_hand": 2,
+            "value": 501.5,
+            "verdict": "regressed",
+            "what_it_changes": "the last open number is settled: 0.046 tok/s measured and 0.063 as a storage bound, with the 1.37 between them now shown to belong to the file layout rather than the engine. What remains between 0.046 and 6.49 is capacity, device and arithmetic, in that order"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 28
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
