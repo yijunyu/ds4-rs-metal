@@ -2892,6 +2892,83 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the closure priced path (2) at about one day for both models but flagged it HALF VERIFIED: DeepSeek-V4.1-Flash was not found on a domestic mirror, one probe returning a 302 with a 1116-byte body. That left the operator's remaining decision priced two ways differing fivefold, and existence -- unlike the transfer rate -- does not need the shared box to settle",
+      "attempts": [
+        {
+          "action": "queried the mirror's file API for the repository the closure had tried, listed its contents, and compared the shard byte counts against this record's locally verified figures",
+          "rationale": "the last unverified element of a decision is worth one cheap lookup; and a price that is half verified is not a price",
+          "predicted": {
+            "band": [
+              0.0,
+              1.0
+            ],
+            "basis": "large GGUF conversions of current models are usually mirrored within weeks, and the earlier probe tested exactly two spellings of one publisher's name",
+            "claim": "it exists on ModelScope under a name other than the one tried, so path (2)'s one-day figure holds",
+            "direction": "up",
+            "falsifiers": [
+              "F1 found with GGUF shards: path (2) is about one day for both models and the price stands",
+              "F2 not found anywhere: path (2) is 11.9 h plus 5.4 days, and moving the smaller model alone becomes the sensible half-measure",
+              "F3 found but not as GGUF: a conversion would be needed on a box that cannot hold the model, so it counts as not found",
+              "F4 found under the tried name after all: the earlier probe was wrong, and WHY it was wrong matters more than the answer"
+            ],
+            "magnitude": 1.0,
+            "metric": "ds4_flash_present_on_domestic_mirror"
+          },
+          "observed": {
+            "delta": "present, and agreeing with this record's local byte count to 55 bytes in 233 GB",
+            "instrument": "the mirror's repository file API, listing nine quant directories and each shard's size; byte totals compared against the locally verified figures. No detail of this machine or its owner was sent",
+            "measured": {
+              "agreement_bytes": 55,
+              "both_days": 0.99,
+              "both_h": 23.9,
+              "ds4_h": 13.1,
+              "host_RAM_GB": 2010,
+              "host_data_free_GB": 718,
+              "inkling_h": 10.7,
+              "quant_dirs": 9,
+              "relative_difference": 2.4e-10,
+              "repo": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
+              "resident_headroom_GB": 1586,
+              "ud_iq1_s_bytes_local": 232979608475,
+              "ud_iq1_s_bytes_mirror": 232979608420,
+              "ud_iq1_s_shards": 5,
+              "ud_iq2_xxs_bytes": 300475464795
+            },
+            "metric": "ds4_flash_present_on_domestic_mirror",
+            "n": 2,
+            "observed_not_claimed": [
+              "the agreement is byte-level rather than nominal: 55 bytes in 233 GB, same five-shard layout, same 5.8 MB header shard -- so this is the same artefact, not a same-named one",
+              "910c's 2010 GB holds BOTH models resident at once with 1,586 GB to spare, and /data has 718 GB free against 423.6 GB on disk",
+              "this matters beyond the transfer: residency is the only regime that reaches the KPI target, since this campaign measured a streaming ceiling of 0.15-0.17 tok/s against 6.49 while resident weights clear it eightfold. So a host that can hold the weights answers the decode KPI AND makes the host-independent 20-task capability comparison runnable, which is the original question",
+              "the remaining caveats are the ones already named and none is a measurement: the box is shared with work routed through task-submit, /data is not writable at its root, the one-day figure has a 0.4 per cent margin against its own declared threshold with the 16-stream retest below it, and spending that box is the operator's call"
+            ],
+            "realised": [
+              "F1 fires: present with real GGUF shards, so path (2) is 23.9 hours for both models at the measured 8-stream rate",
+              "F4 ALSO fires, and it is the more instructive half: the repository name the earlier probe guessed was exactly right. The web URL serves a 302 and an HTML page while the FILE API serves the file, so the probe took a label for a payload"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0 before this round; the claim is realised but its stated location is refuted -- the model was under a tried name, not a new one -- so 1",
+            "unrealised": [
+              "my own prediction said it would be under a name OTHER than the one tried; it is under one of the two tried names"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": 1.0,
+            "verdict": "improved",
+            "what_it_changes": "the last unverified element of the operator's decision is verified: both halves of path (2) hold, so the choice is now between a measured one-day transfer onto a host that can reach the target, and leaving the original question unanswered"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 38
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
