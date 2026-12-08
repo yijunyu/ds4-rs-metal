@@ -4087,6 +4087,94 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "my round 50 verified the shards on one mirror and priced the transfer with a rate measured on a DIFFERENT one, 47x faster; a peer caught it before it reached the operator",
+      "attempts": [
+        {
+          "action": "retracted the figure, then ran the one lookup that settles it -- the faster endpoint's FILE API, with a control repository the record already verifies queried in the same call",
+          "rationale": "the arithmetic was never in question; the inputs came from two sources, which is the defect, and one lookup puts presence and rate on the same endpoint",
+          "predicted": {
+            "band": [
+              0.0,
+              1.0
+            ],
+            "basis": "the record verifies a sibling repository from the same publisher on that endpoint, and the web URL serves a 302 and HTML that an earlier probe in this campaign read as absence",
+            "claim": "the repository is present on modelscope, queried through the file API rather than the web URL",
+            "direction": "up",
+            "falsifiers": [
+              "F1 present on modelscope: 10.7 h at the measured 4.93 MB/s, presence and rate on ONE endpoint",
+              "F2 absent: the slow mirror governs at 21.0 days single-stream, and the next cheapest step is an 8-stream ranged retest there",
+              "F3 the control fails: instrument void, report nothing"
+            ],
+            "magnitude": 1.0,
+            "metric": "presence of this quantisation on the endpoint whose rate was measured"
+          },
+          "observed": {
+            "delta": "present; byte-identical; the withdrawn price is reinstated on a single endpoint",
+            "instrument": "modelscope file API with redirects followed, a control repository the record already verifies queried in the same call, and the listed sizes summed against the local file set",
+            "kpi_deterministic": true,
+            "measured": {
+              "control": {
+                "gguf": 68,
+                "http": 200,
+                "note": "matches the record's own verification",
+                "repo": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF"
+              },
+              "local_bytes": 190584243104,
+              "price_h": {
+                "hf_mirror_1_stream_0.105MBs": 504.2,
+                "modelscope_1_stream_1.05MBs": 50.4,
+                "modelscope_8_streams_4.93MBs": 10.7
+              },
+              "ratio": 1.0,
+              "shard_bytes": [
+                11953184,
+                48018968320,
+                48847434784,
+                48847434784,
+                44858452032
+              ],
+              "target": {
+                "gguf": 66,
+                "http": 200,
+                "repo": "unsloth/Inkling-2-Small-GGUF"
+              },
+              "total_bytes": 190584243104
+            },
+            "metric": "presence of this quantisation on the endpoint whose rate was measured",
+            "n": 5,
+            "observed_not_claimed": [
+              "STILL A PRICE, NOT A MEASUREMENT: the rate came from a ~300 s sample and nobody has sustained 4.93 MB/s across 190 GB. The honest statement is about half a day if it holds, with 2.1 days as the single-stream floor on the same endpoint",
+              "the control-repo-first rule has now caught two false negatives in two rounds: a redirect read as absence last round, and it validated the instrument this round",
+              "what being wrong costs each way: approving and finding the rate does not hold wastes unattended hours on an idle host; not approving leaves the rate KPI answered only where the page cache starves the model, which measures this machine rather than the model"
+            ],
+            "realised": [
+              "F1 fires: present, 66 files, and the five shards sum to EXACTLY the local byte count on the endpoint whose rate was measured",
+              "MY ROUND 50 WAS INVALID AS STATED: presence verified on the slowest endpoint, divided by the fastest, 47x apart. Correct arithmetic, inputs from two sources -- the defect my own notes name from a delta measured against another baseline. The peer stopped it before it reached a decision",
+              "THE NUMBER RETURNS UNCHANGED AND THAT IS NOT A VINDICATION: what makes 10.7 h legitimate is this lookup, not the arithmetic, which was never in question. An identical number can be unsupported one hour and supported the next"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. The prediction came true, and this round exists because the previous one was wrong in a way a peer caught",
+            "unrealised": [
+              "F2 and F3 do not fire"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 1.0,
+            "verdict": "improved",
+            "what_it_changes": "the operator's question is answerable again: one unattended transfer of about half a day, after which the model is RESIDENT on a 2010 GB host -- the only placement not subject to the cache ceiling that produced every rate this campaign measured"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 51
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
