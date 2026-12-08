@@ -4956,6 +4956,88 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the transfer's three-hour AVERAGE barely moved when a second download started, which would have put two concurrent streams above the shared ceiling this campaign recorded",
+      "attempts": [
+        {
+          "action": "read both streams INSTANTANEOUSLY over one 40-second window instead of trusting the average, as a free natural experiment on whether the ceiling is shared or per-connection",
+          "rationale": "an average over three and a half hours cannot answer a question about now, and if parallelism works at this hour then every remaining hour on a single stream is an hour wasted",
+          "predicted": {
+            "band": [
+              5.0,
+              5.6
+            ],
+            "basis": "this campaign measured 1 stream 5.375, 2 streams 5.197, 8 streams 5.45 MB/s on this endpoint",
+            "claim": "the ceiling is real and the two streams split it; the average moved slowly only because it is an average",
+            "direction": "flat",
+            "falsifiers": [
+              "F4a sum within 5.0-5.6: the ceiling is a host or path limit and the control is paid out of the transfer's bandwidth, as assumed",
+              "F4b sum above 6.5: the ceiling is PER-CONNECTION, the parallelism-buys-one-percent conclusion was wrong or hour-specific, and the remaining six hours could be shortened NOW",
+              "F4c sum below 4.5: the streams interfere worse than they split, and the control cost more than it looked"
+            ],
+            "magnitude": 5.3,
+            "metric": "sum of two concurrent download streams, MB/s",
+            "note": "F4b was named as the branch worth looking for because it is the one that costs something to miss"
+          },
+          "observed": {
+            "delta": "no change to the plan: the single stream remains the right choice and the ceiling conclusion survives a second instrument at a different hour",
+            "instrument": "du -sb on the model directory and stat on the control file, sampled twice across the SAME 40 s window, differenced; computed off-host so no quoting layer could mangle it",
+            "kpi_deterministic": false,
+            "measured": {
+              "campaign_reference_mbs": {
+                "1_stream": 5.375,
+                "2_streams": 5.197,
+                "8_streams": 5.45
+              },
+              "control_download_mbs": 2.483,
+              "control_progress": {
+                "gb": 1.76,
+                "pct": 41.2
+              },
+              "cost_accounting": "the control's remaining 2.51 GB takes about 17 min at 2.48 MB/s, during which the transfer gives up roughly 2.3 MB/s, costing about 8 min of transfer time. After it finishes the transfer returns to 4.8-5.0 MB/s unaided",
+              "model_progress": {
+                "gb": 74.38,
+                "pct": 41.9
+              },
+              "model_transfer_mbs": 2.535,
+              "split": "almost exactly half each, 50.5 / 49.5 percent",
+              "sum_mbs": 5.018,
+              "window_s": 40
+            },
+            "metric": "sum of two concurrent download streams, MB/s",
+            "n": 1,
+            "observed_not_claimed": [
+              "ROUND 61'S MAIN QUESTION IS STILL OPEN. P1 through P3 of the written prediction -- the fraction of memcpy bandwidth the engine achieves, and the arithmetic it licenses for the target -- need the control model, which is at 41.2 percent. Those become round 62. Only the addendum's P4 is settled here",
+              "this round changes nothing about the plan, which is why it is recorded as no-effect rather than dressed up. Its value is that a live, actionable alternative was tested and closed for free rather than left as a doubt"
+            ],
+            "realised": [
+              "F4a FIRES: 5.018 MB/s, inside the predicted band, and the two streams split the pipe almost exactly in half. The ceiling is REAL and SHARED",
+              "F4b IS REFUTED, which is the useful half: the ceiling is not per-connection at this hour, so the single resumable stream chosen for the transfer was and remains correct, and there is no shortening available by adding streams",
+              "THE AVERAGE WAS THE MISLEADING INSTRUMENT AND I NAMED WHY BEFORE MEASURING: the transfer's average fell only 4.850 to 4.766 because an average over 3.4 h moves slowly, not because the stream kept its rate. The prediction said so, and the instantaneous read confirmed it. This is the first time today a suspicion of mine was diagnosed correctly BEFORE the measurement rather than after",
+              "the earlier reconciliation holds: the peer's 1.05 single / 4.93 on eight streams at 02:00Z was the SINGLE-stream rate having moved 5.1x, not the ceiling having moved. A second instrument at a third hour now agrees"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. F4a fired as predicted",
+            "unrealised": [
+              "F4b and F4c do not fire"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 5.018,
+            "verdict": "no-effect",
+            "what_it_changes": "nothing operationally, and that is the result: the transfer's mechanism is confirmed correct at a third hour by a second instrument, and the control's cost is now accounted in minutes rather than assumed to be negligible"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 61
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
