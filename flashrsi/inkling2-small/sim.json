@@ -4280,6 +4280,74 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the ten-hour transfer's only stated risk mitigation is that it is resumable, and resume was an assumption rather than a measurement: if the endpoint answers a resume request with a full body the client appends it and builds a corrupt shard discovered only by the published hash ten hours later",
+      "attempts": [
+        {
+          "action": "attempted a 20 MB test comparing a one-shot range against an interrupted-then-resumed one, with the smallest shard's published digest as an end-to-end control",
+          "rationale": "the mitigation carries the decision, so it should be measured before the decision and not after",
+          "predicted": {
+            "band": [
+              0.0,
+              1.0
+            ],
+            "basis": "the endpoint advertised Accept-Ranges: bytes and served eight disjoint ranges correctly on a redirected URL",
+            "claim": "an interrupted-then-resumed download is identical to the same range fetched in one go",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 identical digests: a resumable stream per shard is the whole plan",
+              "F2 resumed file larger: the server answered with a full body and a resume loop would build corrupt shards silently; the pull must fetch explicit windows and verify each",
+              "F3 resume refused: a ten-hour pull is all-or-nothing",
+              "F4 digests identical but sizes wrong: both paths broken the same way, inconclusive"
+            ],
+            "magnitude": 1.0,
+            "metric": "byte-correctness of a resumed transfer from this endpoint"
+          },
+          "observed": {
+            "delta": "the test did not run; nothing about resume was measured",
+            "instrument": "intended: curl one-shot range versus interrupted-and-resumed range, compared byte for byte, with the smallest shard's published Sha256 as an end-to-end control. The instrument never reached the host",
+            "kpi_deterministic": true,
+            "measured": {
+              "attempt_1": "kex_exchange_identification: read: Connection reset by peer",
+              "attempt_2": "Connection closed by <host> port 22",
+              "attribution": "probably SELF-INFLICTED: every earlier call succeeded and nothing else changed",
+              "failure_stage": "identification, BEFORE authentication -- the signature of sshd refusing a new connection or a rate limiter, not a credential or network fault",
+              "my_connection_count": "five or six separate SSH sessions within a few minutes, two held 45-180 s while downloading"
+            },
+            "metric": "byte-correctness of a resumed transfer from this endpoint",
+            "n": 0,
+            "observed_not_claimed": [
+              "NOTHING EARLIER IS RETRACTED: 5.375 MB/s single-stream timed to completion, the 1.01x parallel gain, 840 GB free, 2010/904 GB memory, endpoint reachable in 0.47 s, Accept-Ranges: bytes, and Content-Length matching the listed size all stand",
+              "NOT ESTABLISHED: that a resumed transfer is byte-correct here. It remains the assumption the ten-hour plan's only mitigation rests on",
+              "the lesson for the transfer itself: run the whole pull inside ONE session under a multiplexer on that host rather than a connection per step. This is the second time today that treating a remote host as a sequence of short connections cost a measurement -- the first was a session teardown killing the capability run here"
+            ],
+            "realised": [
+              "NONE of F1 to F4 fire, because the measurement did not happen",
+              "I BACKED OFF RATHER THAN RETRYING: hammering a shared host whose SSH is already refusing is how a transient throttle becomes a lockout, and that box is not mine alone",
+              "a defect in my own test script, found while writing it up: it printed one shard's digest while checking another, which would have compared a file against the wrong hash and reported a FALSE FAILURE. The five published digests are now written down from a local copy at no cost"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 1. The prediction is untested rather than refuted, and the round's only finding is about my own conduct toward a shared host",
+            "unrealised": [
+              "the prediction is untested, not refuted"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": null,
+            "verdict": "inconclusive",
+            "what_it_changes": "the resident option keeps its price and its preconditions but loses one of its two safety claims until a single-connection re-run restores it. The published per-shard hashes remain the backstop that catches a corrupt arrival regardless"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 53
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
