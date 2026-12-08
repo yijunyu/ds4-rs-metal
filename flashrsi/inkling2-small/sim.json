@@ -5447,6 +5447,85 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 65's hard ceiling of 4.6 tok/s came from fitting a two-parameter form to two thread counts, which cannot test its own shape",
+      "attempts": [
+        {
+          "action": "tested the form against the seven thread counts already measured, instead of taking a new measurement, and then replaced the fit with a direct observation that needs no model at all",
+          "rationale": "I named a third thread count as the next check and then noticed seven were already in hand, so the check was free; a fit that cannot be falsified by its own data is not yet a result",
+          "predicted": {
+            "band": [
+              0,
+              1
+            ],
+            "basis": "round 65 fitted c = 4.48 ms and w = 10.14 ms from the 1-thread and 16-thread points",
+            "claim": "the two-point fit of c + w/n describes the curve, so its 4.6 tok/s ceiling stands",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the form predicts the untouched thread counts within a few percent: the fit is a model and the ceiling stands",
+              "F2 the form mispredicts them: the shape is wrong and the ceiling's VALUE is unreliable even if a wall exists",
+              "F3 a three-term form with a per-thread barrier cost fits: barrier cost scales with thread count and the ceiling depends on the thread count chosen"
+            ],
+            "magnitude": 1,
+            "metric": "does per-layer cost follow fixed-overhead-plus-perfectly-parallel-work"
+          },
+          "observed": {
+            "delta": "the form is refuted and the ceiling it implied was 13 percent optimistic; the replacement needs no model and is worse: 4.07 rather than 4.6 tok/s",
+            "instrument": "the seven thread counts already measured on the ARM build, converted to per-layer time as 1/(36 x tok/s), with the form refitted on disjoint point pairs and checked against points it had not seen",
+            "kpi_deterministic": true,
+            "measured": {
+              "direct_observation_needing_no_model": "from 8 to 32 threads per-layer time is 5.12 to 5.27 ms, essentially FLAT, and rises beyond 32",
+              "fit_on_1_and_8_predicts_16": "6.08 tok/s against 5.43 measured, overpredicting by 12 percent",
+              "floor_ms": 5.12,
+              "implied_ceiling_48_layers_tok_s": 4.07,
+              "per_layer_ms_by_threads": {
+                "1": 14.62,
+                "16": 5.12,
+                "24": 5.14,
+                "32": 5.27,
+                "48": 5.52,
+                "8": 5.24,
+                "80": 7.76
+              },
+              "previous_round_ceiling_tok_s": 4.6,
+              "target": 6.49,
+              "three_term_fit_with_per_thread_barrier": "gives a NEGATIVE fixed term of -12.44 ms, which refutes that form outright rather than merely fitting badly"
+            },
+            "metric": "does per-layer cost follow fixed-overhead-plus-perfectly-parallel-work",
+            "n": 7,
+            "observed_not_claimed": [
+              "THE REMAINING ASSUMPTION IS THE BIG ONE AND IT IS NOT TESTED: that the per-layer floor measured on a dense 36-layer model carries over to a 48-layer mixture-of-experts with short convolutions, residual attention blocks, softcapping and sliding windows. Those add operations per layer, so the floor is more likely higher for the real model than lower, but NOTHING here measures that. The floor is a property of this host AND that control, jointly",
+              "the single-thread point is an outlier to every form tried, which is consistent with it being compute-bound while everything above 8 threads sits on a serial floor. That reading is a story the data permits, not a measurement",
+              "this round took no new measurement and still changed the answer, which is the cheapest kind of round and also the kind most easily skipped. I had already written that a third thread count was the next check, and seven were sitting in the record"
+            ],
+            "realised": [
+              "F2 FIRES: the two-point form overpredicts the 16-thread point by 12 percent, so its shape is wrong and round 65's 4.6 tok/s was an artefact of fitting two parameters to two points",
+              "F3 IS REFUTED MORE SHARPLY THAN F2: adding a per-thread barrier term yields a negative fixed cost of -12.44 ms. A fit that returns a negative physical constant is not a worse fit, it is the wrong family",
+              "THE RESULT THAT SURVIVES NEEDS NO MODEL: per-layer time is flat at 5.12 to 5.27 ms across every thread count from 8 to 32. That is an observation, not a fit, and it is the strongest form the claim can take. Forty-eight layers at 5.12 ms is 246 ms per token, a ceiling of 4.07 tok/s with the compute time taken to zero",
+              "AND THE CORRECTION IS AGAINST THE CAMPAIGN AGAIN: 4.07 rather than 4.6, so replacing the fit with the observation lowered the ceiling rather than raising it"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. F2 fired and F3 was refuted outright; both against the round's own prior model",
+            "unrealised": [
+              "F1 does not fire"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 0,
+            "verdict": "regressed",
+            "what_it_changes": "the quantified ceiling on this host drops from 4.6 to 4.07 tok/s and now rests on a direct observation rather than a two-parameter fit. Against the 6.49 target that is 63 percent, and it holds with compute time set to zero, so no kernel, flag or pinning work can reach the target on this host for a 48-layer model"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 66
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
