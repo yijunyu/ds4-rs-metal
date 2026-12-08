@@ -4348,6 +4348,97 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "my own hold gate, already rewritten once today, reported 36.2 GB held and therefore a GO; the gate sums resident sizes, which do not count pages pinned for the GPU",
+      "attempts": [
+        {
+          "action": "printed the large processes by full command and read memory with three independent instruments before believing the GO",
+          "rationale": "a gate that clears a two-hour run into a saturated machine is worse than no gate, and this one had already been wrong once",
+          "predicted": {
+            "band": [
+              0.0,
+              1.0
+            ],
+            "basis": "the size-based gate written an hour earlier, after a name-based one had missed a 57.8 GB process",
+            "claim": "36.2 GB held is below the threshold, so the capability set can run",
+            "direction": "up",
+            "falsifiers": [
+              "F1 confirmed by the other instruments: launch the set",
+              "F2 the instruments disagree with the gate: the gate is wrong a second time",
+              "F3 the machine is clear but something else blocks the run"
+            ],
+            "magnitude": 1.0,
+            "metric": "whether the machine can now hold a 190 GB mapped model's working set"
+          },
+          "observed": {
+            "delta": "HOLD, not GO: 86 GB is wired and unevictable while the gate saw 36.2 GB",
+            "instrument": "three independent readings -- vm_stat page counts at the 16384-byte page size, memory_pressure page counts, and top's PhysMem line -- plus the process table printed by full command rather than by name",
+            "kpi_deterministic": true,
+            "measured": {
+              "active_gb": 11.4,
+              "documented_daemon_ai_ds4_server": "NOT running -- launchctl lists org.purs.Ds4LocalLLM.engine entries with no pid",
+              "for_comparison": {
+                "run_abandoned_for_contention_had_gb": 64,
+                "run_that_converged_needed_gb": 91.6
+              },
+              "gate_said_gb": 36.2,
+              "holders": [
+                {
+                  "pid": 74410,
+                  "rss_gb": 26.7,
+                  "what": "llama-server from /Users/yijun/llama-cpp-mac/build-metal/bin on :8017 serving DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder IQ2_XXS"
+                },
+                {
+                  "pid": 74386,
+                  "rss_gb": 9.6,
+                  "what": "llama-server on :8011 serving MiniCPM-V-4_7-35B-A3B Q4_K_M"
+                }
+              ],
+              "inactive_gb": 18.2,
+              "room_for_mapped_model_gb": "about 40 = total 137 - wired 86 - active 11",
+              "shared_regions_gb": 91,
+              "unused_gb": 9.6,
+              "wired_gb": {
+                "memory_pressure": 85.9,
+                "top": 86.0,
+                "vm_stat": 85.9
+              }
+            },
+            "metric": "whether the machine can now hold a 190 GB mapped model's working set",
+            "n": 3,
+            "observed_not_claimed": [
+              "THE GATE IS NOW ON ITS THIRD VERSION and reads wired memory, which three instruments agree on to the page, with the threshold stated against the two measurements that matter rather than a round number",
+              "THE REMEDY IS NOT MINE: the two holders are other people's services on :8017 and :8011. Freeing roughly 72 GB of pinned weights means stopping them, which is an operator action",
+              "this is the fifth instrument today that returned a value while measuring the wrong thing, and the second where my own display pipeline manufactured a wrong identity"
+            ],
+            "realised": [
+              "F2 fires: the gate was wrong a SECOND time, in a new way. Resident size cannot see GPU-pinned pages -- two servers with 36.2 GB resident between them had wired about 72 GB of weights. Wired is unevictable, which makes it exactly the memory a mapped model cannot borrow",
+              "THE GATE WOULD HAVE CLEARED A TWO-HOUR RUN into a machine with less room than when the run was last abandoned for contention: about 40 GB against the 64 GB it had then and the 91.6 GB it needed to converge",
+              "A FALSE IDENTITY FROM MY OWN DISPLAY CODE: I reported pid 74410 as a '.ds4-lan-key' server, here and in a message to a peer session. That string is what `sed 's#.*/##'` leaves of a whole command line -- the last path-like ARGUMENT, not the binary. The process is the DeepSeek Coder server I had identified correctly this morning. Corrected in the record and to the peer",
+              "the daemon CLAUDE.md names as the thing to stop before measuring is NOT running, so it is not the cause and stopping it would free nothing"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 2. Round 53's prediction went untested and this one is refuted, but both rounds replaced a wrong instrument of mine with a measured one",
+            "unrealised": [
+              "F1 and F3 do not fire"
+            ],
+            "unrealised_streak_by_hand": 2,
+            "value": 0.0,
+            "verdict": "regressed",
+            "what_it_changes": "option 2 sharpens from 'wait for the box' to 'two named services hold about 72 GB pinned for the GPU, and stopping them frees the set to run in about two hours'. The blocker is identified rather than ambient"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 54
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
