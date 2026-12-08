@@ -318,3 +318,78 @@ weights crowding the device.
 `sim.json` entries record what was predicted and believed when each round ran; correcting
 them in place would misrepresent the record. This correction is appended where it is read
 forward from.
+
+---
+
+# Addendum 3, 2026-12-08 -- path (1) was BUILT and MEASURED, and it retires on evidence
+
+**First, a correction about how this round came to exist.** `00-READ-FIRST.md` says this
+campaign is stopped, that `crsi go` will keep saying READY, and that without reading it "the
+next session follows READY and spends a day re-deriving a closed result." A session did
+exactly that, and read the file only afterwards. The file predicted its own reader's failure
+mode and was right.
+
+**But the work was not a re-derivation.** This answer identified one path as the only one
+existing on this fleet -- *"implementing `inkling2` in the streaming engine is not one option
+among two"* -- and could only price it, at 5,000-6,000 lines by the GLM-5 precedent. Its
+expert-streaming core now exists and has been measured.
+
+## What was built
+
+Four Metal kernels and five addressed entry points covering **all four** of this model's
+expert quantisations -- IQ2_XXS and IQ2_S pair-SwiGLU, IQ3_XXS and IQ4_XS down-sum -- each
+reading **one no-copy view per active expert**, so a layer touches only its 8 routed experts
+of 384. Both layer types chain gate-up and down in one command scope with the intermediate
+resident. Each kernel was checked against an independent reference **on the model's own
+bytes**: 9.7e-6, 2.9e-6 and 2.6e-7 relative error, the fourth pre-existing.
+
+## What it measures
+
+| | bytes | measured | rate |
+|---|---|---|---|
+| a layer of blocks 0-39 (IQ2_XXS + IQ3_XXS) | 76.3 MB | 430.4 ms (se 16.1, n=3) | 177 MB/s |
+| a layer of blocks 40-47 (IQ2_S + IQ4_XS) | 99.5 MB | 555.5 ms (se 9.6, n=3) | 179 MB/s |
+
+`40 x 430.4 + 8 x 555.5` = **21.66 s a token = 0.046 tok/s**, with nothing extrapolated. The
+per-token geometry used is **3,848,601,600 B**, which reconciles byte-for-byte with round 12's
+independent parse, so the two sessions' geometries agree exactly.
+
+Confirmed in the regime a real decode lives in: six consecutive layers on disjoint expert sets
+gave **430.8 ms (se 19.9, n=6)** against 430.4 in isolation, with a least-squares trend of
++11.1 ms a layer at **t = 0.94**. The isolated rate is the sustained rate.
+
+## Why it cannot be made to reach the target
+
+- **The device, not the engine.** One reader saturates the volume at **242 MB/s**; two, four
+  and eight streams all give about 202, i.e. 17 per cent worse and then flat. The engine runs
+  at 73 per cent of that ceiling, so all its remaining headroom together is **1.37x**.
+- **That headroom is not available.** Over the *same* sixteen scattered ranges a plain
+  sequential reader takes **501.5 ms (se 11.1)** where the engine takes **419.7 (se 10.0)** --
+  the engine is 16 per cent *faster*, t = 5.5. The gap to the contiguous rate is the scatter,
+  and closing it would need a token's 8 experts of 384 to be contiguous on disk, which routing
+  chooses per token.
+- **Nothing unmeasured can bridge it.** Stacking every remaining factor, including
+  combinations this machine cannot be made to run: all the engine headroom gives 0.063 tok/s;
+  plus 50 per cent expert reuse across tokens, 0.126; plus 90 per cent reuse, implausible for
+  8-of-384, 0.629; on the fast internal disk, which has **88 GB free** against a 190.6 GB
+  model, 1.299; that **and** half the experts cached, 2.598. **Resident in RAM: 52 tok/s.**
+
+## So the recommendation inverts again, and this time on a measurement
+
+**The target is a residency target.** Every non-resident scenario falls short; only keeping the
+weights in memory reaches 6.49, and it overshoots eightfold.
+
+| path | status before | status now |
+|---|---|---|
+| (1) `inkling2` in the streaming engine | the only path that exists on this fleet; priced at 5-6k lines | **built and measured: 0.046 tok/s, ceiling 0.063. Retired on evidence, not on cost** |
+| (2) a host with the memory | re-priced by round 10 as the cheaper one, ~11.9 h for Small over ModelScope at 4.93 MB/s | **the only path that can reach the KPI**, because residency is the only regime that does, and 910c holds 2010 GB |
+
+What stands unchanged from this answer: the capability question is still unanswered in either
+direction, the DeepSeek-V4.1-Flash arm still never ran, and **choosing between the paths is
+still the operator's decision and not a round**. What changes is that path (1) no longer needs
+choosing -- it has been measured, and the engine that resulted is reusable on any host and any
+GGUF of this family, where on a machine that can hold the weights it would not be reading from
+a drive at all.
+
+The engine's own one-page record, with the four claims this campaign withdrew and what
+withdrew them, is `flashrsi/inkling2-stream/VERDICT.md` in the private tree.
