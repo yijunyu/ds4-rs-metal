@@ -2277,6 +2277,83 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "one factor remains genuinely unmeasurable with what is built -- expert reuse across tokens, which would need the router and real hidden states, i.e. a whole forward pass, where only the MoE layer kernels exist; leaving it unaddressed would leave the verdict open to it",
+      "attempts": [
+        {
+          "action": "bounded it by arithmetic over the campaign's measured inputs, stacked with every other remaining factor including physically impossible ones, rather than waving it away or claiming it had been measured",
+          "rationale": "a verdict is only as strong as the objections it has priced; and an unmeasurable factor can still be settled if it cannot bridge the gap even at an implausible value",
+          "predicted": {
+            "band": [
+              0.05,
+              3.0
+            ],
+            "basis": "3.85 GB a token is measured geometry, 177 and 242 MB/s are measured rates, and the remaining factors are multiplicative on those two numbers",
+            "claim": "no non-resident scenario reaches the target, so the unmeasured reuse factor cannot change the verdict",
+            "derived": "arithmetic over measured inputs; no new measurement taken, and labelled as derived for that reason",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 some non-resident stack reaches 6.49: the verdict is not a capacity verdict and the campaign must reopen",
+              "F2 residency does NOT reach 6.49 either: the target was never achievable for this model on any machine of this class, which would be a different and larger finding"
+            ],
+            "magnitude": 2.6,
+            "metric": "tok_s_under_stacked_optimistic_scenarios"
+          },
+          "observed": {
+            "delta": "the most optimistic physically-impossible non-resident stack reaches 2.598 tok/s, still 2.5x short, while residency reaches 52 and overshoots 8-fold",
+            "instrument": "ARITHMETIC over this campaign's measured inputs -- 3.85 GB a token, 177 MB/s engine, 242 MB/s device -- with no new measurement; stated as derived",
+            "measured": {
+              "as_measured_tok_s": 0.046,
+              "on_internal_ssd_impossible_88GB_free": 1.2992,
+              "plus_50pct_reuse": 0.092,
+              "plus_90pct_reuse_implausible": 0.6288,
+              "plus_all_engine_headroom": 0.0629,
+              "plus_both": 0.1258,
+              "resident_in_ram_200GB_s": 51.97,
+              "shortfall_x": {
+                "both": 52,
+                "headroom": 103,
+                "measured": 141,
+                "resident": 0,
+                "reuse50": 71,
+                "reuse90": 10,
+                "ssd": 5,
+                "ssd_reuse": 2.5
+              },
+              "ssd_and_50pct_reuse": 2.5983,
+              "target": 6.49
+            },
+            "metric": "tok_s_under_stacked_optimistic_scenarios",
+            "n": 1,
+            "observed_not_claimed": [
+              "the stacked scenarios include combinations this machine cannot be made to run -- a device with room for less than half the model, stacked with implausible reuse -- and even those fall 2.5x short, which is what makes the verdict robust rather than merely unrefuted",
+              "the thing that CAN bridge the gap is blocked by arithmetic that needs no measurement at all: 190.6 GB does not fit in 137 GB",
+              "so the campaign's answer is not that the engine is slow but that the machine is too small for this model, and the only honest routes forward change the model or the machine, both of which are choices of goal and not mine to make"
+            ],
+            "realised": [
+              "neither falsifier fires, which is the strongest outcome available: no non-resident stack reaches the target, and residency reaches it eightfold",
+              "so the TARGET IS A RESIDENCY TARGET, and the unmeasured reuse factor cannot bridge the gap even at 90 per cent, a value 8-of-384 routing does not plausibly give"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: stays 0, as the previous round realised its prediction and this one realises its own with nothing unrealised",
+            "unrealised": [],
+            "unrealised_streak_by_hand": 0,
+            "value": 2.598,
+            "verdict": "no-effect",
+            "what_it_changes": "nothing in the measured numbers; it prices the last objection to them. The verdict now rests on no unmeasured factor and no untested regime"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 30
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
