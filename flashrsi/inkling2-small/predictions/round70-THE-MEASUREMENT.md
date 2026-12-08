@@ -80,3 +80,49 @@ answers the narrower question the campaign could actually measure**, and it answ
 that was never the deployment target -- a 2 TB four-socket aarch64 server, not the Studio. A hit
 here does not mean the retirement was justified on the machine the user actually uses. That
 limitation belongs in the result and not in a footnote.
+
+---
+
+# CORRECTION to the protocol, written before the weights land and before the test below
+
+Checking `llama-bench --help` rather than assuming found **one flag that does not exist and one
+that is protocol-critical and was missing**:
+
+| the protocol said | the binary actually has |
+|---|---|
+| `-fit off` | **no such switch.** It is `-fitt/--fit-target <MiB>` and `-fitc/--fit-ctx <n>` — a target with a margin, not an on/off. And this is a CPU-only build, so there is no device to fit to; the step is most likely inert here, which is to be confirmed and not assumed |
+| *(absent)* | **`-lm, --load-mode <auto\|none\|mmap\|mlock\|mmap+mlock\|dio>`, default `auto`** |
+| *(absent)* | `--numa <distribute\|isolate\|numactl>`, default disabled |
+| *(absent)* | `-t` **defaults to 320** — pinning it was right |
+| *(absent)* | `-b 2048`, `-ub 512` defaults; immaterial for decode but recorded |
+
+## `--load-mode` may be the unexplained 4x
+
+Round 69 left a liability: two controls of one family and one depth, 2x apart in bytes, preferred
+**opposite** memory bindings and differed **4x** in effective bandwidth, with no mechanism.
+
+**New hypothesis: `auto` chooses a different load mode by model size.** If the 4.58 GB model got
+one mode and the 2.27 GB model another, the anomaly has a mechanism and the two controls were
+never running the same experiment.
+
+- **F5a** forcing the SAME explicit `-lm` on both models removes or shrinks the opposite-binding
+  anomaly -> `auto` was the confound, round 69's 4x was never about the models, and **the real
+  measurement must pin `-lm` explicitly**
+- **F5b** the anomaly survives an identical explicit `-lm` -> `auto` is not the cause and the 4x
+  stays unexplained and flagged
+
+**This is not optional benchmarking.** It decides a flag in the protocol for the measurement the
+campaign exists for, so it is a precondition rather than another lever. It is also cheap: two
+configurations at 24 threads, which is the load the host already carries from other tenants.
+
+## Protocol, amended
+
+```
+numactl <BINDING> llama-bench -m <shard1> -p 0 -n 128 -t 8,16,24,32 -r 5 -c 4096 -lm <MODE>
+```
+
+`<MODE>` to be fixed by the test above. **`mmap+mlock` is the candidate the campaign actually
+wants**, since it locks the weights resident and makes "resident" a guarantee rather than a hope —
+but on a shared host mlock of 190.6 GB takes that memory away from other tenants outright, so it
+is **not** to be used without the operator's say. `mmap` is the honest default and what a real
+deployment would do.
