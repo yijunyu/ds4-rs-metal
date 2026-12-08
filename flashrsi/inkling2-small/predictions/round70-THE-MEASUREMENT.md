@@ -126,3 +126,24 @@ wants**, since it locks the weights resident and makes "resident" a guarantee ra
 but on a shared host mlock of 190.6 GB takes that memory away from other tenants outright, so it
 is **not** to be used without the operator's say. `mmap` is the honest default and what a real
 deployment would do.
+
+---
+
+# One more instrument rule, added after it bit me while waiting
+
+**Compute an epoch where the date string lives; never hardcode one.** Reporting progress, I
+replaced a remote `date -u -d "2026-12-08T13:56:57Z" +%s` with a local constant and wrote the
+**wrong year**, producing `avg 0.004 MB/s, ETA 4217.69 h` from a transfer running at 4.58 MB/s.
+
+Caught only by absurdity, which is the same way this campaign caught a rate probe that
+concatenated eight error-page byte counts into `3.2e15 MB/s`. **Twice now a derived figure has
+been saved by being ridiculous rather than by being checked**, so for round 71:
+
+- every derived number is printed **beside the raw values it came from**, as `measure71.sh` does;
+- no constant that a command can compute is typed by hand;
+- a rate or ETA that differs from the previous reading by more than ~2x is treated as a bug in
+  the arithmetic until the raw values say otherwise.
+
+`measure71.sh` is on the host at `/data/models/inkling-2/measure71.sh`, 3178 bytes, executable.
+It aborts rather than measures if fewer than five shards are verified, if any shard's byte count
+disagrees with the published table, or if a `HASH-FAIL` appears in the fetch log.
