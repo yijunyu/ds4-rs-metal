@@ -2516,6 +2516,80 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the recommendation to install a fix rested on it moving 139 rounds to not-tested, but a reclassification is only an improvement if the new label is TRUE, and both rules read the same two places -- a round recording its test anywhere else would be testable in fact and untestable to both",
+      "attempts": [
+        {
+          "action": "replicated the rule over the four diverging campaigns' records, took the rounds that move, and read what each actually carries, asking specifically whether a RULE could check it rather than whether a reader would find it informative",
+          "rationale": "a gate that relabels must be shown to label correctly; otherwise installing it swaps one wrong number for another and the honest recommendation is neither",
+          "predicted": {
+            "band": [
+              60.0,
+              80.0
+            ],
+            "basis": "a measured object is the natural place to put a result, and every round of this campaign fills one",
+            "claim": "a majority carry testable content neither rule reads, most likely a measured object with numbers, so not-tested is too harsh and the rule needs a third place to look",
+            "direction": "up",
+            "falsifiers": [
+              "F1 most carry numbers elsewhere: both binaries are wrong and the fix improves direction only",
+              "F2 most are genuinely bare: not-tested is accurate and the fix is right",
+              "F3 split evenly: per-campaign review required before installing",
+              "F4 they carry prose stating a result but no number: the gap is the RECORDING CONVENTION, not the rule, and no code change fixes it"
+            ],
+            "magnitude": 70.0,
+            "metric": "share_of_moved_rounds_that_are_testable_elsewhere"
+          },
+          "observed": {
+            "delta": "8 per cent genuinely testable against a predicted 70, so the label is accurate for about 92 per cent of what moves",
+            "instrument": "replication of the rule over four campaigns' sim.json, read-only, classifying by whether a rule could mechanically check the content rather than whether a reader would find it informative",
+            "measured": {
+              "bare_no_checkable_content": 54,
+              "label_accurate_pct": 92,
+              "label_wrong_rounds": 12,
+              "measured_object_carrying_numbers": 0,
+              "moved_by_binaries": 139,
+              "moved_by_replication": 148,
+              "replication_gap": 9,
+              "rounds_with_a_band": 0,
+              "value_and_numeric_magnitude_TESTABLE": 12,
+              "value_direction_only_no_number": 52,
+              "value_nothing_predicted": 30
+            },
+            "metric": "share_of_moved_rounds_that_are_testable_elsewhere",
+            "n": 148,
+            "observed_not_claimed": [
+              "NOT ONE of these 148 rounds records a band, and 82 record a direction with no baseline. This campaign's own rounds carry a band and a numeric magnitude every time, which is exactly why the tree binary scores them as refuted rather than not-tested -- the difference between the campaigns is a recording convention, not a difference in rigour of measurement",
+              "an inexactness of mine, stated rather than smoothed: my replication counts 148 moving where the binaries report 139, a nine-round gap, so the shares are read as proportions and 148 is not quoted as a count",
+              "RECOMMENDATION, now defensible: install it. Right about 92 per cent of what it relabels, wrong about 12 rounds, never looser on refutations, against an installed rule that reports 139 untested rounds as confirmed predictions. The residual 8 per cent is a reason to extend the rule later, not to keep a fourfold over-credit now",
+              "it remains another lane's uncommitted code on a shared path, so it is still the operator's call -- but the call no longer lacks its magnitude or its error rate"
+            ],
+            "realised": [
+              "F2 fires in substance: not-tested is accurate for about 92 per cent of the rounds that move, so the fix is right",
+              "F4 fires for a share: 52 rounds carry a direction with no baseline, which a rule COULD test if the record carried the prior value -- so for 55 per cent of what moves the limit is the recording convention, not the rule, and no code change fixes it"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 2 after the previous round's mechanism miss, and this round's prediction is refuted in both magnitude and location, so it becomes 3. Three consecutive rounds wrong about HOW while each settled WHAT it asked",
+            "unrealised": [
+              "the prediction is refuted by a wide margin: 8 per cent testable against a predicted 70",
+              "AND REFUTED WHERE I LOOKED: I expected the content in a measured object, and that object carries numbers in NONE of these rounds. What they carry is a numeric value -- an observation -- and an observation is not a test without something to compare it to"
+            ],
+            "unrealised_streak_by_hand": 3,
+            "value": 8.0,
+            "verdict": "regressed",
+            "what_it_changes": "the instrument question is closed: the fix is right about what it moves, the residual error is 12 rounds, and the deeper limit on this host's prediction accounting is a recording convention that carries no band and no baseline"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 33
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
