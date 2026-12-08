@@ -1947,6 +1947,87 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the token figure rested on one layer type measured and the other forty layers extrapolated from it by byte count, so a per-byte difference between the two quantisation pairs would have gone unseen",
+      "attempts": [
+        {
+          "action": "added a per-expert-view entry point beside the IQ3_XXS down-sum's existing offsets form, which has live callers, then chained and timed a whole layer of the first block group on the model's own bytes",
+          "rationale": "the shader already indexed an array of per-expert addresses, so only an entry point was missing; and an extrapolation across forty of forty-eight layers is exactly the kind of unmeasured step this campaign has had to retract before",
+          "predicted": {
+            "band": [
+              350.0,
+              520.0
+            ],
+            "basis": "76.3 MB at the 179 MB/s measured for the other layer type",
+            "claim": "the other layer type costs its bytes at the same rate, so the token figure stands",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 well above: the smaller quantisations read slower per byte, the rate is not a property of the drive alone, and the token figure needs recomputing from two rates",
+              "F2 well below: the pages were not cold, so expert ranges read in earlier rounds must be avoided",
+              "F3 the first run against the drive costing about ten seconds: sacrificial by construction"
+            ],
+            "magnitude": 426.0,
+            "metric": "layer_ms_blocks_0_39_76.3MB"
+          },
+          "observed": {
+            "delta": "inside the band and within 1 per cent of the point estimate",
+            "instrument": "three timed whole-layer runs on experts no earlier round had read, each chaining gate-up and down in one scope, preceded by a sacrificial run; output checked finite and non-zero",
+            "measured": {
+              "extrapolation_error_pct": 0.7,
+              "layer_MB": 76.33,
+              "mean_ms": 430.4,
+              "other_layer_mean_ms": 555.5,
+              "other_layer_se": 9.6,
+              "other_rate_MB_s": 179,
+              "previous_extrapolation_s": 21.5,
+              "rate_MB_s": 177,
+              "runs_ms": [
+                462.6,
+                415.9,
+                412.7
+              ],
+              "sacrificial_ms": 11323.9,
+              "sd": 27.9,
+              "se": 16.1,
+              "shortfall_x": 141,
+              "target_tok_s": 6.49,
+              "token_ms": 21660,
+              "token_s": 21.66,
+              "token_tok_s": 0.04617
+            },
+            "metric": "layer_ms_blocks_0_39_76.3MB",
+            "n": 3,
+            "observed_not_claimed": [
+              "the previous round's extrapolation is vindicated rather than merely replaced, which is worth recording because it was the only unmeasured step left in the KPI",
+              "the engine as it now stands: five addressed entry points over four kernels, each checked against an independent reference on the model's own bytes, reading one no-copy view per active expert, chaining either layer type in one scope at the drive's own rate"
+            ],
+            "realised": [
+              "the prediction holds within 1 per cent of its point estimate",
+              "F1 did NOT fire, and that is the finding: the two quantisation pairs read at 177 and 179 MB/s, so the rate is a property of the DRIVE rather than of the quantisation",
+              "F3 fired as designed and was absorbed by the sacrificial run, a sixth sighting",
+              "the token figure is now measured throughout: 40 layers at 430.4 ms and 8 at 555.5 ms is 21.66 s, against the 21.50 extrapolated last round, 0.7 per cent apart"
+            ],
+            "sd": 27.9,
+            "se": 16.1,
+            "streak_note": "recounted by hand: the streak was 0 for the preceding three rounds, and this round realises its prediction with nothing unrealised, so it stays 0",
+            "t": null,
+            "unrealised": [],
+            "unrealised_streak_by_hand": 0,
+            "value": 430.4,
+            "verdict": "improved",
+            "what_it_changes": "the KPI is 0.0462 tok/s measured end to end on BOTH layer types, with nothing extrapolated. The 141-fold gap to target is the capacity wall of round 22 and nothing else"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 26
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
