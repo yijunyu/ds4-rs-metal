@@ -3913,6 +3913,85 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the previous round left one file-level difference standing as 'arguably more serious' -- a generic pre-tokenizer where sibling files declare the model's own -- and a pre-tokenizer affects every prompt rather than only stopping",
+      "attempts": [
+        {
+          "action": "compared token sequences across the file as shipped, the file with the key overridden, and the sibling file, ran a positive control on the override, then read the vocabulary source that acts on the key",
+          "rationale": "the tokenizer tool loads the vocabulary only and not the tensors, so the comparison costs megabytes and needs none of a machine held by four model services",
+          "predicted": {
+            "band": [
+              0.0,
+              1.0
+            ],
+            "basis": "the two files declare different pre-tokenizers over the same 200058-token vocabulary, and no sanity check repairs that key",
+            "claim": "the file as shipped tokenises differently from its sibling, and overriding the key makes them agree",
+            "direction": "up",
+            "falsifiers": [
+              "F1 shipped differs and the override matches the sibling: a real defect fixable with one flag",
+              "F2 all three agree everywhere: the two pre-tokenizers are equivalent and the difference is cosmetic",
+              "F3 shipped differs and the override still differs: something beyond the pre-tokenizer differs",
+              "F4 the override is rejected or ignored: the flag cannot set this key"
+            ],
+            "magnitude": 1.0,
+            "metric": "whether the pre-tokenizer tag difference changes tokenisation"
+          },
+          "observed": {
+            "delta": "no difference on any of seven strings; the override arm was void and was caught by a control",
+            "instrument": "llama-tokenize with vocab_only=true (no tensor load), seven strings named before measuring, plus a positive control overriding the key to four further values, plus the vocabulary source at the lines that act on the key",
+            "kpi_deterministic": true,
+            "measured": {
+              "add_bos_token_in_this_file": 0,
+              "positive_control": {
+                "deepseek-llm": "identical",
+                "default": "identical",
+                "gpt2": "identical",
+                "inkling2": "identical",
+                "llama3": "identical",
+                "shipped_gpt-4o": "[1630,6,83,149859,220,70904,81554,91927,15,220,7529,8619,150311]",
+                "verdict": "five distinct pre-tokenizers cannot yield one sequence, so the override never reached the loader"
+              },
+              "shipped_vs_sibling": "identical on all 7",
+              "source_cause": "tokenize.cpp builds default model params, sets vocab_only, and never assigns model_params.kv_overrides",
+              "strings": 7,
+              "vocab_source": "both 'gpt-4o' and 'inkling2' set pre_type = LLAMA_VOCAB_PRE_TYPE_GPT4O; the inkling2 branch additionally sets special_bos_id = NULL"
+            },
+            "metric": "whether the pre-tokenizer tag difference changes tokenisation",
+            "n": 7,
+            "observed_not_claimed": [
+              "FOUR HYPOTHESES NOW CLOSED: round 48's mechanism withdrawn, the arm-difference explanation refuted, the pre-tokenizer defect withdrawn, the override void. Nothing MEASURED is retracted -- the file's keys, the seven token sequences and the rate range 0.011-0.5 tok/s all stand; what is retracted is every CONSEQUENCE I inferred from them",
+              "the lesson repeated three times in four rounds is one lesson: read the code that acts on a value, not the value's name",
+              "the false-premise cause returns to where the handoff had it: unmeasured, attributable to fine-tune or quantisation, neither separable without the machine",
+              "this round needed none of the contended machine, which is why it was chosen"
+            ],
+            "realised": [
+              "F4 fires on the override arm and F2 fires on the valid arm: both names select the IDENTICAL regex, so the seven-string agreement is a real measurement of equivalent splitting rather than an artefact of a dead flag",
+              "THE PREVIOUS ROUND'S SURVIVING FINDING IS WITHDRAWN: the pre-tokenizer tag differs and the behaviour does not. The one thing the model-specific branch does differently is clear the beginning-of-sequence id, and this file prepends nothing anyway because its own add_bos_token is zero",
+              "A POSITIVE CONTROL CAUGHT A DEAD FLAG: without it I would have reported a match produced by a flag that did nothing. Second time in three rounds that a label stood in for a mechanism"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 3. Three registered predictions in a row did not come true. Reported rather than leaned on: the campaign is already stopped on its third clause, and each of these rounds produced a measured file-level or source-level fact that removed a wrong hypothesis of mine",
+            "unrealised": [
+              "F1 and F3 do not fire",
+              "the prediction that the tag is a real defect is refuted"
+            ],
+            "unrealised_streak_by_hand": 3,
+            "value": 0.0,
+            "verdict": "no-effect",
+            "what_it_changes": "the tokenizer-metadata line of inquiry is closed as harmless, so no tokenizer fix is owed before the capability set runs, and the set's remaining blocker is purely the machine"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 49
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
