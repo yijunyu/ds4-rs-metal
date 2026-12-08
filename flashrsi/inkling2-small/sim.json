@@ -4522,6 +4522,82 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the campaign had been blocked for the whole day on three decisions no measurement could make: whether to move the weights to the only host that can hold them resident, whether to stop the services holding this machine, and what threshold would count as 'as capable'",
+      "attempts": [
+        {
+          "action": "the operator decided all three directly; started the transfer and confirmed it running, recorded the capability closure, and handed back the one command my own permission check refused",
+          "rationale": "every rate this campaign measured was taken where the page cache cannot hold a 190.6 GB model, so the resident placement is the only one that can answer the KPI rather than re-measure the machine",
+          "predicted": {
+            "band": [
+              4.5,
+              5.5
+            ],
+            "basis": "5.375 MB/s single stream timed to completion at midday, and a shared ceiling near 5.4 that eight streams could not beat",
+            "claim": "the pull sustains about the rate measured twice today, so roughly ten hours",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 4.5-5.5 MB/s sustained: the ten-hour price holds",
+              "F2 below 2: the overnight framing fails and it becomes multi-day",
+              "F3 the hash check fails on a shard: resume or the endpoint is not trustworthy at scale",
+              "F4 the transfer dies and does not resume: the mitigation does not work in practice"
+            ],
+            "magnitude": 5.375,
+            "metric": "transfer throughput once started, MB/s"
+          },
+          "observed": {
+            "delta": "running at 5.1 MB/s with the first shard already verified; the capability axis is closed by decision and the rate axis is reopened",
+            "instrument": "the transfer's own log and on-disk byte counts read from the host, plus sha256sum against the endpoint's published per-shard digests",
+            "kpi_deterministic": false,
+            "measured": {
+              "data_free_gb": 826,
+              "observed_MBps": 5.1,
+              "predicted_hours": 9.85,
+              "shard_00001": {
+                "bytes": 11953184,
+                "elapsed_s": 3,
+                "verified": true
+              },
+              "shard_00002_progress_bytes": 591785984,
+              "started_utc": "2026-12-08T13:56:57Z",
+              "tmux_session": "inkfetch",
+              "total_bytes_to_move": 190584243104
+            },
+            "metric": "transfer throughput once started, MB/s",
+            "n": 1,
+            "observed_not_claimed": [
+              "DECISION 2 IS APPROVED BUT NOT EXECUTED: my own automated permission check refused the signal, not the operator. I did not work around it; the exact command and the pids were handed back. Targets by binary path: 74410, the Coder on :8017 at 26.6 GB, and 74386, MiniCPM on :8011 at 9.75 MB and therefore immaterial",
+              "A THIRD LARGE PROCESS IS NOT A TARGET: glm53_token at about 30 GB, restarted two minutes before the check, unowned by me or the peer. Metal, and a mid-dispatch kill risks a wedge only a reboot clears",
+              "the transfer is still a PRICE for its remaining 9.7 h: the shared ceiling moved 5.1x between 02:00Z and midday and can move again. It is resumable and hash-verified, so a slowdown costs time rather than the transfer",
+              "a banner now sits at the top of the hold page naming the session, the paths and the one command that checks, so no later session starts a second concurrent copy"
+            ],
+            "realised": [
+              "F1 fires: 5.1 MB/s observed against 5.375 measured, so the ten-hour price holds so far",
+              "THE PIPELINE IS PROVEN END TO END IN PRODUCTION, not just in a test: shard 00001 downloaded and its sha256 matched the published digest within three seconds of launch, so the arrival check is running for real",
+              "DECISION 3 CLOSES THE CAPABILITY AXIS BY DECISION, NOT BY MEASUREMENT: the operator accepts the sibling model's audited 19/20 at 24.4 tok/s as the practical answer. Item 4 of what_the_campaign_DID_NOT_ANSWER -- that the threshold was never defined -- is now closed, and the record states that no run could have supplied it"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. The prediction is holding on the first observation, with most of the transfer still ahead",
+            "unrealised": [
+              "F2, F3 and F4 have not fired; ~9.7 h of transfer remains and the rate moved 5.1x between 02:00Z and midday, so none of them is excluded yet"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 5.1,
+            "verdict": "improved",
+            "what_it_changes": "the campaign stops being blocked. Capability has an answer the operator accepts. Rate stops being a measurement of this machine: when the five shards verify, the model can be held resident in 2010 GB of memory and the 6.49 target becomes answerable for the first time"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 56
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
