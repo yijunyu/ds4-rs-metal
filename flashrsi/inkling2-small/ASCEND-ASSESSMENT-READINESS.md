@@ -107,5 +107,122 @@ engine is a different engine on a different processor, and which has never been 
 measurement path on either host.
 
 So if the goal is to assess ds4-rs-ascend, the campaign's current next action is not on the
-path, and the path is blocked at a permission on one host and a tenant plus a missing
-toolchain on another.
+path, and the path is blocked at a permission on one host and a tenant on another. *The
+"missing toolchain" half of that sentence is retracted in Addendum 1 below: the toolchain
+was there and my probe was wrong.*
+
+---
+
+# Addendum 1: two of the three blockers are gone, and one of them was never real
+
+Operator decisions, 2026-12-08:
+
+1. **910c's group add will not happen.** `usermod -aG HwHiAiUser yuyijun` is not available,
+   so that host's 16 NPUs stay unopenable by us. 910c is closed for ds4-rs-ascend, not
+   pending.
+2. **910b's vLLM is not ours**, but installing a Rust toolchain there was authorised.
+3. **910b2 has been released.** It is no longer our host, so its changed key needs no
+   decision and the survey drops it. Three hosts become two.
+
+## The missing Rust toolchain was a PATH artifact, not a missing toolchain
+
+**Retracted.** 910b has had a full toolchain since 2026-10-10. Measured:
+
+```
+$ ssh 910b 'command -v cargo'                      # -> nothing, exit 1
+$ ssh 910b 'echo $PATH'
+/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
+$ ssh 910b 'export PATH=/root/.cargo/bin:$PATH; cargo --version; rustc --version'
+cargo 1.98.1 (797e8a9bc 2026-08-05)
+rustc 1.98.1 (48a229cea 2026-09-01)
+```
+
+`/root/.rustup` is **4.4 GB** with three toolchains installed --
+`stable`, `nightly-2025-08-04` (the channel `/root/ascend-fix/rust-toolchain.toml` pins)
+and `1.98` (default, active) -- and `/root/.cargo` is 276 MB with a populated registry and
+an `rsproxy.cn` sparse mirror configured. **Nothing was installed**; the fix is one line:
+
+```sh
+export PATH=/root/.cargo/bin:$PATH     # or: . /root/.cargo/env
+```
+
+No login profile sources `~/.cargo/env`, so a non-interactive `ssh host 'cmd'` never sees
+it. The defect was in my probe: `command -v` asks the PATH, and I read its silence as the
+absence of a toolchain. **`command -v` is not a capability check** -- the same mistake shape
+as reading `tile --list-forms` as a capability, and as reading `--list-ops`' dash as the
+backend's. The check is to run the binary.
+
+## The CANN 9.0.0-vs-9.2.0 mismatch is also not a blocker
+
+Neither place that needs the version reads a version string:
+
+* `crates/ds4_ascend/build.rs` takes the install from `ACLRS_CANN_PATH`,
+  `ASCEND_TOOLKIT_HOME` or `CANN_HOME` and only falls back to the literal
+  `/usr/local/Ascend/cann-9.0.0`. `cann-9.2.0/set_env.sh` exports
+  `ASCEND_TOOLKIT_HOME=/usr/local/Ascend/cann-9.2.0`, so the right path arrives on its own.
+* `/root/ubbisect/build_ds4_device_elf.sh` decides whether to include the
+  `ds4_cann9_shim.hpp` TCOLSUM shim by **grepping the installed header's own parameter
+  list**, not the version -- and its comment already records the 9.2.0 measurement:
+  *"including the shim where the header already has it is a hard error, not a harmless
+  duplicate (`redefinition of 'TCOLSUM_IMPL'`, measured on CANN 9.2.0/910B2)"*.
+
+Also present under 9.2.0, contrary to a first search of mine that `head -10` had silently
+truncated: `aarch64-linux/include/pto/pto-inst.hpp` and `.../pto/npu/a2a3/TColSum.hpp`.
+`ptoas` is 0.71 at `/usr/local/bin/ptoas`; `ccec` is clang 15.0.5 at
+`$ASCEND_TOOLKIT_HOME/bin/ccec`.
+
+## What now builds on 910b against CANN 9.2.0
+
+Everything in the probe path except the launch. No device was opened at any point; chip
+HBM stayed at 59.4-59.5 GB of 65.5 GB per chip across the work, i.e. the vLLM tenancy was
+undisturbed.
+
+| step | result under CANN 9.2.0 |
+|---|---|
+| `cargo build -p ds4_ascend --features ascend --release` | exit 0, 12.0 s, 4 warnings |
+| `ds4_multidev_probe`, `ds4_generate` (bins -- an rlib never links) | linked, 620 KB / 1.41 MB |
+| `NEEDED` entries | `libruntime.so`, `libascendcl.so` |
+| `RUNPATH` | `/usr/local/Ascend/cann-9.2.0/aarch64-linux/lib64:/usr/local/Ascend/driver/lib64/driver` |
+| `ldd` | all three resolve, including `libruntime_common.so`; nothing "not found" |
+| four rt symbols in 9.2.0's `libruntime.so` | `rtDevBinaryRegister`, `rtFunctionRegister`, `rtKernelLaunch`, `rtDevBinaryUnRegister` -- 1 definition each |
+| device ELF: `CANN_HOME=.../cann-9.2.0/aarch64-linux build_ds4_device_elf.sh rebuild/e8k.cpp /tmp/e8k_dev.o` | exit 0, 2208 B, `note: ... defines the 2-arg TCOLSUM_IMPL; shim not included` |
+| that ELF's `e_machine` | `0x1029` (aicore), not host aarch64 |
+| that ELF's symbol | `_Z15ds4_e8m0_262144PaPf` -- exactly the `stub_name` hardcoded in `probes/rust_kernel_launch.rs` |
+| `__CCE_KernelArgSize` section (the script's own launchability backstop) | present |
+| the probe itself, built as the README's standalone `rustlaunch` crate | linked, 509,592 B, same NEEDED/RUNPATH/ldd |
+
+**Negative control.** The same probe source, same compiler, with `RUSTFLAGS`,
+`ASCEND_TOOLKIT_HOME`, `LD_LIBRARY_PATH`, `ACLRS_CANN_PATH` and `CANN_HOME` all unset:
+
+```
+error: linking with `cc` failed: exit status: 1
+  = note: /usr/bin/ld: cannot find -lruntime: No such file or directory
+          /usr/bin/ld: cannot find -lascendcl: No such file or directory
+exit=101
+```
+
+So the positive result above is sensitive to the thing under test, and is not the linker
+finding these libraries by some other route. (`ldd` resolves them from
+`cann-9.2.0/lib64` rather than the `aarch64-linux/lib64` in `RUNPATH`, via
+`set_env.sh`'s `LD_LIBRARY_PATH` -- which means a *run* needs that environment, not just
+the rpath.)
+
+## The one remaining blocker, stated exactly
+
+`probes/rust_kernel_launch.rs` calls `aclrtSetDevice(0)` and launches at `blockDim 48` on
+chip 0 -- a chip currently serving someone else's vLLM TP worker with 59.4 of 65.5 GB
+resident and AICore at 13-54%. **It was not run.** Authorisation covered installing a
+toolchain, not launching a kernel on a chip under someone else's live service, and a launch
+fault on a shared chip is not a cost this session gets to impose.
+
+The build artefacts are left in place so the run is a single command once a chip is free:
+
+```sh
+. /usr/local/Ascend/cann-9.2.0/set_env.sh
+/root/ds4-rustlaunch-9.2.0/target/release/rustlaunch 48      # needs /tmp/e8k_dev.o
+```
+
+What that would establish is already written down in `probes/README.md`: the e8m0 scale
+expansion over 262,144 scales, bitwise against an independently written host oracle, which
+is the first kernel launch from Rust in this project and the piece `launch.rs`'s
+`KernelLaunch` trait has been missing.
