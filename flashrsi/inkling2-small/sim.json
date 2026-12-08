@@ -2426,6 +2426,96 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the previous round handed the operator a decision -- whether to install a fix to the shared crsi -- without the size of what it changes, which makes a decision unanswerable; and it was unknown whether the over-credit was this campaign's recording style or the tool's rule",
+      "attempts": [
+        {
+          "action": "read every campaign on this host with both binaries in one read-only pass, neither installed nor moved, and tabulated the per-campaign difference",
+          "rationale": "a defect in a shared instrument is worth exactly the number of decisions it distorts, and that number had not been counted",
+          "predicted": {
+            "band": [
+              2.0,
+              8.0
+            ],
+            "basis": "the installed rule tests the sign of a numeric delta, so a tallying round is read correctly and an arguing round is not",
+            "claim": "the over-credit is general but uneven: count-KPI campaigns agree exactly, and the divergence concentrates in those whose rounds argue rather than tally, with the unreadable deltas reclassified as REFUTED",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 divergence in several campaigns: the headline is unsafe everywhere and the fix is worth installing",
+              "F2 divergence only here: this campaign's recording style is unusual and the fix is optional",
+              "F3 no divergence elsewhere: the previous round found a property of my records, not of the tool",
+              "F4 the tree binary reports FEWER refutations somewhere: the patch is not uniformly stricter and must not be installed without per-campaign review"
+            ],
+            "magnitude": 3.0,
+            "metric": "per_campaign_prediction_accuracy_installed_vs_tree"
+          },
+          "observed": {
+            "delta": "139 of 307 scored rounds (45 per cent) move from realised to NOT TESTED, across 4 of 19 campaigns, with every refutation count unchanged",
+            "instrument": "both binaries over all 19 campaigns on this host, one pass, same directory, read-only; 19 parsed, 0 unparsed",
+            "measured": {
+              "agree": 15,
+              "campaigns": 19,
+              "diverge": 4,
+              "installed_total_realised": 301,
+              "installed_total_refuted": 6,
+              "per_campaign": {
+                "ds4ascend-dequant": [
+                  2,
+                  0
+                ],
+                "msl-hardening": [
+                  8,
+                  3
+                ],
+                "tilers": [
+                  121,
+                  59
+                ],
+                "tilers-fable": [
+                  137,
+                  67
+                ]
+              },
+              "rounds_moved_to_inconclusive": 139,
+              "share_pct": 45,
+              "tree_total_realised": 162,
+              "tree_total_refuted": 6
+            },
+            "metric": "per_campaign_prediction_accuracy_installed_vs_tree",
+            "n": 19,
+            "observed_not_claimed": [
+              "so the right description of the defect changes: the installed tool does not HIDE REFUTATIONS, it MANUFACTURES CONFIRMATIONS OUT OF SILENCE. 139 of 307 scored rounds are reported as confirmed predictions that nothing tested",
+              "this is a property of the rule, not of how those lanes record: filling the claims arrays was never asked of them, and a round that tallies a count has a numeric delta and is read correctly, which is why 15 campaigns are untouched",
+              "ds4ascend-dequant drops from 2 realised to 0 of its 2 rounds, though its KPI reaching target is a separately measured fact and is unaffected",
+              "the magnitude the pending decision needed: installing the fix would move 139 rounds, change no refutation count, and leave 15 of 19 campaigns' numbers exactly as they are"
+            ],
+            "realised": [
+              "F1 FIRES: the over-credit is general, 4 campaigns of 19, so the headline is unsafe beyond this campaign",
+              "the predicted SHAPE holds: every count-KPI campaign agrees exactly, and the divergence concentrates in those whose rounds argue rather than tally, two of them falling to about half their rounds",
+              "F4 did NOT fire: the refuted count is identical in all 19, so the patch is uniformly no looser on refutations than what is installed"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 1 after the previous round's magnitude miss, and this round's predicted MECHANISM is refuted while its shape holds, so it becomes 2. Both rounds answered what they asked and both were wrong about how",
+            "unrealised": [
+              "THE MECHANISM IS NOT THE PREDICTED ONE: the expectation was that an unreadable delta is scored as confirmed and the fix reclassifies it as REFUTED. It does not -- the refuted counts are identical and what moves is realised to INCONCLUSIVE, not tested"
+            ],
+            "unrealised_streak_by_hand": 2,
+            "value": 139.0,
+            "verdict": "regressed",
+            "what_it_changes": "the operator's decision is now answerable, and the defect's description is corrected from hiding refutations to manufacturing confirmations -- a distinction that matters because silence and refutation call for different responses"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 32
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
