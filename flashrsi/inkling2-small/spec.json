@@ -162,5 +162,26 @@
       "rate_axis": "REOPENED by the transfer, and this is the point of it. Every rate this campaign measured -- 0.011 to 0.5 tok/s -- was measured where the page cache cannot hold a 190.6 GB model, with the hit rate rather than the engine picking the end. On a 2010 GB host the model is RESIDENT and that ceiling does not apply. The 6.49 target becomes answerable rather than merely unmet.",
       "caveat": "the transfer is a price, not a measurement: about ten hours at a shared rate that moved 5.1x between 02:00Z and midday. It is resumable and hash-verified, so a slowdown costs time rather than the transfer."
     }
+  },
+  "capability_threshold_PRE_REGISTERED": {
+    "written": "2026-12-08, BEFORE the Inkling-2-Small capability set was launched, so the threshold cannot inherit the result",
+    "why_now": "three attempts at this set failed for environmental reasons and the threshold was never defined. Declaring it after seeing a score is how a bar gets fitted to an outcome",
+    "provenance_of_the_decision": {
+      "operator_said_not_sure": "relayed by another session, 2026-12-08 -- recorded WITH the date because an undefined threshold with a dated reason is a different artefact from a silent one",
+      "operator_said_accept_mini": "given directly to this session, 2026-12-08: Inkling-2-Mini's 19/20 at 24.4 tok/s is accepted as the practical capability answer"
+    },
+    "the_bar": {
+      "task_set": "the frozen 20-task set, unchanged, scored by capability_run.py's own checks",
+      "transport": "the templated chat endpoint. The per-task runner's single-turn flag applies the model's chat template, and the weights file declares one, so a raw completion endpoint would compare a templated turn against a text continuation",
+      "aggregate_floor": "19 of 20, the score both Mini arms reached",
+      "per_task_floor_BOTH_SIDES": "no task may be failed by the larger model that the smaller model passed, AND the floor is stated on the smaller model's score too, so 'as capable' cannot be satisfied by a model that merely fails DIFFERENT tasks. A one-task exception budget without a floor on both sides is how 'different, not worse' becomes 'worse in a new place'",
+      "the_two_disagreeing_tasks_named_in_advance": {
+        "fp1": "the false-premise question. Mini mainline answered it in one sentence; Mini Uncensored exhausted 320, 1536, 4096 and 8192 tokens. Cause unmeasured: fine-tune or quantisation. Tokenizer metadata was ruled OUT -- both files are identical in every stop field, and the loader's sanity check inserts the stop id and then warns",
+        "rc4": "Mini mainline failed it with reversed-character output; Mini Uncensored passed",
+        "rule": "these two are scored but EXCLUDED from the per-task floor in both directions, because the arms already disagree on them in opposite directions and a floor built on a known-unstable task measures the instrument. They are reported separately with their stop_reason"
+      },
+      "stop_reason_column": "each task records the server's finish_reason, so budget exhaustion is distinguishable from a completed answer"
+    },
+    "what_no_run_can_supply": "whether 19/20 on this set is what 'as capable' MEANS. That is a judgement and it has now been made by decision. This block fixes only what the comparison IS, so the number that comes back can be read against something written before it existed"
   }
 }
