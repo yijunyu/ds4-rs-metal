@@ -5038,6 +5038,94 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "I pinned the control benchmark to 80 threads because that is where the MEMORY-COPY probe peaked, and reported an achieved-bandwidth fraction from it",
+      "attempts": [
+        {
+          "action": "swept decode across 1 to 80 threads on the same binary and model instead of trusting the thread count carried over from the bandwidth probe",
+          "rationale": "a thread count that maximises a streaming copy need not maximise a decode, which pays per-layer synchronisation the copy does not; the two are different instruments and a peak is a property of each",
+          "predicted": {
+            "band": [
+              48,
+              160
+            ],
+            "basis": "memcpy measured 103.1 at 8 threads, 124.3 at 40, 182.3 at 80 and 140.4 at 160, so 80 was the bandwidth peak and one socket",
+            "claim": "80 threads is near the decode optimum because it is the memcpy optimum and one socket's worth of cores",
+            "direction": "flat",
+            "disclosure": "this prediction is reconstructed from the reasoning actually used when choosing -t 80, and is recorded against myself. It was an assumption acted on, not a hypothesis written down, which is precisely why it went unchecked",
+            "falsifiers": [
+              "F1 peak within 48-160 threads: the transfer from the bandwidth probe was legitimate",
+              "F2 peak well below 48: decode is synchronisation-limited long before bandwidth, the 80-thread figure understates the host, and the fraction reported from it was wrong",
+              "F3 monotonic to 80: no interior peak and the question does not arise"
+            ],
+            "magnitude": 80,
+            "metric": "thread count at which decode peaks, and the rate there"
+          },
+          "observed": {
+            "delta": "the baseline the whole threshold rested on was 40 percent low; corrected best rate 4.76 against the 2.99 reported, a factor of 1.59",
+            "instrument": "llama-bench tg128, 3 repetitions per point, nine thread counts in one invocation, same file and same socket pinning throughout; both the model size and parameter count printed identically on every row so no row is a different file",
+            "kpi_deterministic": false,
+            "measured": {
+              "achieved_decode_bandwidth_gbs": 21.8,
+              "at_80_threads": 2.84,
+              "correction_factor": 1.59,
+              "implied_small_tok_s_before_flag_fix": 5.66,
+              "memcpy_at_40_threads_gbs": 124.3,
+              "memcpy_at_80_threads_gbs": 182.3,
+              "memcpy_at_8_threads_gbs": 103.1,
+              "model_identity_check": "every row reports 4.26 GiB and 8.19 B",
+              "peak_threads": 24,
+              "peak_tok_s": 4.76,
+              "penalty_at_80_pct": 40.3,
+              "reported_last_round_at_80": 2.99,
+              "tok_s_by_threads": {
+                "1": 1.23,
+                "16": 4.7,
+                "24": 4.76,
+                "32": 4.62,
+                "4": 4.4,
+                "48": 4.39,
+                "64": 3.92,
+                "8": 4.52,
+                "80": 2.84
+              }
+            },
+            "metric": "thread count at which decode peaks, and the rate there",
+            "n": 9,
+            "observed_not_claimed": [
+              "the single-thread point, 1.23 tok/s, is the cleanest arm for the compile-flag comparison now running, because it carries no threading confound at all",
+              "the 2.99 of last round and the 2.84 here are the same configuration measured twice, 0.15 apart with stated spreads of 0.31 and 0.12, so the difference is within noise and the second build's contention did not visibly perturb it",
+              "this round changes no code and no plan except the number the plan is judged against, which is why it is recorded as regressed: the campaign's own estimate moved against my earlier report, not against the machine"
+            ],
+            "realised": [
+              "F2 FIRES: the peak is at 24 threads and decode is synchronisation-limited far below the bandwidth optimum. At 80 threads the rate is 40 percent below peak, and the achieved-bandwidth fraction I reported last round was computed at the worst thread count on the curve",
+              "THE ROOT CAUSE IS A CONCLUSION CARRIED BETWEEN INSTRUMENTS, AGAIN, AND THIS TIME I ACTED ON IT: the 80-thread figure came from a memcpy probe, and I wrote it into the prediction's instrument discipline as though pinning to it were the careful choice. It was the careless one. Nine points on one curve were enough to find it and they cost one invocation",
+              "the corrected baseline raises the implied Small rate from 3.55 to 5.66 tok/s before any compile-flag fix, which is close enough to the 6.49 target that the flag fix no longer needs to be large",
+              "the threshold was corrected and committed WHILE the comparison arm was still running and before its result existed, with the loosening equal to the measured correction factor of 1.59 and nothing more: needs about 1.9x rather than about 3x"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. F2 fired, against my own prior choice",
+            "unrealised": [
+              "F1 and F3 do not fire",
+              "P3 of the written prediction is refuted on its own terms rather than dropped: it asked whether the peak would move BETWEEN builds, but the peak was never at 80, so the quantity it compared was mis-sited"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 24,
+            "verdict": "regressed",
+            "what_it_changes": "the target is much closer than the previous round claimed, and for a reason that reflects badly on the previous round rather than well on the host. The compile-flag A/B now needs roughly a 1.9x gain instead of 3x, and the headline comparison moves from 80 threads to 24"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 62
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
