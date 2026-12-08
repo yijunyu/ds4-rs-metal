@@ -23,6 +23,34 @@ and UD-IQ1_S at 171.7 GB is closed by the same arithmetic. DeepSeek-V4.1-Flash, 
 side of the comparison, is **233.0 GB or 365.7 GB** on this machine, so it does not run
 here either.
 
+### CORRECTION, 2026-12-08: the clause this stop cites is REFUTED -- the model loads AND generates here
+
+**Inkling-2-Small UD-IQ2_XXS runs on this machine.** Measured with the reference loader, no
+offloaded layers, the file mapped and no option that allocates the experts: **exit code 0**,
+the prompt completed, and the loader's own report of **0.1 tok/s prompt, 0.2 tok/s
+generation**. Memory stayed healthy for the whole sixteen-minute load and 91.6 GB of resident
+size: **wired flat at 2.3 GB, swap growth zero, reclaimable headroom never below 51 GB.**
+
+All three measurements behind the paragraph above **put the weights in memory**. The
+configuration that does not -- mapped pages, which are file-backed and **evictable** -- was
+never tried. That is how a model larger than memory runs slowly rather than not at all.
+
+**So the stop still stands, but NOT on the clause it cites.** The speed arithmetic holds and is
+now measured by the declared instrument rather than a proxy: **0.2 tok/s against a 6.49
+target is 32x short**, and the campaign's corrected complete-engine ceiling of 0.15-0.17 is
+independently confirmed by this different engine with a different cache mechanism. What is
+**no longer true** is "unloadable on this host".
+
+**What that opens:** the capability question is answerable HERE, with no transfer and no
+finished engine -- a 200-token answer takes ~17 min and a 20-task set ~5.6 h, one overnight
+run. Read Addendum 8 of CLOSING-ANSWER.md before deciding.
+
+Caveats on the record: 0.2 is a best case over a dozen tokens on the warmest cache, the
+loader rounds to one decimal, and a trivial prompt says nothing yet about answering well.
+Round 4's "14 MB of pages free" may be the same misread this correction rests on -- macOS's
+free-page count does not measure pressure; `inactive` plus `purgeable`, with wired and swap
+growth, does -- though round 4's configuration genuinely allocated.
+
 ## What is still open, and what is NOT a next round
 
 - **`active: true` in `flashrsi/loops.json` was deliberately left alone.** Another session

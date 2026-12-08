@@ -496,3 +496,60 @@ needs moving: 10.7 h**, and the 233.0 GB already on local disk need not cross th
 Nothing here is a measurement of capability: **no "as capable as" statement exists yet, in
 either direction.** What has changed is that both arms are now priced in hours of work rather
 than being closed.
+
+---
+
+## Addendum 8 (2026-12-08) -- the model LOADS AND GENERATES on this host, so the stop's cited clause is refuted
+
+The stop rule's third clause -- *"the model proves unloadable on this host for a reason not
+fixable here"* -- is **false**. Inkling-2-Small UD-IQ2_XXS generates here.
+
+| | |
+|---|---|
+| configuration | reference loader, **no offloaded layers, file mapped**, no option that allocates the experts |
+| exit code | **0** |
+| rates, the loader's own report | **prompt 0.1 tok/s, generation 0.2 tok/s** |
+| load | ~16 min, resident size to 91.6 GB |
+| memory, throughout | **wired flat 2.3 GB, swap growth 0, reclaimable never below 51 GB** |
+
+**Why the three earlier measurements missed it.** All three put the weights in memory: full
+GPU offload, the option that **allocates** the experts, and every split of that option. Mapped
+pages are file-backed and **evictable**, and the figure that measures what cannot be evicted --
+wired -- never moved. That is how a model larger than memory runs slowly rather than not at
+all.
+
+**The speed verdict stands, and is now stronger.** 0.2 tok/s against a 6.49 target is **32x
+short**, measured by the declared instrument rather than inferred from a proxy. It also
+**independently confirms** the streaming campaign's corrected ceiling for a complete engine
+with a ~115 GB resident expert cache, 0.15-0.17 tok/s: a different engine with a different
+cache mechanism lands at 0.2, slightly better for the stated reason that the load had just
+warmed the hottest 91.6 GB.
+
+**What changes is the capability question, and it changes completely.** It is answerable on
+**this** machine:
+
+| at 0.2 tok/s | |
+|---|---|
+| 200-token answer | ~17 min |
+| the 20-task set | **~5.6 h, one overnight run** |
+
+No 10.7-hour transfer to the 2 TB host, and no finished streaming engine, is required to ask
+whether this model is as capable as the one retired for it. Addendum 7 established the
+DeepSeek-V4.1-Flash side is runnable here too, at 9.6 tok/s with its levers default-on. **So
+both arms of the comparison are now runnable on this machine, and what remains is a decision
+rather than a capability gap.**
+
+**Caveats, so the number is not read past its evidence.** 0.2 is a **best case**: a dozen
+tokens on the warmest possible cache, right after a load that touched 91.6 GB; a long
+generation rotates that cache and may run slower, though at half the rate the task set is
+still one overnight run. The loader rounds to one decimal, so this is 0.2 +/- 0.05. And the
+prompt was trivial: this measured whether it RUNS, not whether it answers well.
+
+**An error of mine precedes this, and it is the kind this file exists to stop.** I ran this
+exact configuration once before and **killed it at 9:15 and 91.2 GB**, reading macOS's
+`Pages free` of 0.1 GB as an emergency. The reclaimable headroom at that moment was ~95 GB and
+wired was 2.2 GB: there was no pressure, and the pages were evictable exactly as the
+prediction said. **The run I stopped was the run that would have answered this.** Round 4's
+"14 MB of pages free" may be the same misread -- the free-page count does not measure pressure
+on this platform; `inactive` plus `purgeable`, with wired and swap growth, does -- although
+round 4's configuration genuinely allocated, so its verdict is not overturned by this.
