@@ -1857,6 +1857,96 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "every floor this campaign has quoted was derived from per-view measurements and arithmetic; no whole layer had ever been run, so chaining could still have carried a cost the parts did not show",
+      "attempts": [
+        {
+          "action": "chained one routed-expert layer of the last block group in a single scope -- eight experts' gate-up through the IQ2_S pair-SwiGLU into a resident intermediate, then the same experts' down through the IQ4_XS down-sum -- and timed it on the model's own bytes with a sacrificial first run",
+          "rationale": "both kernels of that group take per-expert address arrays, so the layer chains with nothing new; and a derived floor that has never been measured whole is exactly the kind of claim this campaign has had to retract twice",
+          "predicted": {
+            "band": [
+              420.0,
+              620.0
+            ],
+            "basis": "99.5 MB at the 195 MB/s measured for cold per-expert views, plus a few milliseconds of compute",
+            "claim": "a whole layer costs its bytes at the rate measured for cold per-expert views, with chaining adding nothing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 well above the band: chaining costs something the per-kernel measurements did not show, the resident intermediate forcing a wait between dispatches being the first suspect",
+              "F2 well below: the pages were not cold and the run says nothing",
+              "F3 the first run against the drive costing about ten seconds: sacrificial by construction, not excluded afterwards"
+            ],
+            "magnitude": 510.0,
+            "metric": "one_layer_ms_8_experts_99.5MB"
+          },
+          "observed": {
+            "delta": "inside the band, 45 ms above its point estimate, because the rate came in at 179 MB/s rather than 195",
+            "instrument": "three timed runs on experts no earlier run had touched, each a full layer in one scope, preceded by a sacrificial run; every run's output checked finite and non-zero",
+            "measured": {
+              "derived_range_tok_s": [
+                0.043,
+                0.053
+              ],
+              "kernel_rates_measured_separately_MB_s": [
+                169,
+                203
+              ],
+              "large_layer_ms": 556,
+              "layer_MB": 99.53,
+              "mean_ms": 555.5,
+              "outputs_finite": "4608/4608",
+              "outputs_nonzero": 4608,
+              "rate_MB_s": 179,
+              "runs_ms": [
+                569.4,
+                560.1,
+                537.1
+              ],
+              "sacrificial_ms": 11515.4,
+              "sd": 16.6,
+              "se": 9.6,
+              "shortfall_x": 139,
+              "small_layer_ms": 426,
+              "target_tok_s": 6.49,
+              "token_GB": 3.8486,
+              "token_s": 21.5,
+              "token_tok_s": 0.0465
+            },
+            "metric": "one_layer_ms_8_experts_99.5MB",
+            "n": 3,
+            "observed_not_claimed": [
+              "the per-token byte account is now derived per block rather than assumed uniform: forty layers at 9,538,560 bytes an expert and eight at 12,441,600, which is 3.85 GB a token and matches the figure the earlier floors rested on",
+              "the engine, stated plainly: four addressed kernels, each checked against an independent reference on the model's own bytes, reading one no-copy view per active expert and chaining a full layer in one scope at the drive's own rate. The engine is not what stands between this model and its target here"
+            ],
+            "realised": [
+              "the prediction holds: 555.5 ms inside a band of 420 to 620, with a standard error of 10 over three runs",
+              "F1 did NOT fire, and that is the round's substantive finding: 179 MB/s sits inside the 169 to 203 measured for the two kernels separately, so the resident intermediate forces no wait and chaining costs nothing",
+              "F3 fired as designed and was absorbed by the sacrificial run rather than excluded afterwards, its fifth sighting",
+              "the floor is now CONFIRMED BY A WHOLE LAYER rather than inferred from parts: 0.0465 tok/s against the 0.043 to 0.053 derived over the previous ten rounds"
+            ],
+            "sd": 16.6,
+            "se": 9.6,
+            "streak_note": "recounted by hand: the streak was 0 after the previous two rounds, and this round realises its prediction with nothing unrealised, so it stays 0",
+            "t": null,
+            "unrealised": [
+              "nothing; the rate is 8 per cent below the point estimate but well inside the band"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 555.5,
+            "verdict": "improved",
+            "what_it_changes": "the KPI has its first end-to-end measurement, 0.0465 tok/s, and it agrees with the derived floor. Nothing in the engine is left to blame: the gap is the capacity wall established in round 22"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 25
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
