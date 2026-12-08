@@ -3138,6 +3138,103 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the previous round named sixteen roles a builder must implement and a fifth mechanism nobody had identified, but a list of names cannot be planned from: a role four elements wide is an afternoon and one carrying a large table is not",
+      "attempts": [
+        {
+          "action": "read every new role's shape and dtype from the model's own headers, identified which block lacks the unnamed mechanism and which eight carry the convolution group, and weighed the new roles in bytes",
+          "rationale": "the operator is choosing between this job and a transfer, so the job's shape has to be legible, and the unnamed mechanism had to be identified before anyone could price it",
+          "predicted": {
+            "band": [
+              3.0,
+              4.0
+            ],
+            "basis": "the description says four 4-wide causal convolutions; a residual mechanism has nothing to act on in block 0; and the tail eight already differ by quantisation",
+            "claim": "the convolutions are 4 wide, the unnamed mechanism is low-rank and cheap, block 0 is the one lacking it, and the eight variant blocks are the quant-heavy tail 40-47",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 all four hold: the job is better understood than its line estimate and the tail is one coherent variant",
+              "F2 the mechanism is full-rank: a real projection a layer, the estimate rises, and missing it matters more",
+              "F3 the conv blocks are not the quant-heavy eight: two independent 8-block groupings and the variant count rises",
+              "F4 the missing block is not block 0: the mechanism is not a simple residual and needs the reference implementation"
+            ],
+            "magnitude": 4.0,
+            "metric": "new_role_shapes_and_variant_block_identity"
+          },
+          "observed": {
+            "delta": "3 of 4 predictions hold; the fourth is refuted -- the variant blocks are every sixth from 5, not the tail",
+            "instrument": "shape and dtype read from this model's own tensor headers, block indices enumerated per role, byte weight computed from shape and dtype",
+            "measured": {
+              "attn_gate": "[4608, 6144] Q6_K -- the one expensive new role, 48 of them",
+              "attn_gate_GB": 1.11,
+              "attn_gate_share_pct": 79,
+              "attn_rel": "[4608, 768] Q8_0",
+              "attn_sink_proj": "[4608, 48] BF16",
+              "convs": "attn_k_conv/attn_v_conv [4, 1024] F32; attn_post_conv/ffn_post_conv [4, 4608] F32 -- four 4-wide convolutions a block",
+              "groupings_independent": true,
+              "new_roles_GB": 1.4,
+              "nonexpert_GB": 5.84,
+              "quant_heavy_tail": [
+                40,
+                47
+              ],
+              "res_query": "[4608] F32 -- A VECTOR, one scalar a channel, at attention, ffn and the output head",
+              "res_query_missing_block": [
+                0
+              ],
+              "variant_blocks": [
+                5,
+                11,
+                17,
+                23,
+                29,
+                35,
+                41,
+                47
+              ],
+              "variant_carries": [
+                "attn_q/k/v_inp_norm",
+                "attn_k/v_conv_proj"
+              ],
+              "variant_lacks": "attn_norm, present in exactly the other 40",
+              "variant_rule": "block mod 6 == 5"
+            },
+            "metric": "new_role_shapes_and_variant_block_identity",
+            "n": 19,
+            "observed_not_claimed": [
+              "A CORRECTION TO MY OWN PREVIOUS ROUND: slice 32 inferred 'up to four block shapes' from three irregular counts, which was over-reading my own census. There are THREE: 40 regular blocks, 8 every-sixth variants, and block 0 which is regular but lacks the residual gate. The record's 'two block variants' was right about the count and wrong only about where the boundary falls",
+              "the variant blocks carry three input norms and two convolution projections IN PLACE OF the attention norm, which is why attn_norm appears in exactly 40 of 48",
+              "what a builder can plan from: the 16 new roles weigh 1.40 GB of the 5.84 GB non-expert set and attn_gate alone is 1.11 GB, 79 per cent of it. So the new mechanisms are cheap in bytes except one, and cheap in decode state -- four 4-wide convolutions need 3 past steps a channel, and five roles are per-channel vectors"
+            ],
+            "realised": [
+              "the convolutions are 4 wide, confirming the description exactly, and there are four of them a block",
+              "the unnamed mechanism is cheap and identified: a per-channel vector, so a residual gate rather than a projection",
+              "block 0 is indeed the one lacking it, so the mechanism starts at block 1",
+              "F3 fires: the architectural grouping and the quantisation grouping are INDEPENDENT"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 1 before this round; three of this round's four predictions hold but the fourth is refuted and one word of a fifth was wrong, so it counts as unrealised and the streak is 2",
+            "unrealised": [
+              "the variant blocks are NOT the quant-heavy tail: they are every sixth block from 5",
+              "'low-rank' was the wrong word for the mechanism -- it is rank zero, a vector, which is cheaper than predicted rather than more expensive"
+            ],
+            "unrealised_streak_by_hand": 2,
+            "value": 3.0,
+            "verdict": "partial",
+            "what_it_changes": "the remaining job is now legible: one large new tensor a block, one moderate relative-position pair, four narrow convolutions with trivial state, five per-channel vectors, and a two-variant block layout whose boundary is every sixth block rather than the tail"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 41
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
