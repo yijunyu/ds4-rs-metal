@@ -4876,6 +4876,86 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 59 found the receiving host had no loader of any kind, with the transfer past 30 percent and no program on the machine able to read a byte of it",
+      "attempts": [
+        {
+          "action": "shipped the Mac's own Inkling source tree to 910c and built llama-cli and llama-bench there, then tested whether the result UNDERSTANDS a split GGUF rather than whether it loads one",
+          "rationale": "a successful load is impossible while two shards are still arriving, so the only honest test is whether the loader walks the split index across shards and names what is missing -- a detector has to prove it can fire",
+          "predicted": {
+            "band": [
+              0,
+              1
+            ],
+            "basis": "the tree at 225a534 carries split handling in llama-model-loader.cpp and produced the earlier Inkling runs; the host has gcc 10.3.1, cmake 3.24.3 and 320 cores",
+            "claim": "the Mac's tree builds under gcc 10.3.1 and demonstrably parses split GGUF metadata across shards",
+            "direction": "up",
+            "disclosure": "this prediction was composed and stated in the turn BEFORE the test was run, but was written durably only after the result. Same shape as the slice 48 disclosure. The falsifiers are as stated beforehand and F2 was the outcome I considered most likely to embarrass the plan",
+            "falsifiers": [
+              "F1 build succeeds AND the load reaches a tensor in a LATER shard before failing: the loader walks the split index, prerequisite cleared",
+              "F2 the load fails at block 0 or on a tensor-count mismatch in shard 1: it does NOT understand split GGUF, and 190 GB lands unreadable",
+              "F3 build fails on compiler age: gcc 10.3.1 is too old and a newer toolchain is the new blocker",
+              "F4 a small GGUF exists on the host, so the measurement pipeline can be validated with a positive control before the big model lands"
+            ],
+            "magnitude": 1,
+            "metric": "loader prerequisite cleared on 910c (0 = no, 1 = yes)"
+          },
+          "observed": {
+            "delta": "the host went from having no program able to read the model to having one that provably walks its split index, inside the transfer window rather than after it",
+            "instrument": "a deliberate load against shard 1 with shards 4 and 5 absent and shard 3 partial, reading WHICH tensor the loader reached before failing",
+            "kpi_deterministic": true,
+            "measured": {
+              "build": "SUCCEEDED with -j32 on a shared host, gcc 10.3.1, aarch64. llama-cli and llama-bench both linked",
+              "build_artifacts": "/data/models/inkling-2/llamacpp-build/src/build/bin/{llama-cli,llama-bench}",
+              "configure": "cmake 3.24.3, Release, LLAMA_CURL=OFF, GGML_NATIVE=ON, CPU backend variant -mcpu=native",
+              "split_test_result": "failed at tensor blk.19.ffn_down_exps.weight with 'data is not within the file bounds, model is corrupted or incomplete'",
+              "transfer_at_this_point": {
+                "avg_mbs": 4.85,
+                "eta_h": 6.41,
+                "gb": 68.12,
+                "pct": 38.4,
+                "shards_verified_against_published_sha256": 2
+              },
+              "uplink_mac_to_910c": "UNDER 52 KB/s -- 15.6 MB took over 300 s. This REPLACES the void 17.74 MB/s from the failed scp of round 59. The link is strongly asymmetric: 4.85 MB/s down from ModelScope, under 0.05 MB/s up from the Mac",
+              "version_string": "1.0.0-dev (build 0, commit unknown), built with GNU 10.3.1 for Linux aarch64",
+              "why_that_proves_it": "shard 1 is 11.95 MB and holds metadata only. A loader blind to split GGUF would fail inside shard 1 at block 0 on a tensor-count or size mismatch. Reaching block 19 means it read the split metadata, opened shards 2 and 3, and walked the tensor index ACROSS files, stopping exactly at the first tensor whose data extends past the partial shard 3"
+            },
+            "metric": "loader prerequisite cleared on 910c (0 = no, 1 = yes)",
+            "n": 1,
+            "observed_not_claimed": [
+              "F4's failure is a REAL GAP IN THE MEASUREMENT TO COME. When the weights land and a rate is taken, there will have been NO positive control on this host -- no run of this binary against any model that produced a known-good tok/s. Today's own lesson is that a control validates the pipeline rather than the question, and right now there is not even the pipeline control. The fix is cheap: a model of about a gigabyte from the endpoint that already delivers 4.85 MB/s costs about three and a half minutes of the transfer's bandwidth against a six-hour remainder, and it would also calibrate what FRACTION of this host's 32.9 to 182.3 GB/s memcpy bandwidth llama.cpp actually achieves on aarch64 -- which is exactly the unknown standing between the bandwidth bound and a prediction for 6.49",
+              "the build string reports 'build 0, commit unknown' because the tarball carries no git history. The provenance is therefore the Mac tree's 225a534 of 2026-11-22, recorded here and NOT recoverable from the binary itself",
+              "llama-cli in this tree runs an internal server and performs a common_fit_params step that sizes parameters to free device memory. That step is not neutral for a rate measurement and must be pinned explicitly when the real run happens, not left to fit itself"
+            ],
+            "realised": [
+              "F1 FIRES and the prerequisite is CLEARED: the build succeeded and the loader walks the split index across shards, failing only at the partial shard's boundary",
+              "F3 does NOT fire: gcc 10.3.1 built the 2026-11-22 tree without trouble. The compiler-age risk named in round 59 is retired by measurement rather than by assumption",
+              "THE UPLINK IS NOW MEASURED and it corrects my own void figure: under 52 KB/s, against 4.85 MB/s inbound from ModelScope. A roughly hundredfold asymmetry, which is why shipping 15.6 MB took longer than downloading three gigabytes would have",
+              "the same code now runs on both placements, which was the reason to ship the Mac's tree rather than clone a fresh master: the eventual difference between 0.2 tok/s on the Studio and whatever 910c gives is then the PLACEMENT and not the engine"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. F1 fired as predicted, F3 was retired, F4 failed and its failure is logged as a gap in the measurement rather than a nuisance",
+            "unrealised": [
+              "F2 does not fire",
+              "F4 does NOT fire: there is no small GGUF on this host"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 1,
+            "verdict": "improved",
+            "what_it_changes": "the transfer now lands into a host that can read what arrives, and the engine is the same one that produced the campaign's earlier numbers. What remains before the KPI is answerable is a positive control and an explicit thread pinning to one socket, since 160 threads measured 23 percent slower than 80"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 60
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
