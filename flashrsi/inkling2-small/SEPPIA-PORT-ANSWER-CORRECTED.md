@@ -215,3 +215,110 @@ far out of bounds. **That was not executed**: an out-of-bounds Metal dispatch ca
 GPU until a reboot, which this box has already paid for once this campaign (a 250 s test
 that became 1782 s at 4% utilisation). The harness documents the gap and declines to
 demonstrate it.
+
+---
+
+## Addendum 2: I compared the wrong two things (2026-12-08)
+
+The operator's correction: *"we are not converting llama.cpp, but seppia's kernels, so
+matvec from seppia should be looked at instead of that of llama.cpp's."*
+
+That is right, and it lands on the comparison above. What the timed run established is
+that **tile-rs's arm equals the kernel llama.cpp already runs** -- a useful fact, and not
+the question. The question is whether seppia's kernels can be expressed, and seppia's
+matvec was never looked at. It is now.
+
+### Provenance first, because mine was broken
+
+The census quoted earlier in this document was taken, before a compaction, on a clone that
+no longer exists: what survived in this session's scratchpad was eight files -- the README,
+DESIGN.md, CMakeLists.txt and one 903-byte header -- fetched from the GitHub page, plus the
+saved page itself. **There was no local source to re-verify any number against**, and
+CMakeLists lists 35 `.cu` targets where the census claimed 73 files, which read like a
+contradiction and briefly had me retracting the whole census.
+
+Re-cloned `github.com/sfumato-ai/seppia` and re-measured with `find -print0 | xargs -0`
+and three controls (a token certain to match, a token certain to be absent, and a large
+baseline):
+
+| | census before compaction | re-measured 2026-12-08 |
+|---|---|---|
+| `.cu` + `.cuh` files | 73 | **75** |
+| lines in them | 51,242 | **51,382** |
+| `__global__` | 351 | **352** |
+| `__shfl` | 481 sites / 43 files | **481 / 43** |
+| `asm volatile` | 97 / 19 | **97 / 19** |
+| `__launch_bounds__` | 325 / 47 | **325 / 47** |
+| cluster | 86 / 9 | **86 / 9** |
+
+So the census was sound and my alarm was the error -- the numbers reproduce to within a
+day's drift. The real defect was that **a census was quoted all day with no recorded
+location for its denominator**, so it could not be checked without being redone. The
+35-vs-75 gap is simply that CMakeLists names translation units, not every compiled header.
+
+### seppia has no matvec. It has NVFP4 and MXFP8 expert projections.
+
+`src/kernels/moe/` holds `up.cu`, `down.cu`, `up_120a.cu`, `down_120a.cu`, `exl3_moe.cu`,
+`wgemm.cu`, `route.cu`, `cache.cu`. Nothing in the repository declares a kernel named
+matvec, gemv or mul_mv. The MoE weight format is exactly two values
+(`src/kernels/moe/wgemm.cu:23-24`):
+
+    constexpr int k_fmt_nvfp4 = 0;
+    constexpr int k_fmt_mxfp8 = 1;
+
+and their layouts are stated in the same file (`wgemm.cu:449-450`):
+
+| format | codes | block scale | extra |
+|---|---|---|---|
+| **NVFP4** | `k/2` bytes -- 4-bit E2M1 | `k/16` bytes -- **FP8 E4M3**, one per 16 weights | a global `factor` |
+| **MXFP8** | `k` bytes -- **FP8 E4M3** | `k/32` bytes, one per 32 weights | -- |
+
+Dequant runs through `make_nvfp4_lut`, `mxfp8_scale_bf16x2` and `mxfp8_pair_bf16x2`
+(`moe_device.cuh:329-358`), i.e. packed bf16 pair arithmetic over native `__nv_fp8_e4m3`.
+
+### So the overlap with tile-rs's 38 arms is empty
+
+tile-rs's 13 gather-indexed arms are all **GGUF** formats: iq2_xxs, q2_K, q4_K, q6_K_down,
+q8_0, mxfp4. Set against seppia's two:
+
+* **MXFP8 against anything tile-rs has: nothing.** Metal has no fp8 type. tile-rs does
+  carry E4M3FN support in the MSL emitter -- but it is a **software helper**
+  (`emit_e4m3fn_helpers`, `dsv4_e4m3fn_dequant`, clamping to +/-448) and it exists for
+  **KV-cache quantize/store only** (`Dsv4KvFp8Store`, `Dsv4Fp8KvQuantize`). There is no
+  fp8 weight path, and only two fp8 intrinsics are declared in all of tile_std, both KV.
+* **NVFP4 against tile-rs's mxfp4: the near miss, and it is still a miss.** Both are 4-bit
+  E2M1 codes, which is why `mxfp4` looks like the answer. But MXFP4 is OCP MX -- an E8M0
+  power-of-two scale per **32** weights -- while NVFP4 is NVIDIA's: an **E4M3** scale per
+  **16**, plus a global factor. Different block size, different scale type, extra term. The
+  nearest arm computes a different function.
+
+And the decode path's CUDA features, whole repo, re-measured:
+
+| feature | sites / files | Metal |
+|---|---|---|
+| `__shfl` | 481 / 43 | `simd_shuffle`, both 32 wide -- **portable** |
+| `__launch_bounds__` | 325 / 47 | `[[max_total_threads_per_threadgroup]]` -- **portable** |
+| `cp.async` | **274 / 24** | **none** -- write the staging by hand |
+| `mma_m16n8k` | **123 / 23** | `simdgroup_matrix` is 8x8 and has no fp8 form -- **shape mismatch** |
+| `asm volatile` | 97 / 19 | inline PTX -- **none** |
+| cluster | 86 / 9 | **none** |
+| `ldmatrix` | **79 / 14** | **none** |
+| `L2::` cache policy | 23 / 6 | **none** |
+| `__nv_fp8` | 9 / 4 | software emulation only |
+| `griddepcontrol` | 6 / 3 | **none** |
+
+### The verdict, now resting on seppia instead of on llama.cpp
+
+The earlier conclusion survives, but its reason changes and gets sharper. It is not that
+"tile-rs has no matvec arm" (false, 38 of them) and not that "the arms are at parity so
+there is nothing to win" (true, but about llama.cpp). It is that **tile-rs's arms and
+seppia's kernels do not meet**: every arm decodes a GGUF format, every seppia expert
+weight is NVFP4 or MXFP8, and the one 4-bit arm that looks like a match is a different
+4-bit format. Porting seppia's MoE decode means writing **new** msl arms for NVFP4 and
+MXFP8 -- fp8 block scales on a GPU with no fp8 -- on top of the 274 `cp.async` and 123
+`mma_m16n8k` sites that have no Metal expression at all.
+
+What the llama.cpp comparison does contribute is the cost of the alternative: the GGUF
+decode kernel on this backend already runs at llama.cpp's own speed, bit for bit. So the
+Metal side is not where anything is being lost, and seppia's 718 tok/s is a claim about an
+NVIDIA GPU with fp8 units, `cp.async` and `ldmatrix`, none of which this hardware has.
