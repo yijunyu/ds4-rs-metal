@@ -58,3 +58,32 @@ already learned to distrust, and not a model card's claims. Cross-check the one 
 size is known locally (UD-IQ2_XXS, 190,584,243,104 B byte-verified) against what the
 listing reports for it, so a listing that disagrees with the disk is caught before any of
 its other numbers are used.
+
+---
+
+# RENUMBERED 13 -> 47, and this round was REDUNDANT
+
+Written at 10:09 on 2026-12-08 as "round 13". It was not round 13: the parallel session had
+already recorded rounds 13 through 46 overnight on this same campaign and this same
+`sim.json`, and had **already enumerated the quant ladder and recorded the vision
+modality** in `CLOSING-ANSWER.md`.
+
+**Cause: I did not re-read `git log` before taking the round.** The standing rule for this
+repository is one session per campaign, check the log before each round. I checked it at the
+start of the session and then took four rounds without checking again, across a date change,
+while another session committed 33 rounds.
+
+## What this round still establishes, since it was run
+
+Both findings were reached **independently**, from the repository's file listing rather than
+from the other session's source, and they agree:
+
+- the ladder bottoms out at **UD-IQ1_S, 171,728,749,504 B = 171.73 GB**, 1.49x over the
+  115.4 GB working set, with all nine rungs over;
+- the listing cross-checks against disk exactly (190,584,243,104 B for UD-IQ2_XXS);
+- **Inkling-2-Small is a vision-language model** (`image-text-to-text`, three `mmproj`
+  projectors) while the fixed 20-task capability set is text-only;
+- and, newly derived here, **a smaller quant does not rescue a streaming engine either**:
+  UD-IQ1_S gives a 0.209 tok/s ceiling and UD-IQ1_M 0.185, still 31x and 35x short.
+
+An independent agreement is worth something. It is worth much less than the round cost.

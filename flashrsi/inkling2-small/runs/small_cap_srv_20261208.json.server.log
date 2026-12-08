@@ -1,0 +1,5 @@
+0.00.086.291 I srv  llama_server: initializing ...
+0.00.086.299 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.088.805 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.091.107 I srv    load_model: loading model '/Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS/Inkling-2-Small-UD-IQ2_XXS-00001-of-00005.gguf'
+0.00.788.647 W load: special_eos_id is not in special_eog_ids - the tokenizer config may be incorrect
