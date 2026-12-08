@@ -4439,6 +4439,89 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the ten-hour transfer's only risk mitigation was an unverified assumption that a resumed download is byte-correct against this endpoint, and a peer relayed that the operator had approved the transfer",
+      "attempts": [
+        {
+          "action": "ran the registered one-connection test; the first construction was invalid, so re-ran it as a transfer would actually do it, and did NOT start the transfer",
+          "rationale": "the mitigation carries the decision, and a relay of an approval is not the operator's word to this session",
+          "predicted": {
+            "band": [
+              0.0,
+              1.0
+            ],
+            "basis": "the endpoint advertised Accept-Ranges and served eight disjoint ranges correctly",
+            "claim": "an interrupted-then-resumed download reproduces the file exactly",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 identical: a resumable stream per shard is the whole plan",
+              "F2 resumed file larger: server answered with a full body, pull must use explicit windows",
+              "F3 resume refused: all-or-nothing",
+              "F4 identical digests but wrong size: inconclusive"
+            ],
+            "magnitude": 1.0,
+            "metric": "byte-correctness of a resumed transfer from this endpoint",
+            "note": "this prediction was registered two rounds earlier and is unchanged; this round executed it"
+          },
+          "observed": {
+            "delta": "resume reproduces the publisher's hash bit for bit; the last unverified assumption in the resident-placement option is closed",
+            "instrument": "one SSH connection to the 2 TB host; a partial left on disk, then curl -C - with NO range, final file hashed against the endpoint's published Sha256, with a clean one-shot of the same shard as the control",
+            "kpi_deterministic": true,
+            "measured": {
+              "attempt_1_INVALID": {
+                "attribution": "MY TEST'S CONSTRUCTION, not the endpoint. The real transfer uses no -r at all",
+                "cause": "-C - sets the Range itself and overrides the supplied -r, so it resumed at 4 MB and streamed open-ended to the timeout",
+                "construction": "curl -C - combined with an explicit -r",
+                "observed": "HTTP 206 then 480,000,741 B where 10,485,760 was asked for"
+              },
+              "attempt_2_real_use_case": {
+                "arithmetic": "7,758,880 = 11,953,184 - 4,194,304, exactly the remainder",
+                "bytes_this_request": 7758880,
+                "control_one_shot_match": true,
+                "final_size": 11953184,
+                "match": true,
+                "partial_on_disk": 4194304,
+                "published_sha256": "9db5547c09a38ec690c07aaa758a3fc923e6cae44dd6363da04918bb85137349",
+                "resume_http": 206,
+                "sha256": "9db5547c09a38ec690c07aaa758a3fc923e6cae44dd6363da04918bb85137349"
+              }
+            },
+            "metric": "byte-correctness of a resumed transfer from this endpoint",
+            "n": 2,
+            "observed_not_claimed": [
+              "PROVEN AT A 4 MB OFFSET ON A 12 MB FILE -- not proof at an offset of 40 GB, where a server may behave differently. The published hash remains the backstop for that",
+              "THE TRANSFER HAS NOT BEEN STARTED. A peer session relayed that the operator approved it; a relay is not the operator's word to this session, and this campaign's own notes record an automated prompt arriving in the operator's voice once already",
+              "MY OWN GATE STILL SAYS HOLD for the capability set, against the peer's reading that the window is opening: 81.7 GB wired, 14.3 GB active, so about 41 GB for a mapped model against the 91.6 GB that converged and the 64 GB that failed. Only two processes exceed 2 GB and their RSS sums to 46.7 GB, so about 35 GB of wired pages belong to no process's RSS",
+              "the glm53_token process holding 20.1 GB is NOT mine, and should still not be killed: unowned, Metal, and a mid-dispatch kill risks the GPU wedge that only a reboot clears",
+              "a peer edited this worktree's CLAUDE.md on a relayed instruction. The content is accurate and matches my measurements, but it is an uncommitted change to a tracked file made by another session, so I neither committed nor reverted it and surfaced it to the operator instead"
+            ],
+            "realised": [
+              "F1 fires on the test that actually models the transfer: the server honours the resume offset, the client computes it from the local file, and the completed file reproduces the publisher's hash bit for bit",
+              "MY FIRST TEST WAS A WELL-FORMED MEASUREMENT OF THE WRONG THING, and this is a lesson DISTINCT from the day's other five: the positive control PASSED both times and could never have caught it. A control validates the PIPELINE, not the QUESTION. Two flags that silently resolve each other produce a clean measurement of something else, and the only defence is reading what the flags do to each other",
+              "the per-shard hash is now a DEMONSTRATED arrival check rather than an assumed one, since it is what answered the test"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. The registered prediction is confirmed by the test that models the transfer, after a first construction of mine that measured the wrong thing",
+            "unrealised": [
+              "F2, F3 and F4 do not fire"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 1.0,
+            "verdict": "improved",
+            "what_it_changes": "the resident-placement option has nothing unverified left in it -- presence, rate at this hour, mechanism, resume correctness, arrival check and every host precondition are measured. What is missing is one approval and nothing else"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 55
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
