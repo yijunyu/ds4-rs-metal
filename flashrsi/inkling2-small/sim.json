@@ -1253,7 +1253,7 @@
               "cold_ms": 8891.3,
               "effective_MB_s": 4.9,
               "finite_outputs": "18432/18432",
-              "maxrel_vs_validated_kernel_on_real_weights": 9.72e-06,
+              "maxrel_vs_validated_kernel_on_real_weights": 9.72e-6,
               "probe_MB_s_same_size": 142,
               "warm_ms": 0.9
             },
@@ -1508,16 +1508,21 @@
               "t": 5.5
             },
             "metric": "prefetched_minus_plain_ms_4_experts_21.9MB",
+            "n": 7,
             "observed_not_claimed": [
               "the recorder's no_uncertainty flag is what produced this correction. The weakness it named was the only reason this round ran, and the conclusion it protected was wrong by a factor that a single extra arm would have shown",
               "what round 19 got right and keeps: the retraction of the 22-fold traversal penalty. The ten-second cost is one-off per batch, now seen four times at two read sizes, and a 17% lever does not revive it"
             ],
+            "p": 0.029,
             "realised": [
               "F1 FIRES: the separation is complete, the slowest prefetched arm beating the fastest control, so round 19's no-effect verdict is CORRECTED",
               "F3 fires as expected and is excluded, not reinterpreted: the first arm to reach the drive cost 10.8 s, the fourth sighting of the one-off cost and the second read size at which it is the same",
               "no position effect: every prefetched arm beats every control arm wherever in the order it ran"
             ],
+            "sd": 5.5,
+            "se": 3.93,
             "streak_note": "recounted by hand: round 18 was void and round 19 refuted its own prediction, making 2; this round lands a real measured improvement and corrects a wrong verdict, so the streak returns to 0",
+            "t": 5.5,
             "unrealised": [
               "this round's own prediction of no difference is refuted",
               "the lever is 16.7%, so round 18's original 25-50x prediction stays refuted by about 150x"
@@ -1525,18 +1530,93 @@
             "unrealised_streak_by_hand": 0,
             "value": -21.7,
             "verdict": "improved",
-            "what_it_changes": "the engine gains a real 17% on its dominant cost: 3.85 GB a token at 203 MB/s is 19.0 s against 22.8 without. The verdict does not move, because 19.0 s a token is 0.053 tok/s against a target of 6.49",
-            "se": 3.93,
-            "t": 5.5,
-            "p": 0.029,
-            "sd": 5.5,
-            "n": 7
+            "what_it_changes": "the engine gains a real 17% on its dominant cost: 3.85 GB a token at 203 MB/s is 19.0 s against 22.8 without. The verdict does not move, because 19.0 s a token is 0.053 tok/s against a target of 6.49"
           },
           "provenance": {
             "domain": "inkling2-small",
             "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
             "policy": "claude-opus-5",
             "round": 20
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "round 20's 17 per cent page-walk lever was measured in the probe rather than in the path a decode calls, and rested on a single complete separation of seven arms",
+      "attempts": [
+        {
+          "action": "moved the forward page walk into the facade itself, then measured it there across two independent batches of arms counterbalanced by position on untouched experts of one tensor, with the probe's own walk disabled",
+          "rationale": "a win that exists only in a probe is not a win; and a complete three-against-four split has a smallest possible exact p of 0.029, so the earlier result needed an independent sample before it could be relied on",
+          "predicted": {
+            "band": [
+              100.0,
+              120.0
+            ],
+            "basis": "round 20 measured 108.1 ms for the same bytes with the same walk done in the probe, and the facade does it at the same point, before the buffers are made",
+            "claim": "with the walk in the facade the cost matches round 20's prefetched arm",
+            "direction": "down",
+            "falsifiers": [
+              "F1 about 130 ms: the walk is not taking effect in the facade, most likely a read the optimiser removed, which is why it is volatile",
+              "F2 far above 130: the walk is being done twice or competing with the encode",
+              "F3 the first arm to reach the drive costing about ten seconds again: sacrificial by construction, not excluded after the fact"
+            ],
+            "magnitude": 108.0,
+            "metric": "engine_prewalk_ms_4_experts_21.9MB"
+          },
+          "observed": {
+            "delta": "the walk is worth 4.0 ms, 3.1 per cent, against a claimed 21.7",
+            "instrument": "two independent batches, 19 arms, counterbalanced by position on untouched experts of one tensor; probe walk disabled so only the facade decides; difference tested by two-sample t",
+            "measured": {
+              "diff_ms": 4.0,
+              "diff_pct": 3.1,
+              "prewalk_off_mean_ms": 128.7,
+              "prewalk_off_n": 10,
+              "prewalk_off_sd": 17.2,
+              "prewalk_on_mean_ms": 124.7,
+              "prewalk_on_n": 9,
+              "prewalk_on_sd": 19.1,
+              "resolvable_at_t2_ms": 16.7,
+              "round20_diff_ms": 21.7,
+              "round20_pooled_sd": 12.5,
+              "se": 8.4,
+              "smallest_possible_exact_p_for_3v4_complete_split": 0.029,
+              "t": 0.48,
+              "this_pooled_sd": 17.7,
+              "variance_ratio": 2.0
+            },
+            "metric": "engine_prewalk_ms_4_experts_21.9MB",
+            "n": 19,
+            "observed_not_claimed": [
+              "RETRACTION of round 20's lever. It rested on a complete separation of three arms against four, whose exact p of 0.029 is simply the smallest such a split can produce, in a window whose pooled sd was half this one's. A single one-in-thirty-five split in a quiet window is a hint, and I recorded it as a measured 17 per cent win",
+              "this is a CONTRADICTION, not a shortage of power: at t=2 this sample resolves 16.7 ms and would have seen most of the claimed 21.7",
+              "the default was flipped to OFF rather than kept, because a default has to be earned. The code stays behind DS4_VIEW_PREWALK=1 since it costs one volatile byte a page and may matter on another device",
+              "the one-off cost is sharper than round 19 said: it belongs to an IDLE PERIOD of the input path, not to a batch of processes, so a decode's steady state never pays it and only the first read after a lull does",
+              "round 19's retraction of the 22-fold traversal penalty is untouched and still stands"
+            ],
+            "realised": [
+              "F1 FIRES on the number but not for its stated reason: the arms average 124.7 ms, in the control's range, and the walk is demonstrably running",
+              "F3 did NOT fire in the second batch, and that is the round's most useful finding: its first arm to reach the drive cost 121.6 ms rather than ten seconds, because the previous batch had finished a minute earlier"
+            ],
+            "sd": 19.1,
+            "se": 8.4,
+            "streak_note": "recounted by hand: round 18 void, round 19 self-refuting, round 20 an improvement now withdrawn by this round, so round 20 no longer counts as realised and this round adds its own unrealised prediction; counting conservatively the streak is 1, the void round and the self-refutation having already been counted",
+            "t": 0.48,
+            "unrealised": [
+              "the predicted 100-120 ms band is refuted",
+              "round 20's 17 per cent lever does not replicate"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": 124.7,
+            "verdict": "no-effect",
+            "what_it_changes": "nothing in the engine's cost, and two of my own claims are withdrawn. The floor rests on nothing contested: 3.85 GB a token at 169-203 MB/s is 19-23 s a token, 0.043-0.053 tok/s against a target of 6.49"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 21
           },
           "source": "prospective",
           "scope": "domain"
