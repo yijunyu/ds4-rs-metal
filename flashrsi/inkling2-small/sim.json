@@ -1622,6 +1622,94 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "every measured round has priced a NON-RESIDENT model, but whether residency is achievable at all for this model on this machine had never been checked, so the target's reachability was assumed rather than established",
+      "attempts": [
+        {
+          "action": "inventoried every Inkling-2 artefact on the machine and computed, from the measured expert geometry, the size of this model at each quantisation small enough to be a candidate",
+          "rationale": "the whole campaign's floor rests on the model not fitting; if a smaller quantisation fitted, the capacity wall would vanish and the target would become an engine question instead, so this is the cheapest question with the largest consequence",
+          "predicted": {
+            "band": [
+              100.0,
+              130.0
+            ],
+            "basis": "the experts are 184.73 GB at 2.06 bpw, and IQ1_S at 1.56 bpw is three quarters of that, so a fitting variant looked plausible before the arithmetic was done",
+            "claim": "a quantisation small enough to be resident in 137 GB exists, which would make the target an engine question rather than a capacity one",
+            "direction": "down",
+            "falsifiers": [
+              "F1 nothing fits even at the smallest quantisation: the target is unreachable on this machine for this model, and the capacity wall is of the same kind as the one already established for another large model",
+              "F2 something fits: the floor measured so far describes only the variant on disk, and the campaign should move to the fitting variant"
+            ],
+            "magnitude": 120.0,
+            "metric": "smallest_resident_quant_GB_for_inkling2_small"
+          },
+          "observed": {
+            "delta": "the smallest candidate is 145.8 GB against 137 GB of RAM: 6 per cent over raw memory and about 21 per cent over a usable share of it",
+            "instrument": "disk inventory of every Inkling-2 artefact plus a size computation from the measured expert geometry at each candidate bits-per-weight",
+            "kpi_deterministic_derivation": true,
+            "measured": {
+              "IQ1_M_GB": 162.6,
+              "IQ1_M_bpw": 1.75,
+              "IQ1_S_GB": 145.8,
+              "IQ1_S_bpw": 1.56,
+              "IQ2_XXS_GB": 190.6,
+              "IQ2_XXS_bpw": 2.06,
+              "TQ1_0_GB": 157.0,
+              "TQ1_0_bpw": 1.69,
+              "expert_GB": 184.73,
+              "machine_RAM_GB": 137,
+              "measured_floor_s_per_token": [
+                19,
+                23
+              ],
+              "measured_floor_tok_s": [
+                0.043,
+                0.053
+              ],
+              "mini_variants_on_disk_GB": [
+                7.9,
+                9.8,
+                19,
+                36
+              ],
+              "model_GB": 190.6,
+              "small_variants_on_disk": 1,
+              "target_tok_s": 6.49
+            },
+            "metric": "smallest_resident_quant_GB_for_inkling2_small",
+            "n": 4,
+            "observed_not_claimed": [
+              "only ONE Small variant exists on disk, the IQ2_XXS already measured; every other Inkling-2 artefact here is Mini, at 7.9 to 36 GB, and those DO fit comfortably",
+              "so the capability question the campaign exists to answer is still answerable at speed, but on Mini rather than Small, which is an operator's choice of goal and not mine to make",
+              "the engine work from the measured rounds stands on its own: the addressed IQ2_XXS kernel agrees with an independently validated kernel to ten parts per million on real weights, and the per-view cost model holds"
+            ],
+            "realised": [
+              "F1 FIRES: no available quantisation of this model can be resident on this machine, so the target is unreachable here and the wall is capacity, not the engine",
+              "this is the same KIND of wall already established for another large model on this machine, reached independently and by a different route"
+            ],
+            "se": 0.0,
+            "streak_note": "recounted by hand: round 18 void, 19 self-refuting, 20 withdrawn by 21, 21 refuted its own band, and this round refutes its own prediction while settling the target's reachability, so counting conservatively the streak is 2",
+            "t": null,
+            "unrealised": [
+              "the prediction that a fitting variant exists is refuted",
+              "no engine work can close the gap for this variant on this machine"
+            ],
+            "unrealised_streak_by_hand": 2,
+            "value": 145.8,
+            "verdict": "regressed",
+            "what_it_changes": "the KPI's target is established as unreachable for this model on this machine, which converts the remaining question from 'how fast can the engine go' to 'which model or which machine the campaign should measure'. That is a decision for the operator; nothing is silently retired"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 22
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
