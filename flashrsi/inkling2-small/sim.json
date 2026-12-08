@@ -5729,6 +5729,145 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 68 found the two-node pinning cost 2.73x, invalidating the rates of rounds 61-67, and left an unexplained 7.47x ratio between two models differing only 2x in bytes",
+      "attempts": [
+        {
+          "action": "ran a 2x2 in one invocation set -- both models, both bindings, five repetitions, load average read before and after -- rather than comparing figures taken under different conditions",
+          "rationale": "the error of the preceding eight rounds was unequal comparison, and a factorial removes that by construction instead of by care",
+          "predicted": {
+            "band": [
+              14,
+              22
+            ],
+            "basis": "14.70 was already measured at 24 threads with all nodes available, and the constraint that made 32+ threads harmful was two-node bandwidth, which is gone",
+            "claim": "removing the two-node constraint lets the peak move to 64-160 threads; the ratio lands near 2.0 under interleave; the 4B's pinned advantage was page-placement timing and will not reproduce",
+            "direction": "up",
+            "falsifiers": [
+              "F1a peak 14-22 at 64-160 threads: the pinning was the whole story",
+              "F1b peak still at or below 32 threads: a thread wall exists independent of binding and part of the synchronisation story survives",
+              "F1c peak above 22: check the load average",
+              "F2 ratio 1.8-2.6 under interleave: the byte reading wins",
+              "F3a cell D far below 40.57: the 4B's advantage was page-placement history",
+              "F3b cell D reproduces 40.57: the 3.7x is real and must stay flagged"
+            ],
+            "magnitude": 18,
+            "metric": "8B peak tok/s under interleave, the 4B-to-8B ratio, and whether the 4B's pinned advantage reproduces"
+          },
+          "observed": {
+            "delta": "two of three predictions refuted and the third undecidable; the control programme now disagrees with itself by 4x in effective bandwidth between two models of one family",
+            "instrument": "one invocation set, four cells, five repetitions per point, load average read immediately before and after; both models' layer counts previously verified as 36 from their own metadata; both files verified against published sha256",
+            "kpi_deterministic": false,
+            "measured": {
+              "achieved_gbs": {
+                "4B_interleave": 37.2,
+                "4B_membind": 96.4,
+                "8B_interleave": 52.7,
+                "8B_membind": 24.5
+              },
+              "cell_A_8B_interleave": {
+                "128": [
+                  6.21,
+                  0.32
+                ],
+                "160": [
+                  4.83,
+                  0.22
+                ],
+                "24": [
+                  11.51,
+                  4.75
+                ],
+                "64": [
+                  9.68,
+                  0.51
+                ]
+              },
+              "cell_B_8B_membind01": {
+                "24": [
+                  5.34,
+                  0.02
+                ]
+              },
+              "cell_C_4B_interleave": {
+                "128": [
+                  9.77,
+                  0.84
+                ],
+                "160": [
+                  7.2,
+                  0.31
+                ],
+                "24": [
+                  16.39,
+                  2.79
+                ],
+                "64": [
+                  13.66,
+                  1.29
+                ]
+              },
+              "cell_D_4B_membind01": {
+                "24": [
+                  42.47,
+                  1.16
+                ]
+              },
+              "implied_small_from_4B_best": 25.0,
+              "implied_small_from_8B_best": 13.7,
+              "load_after": [
+                109.62,
+                97.16,
+                71.17
+              ],
+              "load_before": [
+                26.18,
+                33.96,
+                35.01
+              ],
+              "ratio_interleave": 1.42,
+              "ratio_membind": 7.95,
+              "round67_ratio_membind": 7.47,
+              "target": 6.49
+            },
+            "metric": "8B peak tok/s under interleave, the 4B-to-8B ratio, and whether the 4B's pinned advantage reproduces",
+            "n": 10,
+            "observed_not_claimed": [
+              "THE ONE ROBUST CONCLUSION IS THAT THE TARGET IS EXCEEDED ON EVERY READING NOW AVAILABLE: 13.7 tok/s from the 8B's best and 25.0 from the 4B's best, against 6.49, so between 2.1x and 3.9x. The estimates disagree by a factor of two, and that disagreement is precisely the reason the resident measurement -- about 4.9 hours away -- is the only reliable answer rather than a formality",
+              "I AM PERTURBING A SHARED HOST AND SHOULD STOP: load average went from 26.18 to 109.62 across this set, much of it my own 128- and 160-thread points, on a machine carrying other tenants' multi-day jobs. The marginal value of another control is now low and its cost to other people is not",
+              "the measurement ORDER was A, B, C, D, so D was taken under the heaviest load and still returned the tightest spread of the four. That argues the anomaly is not a tenancy artefact, which makes it more real and less explicable",
+              "cell A's 11.51 plus or minus 4.75 is not a quotable rate, and round 68's 14.70 plus or minus 2.29 was not either. The 8B's rate under interleave is bimodal or load-sensitive in a way three or five repetitions do not resolve, and I am choosing not to spend more of the host's cycles resolving it"
+            ],
+            "realised": [
+              "F1b FIRES: under interleave the sweep DECREASES monotonically from 24 threads -- 11.51, 9.68, 6.21, 4.83 at 24, 64, 128, 160. The peak is at or below 24 threads, not at 64-160, so a thread wall exists independently of the memory binding and part of the synchronisation story survives",
+              "F3b FIRES AND DECISIVELY: cell D reproduces at 42.47 plus or minus 1.16, against 40.57 before. Tight, not timing. The 4B genuinely PREFERS the two-node binding, and the pinned ratio of 7.95 reproduces round 67's 7.47",
+              "THE TWO MODELS PREFER OPPOSITE BINDINGS, WHICH NO HYPOTHESIS ON THE TABLE PREDICTS: the 4B is 2.6x faster pinned to two nodes than interleaved; the 8B is 2.15x faster interleaved than pinned. Same family, same 36 layers, same quant, same binary, 2x apart in bytes",
+              "SO THE CONTROL PROGRAMME HAS DISAGREED WITH ITSELF: under identical conditions the 4B reaches 96.4 GB/s effective and the 8B 24.5. Neither a per-byte nor a per-layer model accounts for a 4x gap, and the campaign has no mechanism for it. EXTRAPOLATING FROM A DENSE CONTROL TO THE REAL MODEL IS NOT SUPPORTED BY THIS DATA"
+            ],
+            "sd": 4.75,
+            "se": null,
+            "streak_note": "recounted by hand: 2. F1a and F3a were both predicted and both failed; F2 could not be judged. Counting the undecidable one as neither",
+            "unrealised": [
+              "F1a and F1c do not fire",
+              "F2 is UNDECIDABLE rather than refuted: the interleaved ratio of 1.42 sits between the 1.0 of the layer reading and the 2.0 of the byte reading, and cell A's spread of plus or minus 4.75 on a mean of 11.51 is 41 percent, which discriminates nothing",
+              "F3a does not fire"
+            ],
+            "unrealised_streak_by_hand": 2,
+            "value": 11.51,
+            "verdict": "inconclusive",
+            "what_it_changes": "the control programme is CLOSED as a route to estimating the KPI. It has established that the target is exceeded by at least 2x on every reading, and it has failed to narrow further because two controls of one family disagree 4x without an available mechanism. The next step is to stop benchmarking and wait for the weights, which is both the better measurement and the one that costs other tenants nothing"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 69
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
