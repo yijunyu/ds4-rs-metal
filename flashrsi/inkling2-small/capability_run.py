@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the fixed capability set against one GGUF and score it mechanically.
 
-usage: capability_run.py <gguf> <out.json> [--bin PATH] [--n 320]
+usage: capability_run.py <gguf> <out.json> [--bin PATH] [--n 320] [--ngl 0] [--timeout 5400]
 
 Discipline this file is built to:
 
@@ -244,6 +244,14 @@ def main():
     if "--bin" in a: binp = a[a.index("--bin") + 1]
     if "--n" in a:   npred = int(a[a.index("--n") + 1])
     resume = "--resume" in a
+    # --ngl N (default 0): see the comment at the invocation. Zero is the only value measured
+    # to generate on a host whose memory is smaller than the weights.
+    ngl = 0
+    if "--ngl" in a: ngl = int(a[a.index("--ngl") + 1])
+    # --timeout S (default 5400): the old fixed 900 was shorter than the token budget takes at
+    # the measured rate, so a working run would have been cut off and recorded as an error.
+    task_timeout = 5400
+    if "--timeout" in a: task_timeout = int(a[a.index("--timeout") + 1])
     # (added 2026-12-07, round 7) --only ID[,ID]: run a SUBSET. Selection only; it does
     # not touch the set, the checkers or the budget, and the summary still reports n_tasks
     # as 20 with `scored` saying how many were run, so a subset can never be read as a
@@ -362,11 +370,19 @@ def main():
             continue
         t0 = time.time()
         try:
+            # -ngl: how many layers go to the GPU. Round 7 passed none, so a Metal build
+            # defaulted to offloading every layer and died on the first command buffer with
+            # an out-of-memory callback -- the weights do not fit in the GPU's working set.
+            # Zero keeps them out of GPU memory and leaves the mapped file to the page
+            # cache, whose pages are evictable, which is how a model larger than memory runs
+            # slowly rather than not at all. Measured 2026-12-08: 0.2 tok/s generating, with
+            # the wired figure flat and no swap growth.
             cmd = [binp, "-m", gguf, "-st", "-p", t["prompt"],
-                   "--temp", "0", "-s", "1", "-n", str(npred), "--no-warmup"]
+                   "--temp", "0", "-s", "1", "-n", str(npred), "--no-warmup",
+                   "-ngl", str(ngl)]
             if ctx is not None:
                 cmd += ["-c", str(ctx)]
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=task_timeout)
             reply = extract_reply(r.stdout, t["prompt"])
             why = engine_failed(r.returncode, r.stdout, r.stderr, reply)
             if why:
