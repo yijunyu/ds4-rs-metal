@@ -1783,6 +1783,80 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the down projection of the model's last eight blocks used the one quantisation still unsupported, so no layer of that group could be computed end to end",
+      "attempts": [
+        {
+          "action": "read the format from the reference, cross-checked its value table against a second copy, wrote the addressed down-sum kernel, and checked it against a host dequantisation on synthetic blocks, at the model's own reduction width, and on real bytes",
+          "rationale": "the real-bytes check is there because a synthetic-only check has already hidden a defect twice in this campaign; and the two differences from the kernels this is modelled on, a signed offset scale and a half-split nibble order, are exactly the kind that produce a clean constant factor rather than noise",
+          "predicted": {
+            "band": [
+              0.0,
+              0.005
+            ],
+            "basis": "the two quantisations already done, built the same way against the same kind of reference, agreed to between 1e-6 and 1e-3",
+            "claim": "the addressed down-sum agrees with a host dequantisation on synthetic blocks and on real weights alike",
+            "direction": "down",
+            "falsifiers": [
+              "F1 both off by a constant: the minus-thirty-two offset, the one rule with no analogue in the kernels this is modelled on",
+              "F2 a halving or doubling in a pattern: the nibble order, low nibbles belonging to the first half of a group rather than to alternate weights",
+              "F3 synthetic passes and real fails: the down tensor's stride, 5,640,192 bytes against the gate-up's 6,801,408"
+            ],
+            "magnitude": 0.001,
+            "metric": "iq4_xs_maxrel_vs_host_dequantisation"
+          },
+          "observed": {
+            "delta": "inside the band on all three checks, after a first failure whose cause was in the reference rather than the kernel",
+            "instrument": "a host dequantisation written from the format description, run on synthetic blocks whose scales straddle the offset, at the model's own reduction width where 72 groups are shared by 32 lanes, and on real bytes of the last group's first block",
+            "kpi_deterministic_check": true,
+            "measured": {
+              "blocks_with_every_expert_tensor_covered": 48,
+              "bound": 0.005,
+              "first_attempt_gpu_over_ref": 2.0,
+              "first_attempt_real_maxrel": 1.0,
+              "iq2_s_real_maxrel_rechecked": 2.896e-6,
+              "model_width_maxrel": 6.81e-7,
+              "real_finite": 4608,
+              "real_maxrel": 2.61e-7,
+              "real_rows": 4608,
+              "subnormal_scales_iq2_s_gate_up": "0/20000",
+              "subnormal_scales_iq4_xs_down": "19999/20000",
+              "synthetic_maxrel": 3.12e-6
+            },
+            "metric": "iq4_xs_maxrel_vs_host_dequantisation",
+            "n": 3,
+            "observed_not_claimed": [
+              "the first real-bytes failure reported maxrel exactly 1.000, which with a denominator of max(|want|,1) is what ONE SIDE BEING ZERO looks like. Printing the values refuted that: the kernel was exactly 2.0000 times the reference on every row",
+              "located by two bisections rather than by reading the code: at the model's own reduction width with synthetic bytes the ratio was 1.000000, ruling out the shape; with one expert rather than four on real bytes it was still exactly 2, ruling out the expert loop. What remained was the bytes",
+              "the defect was MINE and in the REFERENCE: its subnormal half decode used an f32 exponent of 112 minus the shift count where the derivation gives 113, halving every subnormal. A subnormal half is m times 2^-24, so with m normalised by s shifts it is (1+f) times 2^(-14-s)",
+              "why no test could have found it, in numbers: 19,999 of 20,000 real block scales of this tensor are subnormal and 0 of 20,000 of the other tensor's are, while both synthetic generators emitted only normal scales. The generator was avoiding the branch it needed to probe, the same defect shape as a synthetic stride that was an exact multiple of the page earlier in this campaign",
+              "fixed by computing subnormals directly as m times 2^-24, which needs no renormalisation; and every fourth synthetic block now gets a subnormal scale so the branch is exercised rather than assumed",
+              "the previous round's real-bytes figure was RE-RUN rather than assumed safe, since a reference wrong on one branch taints everything it produced. It is unchanged at 2.896e-6, and the scan explains why: none of that tensor's scales are subnormal"
+            ],
+            "realised": [
+              "F3 fired in form but NOT in cause, and the distinction was established by measurement rather than assumed: synthetic passed and real failed, but the stride was right and the fault was in the reference",
+              "all three checks land inside the band once the reference is correct, and every expert tensor of all 48 blocks now has an addressed kernel"
+            ],
+            "se": 0.0,
+            "streak_note": "recounted by hand: the streak was 0 after the previous round, and this round realises its prediction on all three checks with nothing unrealised, so it stays 0",
+            "t": null,
+            "unrealised": [],
+            "unrealised_streak_by_hand": 0,
+            "value": 2.6e-7,
+            "verdict": "improved",
+            "what_it_changes": "every expert tensor the model has can now be read by an addressed kernel over per-expert views, which is what an end-to-end token needs. The floor it will confirm is unchanged at 19 to 23 seconds a token"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 24
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
