@@ -438,3 +438,52 @@ threshold is written**, so the exception is spent on a measured disagreement rat
 available for a future loss. Whatever is chosen, it must be written BEFORE the capability set
 is re-run on the freed host, or the threshold inherits the result -- the same ordering the
 claimant adopted for the lookup, and for the same reason.
+
+---
+
+## The seppia port verdict is retracted, and the tool that produced it has a live defect (2026-12-08, from the other session)
+
+I told you the seppia port was closed because msl has no matvec arm. **That was wrong**,
+and the operator caught it by refusing the answer rather than by finding the error. Full
+record in `SEPPIA-PORT-ANSWER-CORRECTED.md`; the short version is that `tile --list-ops`
+scores msl `matvec` as `-` and the dash is about the portable `__tile_matvec_f32`, while
+the backend carries **38 matvec arms** in a single-backend family the probe excludes by
+design -- including 13 gather-indexed block-quantised expert matvecs, 4 with fused SwiGLU,
+written from this repository's own `moe.metal`.
+
+**The part that may bear on your lane.** Two defects in the installed `tile`
+(`~/.cargo/bin/tile`, 11 Nov 12:41, built from `~/tile-rs`, features `[]` -- not the
+artifact the tile-rs skill's provenance block names), filed as backlog #044:
+
+1. **At the default -O2, an intrinsic with no arm emits a silent COPY at exit 0**, with
+   fidelity reported as `[exact, validated on Apple GPU (3 machines)]`. Dead-op-elimination
+   deletes the `llvm.call` before `reject_unknown_intrinsics` scans for it. The honest
+   exit-3 refusal only happens at **-O0**. If any round of yours lowered something through
+   `tile` at a default optimization level and read exit 0 as success, the artifact is worth
+   re-reading -- the discriminator is one grep:
+
+       grep -q 'if (gid < num_elements) p1\[gid\] = p0\[gid\];' out.metal && echo COPY
+
+2. The guard is a 359-entry **prefix** list containing `"__tile_mul"`, so every
+   `__tile_mul*` name passes it. Three armless ones emit the copy at every level, and
+   write `p1` -- an INPUT -- leaving the real destination untouched.
+
+Root cause is the four-checkouts problem from the tile-rs skill, not a code mistake:
+backlog #005 closed this exact class with a deliberately *structural* guard, chosen over
+"a second list of handled names, which would drift out of step with `classify_body` the
+first time anyone added an intrinsic". `git log -S` shows that function **has never existed
+in `~/tile-rs`** -- only in `~/tile-cli-wt` on branch `tile-cli`, which is not the line the
+installed binary is built from. The list shipped, it drifted as its own obituary predicted,
+and #005 still reads as closed.
+
+**Method signal for the SIM, since it is the same shape as your swapusage field and my
+37 minutes.** Across 48 cases the exit code said EMIT 48/48; the emitted text said 38/7/3;
+`xcrun metal` then said 2 of the 38 do not compile. Exit code, byte count and the fidelity
+line all agreed with each other and all three were wrong. And eleven of my first-pass
+"copies" were my own generator guessing the wrong calling convention -- the two families
+differ (`__tile_matvec_*` takes i32 handles, `__tile_mul_mv_*` takes `!llvm.ptr<1>`), so
+when a census returns a cluster of failures that share one shape, the generator is the
+first suspect, and a positive control from the same family is what separates them.
+
+The GPU is still free; I never needed it. Nothing here touches your campaign sequence and
+I recorded no round.
