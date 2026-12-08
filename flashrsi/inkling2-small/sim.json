@@ -5868,6 +5868,111 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the protocol for the campaign's decisive measurement used a flag that does not exist and omitted a load-mode switch that could have been the mechanism for round 69's unexplained 4x",
+      "attempts": [
+        {
+          "action": "read llama-bench's own help instead of assuming its flags, corrected the protocol, then forced an identical explicit load mode on both controls under the binding where they disagreed",
+          "rationale": "a flag checked at hour eleven is a flag checked too late, and the load mode decides a line in the protocol for the measurement the campaign exists for, so it is a precondition rather than another lever",
+          "predicted": {
+            "band": [
+              0,
+              1
+            ],
+            "basis": "llama-bench exposes -lm auto|none|mmap|mlock|mmap+mlock|dio and defaults to auto; round 69's two controls differed 2x in size and 4x in effective bandwidth with no mechanism",
+            "claim": "auto chooses a different load mode by model size, so the two controls were never running the same experiment",
+            "direction": "down",
+            "falsifiers": [
+              "F5a an identical explicit -lm removes or shrinks the anomaly: auto was the confound and the real measurement must pin -lm",
+              "F5b the anomaly survives an identical explicit -lm: auto is not the cause and the 4x stays unexplained and flagged"
+            ],
+            "magnitude": 1,
+            "metric": "does forcing an identical explicit load mode remove the 4x anomaly between the two controls"
+          },
+          "observed": {
+            "delta": "the anomaly is untouched and reproduces a third time, now at 8.66x with spreads under one percent",
+            "instrument": "both models in ONE llama-bench invocation per load mode, same binding, same thread count, five repetitions; load average read before the set",
+            "kpi_deterministic": false,
+            "measured": {
+              "achieved_gbs": {
+                "4B": 106.4,
+                "8B": 24.8
+              },
+              "flags_actually_present": "-fitt/--fit-target MiB and -fitc/--fit-ctx, NOT a -fit on/off switch; -lm/--load-mode auto|none|mmap|mlock|mmap+mlock|dio default auto; --numa distribute|isolate|numactl default disabled; -t DEFAULTS TO 320; -b 2048; -ub 512",
+              "lm_auto": {
+                "4B": [
+                  46.5,
+                  0.46
+                ],
+                "8B": [
+                  5.41,
+                  0.01
+                ]
+              },
+              "lm_mmap": {
+                "4B": [
+                  46.86,
+                  0.37
+                ],
+                "8B": [
+                  5.41,
+                  0.01
+                ]
+              },
+              "load_at_measurement": [
+                26.12,
+                25.84,
+                29.26
+              ],
+              "memcpy_gbs_at_8_threads": 103.1,
+              "node_free_gb_at_earlier_reading": {
+                "node0": 66.8,
+                "node1": 26.2
+              },
+              "ratio_auto": 8.59,
+              "ratio_history": [
+                7.47,
+                7.95,
+                8.66
+              ],
+              "ratio_mmap": 8.66
+            },
+            "metric": "does forcing an identical explicit load mode remove the 4x anomaly between the two controls",
+            "n": 4,
+            "observed_not_claimed": [
+              "I DO NOT KNOW THE MECHANISM AND AM DECLINING TO GUESS FURTHER. Ruled out so far: memory binding, cpu binding, load mode, last-level cache size, layer count (both 36, read from each model's own metadata), bytes per token, tenancy, and page-placement timing. Node free memory was 66.8 and 26.2 GB against a 4.58 GB file, so not capacity. Every mechanism I have proposed today has been wrong and the honest entry is that this is unexplained",
+              "ONE WEAK OBSERVATION, FLAGGED AS WEAK: the 8B's matrix rows are 4096 weights wide and the 4B's 2560; at IQ4_XS that is 2176 and 1360 bytes of stride. Inkling-2-Small's expert matrices are 4608 wide at IQ2_XXS, about 1188 bytes, closer to the fast case than the slow one. That is a stride-aliasing story with no measurement behind it, and round 69's own conclusion was that extrapolating between models on this host is unsupported, so it changes nothing",
+              "PROTOCOL CONSEQUENCE, WHICH IS THE POINT OF THE ROUND: -lm auto is safe to use because it is identical to mmap here, so the measurement does not need to pin it. mmap+mlock would make residency a guarantee but takes 190.6 GB from other tenants outright and will not be used without the operator's say",
+              "NUMBERING, so a later session is not confused: THE resident measurement is round 71. Its protocol lives in predictions/round70-THE-MEASUREMENT.md, written and corrected under that name before this precondition round took the number 70"
+            ],
+            "realised": [
+              "F5b FIRES: mmap and auto are identical to two decimal places on both models, so auto IS mmap here and the load mode is not the mechanism. The anomaly reproduces a third time at 8.66x",
+              "THE PROTOCOL CHECK PAID FOR ITSELF TWICE OVER: the flag it used to neutralise automatic parameter fitting does not exist, and the thread count DEFAULTS TO 320, which would have handed a decode the whole machine. Both were found by reading the binary's help rather than at hour eleven",
+              "THE 8B's SPREAD IS THE REAL CLUE AND IT POINTS AWAY FROM CONTENTION: 5.41 plus or minus 0.01 at load 26 and the same figure at load 110. A rate that does not move when the host's load quadruples is not competing for anything -- it is sitting on a hard limit. The 4B by contrast moved from 42.47 under load 110 to 46.86 under load 26, which is what contention looks like",
+              "THE 4B RUNS AT MEMORY BANDWIDTH AND THE 8B AT EXACTLY A QUARTER OF IT: 106.4 GB/s against the memcpy probe's 103.1, versus 24.8. One of these controls is bandwidth-bound and the other is bound by something else entirely"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. F5b fired, against the round's own hypothesis",
+            "unrealised": [
+              "F5a does not fire"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 0,
+            "verdict": "no-effect",
+            "what_it_changes": "the protocol for the decisive measurement is now correct rather than plausible, and one of its lines is settled by measurement. The 4x anomaly stays in the record as unexplained, which is the correct state for it, and it is a standing reason to trust the real measurement over any extrapolation from these controls"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 70
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
