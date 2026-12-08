@@ -5626,6 +5626,109 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the 8B control was 3.7x slower than halving the bytes could explain, and every estimate of rounds 61-66 rested on its rate",
+      "attempts": [
+        {
+          "action": "re-ran the 8B under four memory bindings back to back: cpu+membind on two nodes, cpu-only on two nodes, no numactl at all, and interleave across all eight nodes",
+          "rationale": "the two surviving hypotheses -- scattered page placement versus address-translation pressure -- are distinguished by whether removing the binding helps, so one experiment separates them",
+          "predicted": {
+            "band": [
+              1.0,
+              2.0
+            ],
+            "basis": "recorded in round 68's cause before this measurement: node 0 had 66 GB free and node 1 had 26 GB, and the file was written by whichever cores happened to run the download",
+            "claim": "if the larger file's cached pages are scattered across the eight nodes while compute is pinned to two, removing the binding helps; if the wall is TLB pressure scaling with file size, nothing changes",
+            "direction": "up",
+            "falsifiers": [
+              "F1 unbound or interleaved is faster: page placement was the cause and the pinned figures are artefacts",
+              "F2 all four bindings agree: placement is not the cause, TLB or another size-dependent effect is, and the pinned figures stand",
+              "F3 the gain exceeds 2x: the pinning cost more than a remote-access penalty would explain and the whole comparison with memcpy must be re-examined"
+            ],
+            "magnitude": 1.5,
+            "metric": "8B tg128 speedup from changing the memory binding, tok/s ratio"
+          },
+          "observed": {
+            "delta": "interleaving across all eight nodes gives 2.73x over the pinned configuration that rounds 61-66 were all measured in",
+            "instrument": "four bindings of the same binary against the same verified file, run back to back in one invocation each, two thread counts per binding, 3 repetitions per point",
+            "kpi_deterministic": false,
+            "measured": {
+              "A_cpu01_membind01": {
+                "16": 5.32,
+                "24": 5.38,
+                "sd": [
+                  0.05,
+                  0.03
+                ]
+              },
+              "B_cpu01_no_membind": {
+                "16": 5.3,
+                "24": 5.41,
+                "sd": [
+                  0.01,
+                  0.04
+                ]
+              },
+              "C_no_numactl": {
+                "16": 6.95,
+                "24": 7.82,
+                "sd": [
+                  0.52,
+                  0.24
+                ]
+              },
+              "C_over_A_at_24": 1.45,
+              "D_interleave_all": {
+                "16": 10.24,
+                "24": 14.7,
+                "sd": [
+                  3.22,
+                  2.29
+                ]
+              },
+              "D_over_A_at_24": 2.73,
+              "achieved_gbs_interleaved": 67.3,
+              "achieved_gbs_pinned": 24.9,
+              "implied_small_barrier_reading": 11.0,
+              "implied_small_byte_reading": 17.5,
+              "target": 6.49
+            },
+            "metric": "8B tg128 speedup from changing the memory binding, tok/s ratio",
+            "n": 8,
+            "observed_not_claimed": [
+              "THE DESIGN ERROR IN ROUND 64 IS THE DAY'S WORST AND IT IS MINE: I hypothesised that cross-node synchronisation was costly, and therefore tested only FEWER nodes -- one against two -- and never more. The lever was in the untested direction the whole time. My own memory index carries the rule attack-your-own-favoured-hypothesis, and the hypothesis decided which side of the axis I looked at",
+              "ROUNDS 63 THROUGH 66 ARE NOW SUSPECT AS A BLOCK and should be read as measurements of a two-node configuration rather than of this host: the 18 percent parallel efficiency, the claim that pinning does not matter, the 4.6 tok/s ceiling and the 4.07 tok/s ceiling. The ARM compile-flag finding of round 63 SURVIVES, because both of its arms were pinned identically and the flag comparison was internally fair",
+              "THE NEW FIGURES ARE NOT YET SOLID: the interleaved arm's spreads are plus or minus 3.22 and 2.29 on means of 10.24 and 14.70, which is 20 to 30 percent, on a host whose load average has moved between 25 and 50 today. Three repetitions is not enough to quote 14.70 as a rate, and the 2.73x should be read as 'large' rather than as that number",
+              "the thread sweep must be redone under interleave, since the old peak of 16 to 24 threads was found under a two-node constraint that no longer applies and the 4B kept scaling past it"
+            ],
+            "realised": [
+              "F1 FIRES and F3 FIRES WITH IT: 2.73x, above the 2x that a plain remote-access penalty would explain, so by the falsifier's own terms the comparison with memcpy has to be re-examined",
+              "AND RE-EXAMINING IT EXPLAINS THE WHOLE PUZZLE: the memcpy probe of round 59 was run with NO numactl, so it had all eight nodes and reported 182 GB/s, while every decode measurement from round 61 onward was pinned to two of eight. The 7x gap between copy bandwidth and decode bandwidth, which I treated as a property of the engine for five rounds, was substantially a comparison I had made unequal myself",
+              "BOTH READINGS OF THE DATA NOW CLEAR THE TARGET: the byte reading gives 17.5 tok/s and the barrier reading 11.0, against 6.49. The dispute of rounds 66 and 67 about which reading is right no longer decides whether the target is met, only by how much",
+              "THE B ARM IS THE INFORMATIVE ONE FOR MECHANISM: pinning CPUs to two nodes WITHOUT a memory policy is just as slow as pinning both, so the loss is not the memory policy alone -- it is having only two nodes' worth of memory bandwidth available at all"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. F1 and F3 both fired",
+            "unrealised": [
+              "F2 does not fire; the TLB hypothesis is not supported, though it is not excluded either since interleaving changes page placement and not page count"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 2.73,
+            "verdict": "improved",
+            "what_it_changes": "the campaign's answer flips from a measured miss to a likely hit, and for a reason that is my own measurement error rather than any property of the machine. The next step is not a new lever but a careful re-measurement under interleave with enough repetitions to quote, and a fresh thread sweep, before any estimate is restated"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 68
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
