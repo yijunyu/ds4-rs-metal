@@ -3327,6 +3327,85 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "three rounds reverse-engineered this model's architecture from GGUF metadata without first checking whether the llama.cpp build the indicator script points at carries a readable implementation; it does, in 572 lines, so the derivation had an authoritative source available throughout",
+      "attempts": [
+        {
+          "action": "read the reference implementation and checked every reverse-engineered conclusion against it, then re-queried the inventory for the one shape the reference showed varies by block",
+          "rationale": "a derivation is worth what it can be checked against, and the check belongs before the next piece of engine code rather than after it",
+          "predicted": {
+            "band": [
+              3.0,
+              5.0
+            ],
+            "basis": "every claim in slices 32-34 came from this file's tensor table or key-value block, which the reference also reads",
+            "claim": "the conclusions mostly survive, since they were read from the model's own headers rather than guessed",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 all survive: the derivation was sound and the reference adds only reasons",
+              "F2 a substantive reading is wrong: the mechanism was mischaracterised and only the source could show it",
+              "F3 a measurement is incomplete: the census missed variation it was not looking for",
+              "F4 the reference shows mechanisms no census could reach: the metadata is not the architecture"
+            ],
+            "magnitude": 4.0,
+            "metric": "reverse_engineered_conclusions_surviving_the_reference"
+          },
+          "observed": {
+            "delta": "4 conclusions confirmed, 2 corrected, 1 mechanism missed entirely -- and all three of F2, F3 and F4 fire",
+            "instrument": "the reference implementation at src/models/inkling2.cpp (457 lines) and inkling2-loop.cpp (115), checked claim by claim against slices 32-34, with the inventory re-queried per block for the shape in question",
+            "measured": {
+              "census_error": "one shape recorded per role, so within-role variation by block was invisible",
+              "confirmed": [
+                "one sink a head, taken from n_head exactly as the absent key forces",
+                "full-attention layers norm Q/K/V separately; windowed layers share attn_norm",
+                "attn_res_query created only for i>0, so block 0 has no earlier block to mix",
+                "every sixth layer starts a new residual stream: ip % attn_res_block_size == 0"
+              ],
+              "corrected": [
+                "the mechanism is ATTENTION OVER THE DEPTH -- mix(blocks, cur, query) over saved earlier block outputs -- not a per-channel residual gate",
+                "attn_res_query is [4608] in 39 blocks and [4608, 3] in the 8 full-attention blocks: {n_embd, is_swa ? 1 : 3}"
+              ],
+              "dylib_inkling_symbols": 25,
+              "missed": [
+                "inkling2_loop is a SEPARATE architecture in the family, with cross-pass message and control tensors; this file declares inkling2, so it is out of scope"
+              ],
+              "reference_lines": 572
+            },
+            "metric": "reverse_engineered_conclusions_surviving_the_reference",
+            "n": 572,
+            "observed_not_claimed": [
+              "THE PROCESS ERROR IS THE FINDING: this is the same failure as following READY without reading the stop file -- derive first, look for the authoritative source afterwards. A reference existed from the start",
+              "what the builder gains: the architecture is 572 lines of graph-building code, so the 5,000-6,000 line estimate is dominated by the Metal and streaming machinery around it, whose expert half now exists and is verified",
+              "the file declaring inkling2 rather than inkling2_loop BOUNDS the job, which is worth knowing precisely"
+            ],
+            "realised": [
+              "F2 fires: the depth-attention mechanism was mischaracterised as a residual gate, and only the source could show it",
+              "F3 fires: the census recorded ONE SHAPE PER ROLE and so could not see a role whose shape varies by block -- one sample standing for a class, the error this campaign's own records warned about for the expert sizes, in those words",
+              "F4 fires: a separate looped architecture exists whose tensors no census of this file could reveal",
+              "four conclusions do survive, and the reference supplies the REASONS the measurements could not"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 3 before this round, and this round's prediction is refuted, so 4. The refutation is the useful part: it was caught by reading a source that existed all along",
+            "unrealised": [
+              "the prediction that the conclusions mostly survive unqualified is refuted: two of them needed correcting and one mechanism was missed"
+            ],
+            "unrealised_streak_by_hand": 4,
+            "value": 4.0,
+            "verdict": "partial",
+            "what_it_changes": "the remaining engine work now has a line-by-line specification rather than a reverse-engineered sketch, two of my own conclusions are corrected before any code rested on them, and the sink count the file does not declare is answered"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 43
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
