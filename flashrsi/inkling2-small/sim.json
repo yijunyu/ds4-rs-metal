@@ -3051,6 +3051,93 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the remaining work on this model's arm was a line estimate with four named mechanisms, which is a description and not an inventory, so nobody building it can plan from it; and the expert half being done makes the rest the whole of the job",
+      "attempts": [
+        {
+          "action": "counted the 996 non-expert tensors by role and checked each of the 26 load-bearing roles against the four paths in this tree that actually run a model, requiring a mention in a running path rather than in a test or fixture",
+          "rationale": "an estimate nobody can decompose cannot be checked, and the operator is being asked to choose between this job and a transfer",
+          "predicted": {
+            "band": [
+              4.0,
+              10.0
+            ],
+            "basis": "norms, QKV and output projections, embeddings, the router and RoPE are implemented in two existing paths",
+            "claim": "most roles already exist in the tree's model paths, so fewer than ten are new and the line estimate is dominated by two-variant plumbing rather than new mathematics",
+            "direction": "down",
+            "falsifiers": [
+              "F1 few new roles, mostly plumbing: the estimate is right in size and wrong in where the work sits",
+              "F2 many new roles: the estimate may be low and the arm is a bigger job than the record says",
+              "F3 the new roles are absent from the GGUF: the description names something this model does not have",
+              "F4 a role exists only in a non-streaming path: it must be rewritten, so its presence is not reuse"
+            ],
+            "magnitude": 8.0,
+            "metric": "new_tensor_roles_needing_implementation"
+          },
+          "observed": {
+            "delta": "16 new against a predicted fewer than 10, so 62 per cent of the roles are new",
+            "instrument": "role census over this model's own tensor headers, cross-checked against mentions in glm5_stream_metal, qwen_session, v41_step and v41_bridge",
+            "measured": {
+              "block_irregularities": {
+                "attn_norm": "40/48",
+                "attn_res_query": "47/48",
+                "conv_and_input_norms": "8/48"
+              },
+              "block_shapes_implied": "up to 4, not 2",
+              "distinct_roles": 30,
+              "implemented": 10,
+              "implemented_roles": [
+                "attn_q",
+                "attn_k",
+                "attn_v",
+                "attn_output",
+                "attn_norm",
+                "ffn_norm",
+                "ffn_gate_inp",
+                "token_embd",
+                "output_norm",
+                "exp_probs_b"
+              ],
+              "load_bearing_roles": 26,
+              "mechanisms_new": 5,
+              "new": 16,
+              "new_pct": 62,
+              "nonexpert_tensors": 996
+            },
+            "metric": "new_tensor_roles_needing_implementation",
+            "n": 26,
+            "observed_not_claimed": [
+              "A FIFTH MECHANISM EXISTS THAT NO DESCRIPTION OF THIS MODEL NAMES: a residual query, as attn_res_query (47/48), ffn_res_query (48/48) and output_res_query (1) -- present at attention, feed-forward and the output head. The record's list was sinks, relative position, QK-clip and the convolutions",
+              "the block layout is three-valued, not two: 47/48, 40/48 and 8/48, which admits up to four block shapes rather than the two the record names",
+              "where the hard part is NOT: the expert-streaming half, called the risky part throughout, exists and is verified on the model's own bytes, and the router bias it needs is already implemented in the retired model's path",
+              "A PROBE OF MINE FAILED SILENTLY FIRST: a shell comparison whose numeric test errored on every row, printing every role as new including one every path implements. An all-rows-identical answer is the signature of a test that cannot fail; it was discarded and redone in a language that reports its own errors"
+            ],
+            "realised": [
+              "F2 fires: 16 new roles, so the 5,000-6,000 line estimate may be low rather than right-sized",
+              "F3 and F4 do not fire: every described mechanism IS in this model's header, and the roles that exist are in streaming paths, so their presence is genuine reuse"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0 before this round, and this round's prediction is refuted both in count and in character, so 1",
+            "unrealised": [
+              "my prediction of fewer than ten new roles is refuted at 16, and with it the claim that the work is mostly plumbing rather than new mathematics"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": 16.0,
+            "verdict": "regressed",
+            "what_it_changes": "the operator's choice is now between a transfer priced at 10.7 hours and an engine job whose remaining half is 16 new roles across 5 mechanisms with up to 4 block shapes -- decomposed rather than asserted, and probably larger than the line estimate suggests"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 40
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
