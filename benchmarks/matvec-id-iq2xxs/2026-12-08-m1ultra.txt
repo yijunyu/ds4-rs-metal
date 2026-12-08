@@ -1,0 +1,85 @@
+# tile-rs emitted mul_mv_id_iq2_xxs_f32 vs llama.cpp's own kernel
+# M1 Ultra, 2026-12-08. Oracle = llama.cpp kernel_mul_mv_id_iq2_xxs_f32 compiled from
+# ~/llama-inkling-wt/ggml/src/ggml-metal/kernels/mul_mv.metal (HEAD at run time).
+# tile-rs side emitted by: tile iq2_id.mlir -t msl -O0
+# Host state at measurement: free 86.9 GB, wired 11.0 GB, active 11.9, inactive 14.0,
+#   RAW swap line: total = 2048.00M  used = 1158.81M  free = 889.19M  (encrypted)
+
+device: Apple M1 Ultra
+shape: ne00=2048 ne01=2048 nei0=8 nei1=1 experts=16
+grid: 256x1x8  threadgroup: 32x2x1  nb01=528 nb02=1081344
+weights touched per dispatch: 8.25 MB
+
+== equivalence ==
+  elements        16384  (16384 non-zero in the oracle)
+  max |abs diff|  0.000000e0
+  max  rel diff   0.000000e0
+  verdict         BIT-IDENTICAL
+
+== negative control (one weight byte flipped) ==
+  byte flipped inside expert 12 (ids[0]), offset 12976399
+  oracle outputs changed: 1 of 16384
+  verdict  the comparison CAN fail, so passing it means something
+
+== timing, read at four batch sizes ==
+  a ratio taken at one setting is not a ratio; batch=1 is dominated by
+  submit+wait, which both kernels pay equally
+
+  batch  llama.cpp us      GB/s    tile-rs us      GB/s    ratio
+      1         347.0      24.9         343.7      25.2    0.990
+      8         116.1      74.5         116.4      74.3    1.002
+     64          46.1     187.6          46.1     187.6    1.000
+    256          42.2     205.1          42.4     204.3    1.004
+
+device: Apple M1 Ultra
+shape: ne00=4096 ne01=5632 nei0=8 nei1=1 experts=32
+grid: 704x1x8  threadgroup: 32x2x1  nb01=1056 nb02=5947392
+weights touched per dispatch: 45.38 MB
+
+== equivalence ==
+  elements        45056  (45056 non-zero in the oracle)
+  max |abs diff|  0.000000e0
+  max  rel diff   0.000000e0
+  verdict         BIT-IDENTICAL
+
+== negative control (one weight byte flipped) ==
+  byte flipped inside expert 28 (ids[0]), offset 166527511
+  oracle outputs changed: 1 of 45056
+  verdict  the comparison CAN fail, so passing it means something
+
+== timing, read at four batch sizes ==
+  a ratio taken at one setting is not a ratio; batch=1 is dominated by
+  submit+wait, which both kernels pay equally
+
+  batch  llama.cpp us      GB/s    tile-rs us      GB/s    ratio
+      1         633.7      75.1         636.4      74.8    1.004
+      8         269.4     176.6         267.3     178.0    0.992
+     64         186.6     255.0         193.2     246.3    1.035
+    256         182.2     261.2         188.4     252.5    1.034
+
+device: Apple M1 Ultra
+shape: ne00=1024 ne01=1408 nei0=4 nei1=1 experts=64
+grid: 176x1x4  threadgroup: 32x2x1  nb01=264 nb02=371712
+weights touched per dispatch: 1.42 MB
+
+== equivalence ==
+  elements        5632  (5632 non-zero in the oracle)
+  max |abs diff|  0.000000e0
+  max  rel diff   0.000000e0
+  verdict         BIT-IDENTICAL
+
+== negative control (one weight byte flipped) ==
+  byte flipped inside expert 60 (ids[0]), offset 22302859
+  oracle outputs changed: 1 of 5632
+  verdict  the comparison CAN fail, so passing it means something
+
+== timing, read at four batch sizes ==
+  a ratio taken at one setting is not a ratio; batch=1 is dominated by
+  submit+wait, which both kernels pay equally
+
+  batch  llama.cpp us      GB/s    tile-rs us      GB/s    ratio
+      1         285.4       5.2         272.3       5.5    0.954
+      8          54.5      27.3          54.6      27.2    1.003
+     64          21.7      68.5          21.0      70.7    0.970
+    256          13.7     108.8          13.6     109.3    0.996
+

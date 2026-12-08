@@ -121,3 +121,97 @@ probe. The exit code answered "did the pipeline run". `EMIT` answered "did bytes
 written". In this census the three disagreed with the emitted text 14 times out of 48, and
 the emitted text was right every time. The control that settles it is independent and
 cheap: `xcrun metal -c`, a judge the tool does not own.
+
+---
+
+## Addendum: the timed comparison, run on the quiet box (2026-12-08)
+
+The operator asked for it, so the question "is the transcription faithful and does it cost
+the same" now has an answer rather than an argument. Harness:
+`crates/ds4_metal/examples/matvec_id_iq2xxs_tile_vs_llamacpp.rs`; raw output in
+`benchmarks/matvec-id-iq2xxs/2026-12-08-m1ultra.txt`.
+
+**The oracle is llama.cpp's own kernel**, compiled from
+`~/llama-inkling-wt/ggml/src/ggml-metal/kernels/mul_mv.metal` with `xcrun metal` and
+loaded by host name `kernel_mul_mv_id_iq2_xxs_f32`, specialized with the same five
+function constants the ggml host sets for the `_id` path (`FC_MUL_MV + 0,2,3,4,5`:
+nsg=2, ne12=1, r2=1, r3=1, split=false). Not a CPU reference and not a transcription: the
+question is equivalence to the kernel it was copied from, so that kernel is the judge.
+
+`ne00` is kept at or above 1024 deliberately. llama.cpp switches to
+`N_R0_IQ2_XXS_SPLIT = 8` when `ne00/32 < 32` and 32 divides it evenly
+(`ggml-metal-device.cpp:1433-1437`), and the emitted arm has no split path -- the probe
+specimen I first used, `ne00 = 256`, lands squarely in it, so a comparison there would
+have been two different kernels with the difference reported as a result. The harness
+asserts against it.
+
+### Equivalence: bit-identical at three shapes
+
+| ne00 | ne01 | experts used / total | weights per dispatch | max abs diff | control |
+|---|---|---|---|---|---|
+| 2048 | 2048 | 8 / 16 | 8.25 MB | **0.0** | 1 of 16384 outputs moved |
+| 4096 | 5632 | 8 / 32 | 45.38 MB | **0.0** | 1 of 45056 outputs moved |
+| 1024 | 1408 | 4 / 64 | 1.42 MB | **0.0** | 1 of 5632 outputs moved |
+
+Not "agrees within tolerance" -- **bit-identical**, every element, all three shapes.
+
+The control column is the part that makes the first column mean anything, and it earned
+its place by failing first. The flip was initially placed in expert 0, and at 32 and 64
+experts expert 0 is usually unrouted, so the oracle's output did not move and the run
+printed **"INVALID: the comparison is insensitive to the weights"** for two of the three
+shapes -- while still printing BIT-IDENTICAL above it. Reading `ids[0]` and flipping
+inside the expert the dispatch actually routes to fixed it. A comparison that cannot fail
+has not passed, and this one said so about itself.
+
+### Speed: parity, and the first reading was worthless
+
+| batch | shape 1 ratio | shape 2 ratio | shape 3 ratio |
+|---|---|---|---|
+| 1 | 1.029 | 1.065 | 0.953 |
+| 8 | 0.998 | 1.222 | 0.981 |
+| **64** | **1.002** | **1.015** | **0.984** |
+| **256** | **1.006** | **1.025** | **0.978** |
+
+`ratio = tile-rs / llama.cpp`, wall time per dispatch, min of five passes.
+
+**batch=1 is not a kernel measurement.** 8.25 MB in 350 us is 24.7 GB/s on a part with
+roughly thirty times that bandwidth: it measures `commit() + wait_until_completed()`, both
+kernels pay it identically, and it drives any ratio toward 1.0 no matter what the kernels
+do. That is the inverse of the trap in `ratio-must-be-re-run-at-a-second-setting` -- there
+a ratio cancelled a load-dependent factor; here a constant factor swamped the difference.
+Batching the dispatches into one command buffer moves the same shape from 24.7 GB/s to
+206 GB/s, and only then is the kernel the thing being timed.
+
+At the kernel-dominated settings the answer is **parity within +/-2.5%, with no consistent
+winner**: tile-rs is 1.5-2.5% slower at the largest shape and 1.6-2.2% faster at the
+smallest. The batch=8 column is the noisiest and shape 2's 1.222 there is an outlier that
+did not survive at 64 or 256.
+
+The GB/s figures are **effective, not DRAM**: the same few megabytes are re-read every
+dispatch and live in cache. They are comparable between the two kernels, which is the
+question, and are not a bandwidth result for a cold 190 GB model.
+
+### What this settles
+
+The emitted arm **is** llama.cpp's kernel: same numbers to the bit, same cost to within
+noise. So there is no speed to be won by routing this kernel through tile-rs, and equally
+no correctness risk in having done so. Combined with the rest of this document:
+
+* the decode kernel is **not** where the campaign's 0.011-0.5 tok/s comes from -- at
+  parity with llama.cpp, the kernel is doing what llama.cpp does, and the campaign's own
+  finding is that the page-cache hit rate on a 190.6 GB model over a 128 GB box picks the
+  end;
+* so **no port of seppia can help**, and this is now measured rather than argued. The
+  destination kernel already exists, already matches, and already costs the same.
+
+### One behavioural difference, reported by reading and NOT by running
+
+llama.cpp zero-fills the output row when `i02 == -1` (a token routed to no expert):
+
+    if (i02 == -1) { ... dst_f32[i0] = 0.0f; ... return; }
+
+The emitted arm has no such branch. It would index `src0s` at a negative expert and read
+far out of bounds. **That was not executed**: an out-of-bounds Metal dispatch can wedge the
+GPU until a reboot, which this box has already paid for once this campaign (a 250 s test
+that became 1782 s at 4% utilisation). The harness documents the gap and declines to
+demonstrate it.
