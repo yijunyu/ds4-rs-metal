@@ -3556,6 +3556,91 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "I quoted a cache-hit percentage derived by dividing today's measured rate by the volume's LARGE-SEQUENTIAL throughput, which this loader does not achieve, and I quoted a range that omitted the unfavourable end round 1 had already measured; separately I wrote a 20-task run's only copy into the session scratchpad",
+      "attempts": [
+        {
+          "action": "read ROUND1-FINDING.md, re-derived the hit rate with the throughput measured FOR THIS LOADER, restated the range to include round 1's cold figure, and restarted the capability set to a durable in-repo path per arm",
+          "rationale": "a rate divided by the wrong device rate yields a plausible percentage, and an artifact in a scratchpad is not evidence",
+          "predicted": {
+            "band": [
+              0.011,
+              0.5
+            ],
+            "basis": "round 1 measured this loader at 40 MB/s with 31 KB transfers, not the 242 MB/s I divided by",
+            "claim": "the warm 0.4-0.5 figure is cache-dominated rather than a streaming rate, so the honest range is wider and worse at one end",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the hit rate is far higher than I said: the warm figure is cache, not streaming",
+              "F2 the range I quoted omitted a measured end",
+              "F3 the complete-engine ceiling changes: the two regimes are not separable after all",
+              "F4 the capability cost estimate collapses with the corrected rate"
+            ],
+            "magnitude": 0.5,
+            "metric": "single-stream decode tok/s, Inkling-2-Small"
+          },
+          "observed": {
+            "delta": "no change to any measured rate; the DERIVED quantities change -- implied cache hit 87% -> 95-98%, and the quoted range 32x-13x -> 590x-13x",
+            "instrument": "arithmetic over four measured inputs: 3.8486 GB/token from the GGUF, 40 MB/s at 31 KB/transfer from round 1's iostat, 242 MB/s large-sequential from my own earlier measurement, and today's 0.2 and 0.4-0.5 tok/s",
+            "kpi_deterministic": false,
+            "measured": {
+              "implied_hit_at_242MBps_WRONG_DIVISOR": {
+                "0.5": 0.874
+              },
+              "implied_hit_at_40MBps": {
+                "0.2": 0.948,
+                "0.4": 0.974,
+                "0.5": 0.979
+              },
+              "range_corrected": [
+                0.011,
+                0.5
+              ],
+              "read_size_lever": {
+                "llama_cpp": "31 KB/transfer -> 40 MB/s",
+                "retired_streaming_engine": "4 MiB regions -> 500-600 MB/s"
+              },
+              "round1_cold_measured_tok_s": 0.011,
+              "round1_cold_shortfall_x": 590,
+              "shortfall_corrected_x": [
+                590,
+                13
+              ]
+            },
+            "metric": "single-stream decode tok/s, Inkling-2-Small",
+            "n": 3,
+            "observed_not_claimed": [
+              "A SECOND ERROR, UNRELATED AND MINE: the capability run's only copy was in the session scratchpad, which was CLEARED mid-run, taking the result JSON and both logs; the runner died writing to a vanished path. ~50 minutes of compute and three scored tasks lost. The two rows I had quoted survived only as committed prose, so they can never be audited. A memory entry already recorded this exact failure from an earlier campaign and I used the scratchpad anyway",
+              "the set is restarted from scratch to runs/small_cap_20261208_udiq2xxs.json, in the repository beside its claim, with the per-arm naming the cross-session handoff asked for",
+              "READ SIZE is a real lever (31 KB vs 4 MiB, 12-15x) but it is SUBORDINATE to cache capacity: once the cache absorbs ~98%, granularity stops setting the rate. It dominates cold; the cache dominates warm"
+            ],
+            "realised": [
+              "F1 fires: divided by the throughput measured FOR THIS LOADER, the implied hit is 95-98%, not the 87% I quoted. So the warm figure is a nearly-fully-cached rate on short repetitive tasks that re-select the same experts, and does not generalise to a long or diverse generation",
+              "F2 fires: round 1 had already measured the cold end at 0.011 tok/s (384 tokens in ~10 h), which is 590x short. I had been quoting 32x-13x -- the favourable half of a range already measured in full"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: still 0 -- both registered falsifiers that fired were mine to find, and the two that did not fire were checked rather than assumed",
+            "unrealised": [
+              "F3 does not fire: the corrected complete-engine ceiling of 0.15-0.17 stands, because its arithmetic used 242 MB/s with a ~115 GB cache, which is the right rate for an engine issuing 4 MiB reads. The two regimes are separable",
+              "F4 does not fire: the capability cost estimate rests on the regime in use, 16.8 min a task measured three times on exactly these short tasks. The set is cheap because the tasks are short, not because the model is fast"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 0.5,
+            "verdict": "partial",
+            "what_it_changes": "every rate statement in this campaign now carries its cache regime, and the quoted shortfall is 590x-13x rather than the favourable half of it. No measured value changed; two derived ones were wrong"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 46
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
