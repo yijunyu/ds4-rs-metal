@@ -2028,6 +2028,85 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "every layer measurement landed at the device's single-stream rate, and it had never been established whether that rate is the device or merely one reader; the engine already issues eight independent per-expert views, so concurrency was the last plausible lever",
+      "attempts": [
+        {
+          "action": "measured aggregate cold read throughput at one, two, four and eight concurrent streams over regions of two shards no earlier round had touched, with a sacrificial read first and the moved byte count confirmed from the tool",
+          "rationale": "if the aggregate rose, the token time would fall in proportion and a parallel-faulting engine change would be the largest lever this campaign has found; if it did not, the storage ceiling becomes an upper bound and the campaign has its answer",
+          "predicted": {
+            "band": [
+              400.0,
+              550.0
+            ],
+            "basis": "a single stream measured 242-249 MB/s cold, well below what this class of interface can carry, which suggests a queue or per-stream limit rather than a saturated device",
+            "claim": "several concurrent readers raise the aggregate rate, the cap being the link rather than the media",
+            "direction": "up",
+            "falsifiers": [
+              "F1 flat at about 250 MB/s throughout: the device is saturated by one reader, 177 MB/s is the floor and no engine change touches it",
+              "F2 worse with concurrency: the media seeks, pointing at a spinning array and making the per-expert scatter actively harmful",
+              "F3 fourfold or more: parallel faulting is the largest lever found here and the engine should issue its eight views concurrently"
+            ],
+            "magnitude": 475.0,
+            "metric": "aggregate_MB_s_by_concurrency"
+          },
+          "observed": {
+            "delta": "the aggregate FALLS 17 per cent from one stream to two and is then flat, against a predicted doubling",
+            "instrument": "concurrent cold reads of untouched regions of two shards, aggregate computed from the wall time of the whole set and the byte count reported by the reader itself; a sacrificial read absorbs the idle-period cost",
+            "measured": {
+              "bytes_moved_matched_expected": true,
+              "device": "USB",
+              "eight_MB_s": 202,
+              "engine_rate_MB_s": 177,
+              "engine_share_of_ceiling_pct": 73,
+              "four_MB_s": 202,
+              "internal_disk_free_GB": 88,
+              "model_GB": 190.6,
+              "one_stream_MB_s": 242,
+              "remaining_engine_headroom_x": 1.37,
+              "shortfall_at_ceiling_x": 103,
+              "tok_s_at_ceiling": 0.0629,
+              "tok_s_now": 0.046,
+              "token_s_at_ceiling": 15.9,
+              "token_s_now": 21.74,
+              "two_MB_s": 204
+            },
+            "metric": "aggregate_MB_s_by_concurrency",
+            "n": 4,
+            "observed_not_claimed": [
+              "a first attempt was DISCARDED rather than interpreted: its single-stream figure of 10,228 MB/s is impossible for this interface, so the region was cached or the read never happened, and its two-stream figure spent most of its twelve seconds on the one-off idle-period cost. The redo confirms the moved bytes from the tool itself",
+              "the device cannot be swapped on this machine: the model is 190.6 GB and the fast internal disk has 88 GB free of 926, so it cannot hold the model at all",
+              "all remaining engine headroom together is 1.37x, since the engine reads at 73 per cent of the ceiling; spending it would still leave the target 103x away",
+              "the campaign's verdict is now complete with three measured walls, none of them the engine: no quantisation of this model is resident in 137 GB, the streaming device is saturated at 242 MB/s under any access pattern, and a token needs 3.85 GB of expert weights"
+            ],
+            "realised": [
+              "F1 FIRES, with a touch of F2: one reader already saturates the device, and concurrency costs 17 per cent before going flat, which is what an array that seeks looks like",
+              "the storage ceiling is therefore an UPPER BOUND: 3.85 GB a token at 242 MB/s is 15.9 s, so 0.063 tok/s is the most this model can do on this machine however the engine is written"
+            ],
+            "sd": 1.2,
+            "se": null,
+            "streak_note": "recounted by hand: the streak was 0 for the preceding four rounds, and this round's own prediction is refuted, so it becomes 1 -- though what it refutes is a hoped-for lever, and the round settles the question it was asked",
+            "t": null,
+            "unrealised": [
+              "the predicted doubling is refuted",
+              "parallel faulting is not a lever and will not be written"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": 202.0,
+            "verdict": "no-effect",
+            "what_it_changes": "the last plausible engine lever is closed, and the KPI acquires an upper bound rather than only a measurement: 0.063 tok/s for this model on this machine, against a measured 0.046 and a target of 6.49"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 27
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
