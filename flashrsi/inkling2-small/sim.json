@@ -5526,6 +5526,106 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 66's flat per-layer time was arithmetically identical to a flat byte rate, so its serial-floor conclusion was one of two readings of one set of numbers, and the two straddle the target",
+      "attempts": [
+        {
+          "action": "ran the discriminating experiment: same host, same quant family, same layer count, half the bytes -- Qwen3-4B-IQ4_XS against the 8B control -- after verifying the 4B's layer count from its own metadata rather than from its name",
+          "rationale": "a per-layer cost predicts the same rate for both models and a per-byte cost predicts double, so one measurement separates hypotheses that differ by 1.6x on the campaign's headline answer",
+          "predicted": {
+            "band": [
+              4.6,
+              6.2
+            ],
+            "basis": "decode reaches 24.9 GB/s where memcpy reaches 103 at the same threads, so whatever binds is not DRAM, and a per-layer cost is the natural shape for something that binds at 8 threads and then degrades",
+            "claim": "per-layer cost dominates, so the 4B runs at the same rate as the 8B despite half the bytes",
+            "confidence": 0.55,
+            "direction": "flat",
+            "falsifiers": [
+              "F1a within 15 percent of 5.4: per-layer cost dominates, implied Small about 4.1 tok/s, target missed",
+              "F1b within 15 percent of 11.0: per-byte cost dominates, implied Small about 6.5 tok/s, target live",
+              "F1c between 7 and 9: both costs material, needs a third model size before any verdict"
+            ],
+            "magnitude": 5.4,
+            "metric": "Qwen3-4B-IQ4_XS tg128 at 16 threads, tok/s",
+            "stated_confound": "the 4B is 2.115 GiB against a 560 MiB L3, so caching can only favour F1b; a flat result is conclusive and a fast one is suggestive"
+          },
+          "observed": {
+            "delta": "3.7x above even the optimistic hypothesis and outside every band stated in advance, so neither hypothesis is confirmed and something unmodelled dominates",
+            "instrument": "llama-bench tg128, 3 repetitions, four thread counts, same socket pinning and same binary as the 8B control; the 4B's layer count read from its own GGUF metadata as pre-registered; file verified against its published sha256 before use",
+            "kpi_deterministic": false,
+            "measured": {
+              "achieved_gbs_4b": 92.1,
+              "achieved_gbs_8b": 24.9,
+              "bytes_ratio": 2.02,
+              "embedding_length_4b": 2560,
+              "embedding_length_8b": 4096,
+              "file_sizes": {
+                "4b": 2270752032,
+                "8b": 4581287744
+              },
+              "l3_available_under_pinning_mib": 140,
+              "layer_count_check": "qwen3.block_count = 36, equal to the 8B control, so the controlled comparison holds as designed",
+              "memcpy_gbs_at_8_threads": 103.1,
+              "params": {
+                "4b": "4.02 B",
+                "8b": "8.19 B"
+              },
+              "ratio_at_16_threads": 7.47,
+              "scaling_8_to_16_threads": {
+                "4b": 1.47,
+                "8b": 1.02
+              },
+              "tok_s_4b": {
+                "16": 40.57,
+                "24": 46.15,
+                "32": 42.79,
+                "8": 27.61
+              },
+              "tok_s_8b_same_config": {
+                "16": 5.43,
+                "24": 5.4,
+                "32": 5.27,
+                "8": 5.3
+              },
+              "unexplained_factor": 3.7
+            },
+            "metric": "Qwen3-4B-IQ4_XS tg128 at 16 threads, tok/s",
+            "n": 4,
+            "observed_not_claimed": [
+              "THE 8B MEASUREMENT IS NOW UNDER SUSPICION, AND WITH IT EVERY ESTIMATE THIS CAMPAIGN HAS BUILT ON IT. Rounds 61 through 66 all rest on the 8B's 5.4 tok/s. If that figure is an artefact, the ceilings of 4.07 and 4.6 tok/s and the entire synchronisation-wall story are artefacts too",
+              "THE LEADING NEW HYPOTHESIS, to be tested rather than asserted: the larger file's page-cache pages are scattered across the host's eight NUMA nodes by whichever cores wrote them during download, while compute was pinned to nodes 0 and 1, so most reads were remote. That predicts the 8B should speed up when the memory binding is removed, and it is cheap to test",
+              "an alternative worth keeping open: at 4.58 GB with 4 KiB pages the 8B walks over a million pages per token, so TLB pressure scales with model size in a way a byte rate does not capture. That would also produce a size-dependent wall, and it would NOT be fixed by removing the binding, so the two hypotheses are distinguishable by the same experiment",
+              "this round is recorded as inconclusive rather than as a refutation of anything, because a result outside every stated band means the model space was wrong, not that one member of it lost"
+            ],
+            "realised": [
+              "NONE of F1a, F1b or F1c fires. 40.57 against bands of 4.6-6.2, 9.4-12.7 and 7-9. The result is 3.7x above the most optimistic hypothesis stated, which is the cleanest kind of surprise: every outcome I had imagined was wrong in the same direction",
+              "THE PRE-REGISTERED CHECK PAID OFF AND THE EXPERIMENT IS VALID AS DESIGNED: the 4B's own metadata reports 36 layers, equal to the control, so bytes were halved with depth held fixed and the comparison is the controlled one it was meant to be",
+              "THE CONFOUND I NAMED CANNOT EXPLAIN IT: pinned to two nodes the run has 140 MiB of L3, and the model is 2.115 GiB, so caching cannot deliver 92 GB/s. The explanation I prepared is ruled out by the figure I prepared it against",
+              "THE SCALING SHAPES DIFFER, WHICH IS THE REAL CLUE: from 8 to 16 threads the 4B gains 1.47x and the 8B gains 1.02x. The 8B stops scaling at 8 threads while the 4B continues to 24, so the 8B meets a wall that is a function of model SIZE and is not a byte rate, since the 4B reaches 92 GB/s on the same code"
+            ],
+            "sd": null,
+            "se": 0.35,
+            "streak_note": "recounted by hand: 1. Every falsifier stated failed to fire, which counts against the round's whole model space rather than one branch",
+            "unrealised": [
+              "F1a, F1b and F1c all fail to fire"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": 40.57,
+            "verdict": "inconclusive",
+            "what_it_changes": "the campaign's estimate for the resident measurement is suspended rather than revised. The 4B shows this host can decode at 92 GB/s effective and 46 tok/s on a 2 GB model, which is nowhere near the picture rounds 61-66 drew, so the next step is not a new estimate but an audit of the 8B measurement those estimates were built on"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 67
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
