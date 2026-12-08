@@ -2192,6 +2192,91 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "every rate in this campaign was measured on one cold region in isolation, while a real decode streams 3.85 GB a token continuously, so if the sustained rate were lower the floor would be optimistic in exactly the direction that flatters the verdict",
+      "attempts": [
+        {
+          "action": "ran seven whole layers back to back in one process, the first sacrificial, each on a set of eight experts checked disjoint before the run, and tested the series for a trend rather than reading it by eye",
+          "rationale": "a ceiling claim must be measured in the regime it describes; and the one regime the campaign had never entered was the only one a real decode actually lives in",
+          "predicted": {
+            "band": [
+              380.0,
+              480.0
+            ],
+            "basis": "the reads are file-backed and evictable, so nothing accumulates that must be reclaimed; wired memory stayed between 2.4 and 4.5 GB across 117 GB of views in an earlier round",
+            "claim": "the sustained rate equals the isolated rate, so the token figure stands",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 climbing: sustained pressure costs something, the floor is worse than 21.66 s and the verdict must be restated upward",
+              "F2 falling: later layers are served from cache, so the expert sets are not as disjoint as intended and the run says nothing",
+              "F3 the first layer far above the rest: the one-off idle-period cost, absorbed by the sacrificial layer"
+            ],
+            "magnitude": 430.0,
+            "metric": "sustained_layer_ms_consecutive"
+          },
+          "observed": {
+            "delta": "0.4 ms from the isolated measurement, which is 0.01 of their combined standard error",
+            "instrument": "seven consecutive whole layers in one process on verified-disjoint expert sets, 56 distinct experts, none previously warmed; trend tested by least squares",
+            "measured": {
+              "aggregate_MB_s": 177,
+              "difference_in_combined_se": 0.01,
+              "difference_ms": 0.4,
+              "isolated_mean_ms": 430.4,
+              "isolated_n": 3,
+              "isolated_se": 16.1,
+              "layers_ms": [
+                393.1,
+                426.6,
+                471.4,
+                394.7,
+                391.0,
+                507.7
+              ],
+              "non_expert_model_GB": 5.9,
+              "per_token_arith_GFLOP": 8,
+              "sacrificial_ms": 11276.6,
+              "sustained_mean_ms": 430.8,
+              "sustained_n": 6,
+              "sustained_sd": 48.8,
+              "sustained_se": 19.9,
+              "token_s": 21.66,
+              "trend_se": 11.8,
+              "trend_slope_ms_per_layer": 11.1,
+              "trend_t": 0.94
+            },
+            "metric": "sustained_layer_ms_consecutive",
+            "n": 6,
+            "observed_not_claimed": [
+              "a precision point by arithmetic rather than measurement: 21.66 s a token is the EXPERT-STREAMING cost alone. The rest of the model is 5.9 GB -- attention projections, norms, embeddings, router -- which fits in memory and is read once rather than per token, and the arithmetic on top is about 8 GFLOP against a GPU of order 10 TFLOP/s, so under a millisecond",
+              "therefore 21.66 s is a FLOOR on time and 0.046 tok/s a CEILING on rate, which is the direction that does not flatter the verdict",
+              "the expert sets were checked disjoint programmatically before the run rather than assumed, and the trend was tested rather than eyeballed, because a flat-looking series of six with a spread of 49 ms could hide a real slope"
+            ],
+            "realised": [
+              "the prediction holds exactly: the sustained mean is 430.8 against 430.4 isolated, and the series has NO trend at t 0.94",
+              "F3 fired as designed and was absorbed by the sacrificial layer, a seventh sighting of the one-off cost",
+              "F1 and F2 did NOT fire, so the token figure stands as measured in the regime a real decode lives in"
+            ],
+            "sd": 48.8,
+            "se": 19.9,
+            "streak_note": "recounted by hand: the previous two rounds refuted their own point estimates making 2, and this round realises its prediction with nothing unrealised, so the streak returns to 0",
+            "t": 0.94,
+            "unrealised": [],
+            "unrealised_streak_by_hand": 0,
+            "value": 430.8,
+            "verdict": "no-effect",
+            "what_it_changes": "nothing in the numbers, and that is the result: the last unentered regime behaves like the others, so the verdict rests on no untested assumption. Nothing measurable remains under the present goal"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 29
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
