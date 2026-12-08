@@ -2590,6 +2590,93 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "three rounds in a row settled their question and were wrong about the mechanism, which is enough to ask for a pattern; the memory exists so a later round does not re-apply a wrong cause, and a bias in my own prediction-making would be exactly such a cause",
+      "attempts": [
+        {
+          "action": "fixed the classification rule before looking, counted predicted direction against observed verdict and predicted magnitude against observed value over all rounds, then -- on finding the count could not see mechanism at all -- replaced it with a count of rounds that kept some claim and had another refuted, and measured the run lengths",
+          "rationale": "a suspected bias in the predictor is worth measuring before correcting, because correcting one that is not there makes every later prediction worse",
+          "predicted": {
+            "band": [
+              50.0,
+              80.0
+            ],
+            "basis": "three consecutive rounds predicted an effect or an insufficiency and found neither",
+            "claim": "I lean toward predicting that a lever exists, so appreciably more than half the directional predictions came back no-effect",
+            "direction": "up",
+            "falsifiers": [
+              "F1 most directional predictions came back no-effect: the lean is real and future rounds should shade toward no lever until shown",
+              "F2 they mostly came back with the predicted effect: no lean, and the three rounds were a run",
+              "F3 the counts are close: nothing to act on",
+              "F4 the lean runs the other way: I under-predict effects, the costlier bias, since it skips levers that exist"
+            ],
+            "magnitude": 60.0,
+            "metric": "share_of_directional_predictions_returning_no_effect"
+          },
+          "observed": {
+            "delta": "23 per cent against a predicted 60, and contradicted twice over by the direction mix and the magnitude ratio",
+            "instrument": "mechanical count over all 34 attempts, rule fixed in advance, no round reclassified by hand; magnitudes compared only where both numbers exist",
+            "measured": {
+              "direction_down": 8,
+              "direction_flat": 15,
+              "direction_none": 6,
+              "direction_up": 5,
+              "directional_improved": 2,
+              "directional_inconclusive": 2,
+              "directional_no_effect": 3,
+              "directional_partial": 3,
+              "directional_regressed": 3,
+              "directional_total": 13,
+              "longest_run": 14,
+              "magnitude_pairs": 26,
+              "median_ratio_pred_over_obs": 0.92,
+              "predicted_above_observed": 9,
+              "predicted_below_observed": 16,
+              "refutation_run_lengths": [
+                3,
+                4,
+                14,
+                1,
+                2,
+                3
+              ],
+              "rounds_all_kept": 7,
+              "rounds_mixed_kept_and_refuted": 27,
+              "rounds_no_claims": 0
+            },
+            "metric": "share_of_directional_predictions_returning_no_effect",
+            "n": 34,
+            "observed_not_claimed": [
+              "THE INSTRUMENT I BUILT COULD NOT SEE WHAT PROMPTED IT: the three misses were about mechanism, and mechanism is recorded in neither direction nor magnitude. It was replaced with a count that can -- 27 of 34 rounds kept some named claim and had another refuted",
+              "the run that prompted this round is ORDINARY: the refutation runs are 3, 4, 14, 1, 2, 3, so a run of three is unremarkable and noticing it was pattern-finding in noise. The right action is none, recorded so a later round does not correct a bias that is not there",
+              "the proportion worth keeping: 79 per cent of rounds were partly wrong about mechanism while settling the question they asked. That is not a defect but what a prediction discipline looks like when its predictions are specific enough to be wrong; a campaign always fully right would be predicting what it already knew"
+            ],
+            "realised": [
+              "F2 fires: there is no lean, and the three rounds were a run",
+              "the suspicion is contradicted twice over -- 44 per cent of rounds predicted flat outright, and the magnitude estimates are near-unbiased and slightly LOW, median ratio 0.92, not inflated"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 3 after the previous round, and this round's prediction is refuted too, so 4. Measured in the same round: a run of 4 is ordinary here, the longest in this campaign being 14, so the streak is not itself a signal",
+            "unrealised": [
+              "the prediction is refuted: 23 per cent against a predicted 60"
+            ],
+            "unrealised_streak_by_hand": 4,
+            "value": 23.0,
+            "verdict": "no-effect",
+            "what_it_changes": "nothing in how future rounds should predict, which is the result: a suspected bias was measured and found absent, so no correction is applied"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 34
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
