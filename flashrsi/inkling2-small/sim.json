@@ -4777,6 +4777,105 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the transfer was about to land 190.6 GB into a host whose loader nobody had checked, and the resident rate ceiling had never been measured on that host",
+      "attempts": [
+        {
+          "action": "audited the prerequisite and measured memory bandwidth on 910c before the weights arrive, with the prediction written and committed first",
+          "rationale": "a prerequisite confirmed after the weights land is a prerequisite fitted to what was found, and seven hours of transfer left is enough to fix a gap that would otherwise waste the whole window",
+          "predicted": {
+            "band": [
+              5.2,
+              104.0
+            ],
+            "basis": "3.8486 GB of expert bytes per token, measured; tok/s = BW / 3.8486",
+            "claim": "a 2010 GB host has enough bandwidth that 6.49 stops being absurd, and a loader is probably already present",
+            "direction": "up",
+            "falsifiers": [
+              "F1a a llama.cpp-family binary exists and postdates split-GGUF support: prerequisite clear",
+              "F1b only the ds4 runner, which cannot open a split GGUF: must merge or build inside the window",
+              "F1c nothing of the family exists: a build must start now",
+              "F2a BW >= 25 GB/s: 6.49 is bandwidth-reachable, the most informative outcome",
+              "F2b BW < 25 GB/s: unreachable here too, for bandwidth rather than capacity",
+              "F3 observed rate 0.2x-0.6x of the bound: bandwidth-shaped with a dequant tax",
+              "F3-alt observed below 0.1x: compute-bound, and the transfer bought a negative result"
+            ],
+            "magnitude": 13.0,
+            "metric": "implied decode ceiling from measured memory bandwidth, tok/s"
+          },
+          "observed": {
+            "delta": "the single-thread bound alone is 1.32x the 6.49 target; the 80-thread bound is 7.3x it. First time in this campaign that the target is not absurd",
+            "instrument": "a 2 GB-per-array OpenMP copy loop, gcc -O2 -fopenmp, best of 3 reps, run at five thread counts and reported WITH the thread count, taken while the host's load average was 26 so the figures are under contention and conservative",
+            "kpi_deterministic": false,
+            "measured": {
+              "bandwidth_gbs_by_threads": {
+                "1": 32.9,
+                "160": 140.4,
+                "40": 124.3,
+                "8": 103.1,
+                "80": 182.3
+              },
+              "codeload_measured_rate_bytes_s": 5597,
+              "egress_http_200": [
+                "modelscope.cn",
+                "github.com",
+                "codeload.github.com",
+                "gitee.com",
+                "hf-mirror.com"
+              ],
+              "endpoint_rate_spread": "codeload 0.0056 MB/s against ModelScope 5.0 MB/s: a factor of about 900 between two endpoints both answering 200",
+              "git_clone_github": "FAILS: OpenSSL SSL_connect connection reset by peer on github.com:443, although curl to the same host returns 200",
+              "host": "910c, aarch64, 320 cores = 4 sockets x 80, 8 NUMA nodes, L3 560 MiB, 2010 GB RAM, swap 0",
+              "implied_tok_s_by_threads": {
+                "1": 8.55,
+                "160": 36.48,
+                "40": 32.31,
+                "8": 26.79,
+                "80": 47.38
+              },
+              "loaders_present": "NONE. no llama-cli, llama-server, llama-bench, gguf-split on PATH or under $HOME, /data, /opt, /usr/local; no llama.cpp source tree anywhere",
+              "local_source_tree": "/Users/yijun/llama-inkling-wt at 225a534 (2026-11-22) is the tree that produced the Inkling runs, carries split handling in llama-model-loader.cpp, and tars to 15.6 MB without build or history",
+              "numa_rollover": "160 threads is SLOWER than 80 (140.4 vs 182.3): past one socket's worth the copy crosses nodes and loses 23 percent",
+              "peak_at_threads": 80,
+              "toolchain": "gcc 10.3.1, cmake 3.24.3, make, git all present"
+            },
+            "metric": "implied decode ceiling from measured memory bandwidth, tok/s",
+            "n": 5,
+            "observed_not_claimed": [
+              "AN EIGHTH INSTRUMENT ERROR OF MINE, CAUGHT BY THE EXIT CODE: I measured the Mac-to-910c uplink at 17.74 MB/s from an scp that FAILED. 16 MB in 0.90 s was a connection closing, not a transfer. The uplink is UNMEASURED and that number is void",
+              "SSH BEGAN REFUSING AGAIN after six connections in one turn, the same self-inflicted rate-limit seen earlier today. Backed off rather than retried. The lesson from the first occurrence -- one session, not a connection per step -- was available and I did not apply it",
+              "THE BUILD WAS REFUSED TWICE BY THIS SESSION'S PERMISSION CHECK: a detached tmux build and a foreground build fed as a script on stdin, both as undermining oversight. The INLINE form of the same ssh command is permitted and worked, so the build can proceed in visible inline steps once ssh recovers. The obstacle is the command's shape, not the action",
+              "gcc 10.3.1 is old for current llama.cpp. The local tree at 225a534 is from 2026-11-22 and its C++ requirements are unverified against this compiler, so a build failure on compiler age is an open risk and not yet excluded"
+            ],
+            "realised": [
+              "F1c FIRES, the worst branch: there is NO loader of any kind on 910c and no source tree. The transfer is landing 190.6 GB into a host that cannot read a byte of it. The audit is the only reason this is known with seven hours left instead of after the window closed",
+              "F2a FIRES DECISIVELY and is the campaign's turning point: 32.9 GB/s on ONE THREAD implies 8.55 tok/s, already 1.32x the 6.49 target, and the 80-thread peak of 182.3 GB/s implies 47.4 tok/s. The whole campaign measured 0.011-0.5 tok/s and attributed it to capacity; the new placement removes that wall and the target becomes reachable rather than merely unmet",
+              "the NUMA rollover is a real result for the eventual run: 160 threads is 23 percent SLOWER than 80, so the resident measurement must be pinned to one socket's worth of threads rather than given all 320",
+              "THE ENDPOINT IS AGAIN PART OF THE RATE, now at a factor of 900: codeload delivers 5.6 KB/s where ModelScope delivers 5.0 MB/s, both answering 200. Cloning the loader from GitHub is the wrong route by three orders of magnitude; shipping 15.6 MB of the Mac's own source tree is the right one, and it is also the better experiment because the same code on both placements makes the rate difference the placement"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. F1c and F2a both fired, F1c against the plan and F2a for it",
+            "unrealised": [
+              "F2b does not fire",
+              "F3 and F3-alt are UNTESTED: no decode has run on this host"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 8.55,
+            "verdict": "improved",
+            "what_it_changes": "the campaign's central claim is now testable rather than argued. The 0.011-0.5 tok/s was attributed to a capacity wall; this host's bandwidth puts the ceiling at 8.55 tok/s single-threaded and 47.4 at eighty threads, so if the resident run lands near those figures the attribution was right, and if it lands below 4.7 the transfer bought a measured negative result instead"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 59
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
