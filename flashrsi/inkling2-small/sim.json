@@ -3824,6 +3824,95 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the handoff left the two Mini arms' fp1 difference attributed to either fine-tune or quantisation and marked it unmeasured; I proposed a third cause from a loader warning and, one slice later, described that inference as a measured fact",
+      "attempts": [
+        {
+          "action": "read the stop metadata out of all three files, then read the code at the warning site",
+          "rationale": "both arms' files are on this disk and reading their key-value blocks costs nothing from a contended machine",
+          "predicted": {
+            "band": [
+              0.0,
+              1.0
+            ],
+            "basis": "the Small file declares an EOS that is also its BOS and no EOG set, and the loader warns about it",
+            "claim": "the tokenizer metadata differs and the non-terminating arm is the one missing an end-of-generation set",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 Uncensored lacks EOG and mainline has it: the cause is metadata, not fine-tune or quantisation",
+              "F2 both lack it: a shared hazard that cannot explain the DIFFERENCE",
+              "F3 both have it: the defect is specific to Small",
+              "F4 they differ in EOS id but both have EOG: a special-token mismatch rather than a missing set"
+            ],
+            "magnitude": 1.0,
+            "metric": "cause of the fp1 non-termination difference between the two Mini arms"
+          },
+          "observed": {
+            "delta": "prediction refuted, and the mechanism behind it withdrawn",
+            "instrument": "a sequential read of each file's key-value block (no model load, no page-cache cost), then the loader's source at the line that emits the warning",
+            "kpi_deterministic": true,
+            "measured": {
+              "loader_code": "if (special_eos_id != NULL && eog.count(eos)==0) { eog.insert(eos); WARN(...); } -- a sanity check that REPAIRS then warns",
+              "mini_mainline_fp1_pass": {
+                "bos": null,
+                "eog": null,
+                "eos": 200006,
+                "eot": 200006,
+                "kv": 63,
+                "pre": "inkling2"
+              },
+              "mini_uncensored_fp1_never_ends": {
+                "bos": null,
+                "eog": null,
+                "eos": 200006,
+                "eot": 200006,
+                "kv": 62,
+                "pre": "inkling2"
+              },
+              "small": {
+                "bos": 200006,
+                "eog": null,
+                "eos": 200006,
+                "eot": null,
+                "kv": 73,
+                "pre": "gpt-4o"
+              }
+            },
+            "metric": "cause of the fp1 non-termination difference between the two Mini arms",
+            "n": 3,
+            "observed_not_claimed": [
+              "SURVIVING AND ARGUABLY MORE SERIOUS: the Small file's pre-tokenizer is the generic 'gpt-4o' where both sibling files from the same publisher declare the model's own 'inkling2', and NO sanity check repairs that. A pre-tokenizer chooses the regex that splits text before token lookup, so it affects every prompt and answer rather than only stopping",
+              "NOT claimed to change any result: establishing that needs a run comparing --override-kv tokenizer.ggml.pre=str:inkling2 against the file as shipped, which the contended machine cannot give today",
+              "Small declaring no end-of-turn id and making its end-of-sequence id double as beginning-of-sequence is, after the sanity check, untidy rather than harmful"
+            ],
+            "realised": [
+              "F2 fires: the two Mini arms are IDENTICAL in every stop field, so tokenizer metadata cannot explain their fp1 difference. The handoff's caveat stands exactly as written",
+              "AND THE CODE REFUTES MY OWN MECHANISM: the warning site inserts the EOS id into the end-of-generation set and then warns, so after load the model CAN stop on it. The mechanism proposed two rounds ago and called measured one round ago is WITHDRAWN",
+              "my error has a name in my own notes: I read the failure's LABEL, the warning text, and inferred a consequence without reading the code that emits it. The measured facts were the file's keys; the consequence was never measured"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 2. Round 47's prediction failed environmentally and this one was refuted outright. On the strict reading that is the stop rule's second clause; I report it rather than lean on it, since the campaign is already stopped on clause three and this round did produce measured file contents",
+            "unrealised": [
+              "F1, F3 and F4 do not fire",
+              "the prediction that metadata explains the arm difference is refuted"
+            ],
+            "unrealised_streak_by_hand": 2,
+            "value": 0.0,
+            "verdict": "regressed",
+            "what_it_changes": "two slices of mechanism are withdrawn, the fp1 cause returns to unmeasured as the handoff had it, and a different file-level difference -- the pre-tokenizer -- becomes the next thing worth measuring, with the A/B that would establish it named"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 48
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
