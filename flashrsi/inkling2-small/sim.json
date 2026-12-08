@@ -2354,6 +2354,78 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the per-round realised/unrealised arrays and the streak were filled and counted BY HAND all along, because the tool's headline never moved when a prediction was refuted; that suspicion had never been quantified, and a continuity instrument is what the next session is told to trust",
+      "attempts": [
+        {
+          "action": "counted the refuted claims and the prose deltas straight from sim.json, then read the SAME record with the installed binary and with one built from the tree, and compared the three accounts",
+          "rationale": "an instrument reporting a campaign's health is itself a measurement, and this one had never been checked against the record it summarises",
+          "predicted": {
+            "band": [
+              1.5,
+              4.0
+            ],
+            "basis": "the tool reported 2 unrealised where the hand-kept streak notes record far more, and its rule is visible in the source",
+            "claim": "the installed tool over-credits this campaign, because its rule reads the sign of a numeric delta and most rounds here measured a shape rather than a scalar",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the two binaries agree: the headline was right and the hand-counting was wasted effort",
+              "F2 the tree binary reports FEWER refutations: the uncommitted patch makes it worse, not better",
+              "F3 the discrepancy is small: the rule is imprecise but not misleading"
+            ],
+            "magnitude": 2.0,
+            "metric": "prediction_accuracy_as_reported_vs_as_recorded"
+          },
+          "observed": {
+            "delta": "25 realised reported against 6 recorded, a fourfold over-credit; 2 unrealised reported against 21",
+            "instrument": "one sim.json of 31 attempts read three ways -- counted by hand, by the installed binary of 2026-12-03, and by a binary built from this tree",
+            "measured": {
+              "attempts": 31,
+              "hand_rounds_naming_refuted_claims": 24,
+              "hand_rounds_with_prose_delta": 24,
+              "installed_inconclusive": 4,
+              "installed_realised": 25,
+              "installed_unrealised": 2,
+              "overcredit_factor": 4.2,
+              "tree_inconclusive": 4,
+              "tree_realised": 6,
+              "tree_unrealised": 21
+            },
+            "metric": "prediction_accuracy_as_reported_vs_as_recorded",
+            "n": 31,
+            "observed_not_claimed": [
+              "A PROBE OF MINE COULD NOT FIRE: searching the installed binary's strings for the patch's identifiers returned 0, and that was offered as evidence of absence -- but the same probe returns 0 for the binary that demonstrably contains the patch. The conclusion was right and its evidence worthless, which is the more dangerous of the two. What settled it was reading one record with both binaries",
+              "the fix already exists UNCOMMITTED in another lane's working tree, and its own comment states the principle: an instrument that over-credits is worse than one that says nothing. It is neither built nor installed, so nothing reads it",
+              "it is deliberately NOT installed here: ~/.local/bin/crsi is shared by every lane, so installing it changes every campaign's reported numbers, and it would ship another lane's uncommitted code. Operator's call",
+              "NO MEASURED NUMBER of this campaign changes, because every rate, error and verdict was measured and recorded here rather than read off the tool's summary"
+            ],
+            "realised": [
+              "the prediction holds and the magnitude is worse than predicted: the over-credit is 4.2x, not 2x",
+              "the cause is as stated: the installed rule tests the sign of a numeric delta, and 24 of 31 rounds here have a delta that is a sentence because they measured a shape or a contradiction. Unreadable was scored as confirmed",
+              "none of F1, F2 or F3 fires: the binaries disagree widely, the tree binary reports MORE refutations, and the discrepancy is large enough to mislead"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0 for the previous two rounds, and this round's magnitude is refuted (4.2x against a predicted 2x), so it becomes 1. By the tool's own corrected count this campaign stands at 6 realised of 31",
+            "unrealised": [
+              "the predicted magnitude of about 2x understated it by half"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": 6.0,
+            "verdict": "regressed",
+            "what_it_changes": "how this campaign's prediction accuracy must be quoted: 6 of 31 realised, 21 refuted, 4 inconclusive -- not the 25 of 31 the installed tool displays. A campaign wrong far more often than right still reached a settled verdict, because each refutation was recorded and acted on rather than averaged away"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 31
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
