@@ -1253,7 +1253,7 @@
               "cold_ms": 8891.3,
               "effective_MB_s": 4.9,
               "finite_outputs": "18432/18432",
-              "maxrel_vs_validated_kernel_on_real_weights": 9.72e-6,
+              "maxrel_vs_validated_kernel_on_real_weights": 9.72e-06,
               "probe_MB_s_same_size": 142,
               "warm_ms": 0.9
             },
@@ -1746,8 +1746,8 @@
               "grid_bytes_cross_checked": 8192,
               "grid_entries": 1024,
               "real_finite": 9216,
-              "real_maxabs": 7.45e-9,
-              "real_maxrel": 2.9e-6,
+              "real_maxabs": 7.45e-09,
+              "real_maxrel": 2.9e-06,
               "real_nonzero": 9216,
               "real_outputs": 9216,
               "synthetic_maxrel": 0.000829
@@ -1815,14 +1815,14 @@
               "bound": 0.005,
               "first_attempt_gpu_over_ref": 2.0,
               "first_attempt_real_maxrel": 1.0,
-              "iq2_s_real_maxrel_rechecked": 2.896e-6,
-              "model_width_maxrel": 6.81e-7,
+              "iq2_s_real_maxrel_rechecked": 2.896e-06,
+              "model_width_maxrel": 6.81e-07,
               "real_finite": 4608,
-              "real_maxrel": 2.61e-7,
+              "real_maxrel": 2.61e-07,
               "real_rows": 4608,
               "subnormal_scales_iq2_s_gate_up": "0/20000",
               "subnormal_scales_iq4_xs_down": "19999/20000",
-              "synthetic_maxrel": 3.12e-6
+              "synthetic_maxrel": 3.12e-06
             },
             "metric": "iq4_xs_maxrel_vs_host_dequantisation",
             "n": 3,
@@ -1843,7 +1843,7 @@
             "t": null,
             "unrealised": [],
             "unrealised_streak_by_hand": 0,
-            "value": 2.6e-7,
+            "value": 2.6e-07,
             "verdict": "improved",
             "what_it_changes": "every expert tensor the model has can now be read by an addressed kernel over per-expert views, which is what an end-to-end token needs. The floor it will confirm is unchanged at 19 to 23 seconds a token"
           },
@@ -3669,7 +3669,7 @@
           },
           "observed": {
             "delta": "0",
-            "duplicate_round": "RENUMBERED 13 -> 47. This round duplicated work the parallel session had already done and committed: the quant ladder and the vision modality are both already in CLOSING-ANSWER.md. The entry is kept rather than deleted because the campaign records every selected attempt, and because a duplicate round is itself a finding about the process. Its one standing value is that it reached the same ladder and the same modality fact INDEPENDENTLY, from the repository listing rather than from their source -- a cross-check neither session asked for, and both agree.",
+            "duplicate_round": "RENUMBERED 13 -> 47 -> 9013, out of the live sequence for good. This round duplicated work the parallel session had already done and committed: the quant ladder and the vision modality are both already in CLOSING-ANSWER.md. The entry is kept rather than deleted because the campaign records every selected attempt, and because a duplicate round is itself a finding about the process. History: taken as round 13 on 2026-12-08 by the session holding /Users/yijun/ds4-rs-metal, which had read git log only once at session start and so did not see that the owning session recorded rounds 13-46 overnight. Renumbered 13 -> 47 at 10:13Z (c8a9388) to the then-next-free number. The owning session then committed its own round 47 at 11:05Z (f597db5), 48 at 11:30Z (a6f4d67) and 49 at 11:37Z (1efb1b9), so 47 collided too. Parked at 9013 -- deliberately outside any sequence a live round will reach -- instead of guessing a third next-free number against a session that is still recording. 9013 reads as 'the round-13 duplicate'; it is not a 9013th round. Also recorded here rather than in provenance because provenance is a TYPED struct in crsi's writer: the renumbered_from field added by hand at c8a9388 was silently dropped by the very next `crsi sim record` (f597db5 rewrote the whole file through the serializer). observed is a free-form map and survives. Do not annotate sim.json outside the fields crsi's schema knows.",
             "instrument": "the repository file listing with blob sizes, summed per quant folder; required to agree with the one byte-verified local file before any other figure from it was used. Folder names were NOT trusted as content, per the rule round 9 earned",
             "measured": {
               "ceiling_with_smallest_quant_tok_s": 0.209,
@@ -3721,7 +3721,7 @@
             "domain": "inkling2-small",
             "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
             "policy": "claude-opus-5",
-            "round": 47
+            "round": 9013
           },
           "source": "prospective",
           "scope": "domain"

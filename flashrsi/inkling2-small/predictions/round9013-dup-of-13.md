@@ -87,3 +87,28 @@ from the other session's source, and they agree:
   UD-IQ1_S gives a 0.209 tok/s ceiling and UD-IQ1_M 0.185, still 31x and 35x short.
 
 An independent agreement is worth something. It is worth much less than the round cost.
+
+# RENUMBERED AGAIN: 47 -> 9013, 2026-12-08 12:10Z
+
+47 was the next free number at 10:13Z. It stopped being free at 11:05Z, when the owning
+session committed its own round 47 (`f597db5`), then 48 (`a6f4d67`) and 49 (`1efb1b9`).
+So `provenance.round` 47 was held by two attempts: this redundant one and a real one.
+
+Parked at **9013**, deliberately outside any number a live round will reach. 9013 reads as
+"the round-13 duplicate"; it is not a 9013th round. Picking "the next free number" against
+a session that is still recording is a race, and I lost it twice -- first at 13, then at 47.
+The fix is not a better guess at the next free number; it is to leave the sequence.
+
+## A second thing this incident taught, which is not about numbering
+
+The annotation I added at `c8a9388` was `provenance.renumbered_from: 13`. It is gone.
+`provenance` is a TYPED struct in crsi's writer, so the very next `crsi sim record`
+round-tripped `sim.json` through the serializer (`f597db5`: 3774 insertions, 3678 deletions
+-- a whole-file rewrite) and dropped the field without a word. The note in `observed`
+survived, because `observed` is a free-form map.
+
+**Rule: do not annotate `sim.json` outside the fields crsi's schema knows.** A hand-added
+field in a typed position is not durable, and its disappearance is silent -- there is no
+error, no warning, and the commit that erases it looks like a normal round. Durable places
+for a cross-session note are a free-form map (`observed`), a file in `predictions/`,
+`meta.jsonl`, or a markdown file -- all of which are git-visible and tool-opaque.
