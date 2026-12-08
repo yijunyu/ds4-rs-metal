@@ -86,3 +86,59 @@ that also carries other tenants' multi-day jobs.
 - both arms pinned to the same socket with the same `-t`;
 - the transfer's rate is re-read after, since it shares nothing with the CPU but the record
   should show it was checked rather than assumed.
+
+---
+
+# CORRECTION to P2's table, written while the A/B arm is RUNNING and before its result exists
+
+The thread sweep on the crippled build finished and **invalidates P2's baseline**:
+
+| threads | tok/s |
+|---|---|
+| 1 | 1.23 |
+| 4 | 4.40 |
+| 8 | 4.52 |
+| 16 | 4.70 |
+| **24** | **4.76 — PEAK** |
+| 32 | 4.62 |
+| 48 | 4.39 |
+| 64 | 3.92 |
+| 80 | 2.84 |
+
+**Decode peaks at 24 threads, not 80.** At 80 it is 40% below peak. I had pinned to 80 because
+that is where *memcpy* peaked — **transferring a conclusion from one instrument to another**,
+the exact error this campaign keeps catching, and it cost 40% of the baseline.
+
+P3 is therefore **refuted on its own terms**: the prediction was that the peak would move by at
+most one grid step *between builds*; but the peak was never at 80 in the first place, so the
+quantity P3 compared was mis-sited. The sweep's value is the correction, not the comparison.
+
+## The corrected baseline, and why the threshold moves
+
+- corrected best rate: **4.76 tok/s** at 24 threads
+- achieved decode bandwidth: 4.76 x 4.577 GB = **21.8 GB/s**
+- implied Small rate before any flag fix: 21.8 / 3.8486 = **5.66 tok/s**
+
+The correction factor is **4.76 / 2.99 = 1.59**, which is **measured, not chosen**. The threshold
+scales inversely by exactly that factor, so the "needs ~3x" of P2 becomes **needs ~1.9x** at the
+pessimistic end. Stated as a table so nothing can be re-read later:
+
+| ARM-flag speedup s | Small tok/s = 5.66 s | x MoE discount 0.6-0.9 | vs target 6.49 |
+|---|---|---|---|
+| 1.0 | 5.7 | 3.4 - 5.1 | **short** |
+| **1.3** | 7.4 | 4.4 - 6.6 | **optimistic end only** |
+| **1.9** | 10.8 | 6.5 - 9.7 | **meets it at both ends** |
+| 2.5 | 14.2 | 8.5 - 12.7 | over |
+| 3.0 | 17.0 | 10.2 - 15.3 | over |
+
+**New threshold: s >= 1.9 meets the target at both ends of the MoE band; s >= 1.3 meets it only
+at the optimistic end; s < 1.3 misses.** This is a LOOSENING of the stated threshold and it is
+declared with its cause: the baseline it was anchored to was measured at a thread count I had
+wrongly imported from a bandwidth probe. The loosening equals the measured correction factor and
+nothing more.
+
+## What the A/B must still show, unchanged
+
+Both arms must report the same `size` (4.26 GiB) and `params` (8.19 B). The headline comparison
+is at **t=24**, the corrected peak — not t=80. **t=1 is the cleanest kernel-level arm**, with no
+threading confound at all: 1.23 tok/s is the number the flags have to move there.
