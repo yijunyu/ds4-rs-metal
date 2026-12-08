@@ -3235,6 +3235,98 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the tensor inventory implied the attention geometry by arithmetic rather than reading it, and the inventory script had kept only five of the file's metadata keys, so the forward pass was still being reverse-engineered when the file declares it",
+      "attempts": [
+        {
+          "action": "read the whole key-value block from the first shard, which holds no tensors, and checked every declared value against the shapes measured last round",
+          "rationale": "a builder choosing between this job and a transfer needs the specification, not an inference from shapes; and a declaration can carry mechanisms that have no tensors at all",
+          "predicted": {
+            "band": [
+              3.0,
+              4.0
+            ],
+            "basis": "attn_gate is [4608, 6144] = 48 x 128 and attn_k_conv is [4, 1024] = 8 x 128, while the closure already quotes a sliding window of 1024",
+            "claim": "48 query heads, 8 key-value heads, head dimension 128, sliding window 1024, a declared sink count matching 48, and a declared convolution width of 4",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 all declared and matching: the forward pass is specified and the rest is implementation",
+              "F2 a key is absent: the engine must hard-code what the file does not declare, which is where a port silently diverges",
+              "F3 a declared value contradicts a shape: the shapes win and the contradiction is worth recording",
+              "F4 keys exist for mechanisms not in the tensor list: there is more architecture than the tensors show"
+            ],
+            "magnitude": 4.0,
+            "metric": "declared_hyperparameters_matching_shapes"
+          },
+          "observed": {
+            "delta": "3 of 4 hold; no sink-count key exists, and nine mechanisms are declared that carry no tensors at all",
+            "instrument": "a minimal GGUF key-value reader over the first shard, 73 keys, 41 architectural; every value cross-checked against the previous round's measured shapes",
+            "measured": {
+              "attn_res_block_size": 6,
+              "context_length": 1048576,
+              "gqa_ratio": "6:1",
+              "head_count": 48,
+              "head_count_kv": 8,
+              "key_length": 128,
+              "shortconv_kernel": 4,
+              "shortconv_l_cache": 4,
+              "sink_count_key": "ABSENT -- inferred as one a head from attn_sink_proj [4608,48] against head_count 48",
+              "sliding_window": 1024,
+              "sliding_window_pattern": "period 6, zero at 5,11,...,47",
+              "tensorless_mechanisms": {
+                "attn_res_normalize_values": true,
+                "d_rel": 16,
+                "expert_weights_scale": 8.0,
+                "final_logit_softcapping": 30.0,
+                "log_scale_alpha": 0.1,
+                "log_scale_floor": 128000,
+                "mlp_gate_softcap": 4.0,
+                "mlp_up_softcap": 25.0,
+                "qk_clip": 22.627,
+                "rel_extent": 1024,
+                "relative_clip": 8.0,
+                "value_norm": true
+              },
+              "value_length": 128,
+              "vocab_size": 201024,
+              "vocab_unpadded": 200058
+            },
+            "metric": "declared_hyperparameters_matching_shapes",
+            "n": 73,
+            "observed_not_claimed": [
+              "the declaration supplies the REASON the measurement could not: last round found which blocks differ, and this round says why they differ",
+              "F3 did not fire: no declared value contradicts a measured shape, so the two sources agree everywhere they overlap",
+              "a bug of mine, fixed before any value was read: the reader truncated string arrays without consuming them, which desynchronises the stream on the tokenizer vocabulary and surfaces later as an end-of-file in an unrelated key. The reader is kept beside the inventory script with that noted"
+            ],
+            "realised": [
+              "the geometry is declared and matches the shapes exactly: 48 query heads of 128 against 8 key-value heads, so attn_gate's 6144 and attn_k_conv's 1024 are explained",
+              "the convolution width is declared TWICE, as shortconv_kernel and shortconv.l_cache",
+              "F2 fires as registered: there is NO sink-count key, so one sink a head is inferred from the projection's second dimension matching head_count. An engine must hard-code what the file does not declare",
+              "F4 fires, and it is the methodological point: NINE mechanisms carry constants and no weights, so a tensor inventory is blind to them -- softcapping at three places, log-scaled attention with a floor, two clip thresholds, the relative-position extent and dimension, the expert weight scale, and two normalisation flags",
+              "THE PREVIOUS ROUND'S MEASURED GROUPING IS DECLARED OUTRIGHT: attn_res.block_size 6, and a sliding_window_pattern of period 6 with its zero at 5, 11 ... 47. Those eight blocks are the FULL-ATTENTION blocks; the other forty use the window. The architecture is five windowed blocks then one full-attention block, eight times over"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 2 before this round; three of four predictions hold but the fourth is refuted, so 3",
+            "unrealised": [
+              "the predicted sink-count key does not exist"
+            ],
+            "unrealised_streak_by_hand": 3,
+            "value": 3.0,
+            "verdict": "partial",
+            "what_it_changes": "the remaining job is specified rather than reverse-engineered: 16 new tensor roles with shapes, three block shapes with a declared period, a declared attention geometry, and nine constant-carrying mechanisms no tensor names. The one thing left to the builder is the sink count, which the shapes answer as one a head"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 42
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
