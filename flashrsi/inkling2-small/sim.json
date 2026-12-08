@@ -5333,6 +5333,120 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the host's decode ceiling was estimated by analogy from a dense control, and round 64 left the real model's layer count as the quantity that decides whether the barrier-rate argument rescues the target",
+      "attempts": [
+        {
+          "action": "read the real model's own metadata from the already-verified shard 1 with a minimal GGUF key/value reader, then decomposed the control's measured thread scaling into fixed per-layer overhead and parallelisable work",
+          "rationale": "round 64 stated the conditional before the answer was known -- fewer layers than the control would raise the rate, more would lower it -- so reading the count resolves the argument rather than choosing it",
+          "predicted": {
+            "band": [
+              24,
+              64
+            ],
+            "basis": "the control is 5.44 tok/s over 36 layers, about 195.8 layer-steps per second, and round 64 established the wall is synchronisation-shaped rather than bandwidth-shaped",
+            "claim": "stated as a conditional in round 64 before the count was known: fewer than 36 layers raises the implied rate above the byte arithmetic, more lowers it",
+            "direction": "unknown",
+            "falsifiers": [
+              "F1 fewer than 36 layers: the barrier-rate argument RESCUES the target and the byte arithmetic understates",
+              "F2 more than 36 layers: the argument resolves AGAINST the target and the implied rate falls below the byte arithmetic",
+              "F3 the metadata contradicts the 3.8486 GB per token this campaign has used throughout: that figure was inherited and has never had a second source"
+            ],
+            "magnitude": 36,
+            "metric": "Inkling-2-Small layer count, and the rate the barrier-rate argument then implies"
+          },
+          "observed": {
+            "delta": "48 layers against the control's 36, so the barrier-rate argument implies 4.08 tok/s rather than rescuing the 6.48 the byte arithmetic gave",
+            "instrument": "a minimal GGUF key/value parser reading scalar values and array LENGTHS only, run with python3 -I against the metadata shard that was verified against its published sha256; no loader and no model code involved",
+            "kpi_deterministic": true,
+            "measured": {
+              "architecture": "inkling2",
+              "block_count": 48,
+              "bytes_per_token_recomputed_from_metadata": "8 experts x 3 matrices x 4608 x 2304 x IQ2_XXS bits x 48 layers = 3.15 GB, plus about 0.8 GB of attention weights = about 3.97 GB, against the 3.8486 GB this campaign has used",
+              "context_length": 1048576,
+              "control_for_contrast": {
+                "best_tok_s": 5.44,
+                "layer_steps_per_s": 195.8,
+                "layers": 36,
+                "model": "Qwen3-8B IQ4_XS"
+              },
+              "embedding_length": 4608,
+              "expert_count": 384,
+              "expert_feed_forward_length": 2304,
+              "expert_used_count": 8,
+              "expert_weights_scale": 8.0,
+              "feed_forward_length": 2304,
+              "file_type": 19,
+              "head_count": 48,
+              "head_count_kv": 8,
+              "key_length": 128,
+              "name": "Inkling-2-Small",
+              "overhead_decomposition": {
+                "assumption": "per-layer cost = fixed overhead + perfectly parallel work; fitted from the control's 1.90 tok/s at 1 thread and 5.44 at 16",
+                "bytes_per_layer_control_mb": 127,
+                "bytes_per_layer_small_mb": 80,
+                "fixed_per_layer_ms": 4.48,
+                "fixed_share_at_16_threads": 0.88,
+                "hard_ceiling_from_overhead_alone_tok_s": 4.6,
+                "model_specific_estimate_tok_s": 4.3,
+                "parallel_work_16_threads_ms": 0.63,
+                "parallel_work_1_thread_ms": 10.14
+              },
+              "sliding_window": 1024,
+              "split_count": 5,
+              "split_tensors_count": 1092,
+              "unpadded_vocab_size": 200058,
+              "unusual_ops_present_in_kv": [
+                "shortconv_kernel",
+                "shortconv.l_cache",
+                "attn_res.block_size",
+                "mlp_gate_softcap",
+                "mlp_up_softcap",
+                "final_logit_softcapping",
+                "value_norm",
+                "qk_clip_threshold",
+                "rel_clip_threshold",
+                "activation.situ_beta"
+              ],
+              "value_length": 128,
+              "vocab_size": 201024
+            },
+            "metric": "Inkling-2-Small layer count, and the rate the barrier-rate argument then implies",
+            "n": 1,
+            "observed_not_claimed": [
+              "THE DECOMPOSITION RESTS ON A STRONG ASSUMPTION and is analysis of existing data, not a new measurement: it assumes per-layer cost splits into a thread-independent constant and perfectly parallel work. Two points cannot test that form, only fit it. A third thread count would over-determine it and is the cheapest way to check the model before it is relied on",
+              "THE ARCHITECTURE IS UNUSUAL AND THE EXTRA OPS CUT THE WRONG WAY: the metadata carries shortconv kernels, attention residual blocks, gate and up softcapping, value norm, qk clipping and sliding-window attention. Each additional op per layer is additional barriers per layer, so a plain-transformer barrier count understates this model rather than overstating it",
+              "the 1,048,576-token context is not free either: it sizes the KV cache and the eventual run must pin the context explicitly rather than let it default, or the measurement will be of an allocation rather than a decode",
+              "the earlier split-load probe now fails EARLIER than it did before -- at gguf_init_from_file rather than at a tensor in shard 3 -- which is consistent with shard 4 now existing but truncated mid-header. That is the transfer progressing, not a regression, but it means the split-understanding test cannot be repeated until all five shards are present"
+            ],
+            "realised": [
+              "F2 FIRES: 48 layers against the control's 36. The barrier-rate argument resolves AGAINST the target, implying 4.08 tok/s where the byte arithmetic gave 6.48, and round 64 established that the wall is synchronisation-shaped so the barrier framing deserves the greater weight",
+              "F3 DOES NOT fire, and this is the round's one piece of good news: recomputing bytes per token from the metadata gives about 3.97 GB against the 3.8486 GB used throughout. That figure was INHERITED and had never had a second source; it now has one, and it agrees to within three percent",
+              "THE WALL IS NOW QUANTIFIED RATHER THAN NAMED: fixed per-layer overhead of 4.48 ms is 88 percent of the per-layer time at the best thread count. Forty-eight layers times 4.48 ms is 215 ms of pure overhead per token, so even with infinite compute this host's ceiling for this model is about 4.6 tok/s -- BELOW the 6.49 target",
+              "SMALL HAS LESS WORK PER BARRIER THAN THE CONTROL, not more: 80 MB per layer against 127 MB. So the fixed overhead is a LARGER share for the real model than for the control, and the direction is unfavourable rather than neutral"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. F2 fired against the target and F3 failed to fire in the campaign's favour",
+            "unrealised": [
+              "F1 does not fire"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 48,
+            "verdict": "regressed",
+            "what_it_changes": "the campaign's estimate for the resident measurement drops again, from 3.9-5.8 to about 4.3 tok/s, and for the first time there is a QUANTIFIED hard ceiling on this host -- 4.6 tok/s from per-layer overhead alone -- that sits below the target independently of bandwidth, kernel flags and pinning. The next cheap check is a third thread count to test the overhead model's form rather than its fitted values"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 65
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
