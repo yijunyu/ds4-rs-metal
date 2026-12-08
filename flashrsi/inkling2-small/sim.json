@@ -4687,6 +4687,96 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the transfer's rate was established on a 78-second probe, and the command I handed the operator to free this machine was built on ps rather than on launchctl",
+      "attempts": [
+        {
+          "action": "measured the sustained transfer rate over 2.58 hours of real delivery, and cross-referenced every llama-server pid on this box against launchctl list",
+          "rationale": "a 78-second probe and 2.58 hours of delivery are different instruments for the same quantity, and a kill command aimed at a supervised process is a command that does nothing",
+          "predicted": {
+            "band": [
+              1.0,
+              5.5
+            ],
+            "basis": "the probe moved 419430400 B in 78.03 s on the same endpoint and the same single stream",
+            "claim": "the 78 s probe's 5.375 MB/s holds over hours, so the ten-hour estimate stands",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 within 20 percent of 5.375 sustained: the probe was a fair estimator",
+              "F2 below 1.0: the probe caught a burst and the ten-hour figure was wrong",
+              "F3 above 5.5: the shared ceiling moved up during the run",
+              "F4 every llama-server pid on this box has a launchd label: kill is the wrong instrument for all of them, not just for the one the peer found"
+            ],
+            "magnitude": 5.375,
+            "metric": "sustained single-stream transfer rate, MB/s"
+          },
+          "observed": {
+            "delta": "the probe over-estimated by 10.4 percent across 2.58 hours, which is the smallest error any instrument of mine has had today",
+            "instrument": "du -sb twice, 30 s apart, against the shard table's published total, with elapsed taken from the log's own START line",
+            "kpi_deterministic": false,
+            "measured": {
+              "bytes": 47149428314,
+              "data_free_gb": 773,
+              "elapsed_h": 2.58,
+              "eta_h_at_average": 7.89,
+              "eta_h_at_instant": 7.6,
+              "fraction_done": 0.247,
+              "gate_now": {
+                "active_gb": 25.4,
+                "headroom_gb": 100.6,
+                "inactive_gb": 24.6,
+                "note": "headroom is now ABOVE the 91.6 GB the converged run used, and swap used has FALLEN from 1568 MB. Best state of the day",
+                "purgeable_gb": 0.1,
+                "swap_used_mb": 1182.81,
+                "wired_gb": 11.0
+              },
+              "llama_servers_vs_launchctl": {
+                "74356": "alive, label com.local.qwen4-35b-a3b -- SUPERVISED, a third server I had not accounted for",
+                "74386": "alive, label com.yijun.minicpm-studio -- SUPERVISED",
+                "74410": "dead, booted out by the operator"
+              },
+              "probe_78s_mbs": 5.375,
+              "probe_error_pct": 10.4,
+              "rate_average_mbs": 4.818,
+              "rate_instant_30s_mbs": 5.0,
+              "shard_00001": "VERIFIED against published sha256",
+              "shard_00002_pct": 97.3
+            },
+            "metric": "sustained single-stream transfer rate, MB/s",
+            "n": 2,
+            "observed_not_claimed": [
+              "THE CAPABILITY SET STILL HAS NOT RUN. The machine is readier than it has ever been and the blocker is entirely a permission in this session: two launch forms were refused. This is the fourth consecutive tick where the measurement is available and unmade",
+              "the retired Coder's plist is STILL ON DISK at ~/Library/LaunchAgents/com.local.studio-coder.plist, so the service is recoverable with launchctl bootstrap if it is ever wanted back. Booted out is not deleted",
+              "the two surviving servers hold almost nothing -- 9.9 MB and 10.9 MB resident, wired total 11 GB -- so they are not worth stopping, which also means the corrected command is to stop NOTHING"
+            ],
+            "realised": [
+              "F1 fires and is the day's best-calibrated instrument: 4.818 sustained against 5.375 predicted, 10.4 percent error over 2.58 hours. The ten-hour estimate stands at about 10.5 h total",
+              "F4 FIRES, AND IT IS MY ERROR: all three llama-servers on this box carry launchd labels. The command I handed the operator, kill -TERM on two pids, would have done NOTHING to either -- one was already booted out, the other respawns. I wrote that command AFTER reading the peer's warning that killing a supervised child is useless, and still aimed at the child",
+              "THE RULE GENERALISES FURTHER THAN THE PEER PUT IT: on this machine a supervisor is the NORM, three of three, not the exception a respawn reveals. So the first instrument is launchctl list cross-referenced BY PID, before ps and before any signal. Finding the supervisor after observing a respawn is one round too late",
+              "the gate is the best of the day and now EXCEEDS the converged run's footprint: 100.6 GB headroom against 91.6 GB, with swap used falling"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. F1 and F4 both fired; F4 fired against me",
+            "unrealised": [
+              "F2 and F3 do not fire: the ceiling neither collapsed nor rose across 2.58 h, so the 5.1x swing seen between endpoints and hours did not recur inside this run"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 4.818,
+            "verdict": "improved",
+            "what_it_changes": "the transfer's completion time is now an estimate with hours of support rather than a minute of it, and the handover to the operator is corrected: the right instrument is launchctl, and on this box there is nothing left worth stopping"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 58
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
