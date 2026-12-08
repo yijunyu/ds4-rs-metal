@@ -2744,6 +2744,76 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "this campaign was STOPPED before today and crsi go still prints READY, because the stop lives in spec.json's stop_condition_met which the tool does not read; a session followed READY through an entire day of rounds and read 00-READ-FIRST.md only afterwards",
+      "attempts": [
+        {
+          "action": "read 00-READ-FIRST.md and CLOSING-ANSWER.md, reconciled this session's measurements against the closure's, and appended Addendum 3 recording that the path the closure called the only one existing on this fleet has now been built and measured rather than priced",
+          "rationale": "a closed campaign's record is the first thing a round should read and was the last; and the difference between re-deriving a closure and extending it has to be stated by someone who can be wrong about which they did",
+          "predicted": {
+            "band": [
+              0.0,
+              1.0
+            ],
+            "basis": "the file states that a session following READY spends a day re-deriving a closed result, and this session followed READY",
+            "claim": "the session re-derived a closed result, as the read-first file predicted of any reader who skipped it",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 wholly redundant: every measurement duplicates one the closure already had",
+              "F2 partly additive: some measurements are new and the rest duplicate",
+              "F3 it executed what the closure could only price: the work is the closure's own named next path, and the closure's recommendation changes"
+            ],
+            "magnitude": 0.0,
+            "metric": "session_work_redundant_vs_additive"
+          },
+          "observed": {
+            "delta": "F3 fires rather than F1: the closure named the streaming-engine path as THE ONLY PATH EXISTING ON THIS FLEET and priced it at 5-6k lines; its expert-streaming core was built and measured today",
+            "instrument": "reading the campaign's own closure documents and reconciling every load-bearing figure against this session's records",
+            "measured": {
+              "closure_status_of_path1": "only path on the fleet, priced 5000-6000 lines",
+              "geometry_agreement": "3,848,601,600 B per token, byte-for-byte identical to round 12's independent parse",
+              "kpi_script_header_figure_3_15GB": "already known wrong and corrected in 00-READ-FIRST",
+              "new_status_of_path1": "built and measured, retired on evidence",
+              "path2_host_910c_RAM_GB": 2010,
+              "path2_transfer_h_small": 11.9,
+              "session_ceiling_tok_s": 0.063,
+              "session_measured_tok_s": 0.046
+            },
+            "metric": "session_work_redundant_vs_additive",
+            "n": 1,
+            "observed_not_claimed": [
+              "the closure's stop clause -- the model proves unloadable on this host -- is now too strong as worded: the model's layers were loaded and run by streaming. The stop still holds on its substance, since 0.063 tok/s is a ceiling, but the reason is now MEASURED RATE rather than unloadability",
+              "the capability question remains unanswered in either direction and the DeepSeek-V4.1-Flash arm still never ran, so nobody can quote an 'as capable as' statement",
+              "the charter gate still FAILS -- v41-cache <-> inkling2-small with no lease declared -- and check_loop_surfaces.py is not in this repository; it must be run from convergence-wt with --registry and --repo. Not fixed here: editing another lane's charter is not one session's call",
+              "A MEMORY ENTRY NOW CARRIES THE READ-FIRST POINTER so the next session reads the closure before following READY"
+            ],
+            "realised": [
+              "F3 fires: the work executed the closure's own named next path, and the recommendation changes -- path (1) retires on a measurement rather than needing a decision",
+              "the correction the read-first file predicted is TRUE as stated: the session followed READY and read the file afterwards. The file was right about its reader",
+              "the two sessions' geometries reconcile byte for byte, which is the strongest kind of agreement available here"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0 before this round, and this round's own prediction -- that the work was redundant -- is refuted by the third falsifier, so 1. Being wrong in this direction is the better way to be wrong",
+            "unrealised": [
+              "F1 does not fire: the session's measurements are not duplicates. The closure established that llama.cpp cannot LOAD the model here; this session measured what it COSTS to stream it, which the closure could not do because the only engine able to stream was retired and lacked this model"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": 3.0,
+            "verdict": "partial",
+            "what_it_changes": "path (1) no longer needs choosing: it is measured and retired. Path (2) -- a host that can hold the weights resident -- is the only route that can reach 6.49, because residency is the only regime that does, and 910c holds 2010 GB with egress at 4.93 MB/s on 8 streams"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 36
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
