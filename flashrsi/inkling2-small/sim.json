@@ -3406,6 +3406,83 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the closure ruled this model unloadable on this host from three measurements that all put the weights in memory -- full GPU offload, the option that allocates the experts on the CPU, and every split of it -- leaving the one configuration that does not, no offloaded layers with the file mapped, untried",
+      "attempts": [
+        {
+          "action": "ran the reference loader with no offloaded layers and the file mapped, for twelve tokens, watching reclaimable headroom and wired bytes rather than the free-page count",
+          "rationale": "mapped pages are file-backed and evictable, so a model larger than memory runs slowly rather than not at all, and the capability question needs a few tokens rather than a rate",
+          "predicted": {
+            "band": [
+              0.05,
+              0.5
+            ],
+            "basis": "the loader was measured page-faulting at 40 MB/s and a token needs 3.85 GB, so of the order of a minute or two a token",
+            "claim": "it generates, slowly, because nothing in this configuration needs 190.6 GB resident",
+            "direction": "up",
+            "falsifiers": [
+              "F1 it generates: the capability arm is answerable on this machine with no transfer and no finished engine",
+              "F2 it fails on allocation anyway: the loader reserves by shape rather than by use",
+              "F3 it thrashes without progress: the page cache cannot hold the non-expert weights beside the stream",
+              "F4 it generates but degenerately: the loader runs and the model does not"
+            ],
+            "magnitude": 0.2,
+            "metric": "single-stream decode tok/s, Inkling-2-Small"
+          },
+          "observed": {
+            "delta": "+0.154 tok/s over the built streaming engine's 0.046, and 32x short of the 6.49 target",
+            "instrument": "the reference loader, no offloaded layers, file mapped, twelve tokens, temperature zero; rates as the loader itself reports them, rounded to one decimal; memory watched as reclaimable plus purgeable with wired and swap growth",
+            "measured": {
+              "capability_cost": {
+                "200_token_answer_min": 17,
+                "20_task_set_hours": 5.6
+              },
+              "exit_code": 0,
+              "generated_text": "The user asks \"The capital of France is\"",
+              "generation_tok_s": 0.2,
+              "load_minutes": 16,
+              "peak_rss_gb": 91.6,
+              "prompt_tok_s": 0.1,
+              "reclaimable_floor_gb": 51.3,
+              "swap_growth_mb": 0,
+              "wired_gb_throughout": 2.3
+            },
+            "metric": "single-stream decode tok/s, Inkling-2-Small",
+            "n": 12,
+            "observed_not_claimed": [
+              "CAVEAT REGISTERED: 0.2 is a BEST case, measured over a dozen tokens on the warmest possible cache right after a load that touched 91.6 GB; a long generation rotates that cache and may run slower. At half the rate the 20-task set is still one overnight run",
+              "the loader rounds to one decimal, so this is 0.2 +/- 0.05",
+              "MY OWN ERROR, PRECEDING THIS: I killed the first run of this exact configuration at 9:15 and 91.2 GB, reading macOS's free-page count of 0.1 GB as an emergency. Reclaimable headroom was ~95 GB and wired was 2.2 GB -- no pressure at all. The run I stopped was the run that would have answered this, and the metric I used does not measure what I thought",
+              "the closure's round 4 figure of '14 MB of pages free' may be the same misread, though its configuration genuinely allocated"
+            ],
+            "realised": [
+              "F1 fires: IT GENERATES. The closure's unloadable verdict is refuted for this configuration, and the capability arm is answerable ON THIS MACHINE",
+              "the prediction's mechanism holds exactly: wired, which is what cannot be evicted, never moved off 2.3 GB and swap grew by nothing, so the pages were evictable as predicted",
+              "AN INDEPENDENT CHECK ON THIS CAMPAIGN'S OWN CORRECTED CEILING: the deliverable put a complete engine with a ~115 GB resident expert cache at 0.15-0.17 tok/s; a different engine with a different cache mechanism measures 0.2 -- same order, slightly better, and better for the stated reason that the loader had just warmed 91.6 GB",
+              "the speed verdict now rests on the DECLARED instrument rather than a proxy: 0.2 against 6.49 is 32x short"
+            ],
+            "sd": null,
+            "se": 0.05,
+            "streak_note": "recounted by hand: the streak of 4 ends here. The prediction named the mechanism, the magnitude landed inside the band, and the registered first falsifier is the one that fired",
+            "unrealised": [
+              "F2, F3 and F4 do not fire: no allocation failure, no thrash without progress, and the output is a plausible continuation rather than degenerate"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 0.2,
+            "verdict": "improved",
+            "what_it_changes": "the capability question for this model no longer needs a transfer to another host or a finished engine: one overnight run on this machine answers it. The speed question is closed by the declared instrument at 32x short"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 44
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
