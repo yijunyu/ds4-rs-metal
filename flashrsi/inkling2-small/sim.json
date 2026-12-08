@@ -5236,6 +5236,103 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "decode showed 18 percent parallel efficiency on a host with eight NUMA nodes, and every measurement so far was pinned across two of them, so each per-layer barrier could cross the interconnect",
+      "attempts": [
+        {
+          "action": "pinned to a single NUMA node and re-ran the two-node arm IMMEDIATELY afterwards as its own control, rather than comparing against figures taken an hour earlier",
+          "rationale": "a barrier crossing an interconnect once per layer per token is a bounded but real cost, and the only way to price it without tenancy drift contaminating the answer is back-to-back arms",
+          "predicted": {
+            "band": [
+              1.1,
+              1.45
+            ],
+            "basis": "36 layers at about 5 tok/s is roughly 180 barriers a second; removing an interconnect hop from each is bounded but real",
+            "claim": "cross-node synchronisation is a genuine share of the 82 percent of parallel efficiency being lost",
+            "direction": "up",
+            "falsifiers": [
+              "F1a 1.10-1.45x: cross-node sync was a real share of the loss",
+              "F1b below 1.05x: the barrier cost is INTRA-node, the NUMA hypothesis is wrong, and this host's control ceiling is near 5.4 tok/s",
+              "F1c above 1.45x: larger than a barrier argument supports; suspect the single-node arm simply got quieter cores",
+              "F2 the single-node peak moves UP in thread count from 16, staying at or below the node's 40 cores"
+            ],
+            "magnitude": 1.25,
+            "metric": "tg128 speedup from pinning to one NUMA node instead of two",
+            "noise_floor_declared_in_advance": "the box carries other tenants' multi-day jobs and its load has moved between 25 and 50 today, so a gain below about 1.05x is not distinguishable from tenancy noise and will not be claimed",
+            "pass_marks_locked": "control must reach 6.06 tok/s for the target to survive at the optimistic end of the MoE discount, 7.27 at the middle, 9.09 at the pessimistic end"
+          },
+          "observed": {
+            "delta": "inside the noise floor declared before the measurement, so no gain is claimed; the host's control ceiling stands at about 5.4 tok/s across three independent configurations",
+            "instrument": "one llama-bench invocation per pinning, the two-node arm re-run back-to-back as F1c's own control; size 4.26 GiB and params 8.19 B identical on every row of both arms; load average recorded at measurement time",
+            "kpi_deterministic": false,
+            "measured": {
+              "achieved_decode_bandwidth_gbs": 24.93,
+              "best_rate_anywhere_tok_s": 5.44,
+              "best_threads": 16,
+              "caveat_on_the_memcpy_comparison": "the 182.3 GB/s copy figure was taken at load average 26 and these decode figures at 49, so the 23 percent fraction compares numbers taken under different tenancy. The decode figures are the binding ones and they agree across three configurations",
+              "implied_small_tok_s": {
+                "d_0.6": 3.89,
+                "d_0.75": 4.86,
+                "d_0.9": 5.83
+              },
+              "load_average_at_measurement": 48.73,
+              "noise_floor": 1.05,
+              "one_node_node0": {
+                "16": 5.44,
+                "24": 5.42,
+                "32": 5.37,
+                "40": 5.27,
+                "8": 5.25
+              },
+              "pass_marks": {
+                "middle": 7.27,
+                "optimistic": 6.06,
+                "pessimistic": 9.09
+              },
+              "ratio_at_16": 1.026,
+              "ratio_at_24": 1.013,
+              "run_to_run_variation_same_config": "the two-node point at 16 threads read 5.43 an hour earlier and 5.30 on the immediate re-run, a 2.4 percent spread, which is itself larger than the apparent gain",
+              "two_nodes_immediately_after": {
+                "16": 5.3,
+                "24": 5.35
+              }
+            },
+            "metric": "tg128 speedup from pinning to one NUMA node instead of two",
+            "n": 7,
+            "observed_not_claimed": [
+              "THE ESTIMATE MISSES BOTH PASS MARKS. The control reached 5.44 against the 6.06 needed at the optimistic end and 9.09 at the pessimistic end, implying 3.9 to 5.8 tok/s for the real model against a target of 6.49: a miss of 10 to 40 percent",
+              "THE ONE WAY THE TARGET STILL SURVIVES, and it is a real argument rather than a hedge: if the wall is a BARRIER RATE rather than a byte rate, then what matters is barriers per token, not bytes per token. The control is 5.44 tok/s over 36 layers, about 196 layer-steps a second. If Inkling-2-Small has FEWER layers than 36, its rate would be HIGHER than the byte-ratio arithmetic predicts, and the MoE discount d could exceed 1.0. That makes the real model's layer count a decisive quantity",
+              "AND IT IS ALREADY MEASURABLE: shard 1 is downloaded and verified against its published hash, and it is the metadata shard. The layer count, expert count and experts-used can be read from it NOW rather than estimated, which converts this estimate from a dense analogy into model-specific arithmetic",
+              "this round is recorded as no-effect because it changed nothing except to close a hypothesis, and closing it is what lets the barrier-rate argument be the next thing tested instead of the fourth pinning variant"
+            ],
+            "realised": [
+              "F1b FIRES: 1.026x and 1.013x, both inside the 1.05 noise floor declared in advance. The barrier cost is INTRA-node and the NUMA hypothesis is wrong",
+              "THE NOISE FLOOR WAS WORTH DECLARING: the same two-node configuration read 5.43 and then 5.30 an hour apart, a 2.4 percent spread that is itself bigger than the apparent gain. Without a floor fixed beforehand, a 2.6 percent result would have been reportable as a win",
+              "THE PRE-WRITTEN FALSIFICATION CRITERION IS MET: three independent configurations -- two nodes, one node, and two nodes re-run -- agree this host decodes the control at about 5.4 tok/s and 24.9 GB/s effective, under a quarter of its copy bandwidth, regardless of pinning. By the criterion written before the measurement, the honest conclusion is that 910c replaces a capacity wall with a SYNCHRONISATION wall, and the campaign's answer on this host is a measured ceiling rather than a hit"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 1. F2 was predicted and did not happen; F1b fired against the round's own hypothesis",
+            "unrealised": [
+              "F1a and F1c do not fire",
+              "F2 is UNREALISED: the single-node peak stayed at 16 threads and did not move up, so cheaper barriers did not let more threads pay for themselves -- consistent with the barriers not having been the binding cost"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": 1.026,
+            "verdict": "no-effect",
+            "what_it_changes": "the NUMA lever is closed and the host's control ceiling is established at 5.4 tok/s across three configurations. The next quantity is not a configuration but a property of the real model: its layer count, which decides whether the barrier-rate argument rescues the target or confirms the miss"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 64
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
