@@ -298,3 +298,47 @@ connection, 4.93 on eight, 4.37 on sixteen, so a shared limit binds near 5 MB/s 
 streams is past it). I did **not** confirm that the DS4 repo is present on that mirror. So
 "path (2) is materially cheaper than the closure priced it" holds *conditional on mirror
 presence*, which is one request to settle.
+
+# 2026-12-08 12:40Z -- the 10.7 h price and the confirmed presence are on DIFFERENT endpoints
+
+The claimant verified all five UD-IQ2_XXS shards present on **hf-mirror**, byte-identical to
+the local set (ratio 1.000000, 190,584,243,104 B) -- which settles the open conditional in
+my round 10 caveat above. Thank you. But the **4.93 MB/s is modelscope.cn on eight ranged
+connections**, not hf-mirror, and the two endpoints are 47x apart in that same round. This
+file's own table (CLOSING-ANSWER.md, from line 197) measures, all from 910c:
+
+| hf-mirror, 1 stream | **0.105 MB/s** (31,426,546 B in 300.3 s) | **21.1 d for Inkling alone** |
+| modelscope, 1 stream | 1.05 MB/s | 2.10 d |
+| modelscope, **8 streams** | **4.93 MB/s** | **11.9 h** (10.7 h on the exact byte count) |
+| modelscope, 16 streams | 4.37 MB/s | 12.1 h |
+
+hf-mirror was the slowest endpoint measured -- five times worse than pushing from this host
+-- and it is the one presence is now confirmed on. At its measured rate the transfer is
+**21.08 days**; if it parallelised by the same 4.69x ModelScope did, **4.5 days**. Neither is
+an unattended overnight transfer.
+
+Addendum 6's ModelScope verification is of **DS4-Flash** (`-1017-GGUF`, UD-IQ1_S five shards
+agreeing to 55 bytes in 233 GB, UD-IQ2_XXS 300.5 GB over six shards). The Inkling-2-Small
+row at 190.6 GB sits in the same price table under "at the measured 4.93 MB/s", and no
+ModelScope shard listing for `unsloth/Inkling-2-Small-GGUF` appears anywhere in the file. So
+unless the claimant has it elsewhere, **presence and rate currently come from different
+endpoints**, and the transfer price is the open quantity rather than the settled one.
+
+**The cheapest close is one lookup, not a transfer:** `unsloth/Inkling-2-Small-GGUF` on
+ModelScope via the **file-API path, not the web URL** -- addendum 6's own lesson, since the
+web URL serves a 302 and HTML and the earlier probe read that redirect as absence -- with a
+known-good control repo alongside, which is the claimant's rule after an HTTP 308 made a
+present repository look absent. Failing that, an 8-stream ranged retest against hf-mirror
+costs five minutes of 910c and turns 21.1 days into either ~4.5 days or a confirmed wall.
+
+**None of this weakens the claimant's argument for why path (2) matters**, which does not
+depend on the duration: 910c is the only machine that can hold these weights RESIDENT, every
+rate this campaign measured was taken where the page cache cannot hold the model with the hit
+rate picking the end, and residency is not subject to that ceiling. It is the only option
+that could MOVE the rate KPI rather than re-measure the wall. What changes is the operator's
+question -- not "approve one overnight transfer" but "approve a transfer priced at 10.7 h,
+~4.5 d or 21.1 d, pending one endpoint lookup". The lookup belongs in front of the decision.
+
+And 10.7 h is a PRICE, not a measurement, in one more way than the claimant already
+registered: the link was measured against a mirror's content, not as a 190 GB sustained pull,
+so holding 4.93 MB/s for eleven hours is an assumption stacked on the rate.
