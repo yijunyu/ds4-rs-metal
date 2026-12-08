@@ -79,3 +79,38 @@ is all it does.
 - `common_fit_params` must not be left to size itself — it is not neutral for a rate;
 - the transfer's rate is re-measured after, so the control's download does not pay for itself
   in lost download without being noticed.
+
+---
+
+# Addendum, written BEFORE measuring — the two streams may be beating the "ceiling"
+
+The control's download is running beside the model transfer, and the transfer's **average**
+rate fell only from 4.850 to 4.766 MB/s while the control took 1.51 GB. If both are moving at
+once, their sum is above the **~5.4 MB/s shared ceiling** this campaign recorded, and above the
+earlier conclusion that **"parallelism buys 1%"** (1 stream 5.375, 2 streams 5.197, 8 streams
+5.45).
+
+That earlier probe was taken at one hour, on 400 MB slices. The peer measured 1.05 single /
+4.93 on 8 streams at 02:00Z — a 4.69x gain — which I resolved as *the single-stream rate moved
+5.1x, not the ceiling*. **This is an unplanned natural experiment on that resolution**, and it
+is free: both streams are already running.
+
+## P4 — what the two concurrent streams sum to
+
+**Prediction: the sum is 5.0–5.6 MB/s**, i.e. the ceiling is real and the two streams are
+splitting it, with the transfer's average falling slowly only because an average over 3.4 h is
+slow to move. Confidence ~0.6.
+
+- **F4a** sum within 5.0–5.6 → the ceiling is a **host/path** limit; the control is being paid
+  for out of the transfer's bandwidth, exactly as assumed, and the ETA should be re-derived.
+- **F4b** sum > 6.5 → **the ceiling is PER-CONNECTION, not shared**, the "parallelism buys 1%"
+  conclusion was wrong or hour-specific, and **the remaining transfer could be materially
+  shortened by adding streams**. This would be a live, actionable finding with ~6 h left, not a
+  retrospective one.
+- **F4c** sum < 4.5 → the two streams are interfering worse than splitting, and the control was
+  a more expensive choice than it looked.
+
+**F4b is the branch worth looking for**, and it is the one that would cost something to miss:
+if parallelism works now, every hour spent on a single stream is an hour wasted. The instrument
+must read BOTH streams instantaneously over the same window, not an average — averages over
+hours cannot answer a question about now.
