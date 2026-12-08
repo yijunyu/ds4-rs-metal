@@ -23,8 +23,17 @@ sys.path.insert(0, HERE)
 import capability_run as cr   # the checkers, the extractor and the task set live there
 
 
-def post(port, body, timeout):
-    req = urllib.request.Request(f"http://127.0.0.1:{port}/completion",
+def post(port, body, timeout, path="/v1/chat/completions"):
+    """Chat completions, NOT raw completion.
+
+    The per-task runner passes a single-turn conversation flag, which runs the model in
+    conversation mode and applies the model's own chat template. A raw completion endpoint
+    does not, so scoring one path against the other would compare a templated turn with a
+    text continuation -- the transport would not be neutral, which is the confound this
+    run's validation task was registered to catch. The file declares a chat template, so
+    the templated path is the one the model expects.
+    """
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
                                  data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -79,9 +88,11 @@ def main():
     for t in tasks:
         t0 = time.time()
         try:
-            r = post(port, {"prompt": t["prompt"], "n_predict": npred, "temperature": 0,
-                            "seed": 1, "cache_prompt": False}, tmo)
-            raw = r.get("content", "")
+            r = post(port, {"messages": [{"role": "user", "content": t["prompt"]}],
+                            "max_tokens": npred, "temperature": 0, "seed": 1,
+                            "stream": False}, tmo)
+            ch = (r.get("choices") or [{}])[0]
+            raw = (ch.get("message") or {}).get("content") or ""
             tg = (r.get("timings") or {}).get("predicted_per_second")
             reply = cr.extract_reply(raw, t["prompt"])
             # A server reply carries no process return code, so the engine-failure screen runs
@@ -94,7 +105,11 @@ def main():
                        "result": "pass" if cr.check(t["check"], reply) else "fail",
                        "reply": reply[:400]}
             row["tps"] = round(tg, 3) if tg else None
-            row["stop_reason"] = "budget" if r.get("stopped_limit") else "eos"
+            # The file declares an end-of-sequence id but NO end-of-generation set, and the
+            # declared id is also the beginning-of-sequence id, so a generation that has
+            # finished may still run to the limit. Recording which one ended it is what
+            # distinguishes a tokenizer-config artefact from a model that cannot stop.
+            row["stop_reason"] = ch.get("finish_reason")
         except urllib.error.URLError as e:
             row = {"id": t["id"], "cat": t["cat"], "result": "error",
                    "why": f"transport: {e}", "tps": None}
