@@ -4175,6 +4175,111 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the transfer price rested on a rate measured at 02:00Z by another session, and a peer's own closing note warned that a shared limit near 5 MB/s moves with the hour; separately the 2 TB host turned out to have no parallel downloader of any kind",
+      "attempts": [
+        {
+          "action": "re-measured from that host at this hour with the tools it has -- one stream timed to completion, then two, then eight -- after a first attempt that measured nothing",
+          "rationale": "a price quoted from an off-peak sample survives review and then fails in practice, and proving the mechanism works with what is installed belongs before a ten-hour commitment",
+          "predicted": {
+            "band": [
+              2.0,
+              5.0
+            ],
+            "basis": "the 5 MB/s ceiling the peer identified is a shared limit and this is the middle of the working day rather than the small hours",
+            "claim": "eight ranged streams now sustain 2-5 MB/s -- below the 02:00Z figure but the same order",
+            "direction": "down",
+            "falsifiers": [
+              "F1 2-5 MB/s: price moves to 10.7-26 h, decision unchanged",
+              "F2 at or above 4.93: the small-hours rate holds at this hour",
+              "F3 below 2: the overnight framing fails and the question becomes multi-day",
+              "F4 ranges refused or one stream serves them all: the mechanism is the blocker, not the rate"
+            ],
+            "magnitude": 3.5,
+            "metric": "sustained transfer rate from the 2 TB host at this hour, MB/s"
+          },
+          "observed": {
+            "delta": "5.375 MB/s single stream, timed to completion; the price is about ten hours and no tool needs installing",
+            "instrument": "curl from the 2 TB host against the endpoint's file API, one stream timed to completion over 400 MB, then two streams over the same volume, then eight over a 45 s window; headers checked for range support",
+            "kpi_deterministic": false,
+            "measured": {
+              "eight_streams": {
+                "MBps": 5.45,
+                "bytes": 245290646,
+                "seconds": 45
+              },
+              "first_attempt_void": "URL omitted the file's directory prefix -> HTTP 404, each stream got a 145-byte JSON error page, and values written without newlines concatenated into an aggregate printing as 3.2e15 MB/s. Nothing from it is usable",
+              "headers": {
+                "accept_ranges": "bytes",
+                "content_length": 48018968320,
+                "matches_listed_size": true,
+                "status": "302 -> 200"
+              },
+              "host_tools": {
+                "aria2c": "absent",
+                "curl": "present",
+                "hf": "absent",
+                "modelscope": "absent",
+                "wget": "present"
+              },
+              "one_stream": {
+                "MBps": 5.375,
+                "bytes": 419430400,
+                "seconds": 78.03
+              },
+              "preconditions": {
+                "data_free_gb": 840,
+                "model_present": false,
+                "ram_available_gb": 904,
+                "ram_total_gb": 2010,
+                "reachable": true,
+                "sha256_published_per_shard": true
+              },
+              "price_h": {
+                "at_5.197": 10.2,
+                "at_5.375": 9.85
+              },
+              "two_streams": {
+                "MBps": 5.197,
+                "bytes": 419430400,
+                "slowest_s": 80.7
+              }
+            },
+            "metric": "sustained transfer rate from the 2 TB host at this hour, MB/s",
+            "n": 3,
+            "observed_not_claimed": [
+              "STILL A PRICE: 78 s is a better sample than 45 but it is not ten hours, and a shared limit that moved 5.1x between 02:00Z and midday can move again. A resumable pull makes a mid-transfer slowdown cost time rather than the transfer",
+              "every precondition for the resident option is now clear: host reachable, 840 GB free, 2010 GB of memory with 904 available, model not already there, endpoint reachable in 0.47 s, and a published Sha256 per shard so the result verifies byte for byte rather than by size",
+              "what is left is one approval, not one measurement"
+            ],
+            "realised": [
+              "F2 fires and my own band is refuted on the HIGH side: the midday rate is marginally BETTER than the 02:00Z figure, not worse",
+              "THE FINDING NO OUTCOME REGISTERED: the ceiling binds at ONE stream. The peer measured 1.05 single and 4.93 on eight, a 4.69x parallel gain; here it is 5.375 single and 5.45 on eight, a gain of 1.01x. The CEILING is the same both times at about 5.4 MB/s -- what changed by 5.1x is the SINGLE-STREAM rate. So stream count buys something only when one stream sits below a shared limit, and neither measurement is wrong",
+              "THE TOOLING QUESTION DISSOLVES: the absent parallel downloader stopped mattering the moment one stream proved sufficient. A plain resumable curl per shard reaches the ceiling",
+              "A FOURTH VACUOUS INSTRUMENT TODAY, DISCLOSED: the first attempt returned 404 and I summed newline-free values by concatenation, printing 3.2e15 MB/s. The absurdity is what saved it -- a plausible wrong number would have gone unexamined, which is exactly what a redirect status and a dropped flag did earlier today"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. The direction of my prediction was wrong but its registered alternative F2 fired, and the round produced a mechanism no outcome had anticipated",
+            "unrealised": [
+              "F1, F3 and F4 do not fire"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 5.375,
+            "verdict": "improved",
+            "what_it_changes": "the resident option is fully specified: about ten hours unattended, single resumable stream, no software to install, hash-verifiable on arrival, onto the only host that can hold these weights resident and therefore the only placement not subject to the cache ceiling that produced every rate this campaign measured"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 52
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
