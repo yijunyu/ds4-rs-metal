@@ -2969,6 +2969,88 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the closure states the DeepSeek-V4.1-Flash capability arm never ran and cannot be run here, while the same document records that the streaming path DID run that model on this machine before being retired with it; those cannot both be load-bearing, and the operator's decision was priced on the first",
+      "attempts": [
+        {
+          "action": "checked for the weights on local disk, for the engine in the tree, for a recorded run, and for the reason that lane stopped -- then checked whether the lease pool the run used names this host",
+          "rationale": "a closed arm that is closed by a DECISION prices differently from one closed by a wall, and the difference is the operator's to know",
+          "predicted": {
+            "band": [
+              0.0,
+              1.0
+            ],
+            "basis": "memory records this model's decode being measured on this machine as host-bound with the GPU at 15 per cent, which is a measurement of a running engine",
+            "claim": "the arm is technically runnable here: the engine is in the tree and the weights are local, so what closed it was the retirement decision rather than a technical wall",
+            "direction": "up",
+            "falsifiers": [
+              "F1 runnable: what closed the arm is a decision, and the capability question needs only the other arm",
+              "F2 the weights are absent locally: the arm needs a transfer after all",
+              "F3 the engine is absent or reverted: the arm needs engine work, and the closure's wording was right",
+              "F4 the recorded run was on ANOTHER host: 'here' is wrong and the arm is not local"
+            ],
+            "magnitude": 1.0,
+            "metric": "ds4_flash_arm_runnable_on_this_host"
+          },
+          "observed": {
+            "delta": "all four checks pass: weights local at 233.0 GB, engine present across four files with a complete decode API, 103 recorded attempts at a best of 9.619 tok/s, and the stop reason is a user retirement with every lever left default-on",
+            "instrument": "filesystem and tree inspection plus the v41-flash-decode campaign's own STOP.md and sim.json; the lease pool checked against this host's identity",
+            "measured": {
+              "best_tok_s": 9.619,
+              "capability_set_cost_at_streaming_ceiling": "a 200-token answer ~20 min, so a 20-task set is one overnight run",
+              "decode_api": [
+                "open",
+                "prefill",
+                "step",
+                "step_batch",
+                "snapshot"
+              ],
+              "engine_files": [
+                "v41_bridge.rs 539KB",
+                "v41_step.rs 122KB",
+                "v41_gpu.rs 32KB",
+                "v41_runner.rs 24KB"
+              ],
+              "imatrix_variant_GB": 365.7,
+              "lease_pool": "ultrahub, 1 slot, FREE (expired lease from this campaign)",
+              "recorded_attempts": 103,
+              "stop_reason": "user decision 2026-12-07, model retired; levers default-on and byte-identical, nothing reverted",
+              "this_host": "Mac13,2 Apple M1 Ultra 137 GB = the m1u the KPI is defined on",
+              "weights_local_GB": 233.0
+            },
+            "metric": "ds4_flash_arm_runnable_on_this_host",
+            "n": 4,
+            "observed_not_claimed": [
+              "I did NOT run it. Reviving a model the operator explicitly retired is the operator's call, so this records the possibility and stops there",
+              "the consequence for the pending decision: if the DS4 arm runs here, only Inkling needs moving -- 10.7 h rather than the 23.9 h addendum 6 priced for both -- and the 233.0 GB already local never crosses the link",
+              "what the Inkling arm still needs is the NON-MoE part of a model path (attention sinks, QK-clip, four 4-wide causal convolutions, two block variants), since its expert-streaming core now exists and is verified against the model's own bytes",
+              "NOTHING here measures capability: no 'as capable as' statement exists in either direction. What changed is that both arms are priced in hours of work rather than being closed"
+            ],
+            "realised": [
+              "F1 fires on all four checks: the arm is closed by a DECISION, not a wall",
+              "F4 does NOT fire: the lease pool the run used is this host's single GPU slot, the same host the KPI is defined on",
+              "a second correction falls out: the capability set has NO rate target, so the streaming ceiling of 0.15-0.17 tok/s is slow but not unrunnable -- about 20 minutes for a 200-token answer, one overnight run for the set"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 1 before this round, and this round realises its prediction on all four checks with nothing unrealised, so back to 0",
+            "unrealised": [],
+            "unrealised_streak_by_hand": 0,
+            "value": 1.0,
+            "verdict": "improved",
+            "what_it_changes": "the original question moves from closed to priced: one arm needs only a decision, the other needs either the non-expert half of a model path or half a day of transfer, and neither needs the 6.49 rate target because capability has none"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 39
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
