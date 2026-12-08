@@ -2814,6 +2814,84 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the closure's record was read only partly last round; finishing it found that round 11 had already named measuring the drive as the next thing worth doing, AND that its bandwidth model assumes ~115 GB of the expert pool is resident, while every measurement this session took ran with nothing resident",
+      "attempts": [
+        {
+          "action": "recomputed the per-token drive traffic under a 115 GB and a 109 GB resident expert cache at the measured drive rate, checked it against round 11's own requirement arithmetic from the other direction, and corrected the campaign's deliverable",
+          "rationale": "a claim must not be more extreme than its evidence, and this one was mine: the measured 0.063 ceiling describes the no-cache engine actually built, not the complete engine the verdict speaks about",
+          "predicted": {
+            "band": [
+              0.12,
+              0.2
+            ],
+            "basis": "the expert pool is 184.73 GB against a 115.4 GB working-set limit, so uniform routing gives a 62 per cent hit rate and 1.45 GB a token off the drive",
+            "claim": "a complete engine holding most of the expert pool resident reaches appreciably more than the measured 0.063, so this campaign's stated ceiling is too low",
+            "derived": "arithmetic combining round 11's residency model with this session's measured drive rate",
+            "direction": "up",
+            "falsifiers": [
+              "F1 the corrected ceiling still misses the target by about the same order: the verdict's substance is unchanged and only the figure moves",
+              "F2 it reaches the target: the campaign's conclusion is wrong and path (1) is viable after all",
+              "F3 it agrees with 0.063: residency cannot help because the misses dominate, and the page was right"
+            ],
+            "magnitude": 0.167,
+            "metric": "complete_engine_ceiling_tok_s"
+          },
+          "observed": {
+            "delta": "+0.104 tok/s over the stated ceiling, a 2.65x understatement corrected; the shortfall moves from 103x to 39x",
+            "instrument": "arithmetic over measured quantities -- 184.73 GB pool and 115.4 GB limit from the tensor table and the Metal report, 3.849 GB a token from this session's geometry, 0.242 GB/s from this session's device measurement -- cross-checked against round 11's independent requirement figure",
+            "measured": {
+              "as_measured_no_cache_tok_s": 0.063,
+              "as_measured_short_x": 103,
+              "cache_109_hit_pct": 59,
+              "cache_109_miss_GB": 1.58,
+              "cache_109_s": 6.52,
+              "cache_109_short_x": 42,
+              "cache_109_tok_s": 0.153,
+              "cache_115_hit_pct": 62,
+              "cache_115_miss_GB": 1.45,
+              "cache_115_s": 6.0,
+              "cache_115_short_x": 39,
+              "cache_115_tok_s": 0.167,
+              "measured_drive_GB_s": 0.242,
+              "nonexpert_resident_GB": 5.84,
+              "pool_GB": 184.73,
+              "requirement_short_x": 39,
+              "round11_requirement_GB_s": 9.41,
+              "working_set_limit_GB": 115.4
+            },
+            "metric": "complete_engine_ceiling_tok_s",
+            "n": 2,
+            "observed_not_claimed": [
+              "A CORRECTION TO MY OWN DELIVERABLE, made on sight: VERDICT.md stated a ceiling of 0.063 tok/s and a 103x shortfall. Those belong to the NO-CACHE engine actually measured, not to the complete engine the page speaks about. Corrected in place with both figures and the reason",
+              "the slice-25 sensitivity table understated it too: its '50 per cent expert reuse' was TEMPORAL locality, a weaker and different mechanism than a 115 GB cache, which gives 62 per cent by CAPACITY alone and independently of locality",
+              "uniform routing is an assumption and a CONSERVATIVE one: real routing skew keeps hot experts cached and raises the hit rate, so 0.167 is a floor on the complete engine's rate rather than a ceiling",
+              "round 11 predicted this outcome in words -- 'path (1) would deliver a working engine that still misses the target' -- and named measuring the drive as what would settle it. This session built the engine and measured the drive, so the prediction is now confirmed rather than asserted"
+            ],
+            "realised": [
+              "F1 fires: the corrected ceiling is 0.15-0.17 tok/s, about 40x short, so the verdict's substance is unchanged and only the figure moves",
+              "the two routes agree EXACTLY at 39x -- forward from the cache hit rate, and backward from round 11's own requirement of 9.41 GB/s against the 0.242 measured. That requirement is the figure round 11 was waiting for a drive measurement to settle, and this session's measurement settles it"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 1 before this round, and this round realises its prediction with nothing unrealised, so back to 0",
+            "unrealised": [],
+            "unrealised_streak_by_hand": 0,
+            "value": 0.167,
+            "verdict": "improved",
+            "what_it_changes": "the campaign's headline figure: a complete engine on this machine reaches about 0.15-0.17 tok/s and is about 40x short, not 103x. The conclusion stands, the number was too extreme, and the correction came from finishing a record rather than from a new measurement"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 37
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
