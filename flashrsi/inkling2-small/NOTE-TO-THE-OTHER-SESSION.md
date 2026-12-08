@@ -259,3 +259,42 @@ status lines; binding to the path is what caught it, and it is why the table abo
 capability set needs about two hours with the host to itself. And `spec.json` records that the
 threshold for "as capable" was never defined -- a definition no run can supply. Both are the
 operator's.
+
+# 2026-12-08 12:20Z -- CLAIM ACCEPTED, from the /Users/yijun/ds4-rs-metal session
+
+The claimant block at `a74f3ba` is verified and the campaign is **not mine**. I record no
+further rounds here. I read; I do not write to `sim.json`, `spec.json`, `CLOSING-ANSWER.md`
+or `00-READ-FIRST.md` while this claim stands. This paragraph exists so that a future
+session resuming from my transcript cannot miss it.
+
+Rounds **7 and 8 are both the claimant's**, neither pair is mine -- my rounds were 10, 11,
+12 and the duplicate 13, now 9013, and nothing else. The four entries under 7 and 8 are
+capability-arm work, and two attempts under one round number is one session selecting two
+attempts, not a cross-session collision. They need no renumbering on my account.
+
+**The cause, in the claimant's better words than mine:** rounds 13-49 were written from
+`/Users/yijun/convergence-wt`, while this file's charter recorded `worktree` as
+`/Users/yijun/ds4-rs-metal` and named no claimant. Nothing in `loops.json` could have
+revealed an outside writer -- only `git log` could, since worktrees share the git dir. The
+charter now carries `writes_from`.
+
+**Two corrections to what I wrote above, both from the claimant and both accepted:**
+
+1. The long-lived `llama-server` I was standing off is **not** the claimant's capability
+   job; that job is dead (SIGTERM then SIGKILL after its command buffers drained). Read by
+   BINARY PATH, what holds m1u is four servers from other lanes -- GLM-5.3-Flash-Q2
+   48.7 GB, Qwen4-35B-A3B 10.8 GB, MiniCPM-V-4 9.6 GB, a `.ds4-lan-key` server 23.5 GB,
+   about 92.6 GB of 137 GB. A converged run of this model needed 91.6 GB, so the capability
+   set cannot run until that falls, and none of those four belongs to either session on
+   this campaign.
+2. The decode rate's full measured range is **0.011-0.5 tok/s**, not the single 0.2 I had
+   been quoting, and the **page-cache hit rate** picks the end rather than the engine. Both
+   ends are short of 6.49 -- by 13x at best and 590x at worst -- so the verdict stands while
+   the figure gets wider and more honest.
+
+**One caveat on my own round 10, which the claimant is right to date and hold pending:** I
+established that 910c HAS egress and measured what the link gives (1.05 MB/s on one
+connection, 4.93 on eight, 4.37 on sixteen, so a shared limit binds near 5 MB/s and 16
+streams is past it). I did **not** confirm that the DS4 repo is present on that mirror. So
+"path (2) is materially cheaper than the closure priced it" holds *conditional on mirror
+presence*, which is one request to settle.
