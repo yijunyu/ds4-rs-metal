@@ -1710,6 +1710,79 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the inventory shows the last eight of the model's forty-eight blocks use a quantisation with no support anywhere in the crate, so five sixths of the layers could be read and one sixth could not",
+      "attempts": [
+        {
+          "action": "read the format from the reference implementation rather than from memory, emitted its 1024-entry grid after cross-checking two independent copies of it, wrote the addressed pair-SwiGLU kernel, and checked it against a host dequantisation on synthetic blocks and on real model bytes",
+          "rationale": "a lookup table transcribed from a single source sits under every number the kernel will ever produce, and a kernel checked only against a reference that shares that table cannot expose an error in it; and the real-bytes check exists because a synthetic-only check already hid a real defect once in this campaign",
+          "predicted": {
+            "band": [
+              0.0,
+              0.005
+            ],
+            "basis": "the sibling quantisation's addressed kernel, built the same way, agreed to 1.5e-3 on synthetic blocks and 9.7e-6 on real weights",
+            "claim": "the kernel agrees with a host dequantisation written from the format description, on synthetic blocks and on real weights alike",
+            "direction": "down",
+            "falsifiers": [
+              "F1 synthetic passes and real fails: the layout is right but the tensor's offset or stride is not, which is the mistake already made once here",
+              "F2 both fail by a constant factor: a scale rule, most likely the two nibbles applied to the wrong pairs of runs",
+              "F3 both fail with no pattern: the ten-bit index, most likely the high-bits shift, the one expression with no analogue in the kernel this is modelled on"
+            ],
+            "magnitude": 0.001,
+            "metric": "iq2_s_maxrel_vs_host_dequantisation"
+          },
+          "observed": {
+            "delta": "inside the predicted band on both checks, by a factor of six on synthetic and of seventeen hundred on real weights",
+            "instrument": "a host dequantisation written from the format description, run against the kernel on synthetic blocks whose two scale nibbles per group are random and forced to differ, and on real bytes of the first block of the second group",
+            "kpi_deterministic_check": true,
+            "measured": {
+              "block_bytes": 82,
+              "blocks_covered_after": 48,
+              "blocks_covered_before": 40,
+              "bound": 0.005,
+              "expert_stride_B": 6801408,
+              "grid_bytes_cross_checked": 8192,
+              "grid_entries": 1024,
+              "real_finite": 9216,
+              "real_maxabs": 7.45e-9,
+              "real_maxrel": 2.9e-6,
+              "real_nonzero": 9216,
+              "real_outputs": 9216,
+              "synthetic_maxrel": 0.000829
+            },
+            "metric": "iq2_s_maxrel_vs_host_dequantisation",
+            "n": 2,
+            "observed_not_claimed": [
+              "the data section's start is PER SHARD: 18,432 bytes in one and 13,888 in another. The offset was computed from the shard's own header rather than reused, precisely because reusing a data-relative offset as a file offset is the error already made once in this campaign; reusing it here would have misaligned every block again",
+              "the grid was taken from the reference's C table AND from that same reference's separately packed copy, where each byte is held in two bits over a three-symbol alphabet, and the two agree on all 8192 bytes. Agreement between kernel and host reference could never have caught an error in a table they share",
+              "the synthetic blocks force the two scale nibbles of every group to DIFFER, because with one constant scale a kernel that ignored the high nibble entirely would pass",
+              "a pre-existing test failure is unrelated and not mine: an UNTRACKED bridge shim in this shared worktree redefines a symbol a tracked shim already defines, so the whole bridged library fails to compile and the older non-addressed test cannot load its kernels. Deleting another lane's untracked file is the operator's call"
+            ],
+            "realised": [
+              "the prediction holds on both halves and none of the three named failure modes fired",
+              "gate_up is now covered for all 48 blocks; the only remaining piece is the IQ4_XS down-sum for the last eight"
+            ],
+            "se": 0.0,
+            "streak_note": "recounted by hand: the previous round refuted its own prediction making 2, and this round realises its prediction on both checks with nothing unrealised, so the streak returns to 0",
+            "t": null,
+            "unrealised": [],
+            "unrealised_streak_by_hand": 0,
+            "value": 0.000829,
+            "verdict": "improved",
+            "what_it_changes": "every expert tensor the model has for its gate-up projection can now be read by an addressed kernel, which is what an end-to-end token needs; the floor it will confirm is unchanged at 19 to 23 seconds a token"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 23
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
