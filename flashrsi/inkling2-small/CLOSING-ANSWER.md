@@ -447,3 +447,52 @@ measurement: 910c is a shared 320-core box whose work goes through `task-submit`
 not writable at its root, the one-day figure has a 0.4 per cent margin against its own
 declared threshold with the 16-stream retest below it, and **spending that box is the
 operator's call.**
+
+---
+
+# Addendum 7, 2026-12-08 -- the DeepSeek-V4.1-Flash arm is RUNNABLE here, and the capability question does not need the speed target
+
+Two statements above need correcting, and together they move the original question much closer
+to answerable than this record has it.
+
+## 1. "It cannot be run here" is true of llama.cpp and false of this codebase
+
+The answer says the DS4-Flash capability arm *"never ran ... It cannot be run here: see
+above"*, pointing at the arithmetic that neither model fits under llama.cpp. But the same
+answer also records that the streaming `ds4_metal` path **did** run DS4-Flash on this machine
+and was *"retired together with the model"*.
+
+Checked rather than assumed:
+
+| | found |
+|---|---|
+| the weights | **all five UD-IQ1_S shards are on local disk**: 49.1 + 48.9 + 24.4 + 110.6 GB + a 5.8 MB header = **233.0 GB**, plus the 365.7 GB imatrix variant |
+| the engine | `v41_bridge.rs` 539 KB, `v41_step.rs` 122 KB, `v41_gpu.rs`, `v41_runner.rs`, with a complete decode API -- `open`, `prefill`, `step`, `step_batch`, `snapshot` |
+| that it ran | the `v41-flash-decode` campaign recorded **103 attempts**, best **9.619 tok/s** four-slot served, byte-identical |
+| why it stopped | its `STOP.md`: *"closed 2026-12-07 -- the model is retired"*, a **user decision**, and *"code levers are default-on and byte-identical; nothing is reverted"* |
+
+So what stands between this machine and the DS4-Flash arm is **a retirement decision, not a
+technical wall**. Reviving a model the operator retired is the operator's call, which is why
+this addendum records the possibility rather than taking it.
+
+## 2. The capability comparison does not need 6.49 tok/s
+
+The decode KPI and the capability set are different measurements, and only the first has a
+rate target. The 20-task set is host-independent and short. At the streaming engine's measured
+ceiling on this machine -- **0.15-0.17 tok/s**, from addendum 3's engine work and this
+campaign's drive measurement -- a 200-token answer takes about **20 minutes**, so a 20-task
+set is one **overnight** run. Slow is not unrunnable.
+
+## What the original question now costs
+
+| arm | what it needs |
+|---|---|
+| **DeepSeek-V4.1-Flash** | **nothing new**: engine in the tree, weights on local disk, 9.6 tok/s measured. Needs only the decision to run a retired model |
+| **Inkling-2-Small** | the non-MoE part of a model path -- attention sinks, QK-clip, the four 4-wide causal convolutions and the two block variants addendum 5 names -- since its **expert-streaming core now exists and is verified**; or the weights on a host that can hold them, which addendum 6 prices at **10.7 h** for this model alone |
+
+Addendum 6 priced moving **both** models at 23.9 h. If the DS4 arm runs here, **only Inkling
+needs moving: 10.7 h**, and the 233.0 GB already on local disk need not cross the link at all.
+
+Nothing here is a measurement of capability: **no "as capable as" statement exists yet, in
+either direction.** What has changed is that both arms are now priced in hours of work rather
+than being closed.
