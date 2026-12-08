@@ -386,3 +386,55 @@ Two corrections to things written ABOVE in this file, both the claimant's and bo
    part is wired; distress is **swap used growing** across samples. The **load average of 55
    is real** and worth acting on. The ~92.6 GB of resident model servers, summed by binary
    path over every process above 2 GB, remains the right statement of the blocker.
+
+# 2026-12-08 13:45Z -- OPERATOR DECISIONS, and a proposed definition for the undefined threshold
+
+The operator answered all five open items: push both site commits; do the seppia one-kernel
+probe; **unwire the host**; the "as capable" threshold -- **"not sure"**; and **"move the
+weights there"** -- **path (2) is APPROVED**.
+
+Two of those I could not execute: this session's permission classifier refused both the
+`git push` and the `kill -TERM`, so the site commits are still unpushed and the retired
+Coder service on :8017 is still up. Surfaced to the operator with the exact commands. Not a
+change of mind, a blocked tool.
+
+## The host, measured rather than quoted
+
+Re-measured at 13:40Z by binary path: the two servers we were both quoting as holders have
+**released** their memory -- `/opt/homebrew/bin/llama-server` (Qwen4-35B-A3B-UD-Q4_K_M) is at
+**15 MB** RSS and `/Volumes/Data/llama.cpp/build/bin/llama-server` (MiniCPM-V-4.7-35B-A3B) at
+**10 MB**, against the 10.8 and 9.6 GB of an hour earlier. **Stopping them would free
+nothing.** The real holder is `/Users/yijun/llama-cpp-mac/build-metal/bin/llama-server`
+serving the **retired** DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder IQ2_XXS on :8017, **26.6 GB
+RSS, up 3h25, zero ESTABLISHED connections**. Not to be touched: `glm53_token` on
+GLM-5.3-Flash-Q2, **25 GB, started 13:32:06** -- a live `ds4_metal` measurement whose owner I
+could not identify, and a Metal process that must not be killed mid-dispatch. `PhysMem` reads
+**86 GB wired, 15 GB compressor, 171 MB unused**; the driver reports 93.8 GB in use of
+145.7 GB allocated at 7% utilisation.
+
+## Proposed definition of "as capable", for the operator to accept, amend or reject
+
+No run can supply this, which is why it has stayed undefined. Three forms, cheapest first;
+the campaign's own measurements already decide which is honest.
+
+1. **Per-task floor on the frozen 20-task set, not an aggregate.** Inkling must score at
+   least as well as the retired model on **every** task, with ties allowed. Rationale: round
+   8 measured both arms at 19/20 while **disagreeing on two tasks in opposite directions**,
+   so a single aggregate of 19 vs 19 reports a match where the capability differs. An
+   aggregate threshold is the one form the existing data proves is blind.
+2. **Per-task floor with a declared exception budget.** As above, but Inkling may lose at
+   most **one** task provided it wins at least one other, and the pair is named in the
+   record. Rationale: this is what the measured disagreement actually looks like, so the
+   definition should be able to express "different, not worse" without laundering it into
+   "equal".
+3. **Capability floor plus a separate usability gate.** Form 1 or 2 on capability, with the
+   rate verdict kept as its own named condition rather than folded in. Rationale: the rate
+   KPI is closed at 0.011-0.5 tok/s against 6.49 for reasons -- weights larger than memory --
+   that have nothing to do with whether the model is as capable, and merging them produces a
+   verdict neither measurement supports.
+
+**Recommended: form 2, with the two disagreeing tasks named in `spec.json` at the moment the
+threshold is written**, so the exception is spent on a measured disagreement rather than
+available for a future loss. Whatever is chosen, it must be written BEFORE the capability set
+is re-run on the freed host, or the threshold inherits the result -- the same ordering the
+claimant adopted for the lookup, and for the same reason.
