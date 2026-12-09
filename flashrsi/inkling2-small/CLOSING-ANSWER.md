@@ -9,8 +9,11 @@ published sha256) and the rate was measured where the model is actually resident
 
 `single-stream decode tok/s, Inkling-2-Small` against target **6.49**:
 
-**21 measurements of thread-confined configurations, host loads 25-90: range 6.78-8.10, EVERY ONE
-above the 6.49 target.** Floor **6.78** (+4.5%), typical **~8.0** (+23%).
+**THE TARGET IS MET ONLY ON A NEARLY EMPTY CONTEXT.** Counterbalanced, three standalone invocations
+each: **depth 0 gives 7.93 +- 0.02 (+22%)**, **depth 4096 gives 5.98 +- 0.06 (-8%, MISSED)**. Depth
+costs 24.6% despite a declared 1024-token sliding window. The 21 earlier measurements (6.78-8.10
+across loads 25-90) are all **depth-0** figures and must not be quoted without that qualifier. The
+crossover below 6.49 lies between depth 0 and 4096 and is unmeasured.
 
 | threads confined to | tok/s | spread across invocations |
 |---|---|---|
