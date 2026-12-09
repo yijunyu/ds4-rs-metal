@@ -7594,6 +7594,91 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the bench figure at the window was a tie with the target, so whether the MATCHED instrument sits above or below target there decides the campaign's headline",
+      "attempts": [
+        {
+          "action": "built a prompt for the window case and ran five standalone llama-cli invocations -- but specified the prompt in WORDS and never verified it in TOKENS",
+          "rationale": "sampling and detokenisation are a fixed per-token cost, so the window case should have been predictable from the empty-context pair",
+          "predicted": {
+            "band": [
+              5.5,
+              6.3
+            ],
+            "basis": "additive instrument cost of +15.4 ms per token read off the empty-context pair, applied to the bench 153.7 ms at depth 1024. Confidence 0.65 because both cost models agree on the verdict though neither can be distinguished at this noise",
+            "claim": "5.9 tok/s, below the 6.49 target",
+            "direction": "down",
+            "falsifiers": [
+              "F1 5.5-6.3 below target: the tie at the window is an artefact of the unmatched instrument",
+              "F2 above 6.49: instrument cost shrinks with depth and the tie survives",
+              "F3 below 5.2: the cost grows with depth",
+              "F4 spread above 15 percent: the instrument cannot settle the question and that is a result about the instrument"
+            ],
+            "magnitude": 5.9,
+            "metric": "single-stream decode tok/s, llama-cli, depth 1024"
+          },
+          "observed": {
+            "delta": "not comparable: a depth-1024 prediction against a depth-~4300 measurement",
+            "instrument": "five standalone llama-cli runs, -f a 3220-word prompt, -n 128 -t 32 -st --simple-io --seed 1, numactl --cpunodebind=0,1 --membind=all; load climbed 53 to 94 across the arm",
+            "kpi_deterministic": false,
+            "measured": {
+              "actual_prompt_words": 3220,
+              "additive_model_at_4096": 5.48,
+              "approx_actual_depth": 4300,
+              "bench_at_4096": 5.983,
+              "intended_depth": 1024,
+              "loads_first_of_triple": [
+                53.21,
+                81.25,
+                88.64,
+                93.58,
+                86.56
+              ],
+              "mean": 4.18,
+              "runs": [
+                3.8,
+                4.3,
+                3.2,
+                4.7,
+                4.9
+              ],
+              "sd": 0.691,
+              "spread_pct": 16.5
+            },
+            "metric": "single-stream decode tok/s, llama-cli, depth 1024",
+            "n": 5,
+            "observed_not_claimed": [
+              "I WILL NOT REINTERPRET THESE FIVE NUMBERS INTO AN ANSWER for the round's question. Against the bench 5.983 at depth 4096 the additive model predicts 5.48 and the measured 4.18 is 24 percent under it, which looks like a finding and is not one: the depth is only approximately known, the load rose by a factor of nearly two across the arm, and the instrument's own spread is 16.5 percent. Three confounds and five points",
+              "WHAT THE NEXT ROUND NEEDS, concretely: a prompt whose TOKEN count is read back from the binary and asserted, a longer generation (-n 512 rather than 128) so each run averages over four times as many tokens and the 16.5 percent spread shrinks, and a quieter host -- the box was at 23 to 50 when the bench arms were taken and is at 75 to 94 now",
+              "THE HOST IS BUSIER THAN IT WAS FOR EVERY EARLIER ARM, which also means the bench curve and this arm were not taken under comparable conditions. I will not run the next arm into a load of 90 and call the result the model's"
+            ],
+            "realised": [
+              "F4 FIRES, the branch I named in advance as the one I would least like and must report: the spread is 16.5 percent, so five runs do not settle a verdict at this depth. That is a result about the INSTRUMENT, not about the model",
+              "AND THE CONDITION WAS WRONG, which is the larger failure and it is mine: I specified the prompt in WORDS and never verified it in TOKENS, the unit the model actually uses. 140 repetitions of a 23-word sentence is 3220 words, about four times the intended 1024 tokens, so the arm measured roughly depth 4300",
+              "FOURTH INSTRUMENT FAILURE OF ONE SHAPE TODAY, all mine: a flag certified by grepping help text; absence read off a truncated list; a rate sought by a string this fork never prints; and now a depth specified in a proxy unit. Each time a check for a NAME or a PROXY stood in for a check for the THING",
+              "THE SPREAD IS NOT SIMPLY LOAD, and I am not claiming a cause: the busiest run (load 88.6) gave the LOWEST rate, 3.2, while a nearly equal load of 86.6 gave the HIGHEST, 4.9. Five points under a rising load support no mechanism, which this record established two rounds before it"
+            ],
+            "reason": "the arm did not run the predicted condition: the prompt was specified in words and came to 3220 words, roughly 4000+ tokens, so it measured depth ~4300 and not 1024. The depth-1024 prediction was never tested",
+            "sd": 0.691,
+            "streak_note": "recounted by hand: 0 -- an inconclusive round neither advances nor resets the streak, and F4 was a named branch that fired",
+            "unrealised": [
+              "F1, F2 and F3 all untested: they were predictions about depth 1024 and no measurement was taken there"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "verdict": "inconclusive",
+            "what_it_changes": "nothing about the model. It establishes that the matched instrument has a 16.5 percent spread at depth, so a verdict there needs a longer generation and more runs, and it records that the window question is still open"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 86
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
