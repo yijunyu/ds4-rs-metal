@@ -6311,6 +6311,97 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the KPI had no honest error bar: round 73 showed the benchmark's own plus-or-minus understates the real uncertainty, and its four low-load cells straddled the target",
+      "attempts": [
+        {
+          "action": "three INDEPENDENT invocations of the best cell, each a fresh process re-mapping the 190.58 GB model, load read before each and reported beside its rate",
+          "rationale": "the spread across invocations IS the error bar, and this needed nobody to move off the host",
+          "predicted": {
+            "band": [
+              6.2,
+              7.4
+            ],
+            "basis": "round 73's same-cell gap of 14 percent between invocations at t=24, and four low-load cells reading 6.08 to 7.52 against a target of 6.49",
+            "claim": "mean 6.8, between-invocation spread 10 to 18 percent, target met in the mean",
+            "direction": "up",
+            "falsifiers": [
+              "F1 mean 6.5-7.5 with spread 10-18 percent: round 73 stands with a real error bar",
+              "F2 mean below 6.49: target MISSED in the mean, round 73 carried by its luckiest invocations",
+              "F3 spread under 5 percent: round 73's 14 percent gap was NOT invocation noise and needs naming",
+              "F4 mean above 7.5: better than round 73 found; check load before crediting the model"
+            ],
+            "magnitude": 6.8,
+            "metric": "single-stream decode tok/s, Inkling-2-Small, resident, t=32, mean of independent invocations"
+          },
+          "observed": {
+            "delta": "7.74 plus or minus 0.14 against target 6.49: MET by 19 percent, a margin of 9.2 standard deviations. The between-invocation spread is 3.1 percent, not the 10-18 predicted",
+            "instrument": "three separate llama-bench processes, -p 0 -n 128 -t 32 -r 5 -lm auto, numactl --cpunodebind=0,1 --membind=0,1; load read before each",
+            "kpi_deterministic": false,
+            "measured": {
+              "inv1": {
+                "load_before": 35.49,
+                "tok_s": 7.66,
+                "within_sd": 0.06
+              },
+              "inv2": {
+                "load_before": 57.75,
+                "tok_s": 7.9,
+                "within_sd": 0.12
+              },
+              "inv3": {
+                "load_before": 62.94,
+                "tok_s": 7.67,
+                "within_sd": 0.22
+              },
+              "load_after_all": [
+                55.14,
+                50.63,
+                46.56
+              ],
+              "margin_in_sd": 9.2,
+              "margin_pct": 19.3,
+              "mean": 7.743,
+              "sd_between": 0.136,
+              "spread_pct": 3.1,
+              "target": 6.49
+            },
+            "metric": "single-stream decode tok/s, Inkling-2-Small, resident, t=32, mean of independent invocations",
+            "n": 3,
+            "observed_not_claimed": [
+              "SO THE 14 PERCENT GAP IS STILL UNEXPLAINED, AND IT IS AT t=24, NOT t=32. Round 73's two t=24 readings were 7.05 standalone and 6.08 as the first cell of a three-cell invocation. The record already carries first-arm-absorbs-the-warmup-ramp as a named failure mode and that is the obvious candidate, but I have not tested it and will not assert it. What matters for the KPI is that the cell the figure is quoted from is tight to 3 percent across fresh processes",
+              "MY PREDICTION WAS WRONG IN BOTH DIRECTIONS AT ONCE: the mean came in above the band and the spread came in far below it. Predicting a wide scatter from one noisy cell at a different thread count was the same transfer error this campaign keeps making -- a quantity measured in one configuration used to predict another",
+              "THE CONTROLS' FLOOR, FINAL ACCOUNTING: they implied 13.7 to 25 tok/s; the answer is 7.74. They over-predict by 1.8 to 3.2x. A dense model's decode rate does not bound a 594B sparse mixture's on this host, which stands as round 72's finding with the numbers now settled",
+              "WHAT THIS NUMBER DOES NOT SAY, and it belongs in the result rather than a footnote: it is measured on a four-socket 2010 GB aarch64 server that was never the deployment target. The Studio cannot hold 190.6 GB at all, so a hit here does not make retiring DeepSeek-V4.1-Flash justified on the machine the operator actually uses. The capability axis was closed by the operator's decision on 2026-12-08, accepting Inkling-2-Mini's 19 of 20 at 24.4 tok/s, and no rate number reopens it"
+            ],
+            "realised": [
+              "F3 FIRES and F4 PARTLY: the between-invocation spread at t=32 is 3.1 percent, not 10-18, and the mean of 7.74 is above the 7.5 that F4 named. So round 73's 14 percent same-cell gap was NOT invocation noise",
+              "THE TARGET IS MET DECISIVELY AT THE BEST CELL: 7.74 plus or minus 0.14 against 6.49, a margin of 19 percent and 9.2 standard deviations. This is the campaign's answer to the question it could actually measure",
+              "AND IT REFUTES MY OWN ROUND-73 MECHANISM, THOUGH NOT ITS VERDICT: round 73 credited the whole 4.87-to-7.05 jump to host load. Here t=32 reads 7.66, 7.90 and 7.67 across loads of 35, 58 and 63 -- FLAT over nearly a doubling of load. Load is therefore not a smooth explanation for that jump. The thread count changed too (24 versus 32), and whatever happened at load 97 is either a threshold well above 63 or not load at all. I asserted a mechanism from two points and the third point killed it"
+            ],
+            "sd": 0.136,
+            "se": 0.078,
+            "streak_note": "recounted by hand: 0. F3 and part of F4 fired; the prediction missed in both directions",
+            "unrealised": [
+              "F1 refuted, spread far tighter than predicted",
+              "F2 refuted decisively"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 7.74,
+            "verdict": "improved",
+            "what_it_changes": "the KPI is settled with a real error bar: 7.74 plus or minus 0.14 tok/s against target 6.49, MET by 19 percent at 9.2 sd, on a host that was never the deployment target. Round 73's verdict stands; its stated mechanism does not"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 74
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
