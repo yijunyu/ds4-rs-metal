@@ -1,10 +1,28 @@
-# This campaign's records use one field against the repository's convention — READ BEFORE QUOTING ANY TALLY
+# Forty-one entries recorded an eliminated alternative as a failed claim — SETTLED AND MIGRATED
 
-**Status: OPEN. The operator's decision, not a round's.** Recorded 2026-12-09.
+**Status: the records are migrated. What remains open is a question about the scorer, below.**
+Recorded 2026-12-09, corrected three times the same day, each time by counting something.
 
-`crsi go` currently reports **9 realised, 68 unrealised, 12 inconclusive of 89 checked** for
-`inkling2-small`, and the stop rule has fired on "2 consecutive rounds with no realised prediction".
-**Both numbers are artefacts of a field used two ways.**
+**Read this first, because the sections below were written in the order the understanding arrived
+and the earliest of them is refuted by the latest.** The settled position:
+
+* The field `observed.unrealised` means *the recorder's own refuted claims*, which is how **661 of
+  the 744 attempts** across both trees use it, and how the scorer reads it.
+* In this campaign **41 of its 167 entries** had instead recorded an **eliminated alternative** —
+  evidence the prediction *held*. Those are migrated to `refuted_alternatives`, with 4 unmeasured
+  bands and 2 unpredicted findings moved beside them. **117 entries were already correct.**
+* The convention was **the campaign's own, from round 1 across several sessions** — not one
+  session's lapse. 61 of the 79 affected attempts predate the session that wrote this file.
+* `crsi go` now reports **26 realised, 51 unrealised, 12 inconclusive of 89**.
+
+**What the section below gets wrong.** It argues from a count of zero — no attempt had unrealised
+entries and no realised ones — that the field was "never used that way here". **That inference is
+void and the later reading refutes it:** an attempt can carry the recorder's own held *and* refuted
+claims at once, which is exactly what those 117 entries do, so the zero was consistent with either
+reading and settled nothing. It is kept because the reasoning that follows from it is how the
+mistake was found, and because a retraction with the retracted argument deleted teaches nothing.
+
+---
 
 ## The collision
 
@@ -93,7 +111,7 @@ attempt.
 
 The governing rule says: *never change the verdict rules from inside an object-level round; a rule
 changed mid-campaign makes the rounds on either side incomparable.* The scoring change was committed
-during a round, and it immediately re-judged 89 rounds recorded under my own non-standard convention
+during a round, and it immediately re-judged 89 rounds recorded under the campaign's own convention
 and fired a stop rule on them. **That is the exact hazard the rule names.**
 
 Worse, **the context was already written down in the place the rule tells me to read first.** The
