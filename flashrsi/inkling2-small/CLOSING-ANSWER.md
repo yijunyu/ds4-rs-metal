@@ -9,11 +9,21 @@ published sha256) and the rate was measured where the model is actually resident
 
 `single-stream decode tok/s, Inkling-2-Small` against target **6.49**:
 
-**THE TARGET IS MET ONLY ON A NEARLY EMPTY CONTEXT.** Counterbalanced, three standalone invocations
-each: **depth 0 gives 7.93 +- 0.02 (+22%)**, **depth 4096 gives 5.98 +- 0.06 (-8%, MISSED)**. Depth
-costs 24.6% despite a declared 1024-token sliding window. The 21 earlier measurements (6.78-8.10
-across loads 25-90) are all **depth-0** figures and must not be quoted without that qualifier. The
-crossover below 6.49 lies between depth 0 and 4096 and is unmeasured.
+**THE TARGET IS HELD ONLY WHILE THE SLIDING WINDOW IS NOT YET FULL.** Five depths, three standalone
+counterbalanced invocations each: **7.93 +- 0.02 at depth 0 (+22%)**, **6.51 +- 0.11 at 1024, a TIE
+with the target** (runs 6.62 / 6.50 / 6.40, straddling 6.49), then **6.25 at 2048**, **5.98 at 4096
+(-7.8%)** and **5.42 at 8192 (-16.5%)**. A conversation beyond about a thousand tokens misses 6.49,
+so the rate a person experiences is around six, not eight.
+
+The cost is predicted by the model file. `sliding_window_pattern` holds 48 entries, 40 windowed
+layers and 8 global, so past the window only 8 of 48 keep growing: 8/48 of the below-window slope
+(27.58 ms per 1024 tokens) predicts 4.60, and 4.31 was measured over 4096-8192 -- 6 percent out.
+Not established: that residual exceeds the arm's own 0.4 percent spread, and every layer also carries
+a relative attention of the same 1024 extent, so two capping mechanisms share an extent.
+
+The 21 earlier measurements (6.78-8.10 across loads 25-90) are all **depth-0** figures and must not
+be quoted without that qualifier. An earlier version of this section called the crossover unmeasured
+and guessed 2000-2600; it is at the window, so that guess was wrong by a factor of two.
 
 | threads confined to | tok/s | spread across invocations |
 |---|---|---|
