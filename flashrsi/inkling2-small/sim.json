@@ -6512,6 +6512,108 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 75's ordering test was gazumped by a tenant arriving mid-run; the question still bore on every thread sweep in the record, both dense controls included",
+      "attempts": [
+        {
+          "action": "re-ran the same -t 32,24,32 paired test on a quiet host against round 74's standalone baseline of 7.74 plus or minus 0.14, reusing round 75's pre-registered prediction unchanged",
+          "rationale": "reuse the prediction that was written and never tested rather than write a new one after seeing a partial result",
+          "predicted": {
+            "band": [
+              3,
+              8
+            ],
+            "basis": "t=24 read 7.05 standalone and 6.08 as the first of three cells; the record names first-arm-absorbs-the-warmup-ramp as a failure mode",
+            "claim": "a real but modest ramp, first 7.2-7.6 and last 7.6-7.9, gap 3-8 percent",
+            "direction": "up",
+            "falsifiers": [
+              "F1 gap 3-8 percent with first lower: ramp confirmed and modest",
+              "F2 gap under 2 percent: no ramp",
+              "F3 gap above 8 percent: LARGE ordering effect, the controls' 8.66x anomaly and opposite bindings both back in question",
+              "F4 first HIGHER than last: a decay, not a ramp"
+            ],
+            "magnitude": 5,
+            "metric": "within-invocation gap between the same cell run first and last"
+          },
+          "observed": {
+            "delta": "the position effect is 16.7 percent first-to-last, above F3's threshold, AND every cell of the multi-cell invocation sits 20-31 percent below a standalone invocation of the same cell",
+            "instrument": "one llama-bench process, -t 32,24,32 -p 0 -n 128 -r 5 -lm auto, binding B, quiet host; baseline is round 74's three standalone single-cell processes",
+            "kpi_deterministic": false,
+            "measured": {
+              "first_to_last_pct": 16.7,
+              "load_after": [
+                58.06,
+                59.84,
+                53.24
+              ],
+              "load_before": [
+                28.59,
+                34.51,
+                46.26
+              ],
+              "load_stayed_subcritical": true,
+              "monotone": "strictly increasing 5.33 < 5.79 < 6.22 across thread counts 32, 24, 32 -- POSITION, not thread count",
+              "position1_t32": [
+                5.33,
+                0.6
+              ],
+              "position2_t24": [
+                5.79,
+                0.41
+              ],
+              "position3_t32": [
+                6.22,
+                0.16
+              ],
+              "shortfall_vs_standalone_pct": {
+                "position1": 31.2,
+                "position2": 25.2,
+                "position3": 19.7
+              },
+              "standalone_t32_baseline": [
+                7.743,
+                0.136
+              ]
+            },
+            "metric": "within-invocation gap between the same cell run first and last",
+            "n": 5,
+            "observed_not_claimed": [
+              "I DO NOT KNOW THE MECHANISM AND I AM NOT ASSERTING ONE. Page-faulting in the mapping was the obvious story and the standalone baseline kills it. Load is ruled out: it stayed subcritical, and round 74 showed the rate flat from 35 to 63. What is left -- thread-pool rebuilds between cells, buffer reallocation, page placement after a first touch by a different thread set -- are candidates with no measurement behind them, and I just wrote the rule that two points support a direction and never a mechanism",
+              "A CLAIM I PUT IN HOLD.md ONE TURN AGO IS INVALID AND I AM CORRECTING IT: I wrote that binding B beats --interleave=all, 7.74 against 3.73. The 7.74 is standalone and the 3.73 is position 2 of a three-cell sweep. That compares two different instruments, and this round measured the difference between them at 20-31 percent. The direction may well survive -- 3.73 is far below 7.74 even after correction -- but the comparison as written is not sound and needs a standalone binding-A measurement",
+              "THE CONTROL PROGRAMME's 8.66x ANOMALY IS INSTRUMENT-CONTAMINATED: rounds 69 and 70 ran BOTH control models in ONE invocation, -m M8 -m M4, so the 8B sat at position 1 and the 4B at position 2. Position 2 is systematically higher. The position effect measured here is about 8 percent per step, so it does not account for 8.66x, but the number is not clean and the right measurement is two standalone invocations. The anomaly survives; its magnitude does not",
+              "EVERY THREAD SWEEP IN THIS RECORD IS TILTED, and the peaks read off them are suspect in magnitude: binding A's 8/16/24 at 2.71/3.73/3.34, binding B's 16/24 and 32/48, round 73's 24/32/40 at 6.08/7.52/6.47, and both controls' sweeps in rounds 57 through 69. A rising portion of any of those curves is part thread scaling and part position",
+              "THE KPI FIGURE IS UNAFFECTED, and this is the one piece of luck in the round: 7.74 plus or minus 0.14 came from three standalone single-cell processes. Round 74 chose that design to get an error bar, not to dodge this effect, and it turns out to have been necessary rather than merely careful"
+            ],
+            "realised": [
+              "F3 FIRES: the ordering effect is LARGE, 16.7 percent between the same cell at position 1 and position 3, and it is monotone across a thread count that goes 32, 24, 32 -- so it tracks POSITION and not threads",
+              "AND SOMETHING BIGGER THAN THE ORDERING EFFECT: every cell of the multi-cell run is 20 to 31 percent BELOW a standalone invocation of the same cell. A multi-cell invocation under-reports throughout, with a position gradient inside that",
+              "WHICH MEANS IT IS NOT A WARM-UP RAMP, and the candidate the record named is refuted: a standalone run is cell 1 of 1 and should be the LEAST warmed, yet standalone gives the HIGHEST figure, 7.74 against 6.22 for the best multi-cell cell",
+              "ROUND 75's NON-MONOTONICITY IS NOW EXPLAINED: there the cells read 4.92, 5.12, 4.51 because load exploded to 123 mid-run, overwhelming a position effect of this size"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 0. F3 fired, and it was the branch the prediction named as having teeth",
+            "unrealised": [
+              "F1 refuted, the gap is far larger than modest",
+              "F2 refuted",
+              "F4 refuted, first is LOWER than last"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 16.7,
+            "verdict": "improved",
+            "what_it_changes": "a large instrument artefact is now measured rather than suspected: multi-cell llama-bench invocations under-report by 20-31 percent with a 16.7 percent position gradient inside them. The KPI stands at 7.74 because it was taken standalone. One claim of mine in HOLD.md is withdrawn, and the controls' anomaly is downgraded from unexplained-but-clean to unexplained-and-contaminated"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 76
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
