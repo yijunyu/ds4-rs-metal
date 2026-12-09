@@ -6402,6 +6402,116 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "a 14 percent same-cell gap was left unexplained, and the candidate -- a first measurement absorbing a warm-up ramp -- would tilt EVERY multi-cell thread sweep in the record, both dense controls included",
+      "attempts": [
+        {
+          "action": "ran one invocation of -t 32,24,32 so the same cell appears first and last, a paired comparison inside one process against round 74's standalone baseline of 7.74 plus or minus 0.14",
+          "rationale": "the ordering question bears on the whole record, not on one cell, and round 74 had just supplied the tight baseline that makes it decisive",
+          "predicted": {
+            "band": [
+              3,
+              8
+            ],
+            "basis": "t=24 read 7.05 standalone and 6.08 as the first of three cells; the record names first-arm-absorbs-the-warmup-ramp as a failure mode",
+            "claim": "a real but modest ramp, first 7.2-7.6 and last 7.6-7.9, gap 3-8 percent",
+            "direction": "up",
+            "falsifiers": [
+              "F1 gap 3-8 percent with first lower: ramp confirmed, every multi-cell sweep tilted, KPI unaffected since it came from standalone runs",
+              "F2 gap under 2 percent: no ramp, the 14 percent gap stays unexplained",
+              "F3 gap above 8 percent: large ordering effect, the controls' 8.66x anomaly and opposite bindings both back in question",
+              "F4 first HIGHER than last: a decay, not a ramp, consistent with the 190.6 GB working set losing residency"
+            ],
+            "magnitude": 5,
+            "metric": "within-invocation gap between the same cell run first and last"
+          },
+          "observed": {
+            "delta": "the ordering question is NOT answered: another tenant arrived mid-invocation and the host's load went from 40.6 to 123.4, depressing all three cells about 40 percent below baseline",
+            "instrument": "one llama-bench process, -t 32,24,32 -p 0 -n 128 -r 5 -lm auto, binding B; load read before and after",
+            "kpi_deterministic": false,
+            "measured": {
+              "depression_vs_baseline_pct": [
+                36.5,
+                41.7
+              ],
+              "load_after": [
+                123.42,
+                101.81,
+                67.61
+              ],
+              "load_before": [
+                40.61,
+                38.55,
+                36.94
+              ],
+              "load_not_attributable_to_me": "40.6 plus my 32 threads is about 72, not 123, so roughly 50 of the load arrived from another tenant during the run",
+              "load_vs_rate_now_three_regimes": {
+                "load_35_to_63": [
+                  7.66,
+                  7.9,
+                  7.67
+                ],
+                "load_40_rising_to_123": [
+                  4.92,
+                  5.12,
+                  4.51
+                ],
+                "load_97": [
+                  4.87
+                ]
+              },
+              "my_own_thread_count": 32,
+              "standalone_t32_baseline": [
+                7.743,
+                0.136
+              ],
+              "t24_middle": [
+                5.12,
+                0.15
+              ],
+              "t32_first": [
+                4.92,
+                0.44
+              ],
+              "t32_last": [
+                4.51,
+                0.54
+              ]
+            },
+            "metric": "within-invocation gap between the same cell run first and last",
+            "n": 3,
+            "observed_not_claimed": [
+              "THE KPI HEADLINE NEEDS A QUALIFIER AND THIS ROUND IS WHY. 7.74 plus or minus 0.14 was measured entirely at loads 35 to 63. On the same host above load 100 the same configuration delivers 4.5 to 5.1, which MISSES the 6.49 target by 20-30 percent. The honest statement of the campaign's answer is therefore conditional on tenancy, and a single unconditional number would be the more impressive and the less true one",
+              "I HAVE NOW BEEN WRONG IN BOTH DIRECTIONS ABOUT THE SAME MECHANISM IN THREE CONSECUTIVE ROUNDS: asserted load in 73, refuted it in 74, and reinstated it as a threshold in 75. Each step was driven by the data available and each was stated too strongly for the number of regimes sampled. The pattern, not any one round, is the finding: two points support a direction and never a mechanism",
+              "THE ORDERING QUESTION REMAINS OPEN and answering it needs a quiet host, which this host is not right now. It is not blocking the KPI, because the quoted figure came from three standalone invocations rather than from a sweep",
+              "I AM STOPPING. Roughly 50 of the current load is another tenant's work that arrived while I was benchmarking, and the standing rule here is that a shared box's other occupants are not mine to crowd. The KPI is answered; continuing to measure would be for the open method question, which can wait for a quiet machine"
+            ],
+            "realised": [
+              "NOTHING ABOUT ORDERING. First t=32 reads 4.92 and last 4.51, which is F4's DIRECTION, but both sit 36-42 percent below the standalone baseline while the load tripled mid-run, so the within-invocation difference cannot be separated from the load excursion it rode on",
+              "IT DID, HOWEVER, RESCUE THE MECHANISM I ASSERTED IN ROUND 73 AND REFUTED MYSELF IN ROUND 74. Round 74 saw the rate flat across loads 35, 58 and 63 and concluded load was not the explanation. With a third regime in hand the picture is a THRESHOLD, not a smooth curve: flat at 7.7 below about 63, collapsed to 4.5-5.1 above about 100. Round 74's observation was right and its inference overreached -- flat inside the subcritical range is not flat"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 1. Every ordering falsifier untestable because a tenant arrived mid-measurement",
+            "unrealised": [
+              "F1, F2 and F3 all untestable from this data"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": null,
+            "verdict": "inconclusive",
+            "what_it_changes": "the campaign's answer becomes conditional and better for it: target MET at 7.74 plus or minus 0.14 when the host's load is below about 65, MISSED at 4.5-5.1 when it is above about 100. The ordering question is unanswered and unblocking"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 75
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
