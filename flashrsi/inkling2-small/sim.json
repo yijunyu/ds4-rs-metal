@@ -568,13 +568,15 @@
               "the budget lever is dead four times over: 320, 1536, 4096 and 8192 all exhausted mid-thought on the Uncensored AD-IQ2_M arm",
               "unpredicted and sharper than the round question: BOTH arms score 19 of 20 on DIFFERENT tasks -- mainline passes fp1 and fails rc4, Uncensored passes rc4 and cannot terminate on fp1 -- so the aggregate is identical while the capability profile is not, and capability_pass_count_of_20 cannot distinguish them"
             ],
-            "unrealised": [
+            "unrealised": [],
+            "value": 1,
+            "verdict": "partial",
+            "unmeasured": [
               "Arm A was never run, so the prediction about it is UNMEASURED; the question was answered by other evidence, not by the registered instrument",
               "which difference causes the non-termination is unmeasured: the arms differ in BOTH fine-tune and quantisation",
               "Arm B, repetition over the thinking text, is unmeasured and would only say whether the thinking loops or runs long, which no longer changes a decision"
             ],
-            "value": 1,
-            "verdict": "partial"
+            "migrated": "unrealised holds only the recorder's own refuted claims; an untested prediction is not a refuted one"
           },
           "provenance": {
             "domain": "inkling2-small",
@@ -3824,13 +3826,15 @@
             "sd": null,
             "se": null,
             "streak_note": "recounted by hand: 1. The registered prediction did not come true, and the reason was environmental rather than about the model",
-            "unrealised": [
-              "F1, F2 and F3 are UNTESTED, not refuted: the server never finished loading, so the transport validation on ar1 did not run and nothing can be said about whether the server can hold the model"
-            ],
+            "unrealised": [],
             "unrealised_streak_by_hand": 1,
             "value": 0.0,
             "verdict": "inconclusive",
-            "what_it_changes": "the condition for this measurement is now explicit and arithmetic: one large mapped workload at a time. The set wants ~2 h with the box to itself, which is a decision rather than a measurement"
+            "what_it_changes": "the condition for this measurement is now explicit and arithmetic: one large mapped workload at a time. The set wants ~2 h with the box to itself, which is a decision rather than a measurement",
+            "unmeasured": [
+              "F1, F2 and F3 are UNTESTED, not refuted: the server never finished loading, so the transport validation on ar1 did not run and nothing can be said about whether the server can hold the model"
+            ],
+            "migrated": "unrealised holds only the recorder's own refuted claims; an untested prediction is not a refuted one"
           },
           "provenance": {
             "domain": "inkling2-small",
@@ -4352,13 +4356,15 @@
             "sd": null,
             "se": null,
             "streak_note": "recounted by hand: 1. The prediction is untested rather than refuted, and the round's only finding is about my own conduct toward a shared host",
-            "unrealised": [
-              "the prediction is untested, not refuted"
-            ],
+            "unrealised": [],
             "unrealised_streak_by_hand": 1,
             "value": null,
             "verdict": "inconclusive",
-            "what_it_changes": "the resident option keeps its price and its preconditions but loses one of its two safety claims until a single-connection re-run restores it. The published per-shard hashes remain the backstop that catches a corrupt arrival regardless"
+            "what_it_changes": "the resident option keeps its price and its preconditions but loses one of its two safety claims until a single-connection re-run restores it. The published per-shard hashes remain the backstop that catches a corrupt arrival regardless",
+            "unmeasured": [
+              "the prediction is untested, not refuted"
+            ],
+            "migrated": "unrealised holds only the recorder's own refuted claims; an untested prediction is not a refuted one"
           },
           "provenance": {
             "domain": "inkling2-small",
@@ -6087,13 +6093,15 @@
             "sd": null,
             "se": null,
             "streak_note": "recounted by hand: 1. Every falsifier untested because the instrument never ran",
-            "unrealised": [
-              "F1, F2, F3 and F4 all untested"
-            ],
+            "unrealised": [],
             "unrealised_streak_by_hand": 1,
             "value": null,
             "verdict": "inconclusive",
-            "what_it_changes": "nothing about the KPI, which remains unanswered. It replaces one instrument rule with a sharper one: a flag is confirmed by the binary ACCEPTING it, not by its name appearing in help text, and a measurement script must propagate its failures"
+            "what_it_changes": "nothing about the KPI, which remains unanswered. It replaces one instrument rule with a sharper one: a flag is confirmed by the binary ACCEPTING it, not by its name appearing in help text, and a measurement script must propagate its failures",
+            "unmeasured": [
+              "F1, F2, F3 and F4 all untested"
+            ],
+            "migrated": "unrealised holds only the recorder's own refuted claims; an untested prediction is not a refuted one"
           },
           "provenance": {
             "domain": "inkling2-small",
@@ -7736,12 +7744,14 @@
             "reason": "the arm did not run the predicted condition: the prompt was specified in words and came to 3220 words, roughly 4000+ tokens, so it measured depth ~4300 and not 1024. The depth-1024 prediction was never tested",
             "sd": 0.691,
             "streak_note": "recounted by hand: 0 -- an inconclusive round neither advances nor resets the streak, and F4 was a named branch that fired",
-            "unrealised": [
-              "F1, F2 and F3 all untested: they were predictions about depth 1024 and no measurement was taken there"
-            ],
+            "unrealised": [],
             "unrealised_streak_by_hand": 0,
             "verdict": "inconclusive",
-            "what_it_changes": "nothing about the model. It establishes that the matched instrument has a 16.5 percent spread at depth, so a verdict there needs a longer generation and more runs, and it records that the window question is still open"
+            "what_it_changes": "nothing about the model. It establishes that the matched instrument has a 16.5 percent spread at depth, so a verdict there needs a longer generation and more runs, and it records that the window question is still open",
+            "unmeasured": [
+              "F1, F2 and F3 all untested: they were predictions about depth 1024 and no measurement was taken there"
+            ],
+            "migrated": "unrealised holds only the recorder's own refuted claims; an untested prediction is not a refuted one"
           },
           "provenance": {
             "domain": "inkling2-small",
