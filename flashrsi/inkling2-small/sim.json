@@ -5973,6 +5973,93 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the transfer completed and the KPI became answerable for the first time, so the locked protocol was executed",
+      "attempts": [
+        {
+          "action": "ran the pre-registered script on the resident 190.58 GB model; all three measurement invocations died instantly on a flag that does not exist, and the script reported exit 0 anyway",
+          "rationale": "record the attempt that produced nothing, because a round that is quietly re-run after a fix is a round whose instrument error leaves no trace",
+          "predicted": {
+            "band": [
+              8,
+              30
+            ],
+            "basis": "the two dense controls bound the answer at 13.7 to 25 tok/s but disagree 8.66x and prefer opposite bindings, so they bound rather than predict",
+            "claim": "point estimate 15 tok/s against target 6.49",
+            "direction": "up",
+            "falsifiers": [
+              "F1 below 6.49: target MISSED despite every control clearing it 2-4x",
+              "F2 6.49 to 13: met, below the control-implied range",
+              "F3 13 to 25: met, inside it",
+              "F4 above 25: above both controls"
+            ],
+            "magnitude": 15,
+            "metric": "single-stream decode tok/s, Inkling-2-Small, resident on the 2010 GB host"
+          },
+          "observed": {
+            "delta": "no measurement of any kind was produced; the KPI is still unanswered",
+            "instrument": "the pre-registered script, which checked its preconditions correctly and then failed to measure",
+            "kpi_deterministic": false,
+            "measured": {
+              "available_GB": 954,
+              "buff_cache_GB_after": 1733,
+              "buff_cache_GB_before": 1705,
+              "byte_counts_match_published_table": "all five",
+              "done_lines": 1,
+              "error": "invalid parameter for argument: -c",
+              "load_after": [
+                34.67,
+                34.61,
+                30.21
+              ],
+              "load_before": [
+                32.59,
+                34.17,
+                29.3
+              ],
+              "measurement_invocations": 3,
+              "measurement_invocations_that_ran": 0,
+              "preconditions_all_passed": true,
+              "prewarm_190_58_GB_seconds": 154,
+              "prewarm_MB_per_s": 1180,
+              "script_exit_code": 0,
+              "swap_GB": 0,
+              "verified_shards": 5
+            },
+            "metric": "single-stream decode tok/s, Inkling-2-Small, resident on the 2010 GB host",
+            "n": 0,
+            "observed_not_claimed": [
+              "MY FLAG CHECK WAS THE BUG, AND IT IS THE SAME SHAPE I HAD JUST CONGRATULATED IT FOR CATCHING. I verified each flag with grep -c on the help text, so '-c' matched as a SUBSTRING inside csv, -ctk, --cpu-mask and -ncmoe and was certified PRESENT. A screen that cannot tell what it matched certified an absent flag, while luckily catching -fit because -fitt really is the spelling. The lesson is not 'check the flags' -- I did -- it is that a substring screen over help text is not a flag check",
+              "THE SCRIPT EXITED 0 WITH EVERY MEASUREMENT FAILED, because tee was last in the pipeline. A total failure reported success, which is exactly the recorded failure mode a-skip-returns-ok-so-it-counts-as-a-pass. Had I trusted the exit code I would have reported a completed round",
+              "-c IS ABSENT FOR A REASON AND THE PROTOCOL'S CONCERN WAS STILL SOUND: llama-bench derives n_ctx from -p/-n/-d, so a million-token default cannot arise. The corrected script PROVES this by reading n_ctx out of the load log rather than assuming it either way",
+              "THE PRE-WARM IS A REAL RESULT AND THE ONLY ONE THIS ROUND PRODUCED: 190.58 GB in 154 s, 1180 MB/s. That is too slow to be page cache, so the file was NOT fully resident despite having just been written, and buff/cache rose 1705 to 1733 GB across the read. The corrected run's pre-warm time is therefore a residency check for free",
+              "TWO FLAGS FOUND THAT THE PROTOCOL NEVER CONSIDERED: --repack defaults to 1, so weights are being repacked at load for a 190 GB model, and -lzm/--lazy-mode exists. Neither is in the locked protocol and neither is being changed in the corrected run, because changing a parameter the prediction did not contemplate would make the result answer a different question"
+            ],
+            "realised": [
+              "NOTHING. Three invocations, zero measurements"
+            ],
+            "sd": null,
+            "se": null,
+            "streak_note": "recounted by hand: 1. Every falsifier untested because the instrument never ran",
+            "unrealised": [
+              "F1, F2, F3 and F4 all untested"
+            ],
+            "unrealised_streak_by_hand": 1,
+            "value": null,
+            "verdict": "inconclusive",
+            "what_it_changes": "nothing about the KPI, which remains unanswered. It replaces one instrument rule with a sharper one: a flag is confirmed by the binary ACCEPTING it, not by its name appearing in help text, and a measurement script must propagate its failures"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 71
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
