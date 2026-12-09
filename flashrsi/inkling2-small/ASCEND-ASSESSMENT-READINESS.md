@@ -296,9 +296,15 @@ alternatives, all closed:
 * 60 retries over 20 minutes, every 20 s: refused every time.
 * Direct, `-o ProxyJump=none` to `80.48.5.55:22`: **Operation timed out** -- only the
   laptop can route, as the config says.
-* Other fleet members as a substitute jump: `adablue` is up but `/dev/tcp/80.48.5.55/22`
-  from it times out (`rc=124`); `mini` refuses our key; `pi`, `james`, `amd` are down or
-  unreachable.
+* Other fleet members as a substitute jump, so the ProxyJump could be re-pointed:
+  **none can route to it.** `/dev/tcp/80.48.5.55/22` times out from `adablue` (`rc=124`),
+  and `us-vps-euler` and `yy` both report "cannot reach ops:22". `mini` refuses our key;
+  `oracle` refuses it too; `pi`, `james`, `amd` and `onion` are down or unreachable. This
+  confirms the config's claim rather than taking it on trust: the laptop is the only route.
+* Total polling: **75 minutes** across two waiters (60 attempts at 20 s, then 110 at 30 s),
+  plus direct retries. `lsof -nP -iTCP:2422` never showed a listener. Polling was then
+  stopped: a tunnel only the laptop can create is not something this end can wait into
+  existence.
 
 So the readiness picture is now: **910c closed on a permission we cannot get, 910b2
 released, 910b permission-clear but its eight chips full, ops permission-clear with all
