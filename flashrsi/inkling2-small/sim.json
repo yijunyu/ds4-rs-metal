@@ -6195,6 +6195,122 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 72 dismissed by ARGUMENT the one confound it had itself created: a host load I drove from 32 to 77-108 while measuring",
+      "attempts": [
+        {
+          "action": "re-measured the winning cell once the load had fallen back, then repeated it and swept the thread count again, reading load before and after every invocation",
+          "rationale": "the campaign's rule is that an argument standing in for a measurement is the thing to fix, and this was the clearest case of it in the record",
+          "predicted": {
+            "band": [
+              4.7,
+              5.8
+            ],
+            "basis": "the 4B control moved only 10 percent between load 110 and load 26, while closing 4.87 to 6.49 needs 33 percent",
+            "claim": "4.9 to 5.5, target stays missed",
+            "direction": "up",
+            "falsifiers": [
+              "F1 4.9-5.5, target still missed: confound closed, round 72 stands as measured",
+              "F2 below 4.9: load was helping, round 72 was optimistic",
+              "F3 5.5-6.49: load effect is 2-3x anything the controls showed, verdict unchanged but thin",
+              "F4 at or above 6.49: TARGET MET and round 72 RETRACTED"
+            ],
+            "magnitude": 5.2,
+            "metric": "single-stream decode tok/s, Inkling-2-Small, resident, low load"
+          },
+          "observed": {
+            "delta": "7.52 against target 6.49: the target is MET at the best measured configuration, and round 72's 4.87 missed-by-25-percent is RETRACTED as a measurement taken under a load I created",
+            "instrument": "identical to round 72's winning cell except the load; llama-bench -p 0 -n 128 -r 5 -lm auto, numactl --cpunodebind=0,1 --membind=0,1; load read before and after each invocation and reported beside every rate",
+            "kpi_deterministic": false,
+            "measured": {
+              "between_invocation_spread_same_cell": "7.05 vs 6.08 = 14 percent",
+              "buff_cache_GB": {
+                "round72": 1733,
+                "round73": 1592
+              },
+              "load_trajectory": {
+                "after_confirmation": [
+                  68.34,
+                  64.57,
+                  68.72
+                ],
+                "after_first": [
+                  61.99,
+                  62.64,
+                  71.22
+                ],
+                "before_confirmation": [
+                  45.85,
+                  58.54,
+                  69.53
+                ],
+                "before_round73": [
+                  37.38,
+                  63.39,
+                  73.51
+                ]
+              },
+              "round72_same_cell_high_load": {
+                "load": 96.72,
+                "sd": 0.11,
+                "t24": 4.87
+              },
+              "t24_invocation_1": {
+                "load_before": 37.38,
+                "sd": 0.04,
+                "tok_s": 7.05
+              },
+              "t24_invocation_2": {
+                "load_before": 45.85,
+                "sd": 0.31,
+                "tok_s": 6.08
+              },
+              "t32": {
+                "sd": 0.4,
+                "tok_s": 7.52
+              },
+              "t40": {
+                "sd": 0.26,
+                "tok_s": 6.47
+              },
+              "within_invocation_spread": "0.6 to 6.6 percent"
+            },
+            "metric": "single-stream decode tok/s, Inkling-2-Small, resident, low load",
+            "n": 5,
+            "observed_not_claimed": [
+              "THE HEADLINE FINDING IS AN INSTRUMENT ONE AND IT UNDERCUTS EVERY ERROR BAR IN THIS CAMPAIGN: the same cell, same binary, same binding, same flags, measured 7.05 plus or minus 0.04 and then 6.08 plus or minus 0.31. BETWEEN-invocation spread is 14 percent while WITHIN-invocation spread is under 7. llama-bench's plus-or-minus is the scatter of five generations inside one process and is NOT the error bar on the number. Every single-invocation figure in rounds 57 through 72, mine and the controls', carries an understated uncertainty for this reason",
+              "SO THE VERDICT IS MET BUT NOT COMFORTABLY: the four low-load cells read 6.08, 6.47, 7.05 and 7.52 against a target of 6.49. Two clear it, one is just under, one is under. The KPI sits ON its target, not above it, and the honest statement is that Inkling-2-Small reaches roughly 6 to 7.5 tok/s here depending on load and thread count",
+              "THIS IS A MEASUREMENT CORRECTION, NOT AN ENGINEERING GAIN. Nothing about the model, the build or the host improved between rounds 72 and 73. The verdict is recorded as improved because the KPI reading moved past its target, and that label would be misleading without this line",
+              "I AM THE LOAD. Load was 32.6 before any of this work and every measurement since has been taken into a host my own benchmarks were loading, from 37 to 108. The remaining uncertainty is not about the model, it is about a shared machine whose contention I cannot control and have been adding to. A defensible final figure needs repeated invocations at t=32 on a quiet host, which is the operator's to grant, not mine to take",
+              "THE CONTROLS' FLOOR IS STILL WRONG, just less wrong: they implied 13.7 to 25 and the answer is 6 to 7.5, so they over-predict by roughly 2 to 3.5x rather than 2.8 to 5.1x. Round 72's finding that a dense model cannot bound a 594B sparse MoE's decode on this host stands"
+            ],
+            "realised": [
+              "F4 FIRES, which is the branch I named FIRST and PLAINLY as the one that would overturn the campaign's answer: 7.52 at best, 7.05 on the same cell round 72 measured at 4.87. The target is MET and round 72's verdict is RETRACTED",
+              "MY ROUND-72 DISMISSAL-BY-ARGUMENT WAS THE ERROR, AND THE MEASUREMENT I SCHEDULED BECAUSE I HAD SUBSTITUTED AN ARGUMENT CAUGHT IT. I reasoned the load effect could not reach 33 percent because the largest ever measured here was 10 percent. On this model it is 45 percent. The reasoning was coherent, the premise was transferred from a different model, and that is the same error as round 69's: a quantity measured on a control used to bound the real thing",
+              "THE LOW-LOAD THREAD PEAK MOVED FROM 24 TO 32. At load 97 the peak was 24; at load under 50 it is 32 at 7.52, with 40 already falling away at 6.47. A thread peak measured under contention is not the thread peak"
+            ],
+            "sd": 0.4,
+            "se": 0.18,
+            "streak_note": "recounted by hand: 0. F4 fired, named first in the prediction as the outcome that would overturn the answer",
+            "unrealised": [
+              "F1, F2 and F3 refuted"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 7.52,
+            "verdict": "improved",
+            "what_it_changes": "the campaign's answer flips: target 6.49 is MET, at 7.52 best and 6.08 worst across four low-load cells. Round 72 is retracted. And llama-bench's within-invocation plus-or-minus is established as an understatement of the real uncertainty by roughly 2-20x, which weakens every error bar in the record"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 73
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
