@@ -48,3 +48,32 @@ rests on measurements, not on the tally. See CLOSING-ANSWER.md and SCORER-CONVEN
 
 **Not recorded as a round.** The campaign is stopped under its contract, and adding a round to a
 stopped campaign is the operator's decision, not a session's.
+
+## How far this reaches, and the principled fix
+
+Swept every campaign in both trees. **Five of twenty-seven have round numbers that disagree with
+their stored order**, and the honest size of the disagreement is small — the fewest elements that
+must move, rather than the count that a single displacement shifts along behind it:
+
+| campaign | attempts | fewest misplaced | which |
+|---|---|---|---|
+| tilers-fable | 140 | 1 | 117 sits where 96 belongs |
+| inkling2-small | 89 | 2 | 9013, and one near 8/9 |
+| v41-flash-decode-fable | 42 | 2 | 16, 20 |
+| v41-flash-decode | 57 | 2 | 16, 20 |
+| v41-flash-decode | 20 | 5 | 1, 5, 8, 17 |
+
+A first pass counted 19 to 44 "out of place" per campaign. **That metric was wrong by an order of
+magnitude**: inserting one displaced element shifts every element after it, so a long contiguous run
+of "moved" rounds is the signature of a single error rather than of many.
+
+**The fix belongs to the ordering, not to any record.** An attempt's `provenance` carries
+`benchmark`, `domain`, `policy` and `round` — **and no timestamp**. There is no date anywhere in an
+attempt. So the append-only stored order is the only chronology the record has, the round number is
+derived metadata that can drift from it, and **a mis-numbered round cannot be detected from within
+the record except by comparing it against stored order**. A rule about consecutive recent rounds
+should therefore read the stored sequence, which cannot be typed wrong, instead of sorting by a
+number that can.
+
+Only `inkling2-small` was checked for whether the misordering changes a decision. The other four are
+other lanes' campaigns and are reported, not touched.
