@@ -6950,6 +6950,127 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 79 ran its arms in sequence while the host's load tripled, so its means -- though not its spreads -- could have been load rather than placement",
+      "attempts": [
+        {
+          "action": "alternated the two extreme arms in time, N1 and N8 three times each, page policy fixed at --membind=all, so any drift acts on both equally",
+          "rationale": "this is the counterbalanced design the record demands of itself and round 79 did not use",
+          "predicted": {
+            "band": [
+              7.8,
+              8.1
+            ],
+            "basis": "round 79's N1 at 8.063 plus or minus 0.006 and its variance-versus-nodes shape",
+            "claim": "N1 7.8-8.1 and tight in every position; N8 3.5-6.5 with spread above 25 percent",
+            "direction": "up",
+            "falsifiers": [
+              "F1 N1 approx 8.0 tight throughout and N8 scattered: both round-79 findings confirmed",
+              "F2 N1 below 7.0 in later positions: N1 is LOAD-SENSITIVE and 8.063 is a quiet-host figure only",
+              "F3 N8 tight this time, spread under 10 percent: the bimodality was not a placement lottery and round 79's strongest evidence collapses",
+              "F4 N8 approx N1: the effect vanishes under counterbalancing and rounds 78-79 were order artefacts"
+            ],
+            "magnitude": 8.0,
+            "metric": "tok/s, threads on 1 node vs unconfined, counterbalanced"
+          },
+          "observed": {
+            "delta": "the confinement effect survives counterbalancing at 1.80x, but N1's exceptional tightness does NOT reproduce: 6.98, 6.78 and 8.03 with within-invocation sd of 1.96 in two of the three, against round 79's 8.07/8.06/8.06 at plus or minus 0.01-0.09",
+            "instrument": "six separate llama-bench processes alternating N1 and N8 in time, -p 0 -n 128 -t 32 -r 5 -lm auto, numactl --membind=all in both arms; load read before each and stable at 50-64 throughout",
+            "kpi_deterministic": false,
+            "measured": {
+              "N1_cpunodebind_0": {
+                "mean": 7.263,
+                "runs": [
+                  6.98,
+                  6.78,
+                  8.03
+                ],
+                "sd_between": 0.671,
+                "spread_pct": 9.2,
+                "within_sd": [
+                  1.96,
+                  1.96,
+                  0.03
+                ]
+              },
+              "N8_unconfined": {
+                "mean": 4.03,
+                "runs": [
+                  3.59,
+                  3.54,
+                  4.96
+                ],
+                "sd_between": 0.806,
+                "spread_pct": 20.0,
+                "within_sd": [
+                  0.2,
+                  0.13,
+                  1.17
+                ]
+              },
+              "all_confined_thread_measurements_so_far": {
+                "all_above_target": true,
+                "max": 8.07,
+                "min": 6.78,
+                "n": 15
+              },
+              "loads": "50.30, 56.37, 61.40, 60.72, 60.02, 53.33 -- stable, no drift to counterbalance away",
+              "ratio_N1_over_N8": 1.802,
+              "round78_TWO_node_for_contrast": {
+                "loads": "53, 52, 57",
+                "runs": [
+                  8.07,
+                  8.0,
+                  7.95
+                ],
+                "spread_pct": 0.7
+              },
+              "round79_N1_for_contrast": {
+                "loads": "about 25 to 54",
+                "runs": [
+                  8.07,
+                  8.06,
+                  8.06
+                ],
+                "spread_pct": 0.1
+              }
+            },
+            "metric": "tok/s, threads on 1 node vs unconfined, counterbalanced",
+            "n": 3,
+            "observed_not_claimed": [
+              "A COHERENT READING THAT IS STILL ONLY A HYPOTHESIS, with its discriminator named: at comparable loads around 50-57, TWO nodes gave 8.07/8.00/7.95 tight (round 78) while ONE node gave 6.98/6.78/8.03 scattered (here). One node is 40 CPUs for 32 threads, an 80 percent occupancy, so a single other tenant landing on node 0 contends directly; two nodes is 40 percent occupancy and has headroom. The within-invocation sd of 1.96 is what intermittent CPU contention on a nearly-full node looks like. THE DISCRIMINATING TEST is N1 against N2 counterbalanced at matched load, which is one round and which I have not run -- so the recommendation reverts to TWO nodes on the evidence, not on the story",
+              "THE HEADLINE MUST GO BACK TO A ROBUST FLOOR RATHER THAN A TIGHT NUMBER, and that is the better statement anyway. Across ALL 15 measurements of thread-confined configurations, at loads from 25 to 64, the range is 6.78 to 8.07 and EVERY ONE of them is above the 6.49 target. The minimum observed clears it by 4.5 percent. A floor across conditions is worth more than a tight figure from the quietest hour",
+              "I HAVE NOW TWICE QUOTED A TIGHT FIGURE THAT DID NOT SURVIVE ITS NEXT MEASUREMENT: 7.05 plus or minus 0.04 became 6.08, and 8.063 plus or minus 0.006 became 6.78 to 8.03. In both cases the stated uncertainty was tiny and the next invocation sat far outside it. Three independent invocations are the minimum, and even three can be unanimous by luck when the host is quiet",
+              "LOAD DID NOT DRIFT THIS TIME, 50 to 64 across all six, so the counterbalancing had little to correct. That does not make it unnecessary -- it means the design was sound and the host happened to cooperate"
+            ],
+            "realised": [
+              "F4 REFUTED, decisively: N1 beats N8 at EVERY position -- 6.98 vs 3.59, 6.78 vs 3.54, 8.03 vs 4.96 -- so the thread-confinement effect is real and worth 1.80x on a counterbalanced design, not an order artefact",
+              "F2 FIRES: N1 came in below 7.0 in two of three positions, so the figure I was quoting, 8.063 plus or minus 0.006, is a QUIET-HOST figure and not a property of the configuration. At loads of 50-64 the same arm gives 6.78 to 8.03",
+              "AND THE PART THAT DID NOT REPRODUCE IS THE PART I CALLED STRONGEST: round 79's N1 spread of 0.1 percent became 9.2 percent between invocations and up to 28 percent WITHIN one. I described the variance-versus-nodes shape as 'a shape across four arms rather than a story from two points'; the arm that anchored its tight end has now failed to repeat, and the prediction said in advance that the honest response is to say so rather than hunt for a reason the new data is wrong"
+            ],
+            "sd": 0.671,
+            "se": 0.387,
+            "streak_note": "recounted by hand: 0. F2 fired and F4 was refuted; F3, the branch with teeth, did not fire but weakened the round-79 claim it targeted",
+            "unrealised": [
+              "F1 refuted in its 'tight throughout' clause",
+              "F3 did not fire: N8's spread is 20 percent, above the 10 percent threshold, so the placement-lottery reading is weakened but not killed"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 7.263,
+            "verdict": "partial",
+            "what_it_changes": "the thread-confinement lever is confirmed on a counterbalanced design at 1.80x. The quoted figure reverts from 8.063 plus or minus 0.006 to a floor: 15 confined-thread measurements span 6.78 to 8.07 across loads 25-64, all above target, minimum clearing it by 4.5 percent. The recommendation moves from one node back to two, on measured contrast rather than on the mechanism story"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 80
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
