@@ -1,3 +1,78 @@
+# WHAT CHANGED, 2026-12-09 — the rate question IS now answered, on another machine
+
+Everything below this section was written when neither model could be held anywhere available, and
+**it is still correct in its own scope**, which is the 128 GB Studio. Since then the weights were
+moved to a 2010 GB four-socket aarch64 host (10.85 h, 190.58 GB, all five shards matching their
+published sha256) and the rate was measured where the model is actually resident.
+
+## The measured answer
+
+`single-stream decode tok/s, Inkling-2-Small` against target **6.49**:
+
+| condition | tok/s | target |
+|---|---|---|
+| quiet host (load < 65) + `--membind=0,1` | **7.74 ± 0.14** (3 standalone runs, spread 3.1%) | **MET by 19%** |
+| busy host (load ~110) + `--interleave=all` | 5.26–5.41 | missed by 17% |
+| busy host + `--membind=0,1` | 4.5–4.9 | missed by 25–30% |
+
+Read from the file rather than from its name: `arch=inkling2`, **593.72 B parameters**, 177.48 GiB,
+48 layers, 384 experts, 8 used per token. "Small" is a family position, not a size.
+
+## What that does and does not settle
+
+**It settles** the only question this campaign could actually measure: on hardware that can hold the
+model, Inkling-2-Small clears 6.49 tok/s single-stream when the machine is quiet, and does not when
+it is busy. The figure is conditional and saying so is the point — an unconditional number would be
+the more impressive and the less true one.
+
+**It does not settle whether retiring DeepSeek-V4.1-Flash was justified**, for three separate
+reasons, none of which more measurement would fix:
+
+1. **The host is not the deployment target.** The number comes from a shared 2 TB server. The
+   finding below — that the Studio cannot hold 190.6 GB at all — is untouched and is the more
+   decision-relevant of the two. The retirement swapped a model that does not fit for another model
+   that does not fit.
+2. **The capability axis was closed by decision, not by measurement**, on 2026-12-08, by accepting
+   Inkling-2-Mini's **19/20 at 24.4 tok/s** as the practical answer. No rate number reopens it.
+3. **"As capable" was never given a threshold**, and no run could have supplied one. A campaign can
+   measure against a target; it cannot invent the target it is measuring against.
+
+## So the answer to the question as asked
+
+**The campaign cannot say whether the retirement was justified, and that is a finding about the
+question rather than a failure of the work.** What it can say, with measurements behind each clause:
+
+- Inkling-2-Small is **not deployable on the Studio at all** — 190.6 GB against a 115.4 GB working
+  set, measured, not assumed.
+- **Inkling-2-Mini is**, and was accepted at 19/20 and 24.4 tok/s.
+- On a machine that can hold it, **Inkling-2-Small clears the 6.49 target when quiet (7.74) and
+  misses it when busy (5.3)**.
+
+## Still open, and neither is mine to close
+
+1. **The Studio capability set has never run.** Command in this directory, threshold pre-registered
+   in `spec.json` before the set was designed. This session's automated permission check refused
+   the launch twice, so it needs the operator to start it.
+2. **The load-robustness comparison needs confirming** in a window where the host is busy by its own
+   traffic — one busy-host point per binding is a comparison, not a law, and making the machine busy
+   to measure it is not a thing I will do to other tenants.
+
+## The findings worth more than the number
+
+- **Two points support a direction, never a mechanism.** I asserted host load as the cause,
+  refuted myself when it looked flat, then reinstated it as a threshold. Flat inside the subcritical
+  range is not flat.
+- **The dense controls were wrong, not merely wide.** They implied 13.7–25 tok/s; the answer is
+  7.74. A dense model's decode rate does not bound a 594B sparse MoE's on the same host in either
+  direction — and an earlier round refused to predict from them while still using them as a floor.
+- **A multi-cell benchmark invocation under-reports by 20–31%**, with a 16.7% gradient by position
+  inside it, so every thread sweep in this record is tilted. The headline figure escaped only
+  because it was taken from three standalone invocations.
+- **A benchmark's own ± is within one process.** The same cell read 7.05 ± 0.04 and then
+  6.08 ± 0.31. Quote at least three independent invocations and use their spread.
+
+---
+
 # The question this campaign was given, and the answer the measurements support
 
 **The question.** DeepSeek-V4.1-Flash was retired on the judgement that Inkling-2-Small
