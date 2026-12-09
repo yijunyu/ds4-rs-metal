@@ -7309,6 +7309,112 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 82 put the rate above target at depth 0 and below it at 4096, leaving the crossover -- how long a conversation may run before the target is lost -- unmeasured",
+      "attempts": [
+        {
+          "action": "measured depths 1024 and 2048, each its own standalone invocation, alternating, so position could not correlate with depth",
+          "rationale": "the declared sliding_window of 1024 predicts a SHAPE, which makes the structure falsifiable rather than merely quoted",
+          "predicted": {
+            "band": [
+              1500,
+              3000
+            ],
+            "basis": "windowed layers pay min(d,1024) and global layers pay d, so the slope is steeper below the window and shallower above, putting the crossover LATER than a straight line between the measured points. Confidence 0.45 -- the global-to-local layer ratio is still unmeasured and the whole shape argument rests on it",
+            "claim": "d=1024 at 7.0 and d=2048 at 6.5, crossover near 2000-2600",
+            "direction": "down",
+            "falsifiers": [
+              "F1 steep to 1024 then flattening, crossover 1500-3000: the window shapes the curve and the crossover is usable",
+              "F2 straight line 0 to 4096: the window is not shaping the curve",
+              "F3 crossover below 1024: the target is lost almost immediately and the depth-0 figure is near-meaningless for real use",
+              "F4 d=2048 still above target while d=1024 approx 7.9: the fall is between 2048 and 4096 and attention cannot explain it"
+            ],
+            "magnitude": 2300,
+            "metric": "crossover depth where decode falls below target 6.49, and the curve's shape"
+          },
+          "observed": {
+            "delta": "the SHAPE is confirmed decisively -- the bend is exactly at 1024 and the slope drops 5.6x there -- but the CROSSOVER is at about 1024, not the 2000-2600 predicted. The target is lost roughly twice as early as I said",
+            "instrument": "six separate llama-bench processes alternating d=1024 and d=2048, -p 0 -n 128 -d <depth> -t 32 -r 5 -lm auto, numactl --cpunodebind=0,1 --membind=all; load 24-53 with no drift",
+            "kpi_deterministic": false,
+            "measured": {
+              "d1024": {
+                "mean": 6.507,
+                "runs": [
+                  6.62,
+                  6.5,
+                  6.4
+                ],
+                "sd": 0.11,
+                "spread_pct": 1.69
+              },
+              "d1024_runs_straddle_the_target": "6.62 and 6.50 above, 6.40 below 6.49",
+              "d2048": {
+                "mean": 6.253,
+                "runs": [
+                  6.25,
+                  6.28,
+                  6.23
+                ],
+                "sd": 0.025,
+                "spread_pct": 0.4
+              },
+              "full_curve": {
+                "d0": 7.93,
+                "d1024": 6.507,
+                "d2048": 6.253,
+                "d4096": 5.983
+              },
+              "slope_drop_at_the_window": 5.6,
+              "slope_per_1024_tokens": {
+                "0_to_1024": -1.423,
+                "1024_to_2048": -0.254,
+                "2048_to_4096": -0.135
+              },
+              "vs_target_pct": {
+                "d0": 22.2,
+                "d1024": 0.3,
+                "d2048": -3.7,
+                "d4096": -7.8
+              }
+            },
+            "metric": "crossover depth where decode falls below target 6.49, and the curve's shape",
+            "n": 3,
+            "observed_not_claimed": [
+              "AN EXTRAPOLATION, FLAGGED AS ONE: the 2048-to-4096 slope of -0.135 per 1024 tokens taken out to d=16384 gives about 4.4 tok/s. That is arithmetic on two points, not a measurement, and the campaign has punished exactly this three times. The measurement that would check it is a standalone d=16384, which also distinguishes a true asymptote from continued linear decay",
+              "THE DEPTH-0 FIGURE IS NOT MEANINGLESS BUT IT IS NEARLY SO FOR REAL USE: 7.93 describes a context of 256 tokens. Any practical single-stream session is past the window within a few exchanges, so the number a user would experience is 6.0-6.5, which misses the target",
+              "THE GLOBAL-TO-LOCAL LAYER RATIO IS STILL UNMEASURED, and it is now the obvious thing to read out of the model rather than infer: the residual slope above the window is proportional to the share of global layers, so the metadata would predict the flat part quantitatively instead of only qualitatively",
+              "WHAT THIS DOES NOT CHANGE, again: the Studio cannot hold 190.6 GB at all, and the capability axis is closed by the operator's judgement. Depth makes the rate answer worse; it leaves the deployment answer where it was"
+            ],
+            "realised": [
+              "F1's SHAPE CLAUSE FIRES DECISIVELY: the slope is -1.423 per 1024 tokens below the window and -0.254 immediately above it, a 5.6x drop with the bend exactly at the declared 1024. The sliding window is doing what the metadata says, and this is the first time in the campaign that a declared structural parameter predicted a measured shape",
+              "BUT F1's CROSSOVER CLAUSE DOES NOT: the crossover is at about 1024, not 1500-3000. d=1024 gives 6.507 against a target of 6.49 -- a tie, with its three runs at 6.62, 6.50 and 6.40 straddling the line -- and d=2048 is already below at 6.253. My prediction was wrong by a factor of two and in the unfavourable direction",
+              "THE PRACTICAL ANSWER IS CLEAN, STRUCTURAL AND MUCH WORSE THAN I PREDICTED: the target holds only while the sliding window is not yet full. A conversation beyond about a thousand tokens misses 6.49. That is a statement about the model's architecture rather than about this host, which makes it the most portable finding of the campaign"
+            ],
+            "sd": 0.11,
+            "se": 0.064,
+            "streak_note": "recounted by hand: 0. The shape clause fired, the crossover clause did not, and the prediction was wrong by 2x in the unfavourable direction",
+            "unrealised": [
+              "F1 partially: shape yes, crossover no",
+              "F2 refuted decisively -- the curve is strongly convex",
+              "F3 nearly fires: the crossover is AT the window, not below it",
+              "F4 refuted"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 1024,
+            "verdict": "partial",
+            "what_it_changes": "the campaign's answer is now a curve with a structural explanation: 7.93 at depth 0, 6.51 at 1024 which is a tie with the target, 6.25 at 2048 and 5.98 at 4096. THE TARGET HOLDS ONLY WHILE THE SLIDING WINDOW IS NOT YET FULL. The bend at exactly 1024 with a 5.6x slope drop confirms the declared window shapes the cost"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 83
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
