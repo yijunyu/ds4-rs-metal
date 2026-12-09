@@ -7207,6 +7207,108 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "all 21 figures in this campaign were measured at n_ctx=256, which is near-zero depth, while a real single-stream decode carries thousands of tokens of KV -- an omission of mine, not a conclusion",
+      "attempts": [
+        {
+          "action": "measured depth 0 against depth 4096, counterbalanced, each depth its OWN standalone invocation so position could not correlate with depth and manufacture the effect",
+          "rationale": "the headline would embarrass this record the first time someone quoted it and then held a real conversation",
+          "predicted": {
+            "band": [
+              6.5,
+              7.3
+            ],
+            "basis": "sliding_window=1024 and an iswa cache, so windowed layers should plateau past 1024 while global layers grow; cost real but bounded. Confidence deliberately 0.5 -- the global-to-local layer ratio was never measured",
+            "claim": "depth 4096 costs 10-20 percent: 6.5-7.3 tok/s, and the target still clears",
+            "direction": "down",
+            "falsifiers": [
+              "F1 6.5-7.8: modest cost, SWA working, KPI holds at realistic depth",
+              "F2 below 6.49: TARGET MISSED at realistic depth, every figure needs a depth qualifier, the campaign's most consequential correction",
+              "F3 approx 8.0: depth is free, would want d=16384 before believing",
+              "F4 below 4.0: severe collapse, rate axis reopens"
+            ],
+            "magnitude": 6.8,
+            "metric": "single-stream decode tok/s at depth 4096 vs depth 0"
+          },
+          "observed": {
+            "delta": "5.983 plus or minus 0.061 at depth 4096 against a target of 6.49: MISSED by 7.8 percent. Depth costs 24.6 percent, more than the 10-20 predicted. At depth 0 the same configuration gives 7.930 plus or minus 0.020, clearing the target by 22 percent",
+            "instrument": "six separate llama-bench processes alternating depth 0 and depth 4096, -p 0 -n 128 -d <depth> -t 32 -r 5 -lm auto, numactl --cpunodebind=0,1 --membind=all; load read before each, 23-52 throughout with no drift to correct",
+            "kpi_deterministic": false,
+            "measured": {
+              "depth_0": {
+                "mean": 7.93,
+                "runs": [
+                  7.93,
+                  7.95,
+                  7.91
+                ],
+                "sd": 0.02,
+                "spread_pct": 0.25
+              },
+              "depth_4096": {
+                "mean": 5.983,
+                "runs": [
+                  5.93,
+                  5.97,
+                  6.05
+                ],
+                "sd": 0.061,
+                "spread_pct": 1.02
+              },
+              "depth_cost_pct": -24.6,
+              "loads": [
+                22.82,
+                42.42,
+                48.24,
+                50.21,
+                51.58,
+                48.45
+              ],
+              "model_structure": {
+                "kv_cache": "iswa: non-SWA 256 cells plus SWA 256 cells at n_ctx 256",
+                "sliding_window": 1024
+              },
+              "vs_target_depth_0_pct": 22.2,
+              "vs_target_depth_4096_pct": -7.8
+            },
+            "metric": "single-stream decode tok/s at depth 4096 vs depth 0",
+            "n": 3,
+            "observed_not_claimed": [
+              "EVERY FIGURE IN THIS RECORD NOW NEEDS A DEPTH QUALIFIER, all 21 of them, including the floor of 6.78 and the typical 8.0. They are depth-0 numbers. The floor across conditions I was quoting one round ago describes an empty context, and saying it cleared the target without that qualifier would have been an overstatement I was one quotation away from shipping",
+              "THE CROSSOVER IS UNMEASURED AND IT IS THE NEXT QUESTION: the rate passes below 6.49 somewhere between depth 0 and 4096. With sliding_window=1024 the curve should bend near there, so depths 1024 and 2048 standalone would locate it. That is worth knowing because it says how long a conversation can be before the target is lost",
+              "DECLARING THE RATE AXIS CONVERGED LAST ROUND WAS WRONG, and the error was mine and structural rather than arithmetic: I had converged on reproducibility -- four rounds at 8.0, 21 measurements, a stable floor -- while every one of those measurements shared the same unexamined parameter. Reproducibility across invocations says nothing about coverage across conditions",
+              "WHAT THIS DOES NOT CHANGE: the Studio still cannot hold 190.6 GB at all, and the capability axis is still closed by the operator's judgement. The depth finding makes the rate answer worse, not the deployment answer different"
+            ],
+            "realised": [
+              "F2 FIRES, the branch the prediction named as the campaign's most consequential correction: at a realistic 4096-token context the rate is 5.98 and the 6.49 TARGET IS MISSED by 7.8 percent",
+              "SO THE HONEST HEADLINE IS THAT THE MODEL CLEARS THE TARGET ONLY ON A NEARLY EMPTY CONTEXT. 7.93 at depth 0, 5.98 at depth 4096. A real conversation misses it",
+              "MY PREDICTION UNDERSTATED THE COST: 24.6 percent against a predicted 10-20. The basis was that the sliding window would cap most of the attention growth, and it caps less than I assumed -- which is why the confidence was set at 0.5 with the missing global-to-local layer ratio named as the reason",
+              "BOTH ARMS ARE TIGHT AND THE DESIGN HELD: 0.25 percent and 1.0 percent spread across three fresh processes each, counterbalanced, with load between 23 and 52 and no drift. This is the cleanest measurement in the campaign and it is the one that moves the verdict"
+            ],
+            "sd": 0.061,
+            "se": 0.035,
+            "streak_note": "recounted by hand: 0. F2 fired, named in advance as the most consequential branch",
+            "unrealised": [
+              "F1 refuted: the cost exceeded its band",
+              "F3 refuted decisively",
+              "F4 refuted: the collapse is substantial but not severe"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 5.983,
+            "verdict": "regressed",
+            "what_it_changes": "the campaign's answer becomes depth-conditional and the target is MISSED at realistic context: 7.93 plus or minus 0.02 at depth 0 clears by 22 percent, 5.98 plus or minus 0.06 at depth 4096 misses by 7.8 percent. All 21 prior figures are re-labelled depth-0. The rate axis is reopened, not converged"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 82
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
