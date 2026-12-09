@@ -7513,6 +7513,87 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the target 6.492 is the retired model's SERVED decode on m1u, while all 27 of my figures are llama-bench on 910c -- the comparison carrying the verdict was never instrument-matched, and the mismatch favours my conclusion",
+      "attempts": [
+        {
+          "action": "measured the matched instrument: three standalone llama-cli runs (sampling + detokenisation, which llama-bench skips), short prompt, -n 128, same placement",
+          "rationale": "llama-bench measures the kernel; llama-cli measures what a person actually gets, and the target is a served number",
+          "predicted": {
+            "band": [
+              7.4,
+              7.8
+            ],
+            "basis": "sampling plus detokenisation should cost a few ms on a 126 ms token. Confidence 0.45 -- the model's vocabulary size was never measured and a large one makes sampling cost more",
+            "claim": "7.6 tok/s, 2-6 percent below the bench 7.93",
+            "direction": "down",
+            "falsifiers": [
+              "F1 7.4-7.8: instrument gap small, the empty-context headline survives matching",
+              "F2 below 6.7: gap large, the comparison was materially unfair for 85 rounds",
+              "F3 below 6.49: target MISSED even at empty context on a matched instrument, the verdict inverts",
+              "F4 above 7.93: llama-bench is pessimistic and the whole bench series is in question"
+            ],
+            "magnitude": 7.6,
+            "metric": "single-stream decode tok/s, llama-cli (matched instrument), empty context"
+          },
+          "observed": {
+            "delta": "7.067 plus or minus 0.493 against a predicted 7.6: the instrument costs 10.9 percent, not the 2-6 percent predicted. Still above the 6.49 target by 8.9 percent on the mean, but the arm's FLOOR is 6.5, which clears it by 0.15 percent -- a tie",
+            "instrument": "three separate llama-cli processes, --prompt short, -n 128 -t 32 -st --simple-io --seed 1, numactl --cpunodebind=0,1 --membind=all; load 46-68",
+            "kpi_deterministic": false,
+            "measured": {
+              "bench_arm_spread_pct": 0.25,
+              "bench_same_condition": 7.93,
+              "floor": 6.5,
+              "instrument_cost_pct": -10.9,
+              "mean": 7.067,
+              "runs": [
+                6.5,
+                7.4,
+                7.3
+              ],
+              "sd": 0.493,
+              "spread_pct": 6.98,
+              "spread_ratio_vs_bench": 27.9,
+              "vs_target_floor_pct": 0.15,
+              "vs_target_mean_pct": 8.9
+            },
+            "metric": "single-stream decode tok/s, llama-cli (matched instrument), empty context",
+            "n": 3,
+            "observed_not_claimed": [
+              "THE CONSEQUENCE IS AT THE WINDOW, NOT AT ZERO, AND IT IS NOT YET MEASURED: bench gave 6.51 at depth 1024, a tie with the target. An 11 percent instrument cost would put that near 5.8, a clear miss. That is ARITHMETIC ON TWO MEASUREMENTS, not a result, and this record has punished exactly that; the matched instrument at depth 1024 is the measurement that settles it and it is the next action",
+              "THE HOST AXIS IS IRREDUCIBLE AND MUST BE STATED RATHER THAN FIXED: 6.492 was measured on m1u, and this model does not fit on m1u in any configuration, which rounds 2, 4 and 5 established. So the best comparison achievable is matched-instrument, different-host, and every headline should carry both qualifiers: depth, and the fact that the rate comes from a 320-core server while the target came from a desktop",
+              "A THIRD INSTRUMENT FAILURE OF THE SAME SHAPE, mine: the first attempt grepped for 'eval time' and 'tokens per second', which this fork never prints -- it prints 'Generation: N t/s' on stdout -- so three runs produced no result line and the wrapper still exited 0. That is the same shape as certifying a flag by grepping help text and as reading absence from a truncated list, both of which happened today. A check for a NAME is not a check for the THING, and the retry asserts a non-empty result and exits non-zero without one"
+            ],
+            "realised": [
+              "THE PROVENANCE FINDING IS THE ROUND'S REAL RESULT, and it needed no measurement: spec.json says 6.492 is a SERVED decode on m1u. Every figure this campaign has produced is llama-bench on 910c, so the verdict rested on a comparison unmatched in BOTH instrument and host for 85 rounds. It is the error class this record retracted in round 76, and it sat at the top of the campaign the whole time",
+              "THE INSTRUMENT COSTS 10.9 PERCENT, roughly double the 2-6 percent I predicted, so the band is missed and the magnitude with it. Sampling over this model's vocabulary is dearer than I assumed, which is the reason the prediction's confidence was set at 0.45 with the unmeasured vocabulary named",
+              "F3 DID NOT FIRE BUT CAME CLOSE: the mean 7.067 clears 6.49 by 8.9 percent, yet the worst of three runs was 6.5, clearing it by 0.15 percent. On a matched instrument the empty-context headline survives on the mean and ties on the floor",
+              "THE MATCHED INSTRUMENT IS 28 TIMES NOISIER: 7.0 percent spread against the bench arm's 0.25 percent, because llama-cli generates once with no repetitions to average. Any llama-cli claim needs more runs than a bench claim, and three is the minimum rather than enough"
+            ],
+            "sd": 0.493,
+            "se": 0.285,
+            "streak_note": "recounted by hand: 0. The direction was right and the band was missed; the provenance finding was not a prediction at all",
+            "unrealised": [
+              "F1 refuted: 7.067 is below the 7.4-7.8 band",
+              "F2 refuted on the mean though not by much",
+              "F4 refuted decisively"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 7.067,
+            "verdict": "partial",
+            "what_it_changes": "the campaign's rate figures now need an INSTRUMENT qualifier as well as a depth one. On the matched instrument at an empty context the target is still met on the mean (7.07 vs 6.49) and tied on the floor (6.5). The target itself is re-labelled: a served decode measured on a different host"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 85
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
