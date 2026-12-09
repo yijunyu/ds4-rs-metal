@@ -6614,6 +6614,115 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "I twice stated a binding conclusion from unmatched instruments, and the second time only caught it after writing it into a durable file",
+      "attempts": [
+        {
+          "action": "three standalone invocations of --interleave=all at t=32, identical to round 74's design for the other binding in every respect but the numactl argument",
+          "rationale": "the comparison I broke is mine to repair, on matched instruments with one variable",
+          "predicted": {
+            "band": [
+              4.5,
+              6.5
+            ],
+            "basis": "the one roughly position-matched pair in the record, A=3.34 and B=4.87 at t=24, ratio 1.46; roughly is doing real work in that sentence",
+            "claim": "5.3, below binding B, margin established at roughly 1.2-1.7x",
+            "direction": "up",
+            "falsifiers": [
+              "F1 4.5-6.5 below B: direction survives, margin finally on equal instruments",
+              "F2 7.6 or above: the binding makes NO real difference and my whole A-vs-B story was the position artefact",
+              "F3 above B's 7.9: interleave WINS and every binding claim in the record inverts",
+              "F4 below 4.5: the sweeps were flattering A"
+            ],
+            "magnitude": 5.3,
+            "metric": "single-stream decode tok/s, Inkling-2-Small, resident, t=32, --interleave=all, mean of standalone invocations"
+          },
+          "observed": {
+            "delta": "5.36 plus or minus 0.08 against binding B's 7.74 plus or minus 0.14: the binding effect is REAL at 1.44x on matched instruments, and the withdrawn claim's inflated 2.08x is corrected",
+            "instrument": "three separate llama-bench processes, -p 0 -n 128 -t 32 -r 5 -lm auto, numactl --interleave=all; identical to round 74 but for that argument; load read before each",
+            "kpi_deterministic": false,
+            "measured": {
+              "A_across_loads": {
+                "110": 5.26,
+                "56": 5.4,
+                "63": 5.41
+              },
+              "B_across_loads": {
+                "35_to_63": [
+                  7.66,
+                  7.9,
+                  7.67
+                ],
+                "40_to_123": [
+                  4.92,
+                  5.12,
+                  4.51
+                ],
+                "97": 4.87
+              },
+              "binding_B_standalone": [
+                7.743,
+                0.136
+              ],
+              "inv1": {
+                "load_before": 109.96,
+                "tok_s": 5.26,
+                "within_sd": 0.32
+              },
+              "inv2": {
+                "load_before": 55.62,
+                "tok_s": 5.4,
+                "within_sd": 0.36
+              },
+              "inv3": {
+                "load_before": 63.12,
+                "tok_s": 5.41,
+                "within_sd": 0.45
+              },
+              "mean": 5.357,
+              "ratio_B_over_A": 1.445,
+              "ratio_from_position_matched_sweep_pair": 1.46,
+              "sd_between": 0.084,
+              "spread_pct": 2.8,
+              "withdrawn_inflated_ratio": 2.08
+            },
+            "metric": "single-stream decode tok/s, Inkling-2-Small, resident, t=32, --interleave=all, mean of standalone invocations",
+            "n": 3,
+            "observed_not_claimed": [
+              "THE LOAD-ROBUSTNESS FINDING RESTS ON ONE SUPERCRITICAL POINT PER BINDING and I am stating it as a comparison rather than a law: A gave 5.26 at load 110 and did not collapse, B gave 4.87 at load 97 and did. That is one observation each. Confirming it needs three standalone A invocations above load 100 against three B invocations in the same window, which is the measurement I would take next and which needs a busy host to even be possible",
+              "IT HAS A MECHANISM THAT IS PLAUSIBLE AND UNTESTED, so it is recorded as a hypothesis: membind to 2 of 8 nodes contends for those two nodes' bandwidth with every other tenant, while interleave spreads across all 8. Plausible is not measured, and the campaign has already punished me three times for a coherent story from two points",
+              "THE PRACTICAL CONSEQUENCE IS THAT THE KPI's HEADLINE IS DOUBLY CONDITIONAL: 7.74 needs BOTH a quiet host AND binding B. On a busy host the best available configuration is binding A at about 5.3, which MISSES the 6.49 target by 17 percent. HOLD.md and the memory file say the figure is conditional on load; they do not yet say the recommended binding flips, and both need that",
+              "ONE INSTRUMENT NOTE: inv1 ran at load 109.96 and still returned 5.26 with a within-invocation spread of 6 percent, so binding A's numbers are usable even from a loaded host. That makes A the right instrument for any future measurement on this machine when a quiet window cannot be had"
+            ],
+            "realised": [
+              "F1 FIRES and THE PREDICTION LANDED: 5.3 predicted, 5.36 measured. This is the first prediction in the campaign to come in inside its band and near its point estimate, and it landed because its basis was the one position-matched pair in the record rather than a transfer from a different configuration",
+              "THE BINDING EFFECT IS REAL: 1.44x on matched standalone instruments, within a hair of the 1.46 the position-matched sweep pair implied. So the WITHDRAWN CLAIM's DIRECTION SURVIVES and its magnitude is corrected from an inflated 2.08x to 1.44x",
+              "A NEW AND MORE USEFUL FINDING FELL OUT OF IT: binding A barely moved across loads 56 to 110 (5.26, 5.40, 5.41 -- 2.8 percent), while binding B falls 37 percent from 7.74 below load 65 to 4.87 at load 97. At load 110 binding A's 5.26 BEATS binding B's 4.87 at load 97, so the better binding DEPENDS ON TENANCY and the crossover is somewhere near load 95-100"
+            ],
+            "sd": 0.084,
+            "se": 0.048,
+            "streak_note": "recounted by hand: 0. F1 fired, and the prediction was accurate for the first time in the campaign",
+            "unrealised": [
+              "F2 refuted: the bindings are 1.44x apart, not indistinguishable",
+              "F3 refuted",
+              "F4 refuted"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 5.36,
+            "verdict": "improved",
+            "what_it_changes": "the broken comparison is repaired on matched instruments: binding B beats A by 1.44x when the host is quiet, not the 2.08x I wrote. And the recommendation itself is now conditional -- A is load-robust and wins above about load 100, B is faster below it, so there is no single best binding for this host"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 77
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
