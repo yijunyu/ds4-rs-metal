@@ -6828,6 +6828,128 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 78 attributed 1.49x to thread placement by comparing two arms that differed in thread placement AND page policy -- interleave forces round-robin pages, membind only permits nodes -- which is the defect it criticised in the arms before it, and I noticed only afterwards",
+      "attempts": [
+        {
+          "action": "swept thread confinement over 1, 4 and 8 nodes with page policy held fixed at --membind=all throughout, three standalone invocations per arm",
+          "rationale": "the unconfined arm with membind=all is the control round 78 failed to run, and it leaves thread placement as the only variable",
+          "predicted": {
+            "band": [
+              5.2,
+              8.3
+            ],
+            "basis": "round 78's thread-locality hypothesis, which this round's control exists to test",
+            "claim": "monotone decreasing in thread spread: N1 8.0, N4 7.0, N8 5.6",
+            "direction": "down",
+            "falsifiers": [
+              "F1 N1 approx N2 > N4 > N8: thread locality is the lever and round 78 survives its confound",
+              "F2 N1 above 8.3: tighter still is better, optimum is one node",
+              "F3 N1 below N2: 40 CPUs for 32 threads too tight, optimum at 2 nodes",
+              "F4 N8 approx 8.0: thread placement is NOT the lever, round 78's 1.49x belongs to interleave's forced page round-robin and its attribution is wrong in three files"
+            ],
+            "magnitude": 7.0,
+            "metric": "tok/s versus how many nodes the threads may land on, page policy fixed"
+          },
+          "observed": {
+            "delta": "confining threads to ONE node gives 8.063 plus or minus 0.006, a spread of 0.1 percent, the tightest figure in the campaign; letting them spread over 4 or 8 nodes collapses the mean to about 4.6 with spreads of 43-46 percent",
+            "instrument": "three separate llama-bench processes per arm, -p 0 -n 128 -t 32 -r 5 -lm auto, numactl --membind=all in EVERY arm with only cpunodebind varied; load read before each invocation",
+            "kpi_deterministic": false,
+            "measured": {
+              "A_interleave_all_prior": {
+                "mean": 5.357,
+                "sd": 0.084
+              },
+              "N1_cpunodebind_0": {
+                "cpus": 40,
+                "mean": 8.063,
+                "occupancy_pct": 80,
+                "runs": [
+                  8.07,
+                  8.06,
+                  8.06
+                ],
+                "sd": 0.006,
+                "spread_pct": 0.1
+              },
+              "N2_cpunodebind_01_prior": {
+                "cpus": 80,
+                "mean": 8.007,
+                "sd": 0.06,
+                "spread_pct": 0.7
+              },
+              "N4_cpunodebind_0123": {
+                "cpus": 160,
+                "mean": 4.613,
+                "runs": [
+                  3.39,
+                  7.07,
+                  3.38
+                ],
+                "sd": 2.128,
+                "spread_pct": 46.1
+              },
+              "N8_unconfined": {
+                "cpus": 320,
+                "mean": 4.583,
+                "runs": [
+                  6.86,
+                  3.78,
+                  3.11
+                ],
+                "sd": 2.0,
+                "spread_pct": 43.6
+              },
+              "load_after_all": [
+                85.18,
+                78.19,
+                61.7
+              ],
+              "spread_vs_nodes_threads_may_land_on": {
+                "1_node": 0.1,
+                "2_nodes": 0.7,
+                "4_nodes": 46.1,
+                "8_nodes": 43.6
+              }
+            },
+            "metric": "tok/s versus how many nodes the threads may land on, page policy fixed",
+            "n": 3,
+            "observed_not_claimed": [
+              "THE PRACTICAL RULE IS NOW SIMPLE AND IT IS THE OPPOSITE OF WHERE THIS CAMPAIGN STARTED: confine the threads, and do not bother binding the memory. Memory width is worth under 4 percent (round 78) while thread confinement is worth 1.75x on the means and turns a 45 percent spread into a tenth of a percent. The campaign spent rounds 63-69 reasoning about memory bandwidth and NUMA page placement; the lever was thread placement all along",
+              "A PRIOR CONCLUSION OF MINE IS NOW SUSPECT FOR THE SAME REASON, and I am flagging rather than retracting it because it has not been retested: round 77 found --interleave=all load-robust at 5.26 under load 110. On this evidence that arm's threads were scattered, so its 5.26 may have been a lucky draw in a bimodal distribution rather than robustness, and its three readings of 5.26, 5.40, 5.41 were tight in a way N8's are not. That tension is unresolved and worth one sweep when a busy window appears",
+              "ONE INSTRUMENT CAVEAT: load rose to 85 by the end of the nine invocations, and N4 and N8 ran later than N1. The bimodality inside N4 rules drift out as the explanation of the SPREAD, but the N4 and N8 MEANS may be depressed by load as well as by placement. Re-running N1 last would settle it and is cheap",
+              "THIS STILL SAYS NOTHING ABOUT LOAD ROBUSTNESS of the new best configuration. All of it was measured between loads of about 25 and 85"
+            ],
+            "realised": [
+              "F1 FIRES and F4 IS REFUTED: the unconfined arm with page policy held fixed gives 4.58, nowhere near 8.0, so THREAD PLACEMENT IS THE LEVER and round 78's attribution survives the confound I had left in it",
+              "THE VARIANCE STRUCTURE IS THE STRONGEST EVIDENCE IN THE ROUND AND IT IS INDEPENDENT OF THE MEANS: spread goes 0.1, 0.7, 46, 43 percent as the nodes the threads may land on go 1, 2, 4, 8. Forced placement is nearly noiseless; free placement is BIMODAL, returning either about 7 or about 3.1-3.8. That is the signature of a placement lottery, and it is a shape across four arms rather than a story from two points",
+              "AND IT IS NOT LOAD DRIFT: N4's three runs read 3.39, then 7.07, then 3.38. A monotone confounder cannot produce that, and the high value sits between the two low ones",
+              "NEW BEST, THOUGH BARELY: 8.063 plus or minus 0.006 on one node against 8.040 plus or minus 0.030 on two with wide memory. The difference is inside the wider arm's own noise, so the honest statement is that ANY arm confining threads to 1 or 2 nodes gives about 8.0 to 8.06, and one node is simply the tightest and simplest"
+            ],
+            "sd": 0.006,
+            "se": 0.0035,
+            "streak_note": "recounted by hand: 0. F1 fired and F4, the branch with teeth, was refuted by the control the previous round had failed to run",
+            "unrealised": [
+              "F2 refuted: N1 did not exceed 8.3",
+              "F3 refuted: 40 CPUs for 32 threads is not too tight",
+              "F4 refuted decisively"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 8.063,
+            "verdict": "improved",
+            "what_it_changes": "the lever is identified and it is thread placement, not memory: --cpunodebind=0 with no membind at all gives 8.063 plus or minus 0.006, 24 percent above target and reproducible to a tenth of a percent. Round 78's attribution survives the control it had omitted, and the recommendation simplifies to confining threads and ignoring memory policy"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 79
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
