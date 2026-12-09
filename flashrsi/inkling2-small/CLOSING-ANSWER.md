@@ -48,14 +48,26 @@ question rather than a failure of the work.** What it can say, with measurements
 - On a machine that can hold it, **Inkling-2-Small clears the 6.49 target when quiet (7.74) and
   misses it when busy (5.3)**.
 
-## Still open, and neither is mine to close
+## Status of the loose ends, corrected 2026-12-09
 
-1. **The Studio capability set has never run.** Command in this directory, threshold pre-registered
-   in `spec.json` before the set was designed. This session's automated permission check refused
-   the launch twice, so it needs the operator to start it.
-2. **The load-robustness comparison needs confirming** in a window where the host is busy by its own
-   traffic — one busy-host point per binding is a comparison, not a law, and making the machine busy
-   to measure it is not a thing I will do to other tenants.
+1. **The ordering effect is ANSWERED, not open** (round 76). A multi-cell invocation under-reports
+   **every** cell by **20-31%** versus a standalone run of the same cell, with a **16.7%** gradient
+   by position inside it, monotone across thread counts going 32/24/32 — so it tracks position, not
+   threads. It is *not* a warm-up ramp: a standalone run is cell 1 of 1 and should be least warmed,
+   yet it is best by a fifth. Mechanism unknown and deliberately not guessed.
+
+2. **The Studio capability set is OPTIONAL and blocks nothing — I had this wrong and reported it as
+   a blocker six times.** The capability axis was **closed by the operator's judgement** on
+   2026-12-08, accepting Inkling-2-Mini's 19/20 at 24.4 tok/s. `spec.json` says so itself, and says
+   what no run can supply: *whether* 19/20 on that set is what "as capable" MEANS is a judgement,
+   and it has been made. The pre-registered threshold exists so a late run could not be fitted to
+   its own result — not because a run is needed. Running it would add information and change no
+   decision.
+
+3. **The load-robustness comparison needs a host that is busy of its own accord.** One
+   supercritical point per binding so far (interleave 5.26 at load 110 did not collapse; membind
+   4.87 at load 97 did), which is a comparison and not a law. Making the machine busy in order to
+   measure it is not something to do to other tenants.
 
 ## The findings worth more than the number
 
