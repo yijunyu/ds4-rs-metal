@@ -7071,6 +7071,142 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 80's reading -- that one node is too tight because 32 threads on 40 CPUs leaves no headroom -- was a hypothesis from two arms measured in different rounds",
+      "attempts": [
+        {
+          "action": "ran N1 against N2 counterbalanced at matched load, page policy fixed, AND counted runnable tasks per NUMA node before every invocation so the story could be checked against the world rather than only against the rates",
+          "rationale": "a mechanism should predict something other than the measurement it was invented to explain, and the record keeps finding that check missing",
+          "predicted": {
+            "band": [
+              7.9,
+              8.1
+            ],
+            "basis": "round 80's contrast: two nodes tight at 8.07/8.00/7.95 against one node scattered at 6.98/6.78/8.03 at comparable loads",
+            "claim": "N2 at 7.9-8.1 and tight; N1 at 6.8-8.0 with at least one invocation showing within-sd above 1.0",
+            "direction": "up",
+            "falsifiers": [
+              "F1 N2 tight and N1 scattered: occupancy story supported, recommend 2 nodes on design",
+              "F2 both tight and equal: round 80's scatter was that hour's tenancy, not a property of one-node confinement",
+              "F3 N1 tighter or higher than N2: the story is backwards",
+              "F4 both scattered: tightness is not about node count and both earlier very tight results were quiet-hour luck"
+            ],
+            "magnitude": 8.0,
+            "metric": "tok/s, threads on 1 node vs 2 nodes, counterbalanced at matched load"
+          },
+          "observed": {
+            "delta": "N1 8.013 plus or minus 0.060 and N2 7.950 plus or minus 0.187 are indistinguishable, so one node is not inherently worse -- but the diagnostic shows the story's PRECONDITION never occurred, so F2 cannot be read as a refutation",
+            "instrument": "six separate llama-bench processes alternating N1 and N2, -p 0 -n 128 -t 32 -r 5 -lm auto, numactl --membind=all in both; load AND runnable-tasks-per-node read before each invocation",
+            "kpi_deterministic": false,
+            "measured": {
+              "N1_cpunodebind_0": {
+                "mean": 8.013,
+                "node0_runnable_before": [
+                  2,
+                  0,
+                  0
+                ],
+                "runs": [
+                  7.95,
+                  8.02,
+                  8.07
+                ],
+                "sd_between": 0.06,
+                "spread_pct": 0.75,
+                "within_sd": [
+                  0.1,
+                  0.01,
+                  0.03
+                ]
+              },
+              "N2_cpunodebind_01": {
+                "load_1min_before": [
+                  89.83,
+                  50.65,
+                  53.85
+                ],
+                "mean": 7.95,
+                "node0_runnable_before": [
+                  0,
+                  0,
+                  0
+                ],
+                "node1_runnable_before": [
+                  6,
+                  0,
+                  0
+                ],
+                "runs": [
+                  7.74,
+                  8.01,
+                  8.1
+                ],
+                "sd_between": 0.187,
+                "spread_pct": 2.36,
+                "within_sd": [
+                  0.18,
+                  0.05,
+                  0.03
+                ]
+              },
+              "all_confined_thread_measurements": {
+                "all_above_target": true,
+                "max": 8.1,
+                "min": 6.78,
+                "n": 21
+              },
+              "contention_dose_response": "N1 with 2 runnable on node0 gave 7.95 against 8.02 and 8.07 with none, about minus 1 percent. N2 with 6 runnable on node1 and load 89.8 gave 7.74, the round's lowest and widest, about minus 3 percent",
+              "round80_N1_for_contrast": {
+                "node_occupancy": "NOT MEASURED that round",
+                "runs": [
+                  6.98,
+                  6.78,
+                  8.03
+                ],
+                "within_sd": [
+                  1.96,
+                  1.96,
+                  0.03
+                ]
+              }
+            },
+            "metric": "tok/s, threads on 1 node vs 2 nodes, counterbalanced at matched load",
+            "n": 3,
+            "observed_not_claimed": [
+              "TWO READINGS REMAIN AND THIS DATA CANNOT SEPARATE THEM: either one-node confinement is as good as two and round 80 was a transient, or one node is vulnerable to node-0 tenancy and this round's node 0 was empty. I am not choosing between them. The test that would separate them is to measure N1 while node 0 actually carries other work, and that cannot be arranged without putting work there myself, which on a shared box I will not do",
+              "ROUND 80's SLOW N1 REMAINS UNEXPLAINED, and the honest gap is that I did not record node occupancy that round. The diagnostic exists now; it did not then. That is the cost of adding an instrument after the observation it would have explained",
+              "THE FLOOR IS NOW 21 MEASUREMENTS WIDE and unchanged in its conclusion: thread-confined configurations span 6.78 to 8.10 across loads 25-90, and every one clears the 6.49 target, the worst by 4.5 percent. Four consecutive rounds have now put confined threads at about 8.0 on a moderately busy host",
+              "ON THE RECOMMENDATION: one node and two nodes are equal when node 0 is free, and two nodes cannot be worse when it is not, so --cpunodebind=0,1 remains the recommendation on the grounds that it is never worse rather than because it is faster"
+            ],
+            "realised": [
+              "F2 FIRES LITERALLY: both arms are tight and equal, 8.013 against 7.950, so ONE NODE IS NOT INHERENTLY WORSE and round 80's scatter needs a situational cause rather than a structural one",
+              "BUT THE DIAGNOSTIC IS WHAT MAKES THIS ROUND WORTH RECORDING, because it stopped me reading F2 as a refutation. Node 0 carried 2, 0 and 0 runnable tasks across N1's three invocations -- essentially nobody else -- and the occupancy story's precondition is other tenants ON node 0. So the story was not tested, it simply did not get the chance. Without that count I would have deleted a hypothesis that had merely gone unmeasured",
+              "AND THERE IS A DOSE-RESPONSE IN THE RIGHT DIRECTION, small but consistent: N1 with 2 runnable on its node gave 7.95 against 8.02 and 8.07 with none. N2 with 6 runnable on node 1 and a one-minute load of 89.8 gave 7.74, the round's lowest and widest figure. So contention on the bound nodes does cost something -- about 1 percent at 2 tasks and 3 percent at 6 -- and round 80's 15 percent deficit with 28 percent internal swings would need far heavier contention than anything seen here"
+            ],
+            "sd": 0.06,
+            "se": 0.035,
+            "streak_note": "recounted by hand: 0. F2 fired literally while the diagnostic blocked the over-reading of it",
+            "unrealised": [
+              "F1 refuted: N2 is not tighter than N1, it is marginally wider",
+              "F3 refuted: the two are equal within noise",
+              "F4 refuted: both arms are tight, 0.75 and 2.4 percent"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 8.013,
+            "verdict": "inconclusive",
+            "what_it_changes": "one-node confinement is cleared of being inherently fragile, the contention effect is quantified at about 1-3 percent for 2-6 competing tasks, and round 80's 15 percent deficit is left explicitly unexplained. The recommendation stays at two nodes for being never worse. And a diagnostic earned its place by telling me a hypothesis went untested rather than refuted"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 81
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
