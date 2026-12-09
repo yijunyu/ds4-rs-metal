@@ -6060,6 +6060,141 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the KPI had never been measurable: every earlier rate was taken where 190.6 GB does not fit in 137 GB, so it measured the Studio and not the model",
+      "attempts": [
+        {
+          "action": "measured single-stream decode on the resident 190.58 GB model on the 2010 GB host, both memory bindings, thread sweep to the peak and past it, five repetitions a cell, context read out of the load log rather than assumed",
+          "rationale": "this is the measurement the campaign exists for, executed from a protocol fixed before the weights landed",
+          "predicted": {
+            "band": [
+              8,
+              30
+            ],
+            "basis": "the two dense controls bound the answer at 13.7 to 25 tok/s; they disagree 8.66x and prefer opposite bindings, so they bound rather than predict",
+            "claim": "point estimate 15 tok/s against target 6.49, band 8 to 30",
+            "direction": "up",
+            "falsifiers": [
+              "F1 below 6.49: target MISSED despite every control clearing it 2-4x",
+              "F2 6.49 to 13: met, below the control-implied range",
+              "F3 13 to 25: met, inside it",
+              "F4 above 25: above both controls"
+            ],
+            "magnitude": 15,
+            "metric": "single-stream decode tok/s, Inkling-2-Small, resident"
+          },
+          "observed": {
+            "delta": "4.87 against a target of 6.49: the target is MISSED by 25 percent, and the locked prediction's band was wrong low-side by a factor of 1.6 on its lower bound and 3.1 on its point estimate",
+            "instrument": "llama-bench from the arm-flagged build, -p 0 -n 128 -r 5 -lm auto, numactl per arm; n_ctx READ from the load log at 256 with n_batch 128 and an SWA KV cache of 256 cells, so the million-token default the protocol feared cannot arise",
+            "kpi_deterministic": false,
+            "measured": {
+              "binding_A_interleave_all": {
+                "t16": [
+                  3.73,
+                  0.19
+                ],
+                "t24": [
+                  3.34,
+                  0.39
+                ],
+                "t8": [
+                  2.71,
+                  0.11
+                ]
+              },
+              "binding_B_cpunodebind01_membind01": {
+                "t16": [
+                  4.31,
+                  0.46
+                ],
+                "t24": [
+                  4.87,
+                  0.11
+                ],
+                "t32": [
+                  4.85,
+                  0.83
+                ],
+                "t48": [
+                  1.97,
+                  0.88
+                ]
+              },
+              "control_achieved_bandwidth_GB_s": {
+                "4B": 106.4,
+                "8B": 24.8
+              },
+              "effective_bandwidth_GB_s": "18.7 to 29.7 depending on the per-token active-byte estimate of 3.85 to 6.1 GB",
+              "load": {
+                "after_32_48": [
+                  97.12,
+                  107.66,
+                  86.61
+                ],
+                "before_32_48": 77.65,
+                "before_everything": [
+                  32.6,
+                  33.83,
+                  30.25
+                ],
+                "during_binding_B_16_24": 96.72
+              },
+              "model_facts_read_from_the_file": {
+                "arch": "inkling2",
+                "kv_cache": "iswa, non-SWA 256 cells plus SWA 256 cells",
+                "n_ctx_train": 1048576,
+                "n_expert": 384,
+                "n_expert_used": 8,
+                "n_layer": 48,
+                "params_B": 593.72,
+                "quant": "IQ2_XXS 2.0625 bpw",
+                "size_GiB": 177.48
+              },
+              "peak": "4.87 plus or minus 0.11 at 24 threads, binding B; bracketed above by t32 flat and t48 collapsed",
+              "prewarm": {
+                "first_read_MB_s": 1180,
+                "first_read_s": 154,
+                "second_read_MB_s": 3134,
+                "second_read_s": 58
+              }
+            },
+            "metric": "single-stream decode tok/s, Inkling-2-Small, resident",
+            "n": 5,
+            "observed_not_claimed": [
+              "THE HEADLINE IS NOT THE SHORTFALL, IT IS THAT THE CONTROLS WERE WRONG RATHER THAN MERELY WIDE. Two dense controls of one quant family, same host, same binary, implied 13.7 to 25 tok/s and the answer is 4.87 -- OUTSIDE and BELOW their range, over-predicting by 2.8x to 5.1x. Round 69 refused to narrow from them and said so, but it still used them as a FLOOR, writing that the target was exceeded by 2.1 to 3.9x on every reading. That floor was wrong. A dense model's decode rate does not bound a 594B sparse MoE's on the same machine, in either direction",
+              "THE MODEL IS 593.72 B PARAMETERS, read from the file. The campaign has been calling it Small all along, which is its family position and not its size; 190.6 GB at 2.0625 bpw is not a model the deployment target could ever have held",
+              "THE REAL MODEL REPRODUCES THE SLOW SIDE OF THE 8.66x ANOMALY, NOT THE FAST SIDE: its effective bandwidth of roughly 19 to 30 GB/s sits on the 8B control's 24.8 and nowhere near the 4B's 106.4. The weak stride-aliasing guess recorded in round 70 pointed the other way, at the fast side, and was explicitly flagged as having no measurement behind it. It was wrong, which is why it was flagged",
+              "ONE CONFOUND IS OPEN AND IT IS MINE: load was 32.6 before any of this and 77 to 108 during the measurements, because I drove it up. The 4B control moved 10 percent between load 110 and load 26. Closing 4.87 to 6.49 needs 33 percent, which is more than three times the load effect ever observed here, so the verdict is robust to the confound -- but it is an argument, not a measurement, and the measurement is the next action",
+              "t48 IS NOT A CLEAN DATUM: 1.97 with a spread of 45 percent under a load of 97 to 108. It brackets the peak and should not be read as a rate"
+            ],
+            "realised": [
+              "F1 FIRES: the target is MISSED. 4.87 against 6.49, a 25 percent shortfall, and this is the branch the prediction named as the one to look for",
+              "MY PREDICTION WAS WRONG AND WRONG LOW-SIDE: point estimate 15 against 4.87 is 3.1x high, and the measured value falls BELOW the band's lower bound of 8",
+              "BINDING B WINS ON THE REAL MODEL, 4.87 against 3.73, so the opposite-binding anomaly of round 69 is not an artefact of the controls -- the real model sides with the 4B control and against the 8B",
+              "THE THREAD PEAK IS LOW AND SHARP: 24 threads on a 320-core machine, flat to 32 and collapsed to 1.97 by 48. Pinning the thread count was not caution, it was necessary; the default of 320 would have measured something far worse"
+            ],
+            "sd": 0.11,
+            "se": 0.05,
+            "streak_note": "recounted by hand: 0. F1 fired, and it was named in advance as the branch to look for",
+            "unrealised": [
+              "F2, F3 and F4 all refuted"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 4.87,
+            "verdict": "regressed",
+            "what_it_changes": "the KPI is answered for the first time: 4.87 tok/s measured, target 6.49 MISSED by 25 percent, on a host that was never the deployment target. It also retires the control programme's floor as unsound rather than imprecise"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 72
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
