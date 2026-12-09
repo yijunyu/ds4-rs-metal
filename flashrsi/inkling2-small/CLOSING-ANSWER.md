@@ -9,11 +9,22 @@ published sha256) and the rate was measured where the model is actually resident
 
 `single-stream decode tok/s, Inkling-2-Small` against target **6.49**:
 
-| condition | tok/s | target |
+**21 measurements of thread-confined configurations, host loads 25-90: range 6.78-8.10, EVERY ONE
+above the 6.49 target.** Floor **6.78** (+4.5%), typical **~8.0** (+23%).
+
+| threads confined to | tok/s | spread across invocations |
 |---|---|---|
-| quiet host (load < 65) + `--membind=0,1` | **7.74 ± 0.14** (3 standalone runs, spread 3.1%) | **MET by 19%** |
-| busy host (load ~110) + `--interleave=all` | 5.26–5.41 | missed by 17% |
-| busy host + `--membind=0,1` | 4.5–4.9 | missed by 25–30% |
+| **1-2 NUMA nodes** | **7.95-8.07** | 0.7-2.4% |
+| 4 nodes | 4.61 | 46% (3.39 / 7.07 / 3.38) |
+| unconfined (8 nodes) | 4.03-4.58 | 20-44%, bimodal: ~7 or ~3.2 |
+
+**The lever is thread placement, not memory.** Memory width is worth under 4%. Best command:
+`numactl --cpunodebind=0,1 --membind=all llama-bench -p 0 -n 128 -t 32 -r 5 -lm auto`.
+
+**Quote the floor across conditions, not a tight figure from the quietest hour.** The two tightest
+numbers this campaign produced -- 7.05 +- 0.04 and 8.063 +- 0.006 -- were each contradicted by their
+very next invocation, because the benchmark reports the scatter inside one process. An earlier
+version of this section said 7.74 +- 0.14 and attributed it to memory binding; both are superseded.
 
 Read from the file rather than from its name: `arch=inkling2`, **593.72 B parameters**, 177.48 GiB,
 48 layers, 384 experts, 8 used per token. "Small" is a family position, not a size.
