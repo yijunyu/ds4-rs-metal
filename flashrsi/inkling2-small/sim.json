@@ -7415,6 +7415,104 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "three depth points could not pin a two-slope model, and the layer-count ratio was computed AFTER the slopes were in hand so it earned no credit",
+      "attempts": [
+        {
+          "action": "read the 48-entry per-layer window pattern out of the GGUF (40 windowed, 8 global, five-then-one repeating), predicted the asymptotic slope from it, then measured d=8192 in three standalone invocations",
+          "rationale": "the discriminating quantity is the slope, not the rate: the two candidate models barely separate in tok/s",
+          "predicted": {
+            "band": [
+              5.2,
+              5.8
+            ],
+            "basis": "the file's sliding_window_pattern is 40 windowed and 8 global layers, so past the window only 8 of 48 layers keep growing; the below-window slope of 27.58 ms per 1024 tokens over 48 layers gives 0.5745 per layer and 4.60 for eight. Confidence 0.5",
+            "claim": "4.60 ms per 1024 tokens from the layer count (8 of 48), against 3.61 from continuing the measured 2048-4096 interval; d=8192 at 5.45 tok/s",
+            "direction": "down",
+            "falsifiers": [
+              "F1 slope approx 4.6: the layer count predicts the cost quantitatively and 2048-4096 was still transitional",
+              "F2 slope approx 3.6: the slope is stable and the structural model over-predicts by a quarter",
+              "F3 slope below 3: something still caps past 4096",
+              "F4 slope above 6: growth accelerating, which no declared structure predicts"
+            ],
+            "magnitude": 4.6,
+            "metric": "asymptotic time slope above the sliding window, ms per 1024 tokens"
+          },
+          "observed": {
+            "delta": "slope 4.31 ms per 1024 tokens measured over 4096-8192, against 4.60 predicted from the layer count (-6.2 percent) and 3.61 from continuing the previous interval (+19.5 percent). Rate 5.423 plus or minus 0.021 against 5.45 predicted, within 0.5 percent",
+            "instrument": "three separate llama-bench processes at -d 8192, -p 0 -n 128 -t 32 -r 5 -lm auto, numactl --cpunodebind=0,1 --membind=all; load 24-84",
+            "kpi_deterministic": false,
+            "measured": {
+              "d8192": {
+                "mean": 5.423,
+                "runs": [
+                  5.4,
+                  5.44,
+                  5.43
+                ],
+                "sd": 0.021,
+                "spread_pct": 0.38
+              },
+              "error_vs_structural_pct": -6.2,
+              "full_curve_tok_s": {
+                "d0": 7.93,
+                "d1024": 6.507,
+                "d2048": 6.253,
+                "d4096": 5.983,
+                "d8192": 5.423
+              },
+              "layer_pattern": {
+                "global": 8,
+                "global_share": "1/6",
+                "n_layer": 48,
+                "repeating": "five windowed then one global",
+                "windowed": 40
+              },
+              "predicted_asymptote": 4.596,
+              "time_slopes_ms_per_1024": {
+                "0_1024": 27.577,
+                "1024_2048": 6.244,
+                "2048_4096": 3.608,
+                "4096_8192": 4.312
+              }
+            },
+            "metric": "asymptotic time slope above the sliding window, ms per 1024 tokens",
+            "n": 3,
+            "observed_not_claimed": [
+              "THE STRUCTURAL MODEL OVER-PREDICTS BY 6 PERCENT AND THAT RESIDUAL IS NOT NOISE: the arm's own spread is 0.4 percent. A plausible reading is that a global layer's growing KV is only part of its per-token cost, the rest being MoE and shortconv work that does not grow with depth, so eight forty-eighths is a slight over-estimate of the share that grows. That is a HYPOTHESIS and two slopes cannot establish it",
+              "THE ARCHITECTURE IS RICHER THAN THE MODEL I FITTED: every layer carries attention, relative attention and a short convolution, and relative_extent is also 1024. More than one mechanism caps at the window, so the agreement at six percent may be partly coincidental between two capping mechanisms with the same extent. A model with a different relative_extent than its sliding_window would separate them",
+              "WHAT THE WHOLE CURVE NOW SAYS, and the depth qualifier still binds: 7.93 empty, 6.51 at the window which ties the target, 6.25, 5.98, 5.42. The target is held only while the window is unfilled, and every earlier figure in this record is a depth-0 figure"
+            ],
+            "realised": [
+              "F1 FIRES: the measured 4096-8192 slope is 4.31 ms per 1024 tokens, 6.2 percent below the 4.60 the layer count predicts and 19.5 percent above the 3.61 of simply continuing the previous interval. The 2048-4096 interval WAS still transitional, exactly as F1 said it would have to be",
+              "SO THE COST IS PREDICTED BY THE FILE: eight of forty-eight layers keep growing past the window, and eight forty-eighths of the below-window slope lands within six percent of the measured asymptote. This is the campaign's first quantitative mechanism rather than a direction",
+              "THE RATE PREDICTION WAS ALSO RIGHT, 5.423 against 5.45, but it deserves little credit: the two candidate models predicted 5.39 and 5.51, so any measurement in that range would have looked like a hit. The slope is what separated them and the prediction said so in advance",
+              "TIGHTEST ARM IN THE CAMPAIGN: 0.4 percent across three fresh processes while the host's load ran from 24 to 84"
+            ],
+            "sd": 0.021,
+            "se": 0.012,
+            "streak_note": "recounted by hand: 0. F1 fired on the slope, which the prediction named in advance as the discriminating quantity",
+            "unrealised": [
+              "F2 refuted: the slope is not stable at 3.6",
+              "F3 refuted",
+              "F4 refuted"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 4.312,
+            "verdict": "improved",
+            "what_it_changes": "the depth curve has five points and a mechanism that predicts its asymptote from the model file to within six percent. The rate axis is explained, not merely measured; the KPI verdict is unchanged, since the target is still met only on a nearly empty context"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 84
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
