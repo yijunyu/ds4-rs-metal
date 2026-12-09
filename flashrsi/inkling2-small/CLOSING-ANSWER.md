@@ -9,7 +9,8 @@ published sha256) and the rate was measured where the model is actually resident
 
 `single-stream decode tok/s, Inkling-2-Small` against target **6.49**:
 
-**THE TARGET IS HELD ONLY WHILE THE SLIDING WINDOW IS NOT YET FULL.** Five depths, three standalone
+**THE TARGET IS HELD ONLY WHILE THE SLIDING WINDOW IS NOT YET FULL -- AND ONLY ON A BENCH
+INSTRUMENT; see the section after next.** Five depths, three standalone
 counterbalanced invocations each: **7.93 +- 0.02 at depth 0 (+22%)**, **6.51 +- 0.11 at 1024, a TIE
 with the target** (runs 6.62 / 6.50 / 6.40, straddling 6.49), then **6.25 at 2048**, **5.98 at 4096
 (-7.8%)** and **5.42 at 8192 (-16.5%)**. A conversation beyond about a thousand tokens misses 6.49,
@@ -24,6 +25,37 @@ a relative attention of the same 1024 extent, so two capping mechanisms share an
 The 21 earlier measurements (6.78-8.10 across loads 25-90) are all **depth-0** figures and must not
 be quoted without that qualifier. An earlier version of this section called the crossover unmeasured
 and guessed 2000-2600; it is at the window, so that guess was wrong by a factor of two.
+
+## The target is a SERVED figure from another machine, and the matched instrument is worse
+
+`spec.json`'s own `target_basis`: **6.49 is DeepSeek-V4.1-Flash's single-slot SERVED decode, measured
+on m1u.** Everything in the section above is `llama-bench` on 910c. So the comparison was unmatched on **two axes at
+once** for 85 rounds — the same error class this record retracted in round 76 — and the mismatch
+**favoured** the conclusion being reported, because a served path pays for sampling, detokenisation,
+slot bookkeeping and a socket that a bench number never sees.
+
+| | matched instrument (`llama-cli`: sampling + detokenisation) | vs 6.49 |
+|---|---|---|
+| nearly empty context | **7.07 ± 0.49**, floor **6.5** | mean +8.9%, **floor +0.15% — a TIE** |
+| a realistic prompt | **≈4.18 ± 0.69**, ceiling 4.9 | **−36%; even the ceiling is −24.5%** |
+
+The instrument costs **~11%** at an empty context (+15.4 ms per token) and is **28× noisier** than
+the bench arm (7% vs 0.25%), because it generates once with nothing to average.
+
+**So on a like-for-like instrument the model clears 6.49 only on a nearly empty context, and there
+only on the mean.** The `7.93 / +22%` figure above is a bench number at `n_ctx`=256 set against a
+served number from another machine; quote it only with both qualifiers.
+
+**The host axis cannot be closed**: 6.49 was measured on m1u and this model does not fit on m1u in any
+configuration, so even the matched comparison is a 320-core server against a desktop. **The deployment
+answer was always the stronger one and is unchanged — the Studio cannot run this model at all.**
+
+**Why the exact matched crossover is not pursued**: this build ships only `llama-bench` and
+`llama-cli`, no tokenizer and no server. Bench takes an exact `-d` depth but skips the sampling;
+cli pays it but can neither set nor report a token depth. The two cannot be made to meet — a property
+of the build, not a gap in effort — and the verdict never needed it, since the realistic arm's
+*ceiling* is already a quarter below target.
+
 
 | threads confined to | tok/s | spread across invocations |
 |---|---|---|
