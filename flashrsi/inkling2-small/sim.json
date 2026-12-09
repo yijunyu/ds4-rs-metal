@@ -6723,6 +6723,111 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the two bindings compared so far differed in BOTH thread placement and memory placement, so neither result isolated either, and the recorded hypothesis blamed memory bandwidth without a test",
+      "attempts": [
+        {
+          "action": "fixed the threads on nodes 0,1 and widened only the memory, to 4 nodes and then to all 8, three standalone invocations per arm at t=32 where CPU count binds in no arm",
+          "rationale": "the confirming measurement for load robustness needs a host busy of its own accord and loading it on purpose would crowd other tenants, so test the mechanism at low load instead",
+          "predicted": {
+            "band": [
+              5.8,
+              7.3
+            ],
+            "basis": "the recorded hypothesis that membind=0,1 is fast because of locality and fragile because it has only two nodes' bandwidth",
+            "claim": "widening memory COSTS speed: B4 at 6.6-7.3 and B8 at 5.8-6.8, both below B's 7.74 and above A's 5.36",
+            "direction": "down",
+            "falsifiers": [
+              "F1 B > B4 > B8 > A: a clean locality gradient, A's deficit is mostly memory spread",
+              "F2 B4 approx B much greater than B8: four nodes fast AND plausibly robust, a better recommendation",
+              "F3 B8 approx A: thread placement contributes nothing, the whole difference is memory",
+              "F4 B8 much greater than A: thread placement matters on its own and the hypothesis addresses the wrong half"
+            ],
+            "magnitude": 6.9,
+            "metric": "tok/s with threads fixed on nodes 0,1 and memory widened to 4 then 8 nodes"
+          },
+          "observed": {
+            "delta": "widening memory did not cost speed, it gained a little: 7.74 at 2 nodes, 8.04 at 4, 8.01 at 8. And with memory held wide in both, THREAD placement alone is worth 1.49x",
+            "instrument": "three separate llama-bench processes per arm, -p 0 -n 128 -t 32 -r 5 -lm auto, numactl --cpunodebind=0,1 with membind varied; load read before each invocation",
+            "kpi_deterministic": false,
+            "measured": {
+              "A_interleave_all_no_cpunodebind_prior": [
+                5.357,
+                0.084
+              ],
+              "B4_mem_0123": {
+                "loads": [
+                  24.89,
+                  44.67,
+                  53.68
+                ],
+                "mean": 8.04,
+                "runs": [
+                  8.07,
+                  8.01,
+                  8.04
+                ],
+                "sd": 0.03
+              },
+              "B8_mem_all": {
+                "loads": [
+                  53.01,
+                  51.53,
+                  56.62
+                ],
+                "mean": 8.007,
+                "runs": [
+                  8.07,
+                  8.0,
+                  7.95
+                ],
+                "sd": 0.06
+              },
+              "B_mem_01_prior": [
+                7.743,
+                0.136
+              ],
+              "memory_width_effect": "2 nodes 7.74, 4 nodes 8.04, 8 nodes 8.01 -- within 4 percent, wider is if anything BETTER",
+              "spread_tightened": "B4 plus or minus 0.03 and B8 plus or minus 0.06 against B's plus or minus 0.14",
+              "thread_placement_effect": "B8 8.01 vs A 5.36 with memory wide in BOTH = 1.495x, attributable to thread placement alone"
+            },
+            "metric": "tok/s with threads fixed on nodes 0,1 and memory widened to 4 then 8 nodes",
+            "n": 3,
+            "observed_not_claimed": [
+              "THE MECHANISM NOW SUGGESTED IS PLAUSIBLE AND STILL UNMEASURED, so it is recorded as a hypothesis and nothing more: leaving 32 threads free to scatter over 8 sockets makes every per-layer synchronization pay inter-socket latency, while confining them to two adjacent nodes keeps the group tight. The discriminating test is a thread-confinement sweep with memory held wide -- cpunodebind=0, then 0,1, then 0,1,2,3, then none -- and that is the obvious next round",
+              "THIS ROUND STILL CANNOT SPEAK TO LOAD ROBUSTNESS, as its own prediction said in advance. Every arm here ran between loads 25 and 57, all subcritical. Whether the new best configuration survives a busy host is untested, and the earlier observation that interleave is load-indifferent now needs reinterpreting too, since it may be thread scatter rather than memory spread that confers that indifference",
+              "IT ALSO REOPENS THE CONTROL PROGRAMME's OPPOSITE-BINDING ANOMALY ON A BETTER AXIS: the 8B control preferred scattered threads and the 4B preferred confined ones. That is still unexplained, but the axis is now identified as thread confinement rather than memory binding, which is a sharper question than the one the record has been carrying"
+            ],
+            "realised": [
+              "F4 FIRES, which is the branch the prediction named as the one that would embarrass the recorded hypothesis. With memory spread over all 8 nodes in BOTH arms, the only remaining difference is where the threads run, and that is worth 1.49x: 8.01 confined to nodes 0,1 against 5.36 left to scatter",
+              "SO THE RECORDED HYPOTHESIS WAS ADDRESSING THE WRONG HALF. It said membind to 2 of 8 nodes contends for those two nodes' bandwidth. Memory width turns out to matter under 4 percent, and wider is slightly better, so bandwidth contention on the bound nodes is not what separates the two configurations. THREAD LOCALITY is",
+              "MY PREDICTION WAS WRONG IN DIRECTION, not just magnitude: I predicted widening memory would cost 10-25 percent and it gained 4. The basis was a mechanism nobody had measured, which is precisely the error the record keeps catching",
+              "A NEW BEST CONFIGURATION, AND IT RAISES THE KPI: --cpunodebind=0,1 --membind=0,1,2,3 gives 8.04 plus or minus 0.03, which is 24 percent above the 6.49 target and the tightest figure the campaign has measured. The previous best, 7.74 plus or minus 0.14, used memory bound to 2 nodes for no benefit"
+            ],
+            "sd": 0.03,
+            "se": 0.017,
+            "streak_note": "recounted by hand: 0. F4 fired, named in the prediction as the branch that would embarrass the hypothesis",
+            "unrealised": [
+              "F1 refuted: no locality gradient, the order is B4 > B8 > B > A",
+              "F2 refuted in its premise: B4 is not approximately B, it is better",
+              "F3 refuted"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 8.04,
+            "verdict": "improved",
+            "what_it_changes": "the KPI's best measured figure rises to 8.04 plus or minus 0.03, 24 percent above target, and the explanation attached to it is corrected: thread locality is the lever at 1.49x, memory width is worth under 4 percent. The recommendation becomes --cpunodebind=0,1 --membind=0,1,2,3"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 78
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
