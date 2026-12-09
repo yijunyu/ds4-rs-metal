@@ -108,3 +108,34 @@ methodology log carried two entries from 2026-12-07, both unreviewed when I acte
 I committed those insertions and installed the binary without reading either. The commit was
 authorised; the authorisation was given without this context, which I had not surfaced because I had
 not looked. **`crsi meta show` before changing the method is not a formality — it held the decision.**
+
+## MIGRATED, and the measurement narrowed the finding a third time
+
+Reading all 167 entries of the field, rather than counting the attempts that carried it, shows the
+convention was mostly right. **The discriminator is the verb, not the tag.**
+
+| what the entry says | what it means | where it belongs |
+|---|---|---|
+| `F2 FIRES`, `F3 FIRES` | a registered falsifier fired, so the prediction was refuted | stays |
+| `F2, F3 and F4 do not fire`, `F3 refuted` | an **alternative** was eliminated, so the prediction held | moved |
+| `F4 is UNTESTED`, a band that `cannot be judged` | never measured | moved |
+| `unpredicted and material: …` | a finding nobody predicted | moved |
+| untagged prose: `the 20/20 prediction: 19 passes and 1 error` | the recorder's own claim, refuted | stays |
+
+So **41 of 167 entries** recorded an eliminated alternative in a field meaning the recorder's own
+failure; 4 were unmeasured and 2 were unpredicted findings. **117 were correctly placed.** The
+campaign was not using the field wrongly for 89 rounds; it misused it 41 times. The final shape is
+285 realised, 111 refuted, 41 refuted_alternatives, 4 unmeasured, 2 unpredicted.
+
+## What the stop rule rests on after the migration
+
+It still fires, on rounds 87 and 9013, and now for a reason that survives inspection: each has a
+genuinely unrealised **secondary** claim. But each also has its **primary** claim confirmed — round
+87 records `F1 CONFIRMED AND THE QUESTION IS CLOSED`, round 9013 records `the prediction is REALISED
+and nearly exact`. The scorer treats any unrealised entry as "no realised prediction", so a confirmed
+primary with a qualified secondary scores the same as a round that failed outright.
+
+**That is a scorer design question, not a records question, and it is left alone.** Changing the
+verdict rules in a binary three workstreams share, from inside a round, is what caused this file to
+exist. Recorded for the operator; not acted on.
+
