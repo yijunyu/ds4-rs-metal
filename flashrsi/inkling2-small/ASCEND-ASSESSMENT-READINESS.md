@@ -226,3 +226,81 @@ What that would establish is already written down in `probes/README.md`: the e8m
 expansion over 262,144 scales, bitwise against an independently written host oracle, which
 is the first kernel launch from Rust in this project and the piece `launch.rs`'s
 `KernelLaunch` trait has been missing.
+
+---
+
+# Addendum 2: `ops` is the first host with FREE chips, and the route to it is the new blocker
+
+Operator, 2026-12-09: "ops host is back". It was reachable for about four minutes, then the
+route dropped mid-command. What the window established:
+
+| | ops (`wuhphis05988`-era alias, HostName 80.48.5.55) |
+|---|---|
+| identity | `uid=0(root) gid=1005(hwhiaiuser)` -- **the permission that closes 910c is not a problem here** |
+| devices | **16** `/dev/davinci0..15`, driver 26.0.rc1.b060, ascendhal 7.35.23 (same as 910c) |
+| **per-chip tenancy** | `lsof /dev/davinci0..7` names **no process at all**; only `npu-smi` holds `davinci_manager` |
+| host | x86_64, up 29 days, load average **33.2 / 38.0 / 37.2**, 7 logged-in users |
+| CANN | **8.0 and 8.0.T108 only** -- not the 9.2.0 that Addendum 1's results were measured on |
+
+This inverts 910b's situation. 910b has the permission and the chips are full; ops has the
+permission and **the chips are empty**. It is the first host in this survey where the
+device side is not the obstacle.
+
+## Its monitoring plane is wedged, which is not the same as its runtime plane
+
+`npu-smi info` returns **no output and exit 124** after 30 s. `dmesg` names the cause:
+
+```
+[drv_pcie] [ERROR] [devdrv_sync_non_trans_status_handle 1437]
+  Message send finish, no resp. (dev_id=11; msg_type="common_msg_dpmng"; status=1; ret=-38)
+[dp_proc_mng] [ERROR] [dp_proc_mng_ioctl_get_mem_stats 108]
+  Dp_proc_mng_query_mem_stats msg failed! (ret=-70)
+```
+
+Chip 11 does not answer `common_msg_dpmng`, and `npu-smi info` enumerates all sixteen, so
+it blocks. The consequence is a pile-up: **ten or more `npu-smi info` processes stuck**,
+ages 52 s to 724 s, arriving about one per 50 s, i.e. a monitor looping on a call that never
+returns. **They are not mine** -- my own per-chip probes carry `-t`/`-i` arguments and were
+reaped by `timeout` -- so they are not mine to stop either. A per-chip census was no better:
+all queries tried returned `rc=124`, so the stall is the dcmi/monitoring channel generally
+and not chip 11 alone.
+
+**That says nothing yet about `aclInit` / `aclrtSetDevice`.** Those go through a different
+channel, and `chip-910`'s own receipts were "measured on ops chips 5 and 14", so this host
+has run kernels before. The cheap decisive test -- an ACL probe that opens device 0 and
+launches nothing -- is written and unrun, because the route went away first.
+
+### A trap this hit, already written down and hit anyway
+
+The first per-chip probe read `npu-smi info -l | head -12` and then `exit=$?`, which
+reported **0** -- `head`'s status, not `npu-smi`'s. Storing the output in a variable first
+and reading `$?` immediately showed **124** everywhere. This is the exact trap
+`references/TARGETS.md` warns about ("capture the exit code on its own line; `rc=$?` after
+a pipe reports the pipe's status"), and reading the pipe's 0 as the tool's 0 would have
+reported a healthy monitoring plane on a host whose monitoring plane is dead.
+
+## The route, which is now what blocks the host
+
+`ops` has `ProxyJump laptop`, and `laptop` is `localhost:2422` -- a **reverse tunnel from
+the laptop**, not a host. It dropped mid-command:
+
+```
+ssh: connect to host localhost port 2422: Connection refused
+```
+
+The ssh config's own note on that stanza says a dead tunnel and a revoked key look
+identical from here and to check `ssh laptop true` first. Done: also refused, and `lsof
+-iTCP:2422` shows **nothing listening**, so it is the tunnel and not the key. Measured
+alternatives, all closed:
+
+* 60 retries over 20 minutes, every 20 s: refused every time.
+* Direct, `-o ProxyJump=none` to `80.48.5.55:22`: **Operation timed out** -- only the
+  laptop can route, as the config says.
+* Other fleet members as a substitute jump: `adablue` is up but `/dev/tcp/80.48.5.55/22`
+  from it times out (`rc=124`); `mini` refuses our key; `pi`, `james`, `amd` are down or
+  unreachable.
+
+So the readiness picture is now: **910c closed on a permission we cannot get, 910b2
+released, 910b permission-clear but its eight chips full, ops permission-clear with all
+sixteen chips free but reachable only through a tunnel that is down.** The nearest thing to
+an assessment is ops, and what stands between is a reverse tunnel on a laptop.
