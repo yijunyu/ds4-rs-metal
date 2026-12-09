@@ -54,9 +54,23 @@ signature the scorer marks failed:
 | **the other 24 campaigns** (incl. tilers 122, tilers-fable 140, v41-flash-decode 103 and 82) | **583** | **0** |
 | **total** | **744** | **83 (11%)** |
 
-**661 of 744 attempts follow the scorer's reading.** So the field's established meaning in this
-repository is *the recorder's own refuted claims*, and **this campaign's records are the outlier** —
-they are mine, written this session. The scorer is not wrong; my convention is.
+**661 of 744 attempts follow the scorer's reading.** So the field's established meaning across the
+repository is *the recorder's own refuted claims*, and **this campaign's records are the outlier.**
+The scorer is not wrong about the repository.
+
+**CORRECTED AGAIN, and this one matters for who may fix it.** The line above first said the outlying
+records "are mine, written this session". **Measured, they are not:**
+
+| the 79 affected attempts | count |
+|---|---|
+| rounds 70–87 (the session that wrote this file) | **18** |
+| rounds 1–69 (earlier sessions, starting at round 1) | **61** |
+
+So this is **the campaign's own convention, established at round 1 and held across several
+sessions** — not one session's lapse. I followed the existing style, which was right, and then
+claimed authorship of it, which was not. **That is the third time in this thread I asserted a
+provenance without measuring it** (first that the scorer was at fault, then that the records were
+mine, then that they were from this session); each was settled by a count that took one command.
 
 **Two consequences.** The fix is to **annotate these records**, not to change the shared binary —
 option 2 below, not option 1. And the shared install did **not** mis-score any other lane: the only
@@ -67,8 +81,12 @@ attempt.
 
 1. ~~Separate the fields in the scorer~~ — **ruled out by the census**: it would move 661 conforming
    attempts off the convention to accommodate 83.
-2. **Annotate these records** — the indicated fix. The memory is append-only, so this is annotation
-   rather than rewriting, and it is 79 attempts in this campaign plus 3 in its continuation.
+2. **Annotate these records** — the indicated fix, but **no longer a single session's to make**:
+   61 of the 79 were written by earlier sessions, so migrating them edits other sessions' records in
+   an append-only memory. That needs the operator, and under the coordination policy it is a
+   cross-workstream change. **An attempt to classify them automatically also fails**: the F-tag rule
+   ("F1 is the recorder's own branch, F2–F4 are alternatives") holds for only 48 of the 79 — **31
+   carry no F-tag at all**, so 31 would need reading one by one.
 3. Leave both, quote neither. This file is that option made explicit until option 2 is done.
 
 ## The method failures underneath, which are mine
