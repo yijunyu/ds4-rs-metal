@@ -7679,6 +7679,84 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 86 could not place the matched instrument at an exact depth, and I was about to spend further rounds trying",
+      "attempts": [
+        {
+          "action": "established what the two available instruments can and cannot do, then asked whether the campaign's verdict actually depends on the measurement I could not take",
+          "rationale": "an instrument limit that is named closes a question; an instrument limit that is retried burns rounds",
+          "predicted": {
+            "basis": "round 86's arm, whatever its exact depth, had a CEILING of 4.9 against a 6.49 target. Written before checking the arithmetic against the spread",
+            "claim": "it must not: the matched instrument at any realistic context is already far enough below target that the exact crossover is a refinement, not a decision input",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the arm's ceiling is well below target: the verdict stands without the exact crossover",
+              "F2 the arm's ceiling reaches 6.49: the crossover does matter and more rounds are justified",
+              "F3 the empty-context arm also falls below target: the verdict is stronger still and simpler to state"
+            ],
+            "magnitude": 0,
+            "metric": "whether the window question must be settled for the campaign to be answered"
+          },
+          "observed": {
+            "delta": "the question is closed without the measurement: round 86's ceiling of 4.9 is 24.5 percent below the 6.49 target, so no plausible reading of its depth or noise brings it to target",
+            "instrument": "the build directory holds only llama-bench and llama-cli -- no tokenizer, no server. llama-bench takes an exact token depth with -d but does no sampling; llama-cli does the sampling the target's instrument did but offers no way to SET or READ an exact token depth",
+            "kpi_deterministic": true,
+            "measured": {
+              "bench_exact_depths_tok_s": {
+                "0": 7.93,
+                "1024": 6.507,
+                "2048": 6.253,
+                "4096": 5.983,
+                "8192": 5.423
+              },
+              "cli_empty_context": {
+                "floor": 6.5,
+                "mean": 7.067,
+                "sd": 0.493,
+                "vs_target_floor_pct": 0.15
+              },
+              "cli_realistic_prompt": {
+                "ceiling": 4.9,
+                "mean": 4.18,
+                "sd": 0.69,
+                "spread_pct": 16.5,
+                "vs_target_ceiling_pct": -24.5
+              },
+              "target": 6.49,
+              "target_kind": "single-slot SERVED decode, DeepSeek-V4.1-Flash, measured on m1u"
+            },
+            "metric": "whether the window question must be settled for the campaign to be answered",
+            "observed_not_claimed": [
+              "THE HOST MISMATCH REMAINS AND CANNOT BE CLOSED: 6.49 was measured on m1u, and this model does not fit on m1u in any configuration. So even the matched-instrument comparison is 320-core server against desktop, and every statement of the result has to carry that. The deployment answer was always the stronger one and it has not changed: the operator's machine cannot run this model at all",
+              "WHAT A FURTHER ROUND WOULD NEED, if anyone wants the exact matched-instrument crossover: a build with a tokenizer or a server, so the matched instrument can be placed at a known depth, plus a quieter host than the 75 to 94 this one carried. That is a tooling task, not a measurement task",
+              "FOUR INSTRUMENT FAILURES OF ONE SHAPE TODAY ARE THE SESSION'S MAIN METHOD RESULT, all mine: a flag certified from help text, an absence read off a truncated list, a rate sought by a string the binary never prints, and a depth specified in words rather than tokens. The common root is checking a NAME or a PROXY instead of the THING, and the fourth one cost a five-run arm on a shared box"
+            ],
+            "realised": [
+              "F1 CONFIRMED AND THE QUESTION IS CLOSED: round 86's arm had a ceiling of 4.9 against 6.49, which is 24.5 percent short. Its depth is only approximately known and its spread is a sixth, and NEITHER uncertainty is large enough to reach target. The exact crossover on the matched instrument is a refinement and I am not spending rounds on it",
+              "THE INSTRUMENT LIMIT IS REAL AND NAMED RATHER THAN RETRIED: llama-bench can set an exact depth but skips the sampling the target's instrument paid for; llama-cli pays it but cannot be placed at a known depth, because this build ships no tokenizer and llama-cli prints no token count. The two cannot be made to meet, and that is a property of the build, not a gap in effort",
+              "SO THE CAMPAIGN'S ANSWER, ON A LIKE-FOR-LIKE INSTRUMENT: Inkling-2-Small clears 6.49 only on a NEARLY EMPTY CONTEXT, and there only on the mean -- the floor of that arm is 6.5, a tie. At a realistic prompt it reaches about 4.2, a third below target. The earlier headline of 7.93 and plus 22 percent was a bench figure at a context of 256 tokens, compared against a served figure from another machine"
+            ],
+            "streak_note": "recounted by hand: 0",
+            "unrealised": [
+              "F2 refuted: the ceiling is nowhere near target",
+              "F3 not realised: the empty-context arm does clear target on the mean, so the verdict needs both qualifiers rather than one"
+            ],
+            "unrealised_streak_by_hand": 0,
+            "value": 0,
+            "verdict": "improved",
+            "what_it_changes": "the campaign's rate answer is settled and is WORSE than reported: on the instrument that matches the target's kind, the model clears 6.49 only on a nearly empty context and only on the mean, and reaches about 4.2 at a realistic prompt. The window question is closed as a refinement rather than left open"
+          },
+          "provenance": {
+            "domain": "inkling2-small",
+            "benchmark": "single-stream decode on m1u, Inkling-2-Small UD-IQ2_XXS (5 shards, 190,584,243,104 bytes), llama.cpp master 225a534",
+            "policy": "claude-opus-5",
+            "round": 87
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
