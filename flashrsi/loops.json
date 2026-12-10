@@ -203,7 +203,7 @@
    "session": "inkling2-small",
    "worktree": "/Users/yijun/ds4-rs-metal",
    "current_worktree": "/Users/yijun/ds4-rs-metal",
-   "active": true,
+   "active": false,
    "owned": [
     "flashrsi/inkling2-small/"
    ],
@@ -237,7 +237,9 @@
     "host": "ultrahub",
     "slots": 1,
     "purpose": "one GPU benchmark at a time; acquire through flashrsi/v41-prefill/leased_run.sh, which refuses without a granted lease and without enough time left"
-   }
+   },
+   "closed_reason": "Closed 2026-12-09 by operator decision, on the corrected record rather than on the stop flag. The stop `crsi go` reports pairs round 87 with round 9013; 9013 sits at stored position 47 of 89, between rounds 46 and 47, so its number is a typo and the numeric sort promotes a mid-campaign round to the end. On the stored sequence the last two rounds do not meet the second clause (round 86 carries 4 realised and 0 unrealised; round 87 carries 3 and 1), and the third clause was refuted on 2026-12-08: the model loads and generates here under mapped pages. The KPI is answered, not met: 7.93 tok/s at depth 0 on llama-bench, 6.51 a tie at 1024, 5.98 at 4096 and 5.42 at 8192; on the matched instrument (llama-cli, sampling plus detokenisation) 7.07 +/- 0.49 on a nearly empty context and 4.18 +/- 0.69 on a realistic prompt, whose ceiling of 4.9 is 24.5% below the 6.49 target. The host axis cannot be closed -- 6.49 was measured on m1u and the model does not fit there. The capability axis was closed by operator decision on 2026-12-08 (Inkling-2-Mini, 19/20 at 24.4 tok/s). No new round was recorded. See flashrsi/inkling2-small/CLOSING-ANSWER.md, STOP-RESTS-ON-A-TYPO.md and SCORER-CONVENTION-COLLISION.md.",
+   "closed": "2026-12-09"
   }
  ]
 }

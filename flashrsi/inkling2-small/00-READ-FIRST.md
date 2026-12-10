@@ -1,5 +1,8 @@
 # READ FIRST -- this campaign is STOPPED. `crsi go` will still say READY.
 
+**CLOSED 2026-12-09, by operator decision — `flashrsi/loops.json` now records the corrected
+reason. No new round was recorded. See the closing note at the end of this file.**
+
 **Do not take another round toward this KPI before reading
 [CLOSING-ANSWER.md](CLOSING-ANSWER.md).**
 
@@ -190,3 +193,32 @@ bandwidth arithmetic uses, and at 0.2223 GB/s off this drive the difference is 5
 Both parsers reconcile to each shard's data section exactly: 190,572,195,072 B of tensor
 bytes against 190,572,219,648 B of data sections, the 24,576 B difference being 32-byte
 alignment over 1,092 tensors.
+
+---
+
+# CLOSED 2026-12-09 -- the registry now records why
+
+Operator decision, 2026-12-09: close the campaign on the corrected record rather than on the stop
+flag. `flashrsi/loops.json` now says `active: false`, `closed: "2026-12-09"`, with the reason in
+`closed_reason`, and `spec.json`'s `stop_condition_met` carries a `closed_2026_12_09` block. The
+opening line above ("`active: true` ... deliberately left alone") and the paragraph justifying the
+stop are left verbatim, because this record appends and does not rewrite.
+
+**What the close rests on.** The stop the tool reported rests on a typo -- round 9013 sits at stored
+position 47 of 89, between rounds 46 and 47, so the numeric sort makes a mid-campaign round the
+comparison partner for round 87; on the stored sequence the last two rounds do not meet the second
+clause (round 86: 4 realised, 0 unrealised; round 87: 3 and 1). The clause the stop was declared on
+was refuted on 2026-12-08: the model loads and generates here under mapped pages. See
+[STOP-RESTS-ON-A-TYPO.md](STOP-RESTS-ON-A-TYPO.md).
+
+**The KPI is answered, not met.** Single-stream decode against 6.49: **7.93** tok/s at depth 0 on
+llama-bench, **6.51** a tie at 1024, **5.98** at 4096, **5.42** at 8192. On the matched instrument
+(`llama-cli`, sampling plus detokenisation) **7.07 +/- 0.49** on a nearly empty context and
+**4.18 +/- 0.69** on a realistic prompt, whose ceiling of 4.9 is **24.5% below target**. The host
+axis cannot be closed: 6.49 was measured on m1u, and the model does not fit there. The capability
+axis was closed by operator decision on 2026-12-08 (Inkling-2-Mini, 19/20 at 24.4 tok/s). See
+[CLOSING-ANSWER.md](CLOSING-ANSWER.md).
+
+**No new round was recorded.** A further round would have needed a question this build can measure,
+and the exact matched crossover is excluded by the instrument: no tokenizer, no server, and
+`llama-cli` can neither set nor report a token depth.

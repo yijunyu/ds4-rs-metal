@@ -127,6 +127,13 @@
       "the_two_models_on_this_host": "Mini: 19 of 20 at a decode median of 24.4 tok/s. Small: 0.2-0.5 tok/s, capability in flight. A 50-120x rate gap between them on the same machine",
       "what_no_measurement_can_close": "item 4 of what_the_campaign_DID_NOT_ANSWER stands untouched: the capability KPI's threshold for 'as capable' was never defined in this spec. That is a definition the operator owes, not a measurement anyone can take",
       "method_note": "the free-page count on this platform does not measure pressure; the first run of the working configuration was killed on that misreading at 9:15 and 91.2 GB, when reclaimable headroom was ~95 GB and wired was 2.2 GB. Watch inactive plus purgeable, with wired and swap growth"
+    },
+    "closed_2026_12_09": {
+      "by": "operator decision, given to the resuming session 2026-12-09",
+      "basis": "the corrected record, not the declared stop. The clause this stop cites was refuted on 2026-12-08, and the stop the tool reports rests on round 9013 -- a typo at stored position 47 of 89 -- so the numeric sort makes a mid-campaign round the comparison partner for round 87",
+      "kpi": "answered, not met: 7.93 tok/s at depth 0 on llama-bench, 6.51 a tie at 1024, 5.98 at 4096, 5.42 at 8192; on the matched instrument (llama-cli) 7.07 +/- 0.49 nearly empty and 4.18 +/- 0.69 on a realistic prompt, whose ceiling of 4.9 is 24.5% below target",
+      "registry": "loops.json now records active false, closed 2026-12-09, with this reason; the stop_condition_met block above is left verbatim because this record appends and does not rewrite",
+      "no_new_round": "none recorded. A further round needs a question this build can measure, and the exact matched crossover is excluded by it: no tokenizer, no server, and llama-cli can neither set nor report a token depth"
     }
   },
   "measured_tensor_breakdown_2026_12_07": {
