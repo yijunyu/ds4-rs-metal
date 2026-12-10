@@ -85,6 +85,13 @@ because the session is not served.
 - **Prediction band**: 0.1-1.0 tok/s, with the lower bound set by the measured 3.85 GB/token and the
   cache's hit rate on this drive.
 
+**The cache is priced (round 5)** (record: `sim.json`, prediction: `predictions/round5.md`): over 69
+positions (5 prefill + 64 decode) the per-layer router selects 8 of 384; the distinct set per layer
+is 61-223 (median 122). A per-layer LRU hits 38.4% at 8 slots, 50.7% at 16, 61.7% at 32, 71.8% at
+64, **75.8% at 96** and 76.9% at 128. At zero hits one token reads **3,848,601,600 B** of experts;
+at 96 slots the implied read is **0.93 GB/token**, at 32 slots 1.47 GB. M3's band therefore starts
+from 0.93 GB of expert reads plus the dense weights, not from 3.85 GB.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

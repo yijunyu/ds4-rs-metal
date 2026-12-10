@@ -324,6 +324,97 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added expert-selection tracing (`moe_sel`, the session's trace, `inkling2_probe --expert-trace`) and `expert_cache_sim.py`, then measured the per-layer LRU hit rate over 69 positions (5 prefill + 64 decode)",
+          "rationale": "M3's 0.1-1.0 tok/s band is set by the 8-of-384 expert stream and the cache's hit rate, and that rate was unpriced. The v41 prior (96 slots on an 8-of-256 router: 79.2-91.7%) does not transfer directly because 96 slots cover 25% of 384 instead of 37.5% of 256",
+          "predicted": {
+            "basis": "the trace is a CPU measurement of the router; no served path is added, so the reader still reads the load refusal",
+            "claim": "0.000: the router's per-layer working set is measurable and a 96-slot cache hits at least half of the selections, while the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the trace is missing, short, or has a layer/selection count other than 69 x 48 x 8",
+              "F2 an expert id is >= 384 -> the router/top-k is wrong",
+              "F3 the 96-slot hit rate is below 50% -> the cache is weaker than the M3 band assumes",
+              "F4 the 32-slot hit rate is below 25% -> the routing is diffuse and a small cache cannot help",
+              "F5 the reader exits 3, or reports a rate above 0"
+            ],
+            "magnitude": 0,
+            "metric": "single-stream served decode tok/s, Inkling-2-Small on the ds4 engine",
+            "witnesses": {
+              "W1": "the trace has 69 positions x 48 layers x 8 ids, every id < 384",
+              "W2": "the 96-slot per-layer LRU hit rate over the trace is >= 50% (predicted 50-90%, point estimate ~70%)",
+              "W3": "the 32-slot hit rate is >= 25%",
+              "W4": "the frozen KPI reader still returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "kpi_tok_s": 0.0,
+              "reader_outcome": "0.000, exit 0",
+              "trace_rows": 3312,
+              "trace_positions": 69,
+              "trace_layers": 48,
+              "ids_per_row": 8,
+              "max_expert_id": 383,
+              "distinct_per_layer": {
+                "min": 61,
+                "median": 122,
+                "max": 223
+              },
+              "hit_rate_by_slots": {
+                "8": 0.384,
+                "16": 0.507,
+                "32": 0.617,
+                "64": 0.718,
+                "96": 0.758,
+                "128": 0.769
+              },
+              "hit_rate_96_per_layer": {
+                "min": 0.449,
+                "median": 0.777,
+                "max": 0.889
+              },
+              "expert_bytes_per_token_zero_hit": 3848601600,
+              "implied_expert_bytes_per_token_96": 931361587,
+              "implied_expert_bytes_per_token_32": 1474414413,
+              "trace_run_s": 652.5,
+              "trace_step_bytes": 5839342848,
+              "prefill_chain_argmax": [
+                11,
+                68014,
+                150231,
+                149884,
+                220
+              ],
+              "session_math_unchanged": "the five-token prefill chain and the sixth decode (37786) match round 4; `moe_sel` is a pure refactor"
+            },
+            "observed_not_claimed": [
+              "the trace is 69 positions from a five-token prompt, not the frozen 1019-token protocol; a longer prompt and a 128-token generation would move the distinct counts and the hit rate",
+              "the hit rate is an aggregate over layers applied to the 3,848,601,600 B zero-hit total; the eight global layers carry IQ2_S and the 40 sliding layers IQ2_XXS, so the exact byte saving differs by layer",
+              "the trace run's 7.8-12.8 s per step is a contended page-cache sample, not the 5.24 s of the round-4 warm run; the byte count is exact and the timing is not used",
+              "the simulator counts hits per expert occurrence with a per-layer LRU; a different replacement policy or a global slot budget would give a different curve",
+              "no served path or kernel was added; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: the trace has 3,312 rows = 69 positions x 48 layers, eight ids per row, max id 383 < 384",
+              "W2: the 96-slot per-layer LRU hit rate is 75.8% (band >= 50%, point estimate ~70%)",
+              "W3: the 32-slot hit rate is 61.7% (band >= 25%)",
+              "W4: the frozen reader returned 0.000 with exit 0",
+              "F1-F5 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The trace used the round-4 session on a five-token prompt plus 64 greedy decodes.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 5
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

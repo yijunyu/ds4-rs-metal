@@ -270,6 +270,12 @@ impl<'m> InklingRef<'m> {
     /// bias, top-k, renormalised weights scaled by `expert_weights_scale`, SITU
     /// on the fused gate/up tensor, then the down projection.
     fn moe(&self, il: usize, x: &[f32]) -> Result<Vec<f32>> {
+        Ok(self.moe_sel(il, x)?.0)
+    }
+
+    /// `moe`, also returning the selected expert ids (ascending selection
+    /// order: best first). The session records them for the cache trace.
+    fn moe_sel(&self, il: usize, x: &[f32]) -> Result<(Vec<f32>, Vec<usize>)> {
         let s = self.model.shape();
         let d = s.d_embd as usize;
         let ne = s.n_expert as usize;
@@ -328,7 +334,7 @@ impl<'m> InklingRef<'m> {
                 out[i] += w * dv[i];
             }
         }
-        Ok(out)
+        Ok((out, sel))
     }
 
     /// The LM head: 201,024 rows over the last token, softcapped and sliced to
@@ -693,6 +699,8 @@ pub struct InklingSession<'a, 'm> {
     layers: Vec<LayerState>,
     pos: usize,
     blocks: Vec<Vec<f32>>,
+    /// `(position, layer, selected expert ids)` in call order.
+    expert_trace: Vec<(usize, usize, Vec<usize>)>,
 }
 
 impl<'a, 'm> InklingSession<'a, 'm> {
@@ -703,6 +711,7 @@ impl<'a, 'm> InklingSession<'a, 'm> {
             layers: (0..n).map(|_| LayerState::new()).collect(),
             pos: 0,
             blocks: Vec::new(),
+            expert_trace: Vec::new(),
         }
     }
 
@@ -712,6 +721,10 @@ impl<'a, 'm> InklingSession<'a, 'm> {
 
     pub fn pos(&self) -> usize {
         self.pos
+    }
+
+    pub fn expert_trace(&self) -> &[(usize, usize, Vec<usize>)] {
+        &self.expert_trace
     }
 
     /// Process one token at the current position and return its logits over
@@ -738,6 +751,7 @@ impl<'a, 'm> InklingSession<'a, 'm> {
                 cur,
                 &mut self.blocks,
                 &mut self.layers[il],
+                &mut self.expert_trace,
             )?;
         }
         let logits = output_logits(self.r, &cur, &self.blocks)?;
@@ -854,6 +868,7 @@ fn layer_step(
     mut cur: Vec<f32>,
     blocks: &mut Vec<Vec<f32>>,
     st: &mut LayerState,
+    expert_trace: &mut Vec<(usize, usize, Vec<usize>)>,
 ) -> Result<Vec<f32>> {
     let s = r.model.shape();
     let d = s.d_embd as usize;
@@ -1068,7 +1083,8 @@ fn layer_step(
     let mut mixed = r.mix_states(&states, &fq, 1)[0].clone();
     let ffn_norm = r.f32_tensor(&nm("ffn_norm.weight"))?;
     rms_norm_w(&mut mixed, &ffn_norm, eps);
-    let moe_out = r.moe(il, &mixed)?;
+    let (moe_out, sel) = r.moe_sel(il, &mixed)?;
+    expert_trace.push((pos, il, sel));
     let conv = convolve_step(
         r,
         &moe_out,

@@ -34,6 +34,7 @@ fn main() -> ExitCode {
     let mut tokens: Option<Vec<u32>> = None;
     let mut top: usize = 5;
     let mut logits_out: Option<PathBuf> = None;
+    let mut expert_trace_out: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -77,6 +78,13 @@ fn main() -> ExitCode {
                     return usage();
                 }
             },
+            "--expert-trace" => match args.next() {
+                Some(p) => expert_trace_out = Some(PathBuf::from(p)),
+                None => {
+                    eprintln!("--expert-trace needs a path");
+                    return usage();
+                }
+            },
             "--expect-bytes" => match args.next().and_then(|v| v.parse::<u64>().ok()) {
                 Some(n) => expect_bytes = Some(n),
                 None => {
@@ -117,6 +125,10 @@ fn main() -> ExitCode {
         eprintln!("--steps needs --session");
         return usage();
     }
+    if expert_trace_out.is_some() && !session {
+        eprintln!("--expert-trace needs --session");
+        return usage();
+    }
 
     let model = match ds4_metal::inkling2::InklingModel::open(&path) {
         Ok(m) => m,
@@ -152,6 +164,10 @@ fn main() -> ExitCode {
     println!(
         "experts    {} routed, {} used per token, expert ffn {}",
         s.n_expert, s.n_expert_used, s.d_expert_ff
+    );
+    println!(
+        "expertread {} B per token at zero cache hits",
+        expert_bytes_per_token(&model, s.n_expert_used as u64)
     );
     println!(
         "attention  {}-head / {}-kv at {}x{}, window {}",
@@ -269,6 +285,12 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         }
+        if let Some(p) = &expert_trace_out {
+            if let Err(e) = write_trace(p, sess.expert_trace()) {
+                eprintln!("{e}");
+                return ExitCode::from(1);
+            }
+        }
     }
     println!("ok");
     ExitCode::SUCCESS
@@ -309,6 +331,37 @@ fn save_logits(p: &Path, logits: &[f32]) -> Result<(), String> {
         .map_err(|e| format!("writing {}: {e}", p.display()))?;
     println!("logits     {} floats -> {}", logits.len(), p.display());
     Ok(())
+}
+
+/// `pos layer id...`, one line per layer per token, in decode order.
+fn write_trace(p: &Path, trace: &[(usize, usize, Vec<usize>)]) -> Result<(), String> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(p).map_err(|e| format!("creating {}: {e}", p.display()))?;
+    for (pos, il, ids) in trace {
+        write!(f, "{pos} {il}").map_err(|e| format!("writing {}: {e}", p.display()))?;
+        for id in ids {
+            write!(f, " {id}").map_err(|e| format!("writing {}: {e}", p.display()))?;
+        }
+        writeln!(f).map_err(|e| format!("writing {}: {e}", p.display()))?;
+    }
+    println!("trace      {} rows -> {}", trace.len(), p.display());
+    Ok(())
+}
+
+/// The expert bytes one token reads at zero cache hits: `used` experts per
+/// layer, gate/up plus down, with each layer's own quantisation.
+fn expert_bytes_per_token(model: &ds4_metal::inkling2::InklingModel, used: u64) -> u64 {
+    let mut total = 0u64;
+    for il in 0..model.shape().n_layer as usize {
+        for suffix in ["ffn_gate_up_exps.weight", "ffn_down_exps.weight"] {
+            let name = format!("blk.{il}.{suffix}");
+            if let Some(h) = model.shards().handle(&name) {
+                let ne = h.dims.get(2).copied().unwrap_or(1).max(1);
+                total += (h.byte_size / ne) * used;
+            }
+        }
+    }
+    total
 }
 
 fn usage_text() -> String {
