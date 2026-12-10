@@ -1,0 +1,61 @@
+{
+  "campaign": "inkling2-stream",
+  "entries": [
+    {
+      "root_cause": "the streaming engine has no inkling2 arm: the GGUF falls through the arch dispatch to the DeepSeek layout validator, which expects deepseek41 metadata",
+      "attempts": [
+        {
+          "action": "fixed the campaign baseline with the frozen v41 Coder protocol against the five-shard Inkling set, with no engine change",
+          "rationale": "a campaign needs a measured starting point, and the reader must be shown to tell 'the engine refused the model' apart from 'the model is absent' before any port work is credited against it",
+          "predicted": {
+            "basis": "backend.rs has no inkling2 arm in its arch dispatch, so the file falls through to the DeepSeek layout validator; the reader codes its three outcomes separately and was run for the first time in this round",
+            "claim": "0.000: the engine produces no token and the reader classifies that load refusal as the number zero, not as MISSING or FAIL",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 a rate above 0 -> the engine already runs this model",
+              "F2 MISSING -> the shard-byte guard or the model path is wrong",
+              "F3 exit 3 -> the failure is not a load refusal",
+              "F4 the server binds -> the model was opened and the failure is elsewhere"
+            ],
+            "magnitude": 0,
+            "metric": "single-stream served decode tok/s, Inkling-2-Small on the ds4 engine"
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "instrument": "python3 flashrsi/inkling2-stream/kpi_decode_tps.py",
+              "kpi_tok_s": 0.0,
+              "reader_outcome": "0.000, exit 0",
+              "server_exit": 1,
+              "server_refusal": "ds4-server: model load failed: opening /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS: mmap(/Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS, len=224): Invalid argument (os error 22)",
+              "shard_bytes_verified": 190584243104,
+              "shards": 5
+            },
+            "metric": "single-stream served decode tok/s, Inkling-2-Small on the ds4 engine",
+            "observed_not_claimed": [
+              "no engine change was made: this round fixes the baseline only",
+              "the refusal is loader-side (the DeepSeek fallback mmaps the model DIRECTORY and fails with EINVAL), not a per-tensor shape refusal, so the first engine edit must teach the Inkling path to resolve a shard directory before any graph work can be measured",
+              "the target 6.49 was measured through the Ds41 runner on a different architecture; this round says nothing about whether the streaming mechanism can reach it for Inkling"
+            ],
+            "realised": [
+              "F1 not triggered: the reader reported 0.000, not a rate",
+              "F2 not triggered: the shard set verified at 190,584,243,104 B over five files before the run",
+              "F3 not triggered: the reader took the load-refusal branch and exited 0",
+              "F4 not triggered: the server never bound; it exited 1 at model load"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 1
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    }
+  ]
+}

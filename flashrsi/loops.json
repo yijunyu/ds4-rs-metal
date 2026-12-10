@@ -70,7 +70,7 @@
     "lease": "two lanes name ~/ds4-rs-metal and only one runs a loop at a time. v41-cache holds it while a crsi round is open: it edits the expert-cache budget path (crates/ds4_metal src/macos.rs, DS4_SSD_CACHE_GB) and its reader, and leaves benchmarks/tilecov/feedback.db alone.",
     "declared": "2026-12-04"
    },
-   "active": true,
+   "active": false,
    "owned": [
     "flashrsi/v41-cache/"
    ],
@@ -107,7 +107,9 @@
     "date": "2026-12-07",
     "reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo).",
     "note": "Left active for the owning session to close at a round boundary; its server and lease were not touched."
-   }
+   },
+   "closed_reason": "Closed 2026-12-09 by the resuming session, applying the operator's 2026-12-07 retirement of DeepSeek-V4.1-Flash at the round boundary the retire note asked for. Round 4 had already closed the lever by measurement: across 4-12 GB the prefill reads 343-383 s (184-224 saved) against 567 s at the default, and 8 GB re-measured at 375.3 s after 343.5 and 354.1, so the spread inside one setting is wider than the 6.6 s distance to the 185.1 target. No round has been taken since 2026-12-07 and none is planned.",
+   "closed": "2026-12-09"
   },
   {
    "campaign": "v41-mem",
@@ -240,6 +242,48 @@
    },
    "closed_reason": "Closed 2026-12-09 by operator decision, on the corrected record rather than on the stop flag. The stop `crsi go` reports pairs round 87 with round 9013; 9013 sits at stored position 47 of 89, between rounds 46 and 47, so its number is a typo and the numeric sort promotes a mid-campaign round to the end. On the stored sequence the last two rounds do not meet the second clause (round 86 carries 4 realised and 0 unrealised; round 87 carries 3 and 1), and the third clause was refuted on 2026-12-08: the model loads and generates here under mapped pages. The KPI is answered, not met: 7.93 tok/s at depth 0 on llama-bench, 6.51 a tie at 1024, 5.98 at 4096 and 5.42 at 8192; on the matched instrument (llama-cli, sampling plus detokenisation) 7.07 +/- 0.49 on a nearly empty context and 4.18 +/- 0.69 on a realistic prompt, whose ceiling of 4.9 is 24.5% below the 6.49 target. The host axis cannot be closed -- 6.49 was measured on m1u and the model does not fit there. The capability axis was closed by operator decision on 2026-12-08 (Inkling-2-Mini, 19/20 at 24.4 tok/s). No new round was recorded. See flashrsi/inkling2-small/CLOSING-ANSWER.md, STOP-RESTS-ON-A-TYPO.md and SCORER-CONVENTION-COLLISION.md.",
    "closed": "2026-12-09"
+  },
+  {
+   "campaign": "inkling2-stream",
+   "session": "inkling2-stream",
+   "worktree": "/Users/yijun/ds4-rs-metal",
+   "current_worktree": "/Users/yijun/ds4-rs-metal",
+   "active": true,
+   "owned": [
+    "flashrsi/inkling2-stream/"
+   ],
+   "shared": [
+    "crates/ds4_metal/",
+    "crates/ds4_server/",
+    "crates/ds4_engine/",
+    "bench/v41_served_bench.py",
+    "Cargo.toml",
+    "Cargo.lock"
+   ],
+   "read_only": [],
+   "landing": "pr-per-iteration",
+   "conflict": null,
+   "policy": "deepseek/deepseek-v4.1-flash-free",
+   "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+   "kpi": "single-stream served decode tok/s of the ds4_metal streaming engine on Inkling-2-Small UD-IQ2_XXS, m1u; target 6.49 = DeepSeek-V4.1-Flash's measured single-slot served decode on the same protocol and host. 0 is a measured value (the engine attempted the model and produced no token); a missing shard set is MISSING, never a number.",
+   "kpi_reader": "python3 flashrsi/inkling2-stream/kpi_decode_tps.py",
+   "kpi_deterministic": false,
+   "harness": [
+    "crates/ds4_metal/src/",
+    "crates/ds4_server/src/backend.rs",
+    "crates/ds4_engine/src/gguf.rs",
+    "bench/v41_served_bench.py",
+    "flashrsi/inkling2-stream/kpi_decode_tps.py"
+   ],
+   "sim": "flashrsi/inkling2-stream/sim.json",
+   "continued_from": "inkling2-small",
+   "declared_before_measuring": "Inkling-2-Small carries 31% more weight than V4.1-Flash (190.6 GB against 145 GiB) and activates 8 of 384 experts per token (~3.85 GB), so the streaming engine must read more per token than it did for the 6.492 target. The honest prior is that parity is not free, and round 1 does not dispute it. Written before any measurement.",
+   "worktree_note": "The engine lives in this worktree (crates/ds4_metal, crates/ds4_server, crates/ds4_engine); its previous owner, v41-flash-decode, is closed. Those paths are declared shared rather than owned so the charter gate's surface check keeps its meaning: this lane owns only its own directory.",
+   "device": {
+    "host": "ultrahub",
+    "slots": 1,
+    "purpose": "one GPU benchmark at a time; acquire through flashrsi/v41-prefill/leased_run.sh, which refuses without a granted lease and without enough time left"
+   }
   }
  ]
 }

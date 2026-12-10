@@ -1,0 +1,68 @@
+# The port, in the order the measurements allow it
+
+Written 2026-12-10, after round 1 fixed the baseline at **0.000 tok/s** against a **6.49** target.
+This is a plan of milestones, not of code volume: each one names the measurement that proves it and
+the KPI movement it predicts, so a round that does not move the KPI is visible as such.
+
+## What the engine is, and what is already reusable
+
+- The served path is `ds4-server` → `AnyRunner` (`crates/ds4_server/src/backend.rs:104`), which
+  dispatches on `general.architecture`. There is no `inkling2` arm; round 1 measured the fallthrough
+  (`mmap` of the model DIRECTORY by the DeepSeek layout validator, exit 1, no token).
+- The streaming machinery the campaign depends on is the expert cache in
+  `crates/ds4_metal/src/macos.rs` (`DS4_SSD_CACHE_GB`), which is what held a model larger than
+  memory on this host before. It is not tied to `deepseek41`, but the runner that drives it is.
+- `Vocab::from_gguf` already exists and is used by the qwen/laguna paths, so the tokenizer is not a
+  port item.
+- The instrument is frozen: `flashrsi/inkling2-stream/kpi_decode_tps.py` runs the same 1019-token,
+  128-token, three-run protocol that measured 6.492 for the retired model.
+
+## The model, from its own header
+
+| | |
+|---|---|
+| architecture | `inkling2` (GGUF v3, 73 KV pairs, five shards, 190,584,243,104 B) |
+| layers | 48 (`inkling2.block_count`) |
+| context | 1,048,576 (`inkling2.context_length`); the frozen protocol asks for 262,144 |
+| experts | 384 routed, 8 used per token; `ffn_down_exps` and a **fused** `ffn_gate_up_exps` per block, so two expert tensors per layer, not three |
+| expert bytes per token | ~3.85 GB (measured per-block dtype mix, not 3.66) |
+| attention | sliding window 1024 on 40 of 48 layers, 8 global; every layer also carries a relative attention of the same 1024 extent (the closing answer for the retired campaign measured that the two mechanisms share the extent) |
+
+## Milestones
+
+### M1 — the loader opens the set (KPI stays 0)
+
+- Resolve a shard **directory** to its five files (the current DeepSeek fallback cannot: it attempts
+  to `mmap` the directory itself).
+- Parse `inkling2.*` into a shape struct and build the vocabulary from `tokenizer.ggml.*`.
+- Add the `inkling2` arm in `AnyRunner::open`, opening the loader and stopping before decode.
+- **Proof**: a probe that prints layer count, expert count, vocab size and the shard byte total for
+  this model, and refuses a partial set. **Prediction**: KPI flat at 0.000 — this milestone is
+  instrument construction, and it is recorded as such.
+
+### M2 — one greedy token (KPI above 0)
+
+- The smallest graph that emits a valid token id: embedding → one block → final norm → lm head, then
+  the full stack, with the KV cache and the windowed attention.
+- **Prediction band**: 0.001-0.05 tok/s. Anything above 0 is the milestone; the band is written
+  first so a number inside it is not read as a tuning result.
+
+### M3 — served decode with the expert cache (KPI 0.1-1)
+
+- Route 8 of 384 experts, stream the missing ones through the existing cache, and keep the served
+  profile line (`step(engine)`) intact so the reader stays the same instrument.
+- **Prediction band**: 0.1-1.0 tok/s, with the lower bound set by the measured 3.85 GB/token and the
+  cache's hit rate on this drive.
+
+### M4 — toward parity (KPI 1-6.49)
+
+- The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab
+  reads, thread placement, and the position-inside-one-process effect. None of them is a reason to
+  skip M1-M3.
+- **Prediction**: written per round, as a band, never as a point.
+
+## The honest prior, restated
+
+The target is another architecture's measured number through the same instrument. Inkling-2-Small
+has 31% more weight to stream and ~3.85 GB of active experts per token, so parity is not free and
+may not be reachable on this host at all. The campaign exists to measure that, not to assume it.

@@ -1,0 +1,26 @@
+{
+  "campaign": "inkling2-stream",
+  "source_policy": "deepseek/deepseek-v4.1-flash-free",
+  "created": "2026-12-10T08:21:14Z",
+  "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+  "harness": [
+    "crates/ds4_metal/src/",
+    "crates/ds4_server/src/backend.rs",
+    "crates/ds4_engine/src/gguf.rs",
+    "bench/v41_served_bench.py",
+    "flashrsi/inkling2-stream/kpi_decode_tps.py"
+  ],
+  "kpi": "single-stream served decode tok/s of the ds4_metal streaming engine on Inkling-2-Small UD-IQ2_XXS, m1u; target 6.49 = DeepSeek-V4.1-Flash's measured single-slot served decode on the same protocol and host. 0 is a measured value (the engine attempted the model and produced no token); a missing shard set is MISSING, never a number.",
+  "kpi_reader": "python3 flashrsi/inkling2-stream/kpi_decode_tps.py",
+  "target_value": 6.49,
+  "conditions": [
+    "cold-start",
+    "harness-transfer",
+    "problem-only",
+    "full-sim"
+  ],
+  "promotion": "the KPI moves in the direction the round predicted, on the frozen benchmark, with the prediction written before the measurement. A round that records no realised prediction is a wrong cause and is recorded as such.",
+  "stop": "the KPI reaches its target, or the budget is spent, or two consecutive rounds record no realised prediction.",
+  "stop_consecutive_unrealised": 2,
+  "continuing": false
+}
