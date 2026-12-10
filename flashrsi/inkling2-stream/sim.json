@@ -956,6 +956,69 @@
  },
  "source": "prospective",
  "scope": "domain"
+ },
+ {
+ "action": "added an `inkling2_probe --metal-moe` mode: the F32 router matvec, the sigmoid/top-8/weights on the CPU from the router logits, the eight selected experts' round-12 FFNs on the GPU, and the weighted sum; checked against the forward's `moe_sel_with` oracle",
+ "rationale": "the routed MoE is the layer unit the served path composes eight times. Round 12 closed the single expert; this round adds the router, the selection and the composition, isolating the GPU arithmetic from the selection's tie/rounding sensitivity",
+ "predicted": {
+ "basis": "round 12's per-expert FFN is 1.907e-6, and eight of them under weights that sum to 8 are ~3e-6; the router is expected F32 (the arch's expert_router_f32) and a plain F32 dot differs only by FMA; the selection key and weight formula are copied from `moe_sel_with`",
+ "claim": "0.000: the 384 router logits match within 1e-5, the MoE output for the CPU-selected ids matches within 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
+ "direction": "flat",
+ "falsifiers": [
+ "F1 the router logit diff > 1e-4",
+ "F2 the MoE max |diff| > 1e-2 or cosine < 0.99999",
+ "F3 the router is neither F32 nor IQ2_XXS, the gate/up is not IQ2_XXS, or the down is neither type",
+ "F4 the reader exits non-zero or returns a non-zero rate"
+ ],
+ "magnitude": 0,
+ "metric": "served_decode_tok_s",
+ "witnesses": {
+ "W1": "the Metal router logits match the CPU within 1e-5",
+ "W2": "the MoE output for the CPU-selected ids matches within 1e-3 and cosine >= 0.999999",
+ "W3": "the frozen reader returns 0.000 with exit 0",
+ "O1": "observation only: the ids from the GPU's own logits are reported against the CPU's"
+ }
+ },
+ "observed": {
+ "delta": 0.0,
+ "measured": {
+ "router_type": "F32",
+ "router_max_abs_diff": 6.557e-7,
+ "selected_ids": [373, 337, 10, 185, 236, 197, 286, 246],
+ "gpu_selection_equal": true,
+ "moe_max_abs_diff": 4.411e-6,
+ "cosine": 1.0,
+ "cpu_s": 0.939,
+ "gpu_s": 0.020,
+ "reader_outcome": "0.000, exit 0"
+ },
+ "observed_not_claimed": [
+ "the top-8 selection, the renormalisation and the eight scalar weights are computed on the CPU from the CPU router logits; the GPU computes the router and the eight expert FFNs",
+ "the ids selected from the GPU's own logits equal the CPU's on this one token; one sample is not a stability claim for the selection's rounding sensitivity",
+ "one layer (0, sliding-window) and the synthetic sin(0.017 i) vector; the 8 global layers' IQ2_S gate/up are unported, and the attention, the convolution and the served graph are absent",
+ "the GPU time is the router plus 24 dispatches, not a served rate",
+ "no served path; the KPI stays 0.000"
+ ],
+ "realised": [
+ "W1: the Metal F32 router's 384 logits match the CPU within 6.557e-7",
+ "W2: the MoE output for the CPU-selected ids matches the oracle at max |diff| 4.411e-6 and cosine 1.000000000",
+ "W3: the frozen reader returned 0.000 with exit 0",
+ "O1 observed: the GPU-logit selection's ids equal the CPU's (373, 337, 10, 185, 236, 197, 286, 246)",
+ "F1, F2, F3 and F4 were not triggered"
+ ],
+ "unrealised": [],
+ "verdict": "no-effect"
+ },
+ "provenance": {
+ "domain": "inkling2-stream",
+ "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's MoE check is layer 0 with the synthetic sin(0.017 i) vector.",
+ "host": "ultrahub",
+ "lease_until": "2026-12-11T00:09:23Z",
+ "policy": "deepseek/deepseek-v4.1-flash-free",
+ "round": 13
+ },
+ "source": "prospective",
+ "scope": "domain"
  }
  ]
     }

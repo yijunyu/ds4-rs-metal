@@ -8,7 +8,8 @@
 //! `--metal-dequant` runs the IQ2_XXS dequantisation as a Metal kernel and
 //! `--metal-matvec` runs the fused gate/up matvec over one expert; both are
 //! checked against `ds4_engine::glm5_stream` CPU oracles.
-//! `--metal-ffn` runs the gate/up matvec, the SITU activation and the down matvec.
+//! `--metal-ffn` runs the gate/up matvec, the SITU activation and the down matvec;
+//! `--metal-moe` runs the router, the top-k selection and the eight-expert MoE.
 //!
 //! usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N]
 //!        [--meta PREFIX] [--forward --tokens ID[,ID...]]
@@ -302,6 +303,23 @@ kernel void expert_matvec_iq3xxs(device const uchar* w [[buffer(0)]],
                 }
             }
         }
+    }
+    out[gid] = acc;
+}
+
+kernel void router_matvec_f32(device const float* w [[buffer(0)]],
+                              constant float* x [[buffer(1)]],
+                              device float* out [[buffer(2)]],
+                              constant uint& rows [[buffer(3)]],
+                              constant uint& cols [[buffer(4)]],
+                              uint gid [[thread_position_in_grid]]) {
+    if (gid >= rows) {
+        return;
+    }
+    device const float* row = w + (ulong)gid * (ulong)cols;
+    float acc = 0.0f;
+    for (uint i = 0; i < cols; ++i) {
+        acc += row[i] * x[i];
     }
     out[gid] = acc;
 }
@@ -701,6 +719,347 @@ fn metal_ffn_run(
     Ok(())
 }
 
+fn metal_moe_run(
+    model: &ds4_metal::inkling2::InklingModel,
+    layer: usize,
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, ensure};
+    let s = model.shape();
+    ensure!(
+        layer < s.n_layer as usize,
+        "layer {layer} outside 0..{}",
+        s.n_layer
+    );
+    let d = s.d_embd as usize;
+    let ne = s.n_expert as usize;
+    let top = s.n_expert_used as usize;
+    let dexp = s.d_expert_ff as usize;
+    let beta = s.situ_beta;
+    let lb = s.situ_linear_beta;
+    let router_name = format!("blk.{layer}.ffn_gate_inp.weight");
+    let bias_name = format!("blk.{layer}.exp_probs_b.bias");
+    let (rb, rt, rn) = model.shards().raw_expert(&router_name, 0, 1)?;
+    let (bb, bt, bn) = model.shards().raw_expert(&bias_name, 0, 1)?;
+    let router = ds4_engine::glm5_stream::dequant_blocks(rt, rb, rn)?;
+    let bias = ds4_engine::glm5_stream::dequant_blocks(bt, bb, bn)?;
+    ensure!(
+        router.len() == ne * d,
+        "router length {} != {ne}x{d}",
+        router.len()
+    );
+    ensure!(bias.len() == ne, "bias length {} != {ne}", bias.len());
+    ensure!(
+        matches!(
+            rt,
+            ds4_engine::gguf::GgmlType::F32 | ds4_engine::gguf::GgmlType::IQ2_XXS
+        ),
+        "{router_name} is {rt:?}; this path needs F32 or IQ2_XXS"
+    );
+    let x: Vec<f32> = (0..d).map(|i| (i as f32 * 0.017).sin()).collect();
+    let sigmoid = |v: f32| 1.0f32 / (1.0f32 + (-v).exp());
+
+    let t0 = std::time::Instant::now();
+    let mut logits_cpu = vec![0.0f32; ne];
+    for (r, slot) in logits_cpu.iter_mut().enumerate() {
+        let row = &router[r * d..(r + 1) * d];
+        let mut acc = 0.0f32;
+        for i in 0..d {
+            acc += row[i] * x[i];
+        }
+        *slot = acc;
+    }
+    let probs_cpu: Vec<f32> = logits_cpu.iter().map(|&v| sigmoid(v)).collect();
+    let mut sel: Vec<usize> = (0..ne).collect();
+    let key = |e: usize| probs_cpu[e] + bias[e];
+    sel.sort_by(|&a, &b| {
+        key(b)
+            .partial_cmp(&key(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(&b))
+    });
+    sel.truncate(top);
+    let sum: f32 = sel.iter().map(|&e| probs_cpu[e]).sum();
+    let scale = s.expert_weights_scale / (sum + 1e-20);
+    let weights: Vec<f32> = sel.iter().map(|&e| probs_cpu[e] * scale).collect();
+
+    let gu_name = format!("blk.{layer}.ffn_gate_up_exps.weight");
+    let dn_name = format!("blk.{layer}.ffn_down_exps.weight");
+    let mut oracle = vec![0.0f32; d];
+    for (k, &e) in sel.iter().enumerate() {
+        let (gb, gt, gn) = model.shards().raw_expert(&gu_name, e, ne)?;
+        let (db, dt, dn) = model.shards().raw_expert(&dn_name, e, ne)?;
+        ensure!(
+            matches!(gt, ds4_engine::gguf::GgmlType::IQ2_XXS),
+            "{gu_name} is {gt:?}; this path needs the IQ2_XXS gate/up"
+        );
+        ensure!(
+            matches!(
+                dt,
+                ds4_engine::gguf::GgmlType::IQ2_XXS | ds4_engine::gguf::GgmlType::IQ3_XXS
+            ),
+            "{dn_name} is {dt:?}; this path needs IQ2_XXS or IQ3_XXS"
+        );
+        let gu = ds4_engine::glm5_stream::dequant_blocks(gt, gb, gn)?;
+        let dnw = ds4_engine::glm5_stream::dequant_blocks(dt, db, dn)?;
+        let mut g = vec![0.0f32; 2 * dexp];
+        for (r, slot) in g.iter_mut().enumerate() {
+            let row = &gu[r * d..(r + 1) * d];
+            let mut acc = 0.0f32;
+            for i in 0..d {
+                acc += row[i] * x[i];
+            }
+            *slot = acc;
+        }
+        let mut h = vec![0.0f32; dexp];
+        for (o, slot) in h.iter_mut().enumerate() {
+            let gate = g[o];
+            let up = g[dexp + o];
+            let act = beta * (gate / beta).tanh() * sigmoid(gate);
+            let uu = if lb > 0.0 {
+                lb * (up / lb).tanh()
+            } else {
+                up
+            };
+            *slot = act * uu;
+        }
+        let mut dv = vec![0.0f32; d];
+        for (r, slot) in dv.iter_mut().enumerate() {
+            let row = &dnw[r * dexp..(r + 1) * dexp];
+            let mut acc = 0.0f32;
+            for i in 0..dexp {
+                acc += row[i] * h[i];
+            }
+            *slot = acc;
+        }
+        let w = weights[k];
+        for i in 0..d {
+            oracle[i] += w * dv[i];
+        }
+    }
+    let cpu_s = t0.elapsed().as_secs_f64();
+
+    let device = metal::Device::system_default().ok_or_else(|| anyhow!("no Metal device"))?;
+    let (grid, ksigns) = ds4_engine::glm5_stream::iq2xxs_tables();
+    let iq3_grid = ds4_engine::glm5_stream::iq3xxs_grid();
+    let options = metal::CompileOptions::new();
+    let lib = device
+        .new_library_with_source(MATVEC_MSL, &options)
+        .map_err(|e| anyhow!("MSL compile failed: {e}"))?;
+    let mv_fn = lib
+        .get_function("expert_matvec_iq2xxs", None)
+        .map_err(|e| anyhow!("matvec lookup: {e}"))?;
+    let situ_fn = lib
+        .get_function("situ_pair", None)
+        .map_err(|e| anyhow!("situ lookup: {e}"))?;
+    let iq3_fn = lib
+        .get_function("expert_matvec_iq3xxs", None)
+        .map_err(|e| anyhow!("iq3 lookup: {e}"))?;
+    let router_fn = lib
+        .get_function("router_matvec_f32", None)
+        .map_err(|e| anyhow!("router lookup: {e}"))?;
+    let mv_pso = device
+        .new_compute_pipeline_state_with_function(&mv_fn)
+        .map_err(|e| anyhow!("matvec pso: {e}"))?;
+    let situ_pso = device
+        .new_compute_pipeline_state_with_function(&situ_fn)
+        .map_err(|e| anyhow!("situ pso: {e}"))?;
+    let iq3_pso = device
+        .new_compute_pipeline_state_with_function(&iq3_fn)
+        .map_err(|e| anyhow!("iq3 pso: {e}"))?;
+    let router_pso = device
+        .new_compute_pipeline_state_with_function(&router_fn)
+        .map_err(|e| anyhow!("router pso: {e}"))?;
+
+    let shared = metal::MTLResourceOptions::StorageModeShared;
+    let tg: u64 = 256;
+    let x_buf = unsafe {
+        device.new_buffer_with_data(x.as_ptr() as *const _, (d * 4) as u64, shared)
+    };
+    let grid_buf = unsafe {
+        device.new_buffer_with_data(
+            grid.as_ptr() as *const _,
+            (grid.len() * std::mem::size_of::<u64>()) as u64,
+            shared,
+        )
+    };
+    let ksigns_buf = unsafe {
+        device.new_buffer_with_data(ksigns.as_ptr() as *const _, ksigns.len() as u64, shared)
+    };
+    let iq3_grid_buf = unsafe {
+        device.new_buffer_with_data(
+            iq3_grid.as_ptr() as *const _,
+            (iq3_grid.len() * std::mem::size_of::<u32>()) as u64,
+            shared,
+        )
+    };
+    let logits_buf = device.new_buffer((ne * 4) as u64, shared);
+    let g_buf = device.new_buffer((2 * dexp * 4) as u64, shared);
+    let h_buf = device.new_buffer((dexp * 4) as u64, shared);
+    let y_buf = device.new_buffer((d * 4) as u64, shared);
+
+    let queue = device.new_command_queue();
+    let t_gpu = std::time::Instant::now();
+    {
+        let cmd = queue.new_command_buffer();
+        let enc = cmd.new_compute_command_encoder();
+        let w_buf = unsafe {
+            device.new_buffer_with_data(rb.as_ptr() as *const _, rb.len() as u64, shared)
+        };
+        if matches!(rt, ds4_engine::gguf::GgmlType::F32) {
+            enc.set_compute_pipeline_state(&router_pso);
+            enc.set_buffer(0, Some(&w_buf), 0);
+            enc.set_buffer(1, Some(&x_buf), 0);
+            enc.set_buffer(2, Some(&logits_buf), 0);
+            let rows_u32 = ne as u32;
+            let cols_u32 = d as u32;
+            enc.set_bytes(3, 4, &rows_u32 as *const u32 as *const _);
+            enc.set_bytes(4, 4, &cols_u32 as *const u32 as *const _);
+        } else {
+            ensure!(
+                d % 256 == 0,
+                "d {d} is not a whole number of 256-value blocks"
+            );
+            enc.set_compute_pipeline_state(&mv_pso);
+            enc.set_buffer(0, Some(&w_buf), 0);
+            enc.set_buffer(1, Some(&x_buf), 0);
+            enc.set_buffer(2, Some(&grid_buf), 0);
+            enc.set_buffer(3, Some(&ksigns_buf), 0);
+            enc.set_buffer(4, Some(&logits_buf), 0);
+            let rows_u32 = ne as u32;
+            let bpr_u32 = (d / 256) as u32;
+            enc.set_bytes(5, 4, &rows_u32 as *const u32 as *const _);
+            enc.set_bytes(6, 4, &bpr_u32 as *const u32 as *const _);
+        }
+        let groups = (ne as u64 + tg - 1) / tg;
+        enc.dispatch_thread_groups(
+            metal::MTLSize::new(groups, 1, 1),
+            metal::MTLSize::new(tg, 1, 1),
+        );
+        enc.end_encoding();
+        cmd.commit();
+        cmd.wait_until_completed();
+    }
+    let logits_gpu = unsafe { std::slice::from_raw_parts(logits_buf.contents() as *const f32, ne) };
+    let router_max = logits_cpu
+        .iter()
+        .zip(logits_gpu.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    let probs_gpu: Vec<f32> = logits_gpu.iter().map(|&v| sigmoid(v)).collect();
+    let mut sel_gpu: Vec<usize> = (0..ne).collect();
+    let key_gpu = |e: usize| probs_gpu[e] + bias[e];
+    sel_gpu.sort_by(|&a, &b| {
+        key_gpu(b)
+            .partial_cmp(&key_gpu(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(&b))
+    });
+    sel_gpu.truncate(top);
+    let sel_equal = sel == sel_gpu;
+
+    let mut gpu_out = vec![0.0f32; d];
+    for (k, &e) in sel.iter().enumerate() {
+        let (gb, _gt, _gn) = model.shards().raw_expert(&gu_name, e, ne)?;
+        let (db, dt, _dn) = model.shards().raw_expert(&dn_name, e, ne)?;
+        let gu_buf = unsafe {
+            device.new_buffer_with_data(gb.as_ptr() as *const _, gb.len() as u64, shared)
+        };
+        let dn_buf = unsafe {
+            device.new_buffer_with_data(db.as_ptr() as *const _, db.len() as u64, shared)
+        };
+        let dn_is_iq3 = matches!(dt, ds4_engine::gguf::GgmlType::IQ3_XXS);
+        let dn_pso = if dn_is_iq3 { &iq3_pso } else { &mv_pso };
+        let dn_grid_buf = if dn_is_iq3 { &iq3_grid_buf } else { &grid_buf };
+        let dn_bs = dt.block_size();
+        ensure!(dexp % dn_bs == 0, "d_expert_ff {dexp} % {dn_bs}");
+        let dn_bpr = dexp / dn_bs;
+        let cmd = queue.new_command_buffer();
+        let enc = cmd.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(&mv_pso);
+        enc.set_buffer(0, Some(&gu_buf), 0);
+        enc.set_buffer(1, Some(&x_buf), 0);
+        enc.set_buffer(2, Some(&grid_buf), 0);
+        enc.set_buffer(3, Some(&ksigns_buf), 0);
+        enc.set_buffer(4, Some(&g_buf), 0);
+        let gu_rows_u32 = (2 * dexp) as u32;
+        let gu_bpr_u32 = (d / 256) as u32;
+        enc.set_bytes(5, 4, &gu_rows_u32 as *const u32 as *const _);
+        enc.set_bytes(6, 4, &gu_bpr_u32 as *const u32 as *const _);
+        let groups = ((2 * dexp) as u64 + tg - 1) / tg;
+        enc.dispatch_thread_groups(
+            metal::MTLSize::new(groups, 1, 1),
+            metal::MTLSize::new(tg, 1, 1),
+        );
+        enc.end_encoding();
+        let enc = cmd.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(&situ_pso);
+        enc.set_buffer(0, Some(&g_buf), 0);
+        enc.set_buffer(1, Some(&h_buf), 0);
+        enc.set_bytes(2, 4, &beta as *const f32 as *const _);
+        enc.set_bytes(3, 4, &lb as *const f32 as *const _);
+        let dexp_u32 = dexp as u32;
+        enc.set_bytes(4, 4, &dexp_u32 as *const u32 as *const _);
+        let groups = (dexp as u64 + tg - 1) / tg;
+        enc.dispatch_thread_groups(
+            metal::MTLSize::new(groups, 1, 1),
+            metal::MTLSize::new(tg, 1, 1),
+        );
+        enc.end_encoding();
+        let enc = cmd.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(dn_pso);
+        enc.set_buffer(0, Some(&dn_buf), 0);
+        enc.set_buffer(1, Some(&h_buf), 0);
+        enc.set_buffer(2, Some(dn_grid_buf), 0);
+        enc.set_buffer(3, Some(&ksigns_buf), 0);
+        enc.set_buffer(4, Some(&y_buf), 0);
+        let dn_rows_u32 = d as u32;
+        let dn_bpr_u32 = dn_bpr as u32;
+        enc.set_bytes(5, 4, &dn_rows_u32 as *const u32 as *const _);
+        enc.set_bytes(6, 4, &dn_bpr_u32 as *const u32 as *const _);
+        let groups = (d as u64 + tg - 1) / tg;
+        enc.dispatch_thread_groups(
+            metal::MTLSize::new(groups, 1, 1),
+            metal::MTLSize::new(tg, 1, 1),
+        );
+        enc.end_encoding();
+        cmd.commit();
+        cmd.wait_until_completed();
+        let y = unsafe { std::slice::from_raw_parts(y_buf.contents() as *const f32, d) };
+        let w = weights[k];
+        for i in 0..d {
+            gpu_out[i] += w * y[i];
+        }
+    }
+    let gpu_s = t_gpu.elapsed().as_secs_f64();
+
+    let mut max = 0.0f32;
+    let mut dot = 0.0f64;
+    let mut na = 0.0f64;
+    let mut nb = 0.0f64;
+    for (&a, &b) in oracle.iter().zip(gpu_out.iter()) {
+        max = max.max((a - b).abs());
+        dot += (a as f64) * (b as f64);
+        na += (a as f64) * (a as f64);
+        nb += (b as f64) * (b as f64);
+    }
+    let cosine = dot / (na.sqrt() * nb.sqrt());
+    println!("moe        layer {layer}: router {rt:?}, {top} of {ne} experts");
+    println!("router     max|gpu-cpu| {router_max:.3e}; ids {sel:?}");
+    println!("selection  gpu-logit ids {sel_gpu:?} (equal: {sel_equal})");
+    println!(
+        "moe        max|gpu-cpu| {max:.3e}, cosine {cosine:.9} (cpu {cpu_s:.3} s, gpu {gpu_s:.3} s)"
+    );
+    ensure!(
+        router_max <= 1e-5,
+        "router max |diff| {router_max:.3e} > 1e-5"
+    );
+    ensure!(
+        max <= 1e-3 && cosine >= 0.999999,
+        "moe max |diff| {max:.3e} or cosine {cosine:.9} outside the bands"
+    );
+    Ok(())
+}
+
 fn usage() -> ExitCode {
     eprintln!(
         "usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N] [--meta PREFIX] \
@@ -722,6 +1081,7 @@ fn main() -> ExitCode {
     let mut metal_dequant = false;
     let mut metal_matvec = false;
     let mut metal_ffn = false;
+    let mut metal_moe = false;
     let mut layer: usize = 0;
     let mut expert: usize = 0;
     let mut tokens: Option<Vec<u32>> = None;
@@ -750,6 +1110,7 @@ fn main() -> ExitCode {
             "--metal-dequant" => metal_dequant = true,
             "--metal-matvec" => metal_matvec = true,
             "--metal-ffn" => metal_ffn = true,
+            "--metal-moe" => metal_moe = true,
             "--layer" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(n) => layer = n,
                 None => {
@@ -929,6 +1290,13 @@ fn main() -> ExitCode {
     if metal_ffn {
         if let Err(e) = metal_ffn_run(&model, layer, expert) {
             eprintln!("metal expert ffn failed: {e:#}");
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if metal_moe {
+        if let Err(e) = metal_moe_run(&model, layer) {
+            eprintln!("metal moe failed: {e:#}");
             return ExitCode::from(2);
         }
         return ExitCode::SUCCESS;

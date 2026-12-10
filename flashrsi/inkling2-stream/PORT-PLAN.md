@@ -142,6 +142,13 @@ per-expert FFN - gate/up matvec, SITU (betas 4 and 25), down matvec - then match
 **max |diff| 1.907e-6, cosine 1.000000000**: 0.096 s for the CPU oracle against 0.004 s for the
 three GPU dispatches. The 8 global layers' IQ2_S gate/up remain unported.
 
+**The routed MoE (round 13)** (record: `sim.json`, prediction: `predictions/round13.md`):
+the F32 router matvec, the sigmoid/top-8/weights (CPU-side from the router logits), the eight
+selected experts' FFNs and the weighted sum. On layer 0, one token: the router logits match at
+**6.557e-7**, the MoE output at **4.411e-6, cosine 1.000000000**; the GPU-logit selection equals the
+CPU's (373, 337, 10, 185, 236, 197, 286, 246). CPU oracle 0.939 s against 0.020 s for the router
+and 24 dispatches. The attention, the convolution, the 8 global layers and the served graph remain.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab
