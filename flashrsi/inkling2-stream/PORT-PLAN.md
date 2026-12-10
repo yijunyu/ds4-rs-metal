@@ -135,6 +135,13 @@ with one thread per row. On layer 0 expert 0 (4,608 x 4,608) it matches the CPU 
 dispatch. The SITU gate/up activation, the router, the down projection and the served graph are
 not fused yet.
 
+**The expert FFN, and the type census (round 12)** (record: `sim.json`, prediction:
+`predictions/round12.md`): the layer-0 down tensor is **IQ3_XXS**, not IQ2_XXS (the gate/up is
+IQ2_XXS). The first attempt refused on the type; the round added the IQ3_XXS matvec and the full
+per-expert FFN - gate/up matvec, SITU (betas 4 and 25), down matvec - then matched the CPU oracle at
+**max |diff| 1.907e-6, cosine 1.000000000**: 0.096 s for the CPU oracle against 0.004 s for the
+three GPU dispatches. The 8 global layers' IQ2_S gate/up remain unported.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

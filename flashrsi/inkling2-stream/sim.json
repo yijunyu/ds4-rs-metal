@@ -892,6 +892,70 @@
  },
  "source": "prospective",
  "scope": "domain"
+ },
+ {
+ "action": "added an `inkling2_probe --metal-ffn` mode: the gate/up matvec, the SITU pair activation and the down matvec as three dispatches, checked against the CPU oracle. The first attempt refused because the down tensor is IQ3_XXS, not IQ2_XXS; the round then added the IQ3_XXS matvec kernel and the full FFN matched",
+ "rationale": "the per-expert FFN is the unit the MoE composes eight times per layer. Rounds 10/11 ported the dequantisation and the gate/up matvec; this round adds the activation and the down projection and settles the tensor types the plan had been assuming",
+ "predicted": {
+ "basis": "round 11's gate/up matvec is 1.371e-6 and the down tensor was believed to be the same IQ2_XXS layout (rows = d, 9 blocks per row); the only new arithmetic is the SITU's fast exp/tanh and the down dot, so the residual is ~1e-5",
+ "claim": "0.000: the 4,608 down outputs match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
+ "direction": "flat",
+ "falsifiers": [
+ "F1 max |diff| > 1e-2 or cosine < 0.99999",
+ "F2 the MSL library or either pipeline fails, or the command buffer does not complete",
+ "F3 either tensor is not IQ2_XXS, or the byte/row arithmetic disagrees",
+ "F4 the reader exits non-zero or returns a non-zero rate"
+ ],
+ "magnitude": 0,
+ "metric": "served_decode_tok_s",
+ "witnesses": {
+ "W1": "the Metal expert FFN matches the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999",
+ "W2": "the two pipelines compile, the three dispatches complete in order, and the GPU time is reported, not witnessed",
+ "W3": "the frozen reader returns 0.000 with exit 0"
+ }
+ },
+ "observed": {
+ "delta": 0.0,
+ "measured": {
+ "gu_type": "IQ2_XXS",
+ "dn_type": "IQ3_XXS",
+ "gu_rows": 4608,
+ "gu_d": 4608,
+ "situ_width": 2304,
+ "dn_rows": 4608,
+ "dn_width": 2304,
+ "max_abs_diff": 1.907e-6,
+ "cosine": 1.0,
+ "cpu_s": 0.096,
+ "gpu_s": 0.004,
+ "reader_outcome": "0.000, exit 0"
+ },
+ "observed_not_claimed": [
+ "the prediction's basis said the down tensor is IQ2_XXS; it is IQ3_XXS (98-byte blocks, a different grid). F3 fired at the first attempt; the round added the IQ3_XXS matvec and the full FFN then matched, so the claim's realisation is post-correction",
+ "the gate/up is IQ2_XXS for layer 0; the 8 global layers' gate/up is IQ2_S and remains unported, and their down type is not censused",
+ "one expert and the synthetic sin(0.017 i) vector; the model's hidden-state magnitudes are not exercised",
+ "the SITU's fast MSL exp/tanh against libm is inside the observed 1.9e-6; the band covers it, but the error is not isolated",
+ "the GPU time is three dispatches, not a served rate; no router, no expert selection, no served graph; the KPI stays 0.000"
+ ],
+ "realised": [
+ "W1: with the IQ3_XXS down kernel, the full expert FFN for layer 0 expert 0 matches the CPU oracle at max |diff| 1.907e-6 and cosine 1.000000000",
+ "W2: both pipelines compiled, the three dispatches completed in order; the GPU took 0.004 s against the CPU oracle's 0.096 s",
+ "W3: the frozen reader returned 0.000 with exit 0",
+ "F1, F2 and F4 were not triggered; F3 fired on the tensor type and was corrected in-round"
+ ],
+ "unrealised": [],
+ "verdict": "no-effect"
+ },
+ "provenance": {
+ "domain": "inkling2-stream",
+ "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's FFN check is layer 0's first expert with the synthetic sin(0.017 i) vector.",
+ "host": "ultrahub",
+ "lease_until": "2026-12-11T00:09:23Z",
+ "policy": "deepseek/deepseek-v4.1-flash-free",
+ "round": 12
+ },
+ "source": "prospective",
+ "scope": "domain"
  }
  ]
     }
