@@ -310,3 +310,38 @@ So the readiness picture is now: **910c closed on a permission we cannot get, 91
 released, 910b permission-clear but its eight chips full, ops permission-clear with all
 sixteen chips free but reachable only through a tunnel that is down.** The nearest thing to
 an assessment is ops, and what stands between is a reverse tunnel on a laptop.
+
+---
+
+# Addendum 3: the tunnel came back, and the host still does not answer
+
+Measured 2026-12-09, on resuming. The reverse tunnel is **up** -- `lsof -nP -iTCP:2422` shows
+`sshd-session` listening on both loopbacks, and `ssh laptop true` returns "laptop-ok"
+(A2503023456AA). So the thing Addendum 2 was waiting on is no longer the blocker.
+
+`ssh ops` still fails, and the failure has moved one hop:
+
+```
+debug1: channel_connect_stdio_fwd: 80.48.5.55:22
+...
+Connection timed out during banner exchange
+```
+
+`ProxyJump` accepts the direct-tcpip channel **blind** -- the jump host forwards whether or not the
+target answers -- so that message alone does not say where the timeout is. Measured from the jump
+host itself, which is the only host with a route:
+
+| from `laptop` | result |
+|---|---|
+| `ip route get 80.48.5.55` | `via 192.168.192.1 dev eth0 src 192.168.202.94` -- a route exists |
+| TCP 80.48.5.55:22, 8 s | **rc=124, timeout** |
+| `nc -z -w 5 80.48.5.55 22` | **rc=1** |
+| `ping -c 2` | **0 of 2 received** |
+
+So the route is configured and the packets are not coming back: `ops` is unreachable **from the jump
+host**, not merely from here, and the tunnel was never the whole story. The nearest host with free
+chips is still ops; what stands between is now the target's own reachability from a network that
+used to reach it, which is a question for whoever runs that network rather than for a tunnel.
+
+Polling it again was not attempted: the previous wait was 75 minutes, and this addendum is the
+measurement that says why that wait could not have succeeded even with a live tunnel.
