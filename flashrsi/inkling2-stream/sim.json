@@ -239,6 +239,91 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added `InklingSession` (per-layer KV cache, the four convolution histories, the current token's block snapshots) and `inkling2_probe --session --steps`, so the reference graph decodes one token at a time instead of recomputing the prompt",
+          "rationale": "the served port needs one-token state; the full-pass forward re-reads the prompt for every token and cannot become a decode loop. The session is verified against the full-pass oracle and, through it, against llama.cpp",
+          "predicted": {
+            "basis": "the session is a CPU reference, not the served path; the served arm still refuses at load, and the frozen 1019+128 protocol still cannot run on this reference",
+            "claim": "0.000: the session reproduces the full-pass logits one token at a time, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the session's prefill logits differ (cosine < 0.9999, or argmax != 220) -> the per-layer state is wrong",
+              "F2 the sixth-token logits differ (cosine < 0.999, or argmax != the full pass) -> the attention cache or the convolution history is wrong",
+              "F3 the session panics, refuses, or needs a token id outside the vocabulary",
+              "F4 the reader exits 3, or reports a rate above 0",
+              "F5 a decode step reads more than 2x the one-token full pass (above ~11.7 GB) -> the session re-reads the prompt"
+            ],
+            "magnitude": 0,
+            "metric": "single-stream served decode tok/s, Inkling-2-Small on the ds4 engine",
+            "witnesses": {
+              "W1": "the session's prefill of [32269,11,150084,150231,149884] returns logits cosine >= 0.9999 against the full-pass forward with the same argmax (220)",
+              "W2": "decoding the sixth token (220) returns logits cosine >= 0.999 against the full-pass forward on the six-token prefix with the same argmax",
+              "W3": "each decode step reads 4-8 GB and takes 3-8 s warm; the five prefill steps are reported separately",
+              "W4": "the frozen KPI reader still returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "kpi_tok_s": 0.0,
+              "reader_outcome": "0.000, exit 0",
+              "session_prefill_steps_s": [
+                5.412,
+                5.239,
+                5.275,
+                5.289,
+                5.236
+              ],
+              "session_step_bytes": 5839342848,
+              "session_prefill_total_s": 26.451,
+              "session_prefill_total_bytes": 29196714240,
+              "session_decode_step": {
+                "token": 220,
+                "argmax": 37786,
+                "s": 5.237,
+                "bytes": 5839342848
+              },
+              "session5_vs_full5": "bit-identical (cmp)",
+              "session6_vs_full6": "bit-identical (cmp)",
+              "session5_vs_llamacpp": {
+                "argmax": "220/220",
+                "cosine": 0.999813,
+                "top50_overlap": 49
+              },
+              "full5_refactor_bit_identical_to_round3": true,
+              "full5_s": 76.154,
+              "full5_bytes": 9282809088,
+              "full6_s": 34.462,
+              "full6_bytes": 10143675648,
+              "full6_argmax": 37786,
+              "server_refusal": "ds4-server: model load failed: inkling2 loader: 48 layers, 384 experts (8 used/token), 48-head/8-kv attention at 128x128 and a 1024-token window on 40 of 48 layers, vocab 200058/201024 (padded), 5 shards, 1092 tensors, 190584243104 B; the served path has no decode graph yet (M2 added only a CPU reference forward), so the served engine emits no token for this model"
+            },
+            "observed_not_claimed": [
+              "the session is still a CPU reference; the served arm refuses, so the KPI cannot move until a served decode graph and the expert cache exist",
+              "the 5.24-5.41 s per step is the CPU reference's cost, not a served rate; the session caches the KV and the convolution histories, not the dense weights, so each step still reads 5.84 GB",
+              "the full pass's 76.2 s for five tokens is a slow-phase sample; the same run measured 20.9 s in round 3, while the session's five steps took 26.45 s",
+              "the session stores the whole K/V prefix (no SWA ring) and has no context policy; a long-context serving path still needs both",
+              "bit-identity is claimed for this f32 CPU path only; it is not a bit-identity claim for a Metal port"
+            ],
+            "realised": [
+              "W1: the five-token prefill is bit-identical to the full pass (`cmp`), argmax 220, and matches llama.cpp's 220 with cosine 0.999813 and top-50 49/50",
+              "W2: the sixth-token decode (token 220 -> argmax 37786) is bit-identical to the full pass on the six-token prefix",
+              "W3: every step read 5,839,342,848 B and took 5.24-5.41 s, inside the predicted 4-8 GB and 3-8 s bands",
+              "W4: the frozen reader returned 0.000 with exit 0",
+              "F1-F5 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash. The graph comparison used llama.cpp 225a5345bbb0 on the CPU backend as the independent implementation.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 4
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

@@ -132,11 +132,39 @@ impl<'m> InklingRef<'m> {
         dequant_blocks(tt, &bytes[off..off + row_bytes], n_cols)
     }
 
-    /// `mix`: attention over the depth. `states` are the RMS-normalised
-    /// snapshots (the ones pushed at block starts, plus the current stream);
-    /// each of the `nq` learned queries reads them with scale `1/sqrt(d)`.
-    /// The state order is irrelevant: softmax weights are permutation
-    /// invariant, and the reference's own order is concat-at-front.
+    /// One query set's weighted read of `states` (raw; normalised here), each
+    /// of the `nq` learned queries reading all states with scale `1/sqrt(d)`.
+    /// The state order is irrelevant: softmax weights are permutation invariant.
+    fn mix_states(&self, states: &[Vec<f32>], query: &[f32], nq: usize) -> Vec<Vec<f32>> {
+        let d = states[0].len();
+        let scale = 1.0f32 / (d as f32).sqrt();
+        let normed: Vec<Vec<f32>> = states
+            .iter()
+            .map(|st| {
+                let mut v = st.clone();
+                rms_norm_plain(&mut v, 1e-6);
+                v
+            })
+            .collect();
+        let mut out = vec![vec![0.0f32; d]; nq];
+        for qi in 0..nq {
+            let qv = &query[qi * d..(qi + 1) * d];
+            let mut sc: Vec<f32> = normed.iter().map(|st| dot(st, qv) * scale).collect();
+            softmax(&mut sc);
+            for (si, st) in normed.iter().enumerate() {
+                let w = sc[si];
+                if w == 0.0 {
+                    continue;
+                }
+                for i in 0..d {
+                    out[qi][i] += w * st[i];
+                }
+            }
+        }
+        out
+    }
+
+    /// `mix` over a batch: one `mix_states` per token, flattened to `[nq*d]`.
     fn mix(
         &self,
         blocks: &[Vec<Vec<f32>>],
@@ -144,34 +172,15 @@ impl<'m> InklingRef<'m> {
         query: &[f32],
         nq: usize,
     ) -> Vec<Vec<f32>> {
-        let d = cur[0].len();
         let n_tok = cur.len();
-        let scale = 1.0f32 / (d as f32).sqrt();
-        let mut out = vec![vec![0.0f32; nq * d]; n_tok];
-        for (t, o) in out.iter_mut().enumerate() {
+        let mut out = Vec::with_capacity(n_tok);
+        for t in 0..n_tok {
             let mut states: Vec<Vec<f32>> = Vec::with_capacity(blocks.len() + 1);
             for bl in blocks {
-                let mut v = bl[t].clone();
-                rms_norm_plain(&mut v, 1e-6);
-                states.push(v);
+                states.push(bl[t].clone());
             }
-            let mut v = cur[t].clone();
-            rms_norm_plain(&mut v, 1e-6);
-            states.push(v);
-            for qi in 0..nq {
-                let qv = &query[qi * d..(qi + 1) * d];
-                let mut sc: Vec<f32> = states.iter().map(|st| dot(st, qv) * scale).collect();
-                softmax(&mut sc);
-                for (si, st) in states.iter().enumerate() {
-                    let w = sc[si];
-                    if w == 0.0 {
-                        continue;
-                    }
-                    for i in 0..d {
-                        o[qi * d + i] += w * st[i];
-                    }
-                }
-            }
+            states.push(cur[t].clone());
+            out.push(self.mix_states(&states, query, nq).concat());
         }
         out
     }
@@ -408,6 +417,7 @@ impl<'m> InklingRef<'m> {
             .collect();
 
         let mut blocks: Vec<Vec<Vec<f32>>> = Vec::new();
+        trace("embd", &cur[0]);
 
         for il in 0..s.n_layer as usize {
             let global = s.is_global(il);
@@ -522,6 +532,12 @@ impl<'m> InklingRef<'m> {
                     }
                 }
             }
+            if trace_enabled() && trace_layers().contains(&il) {
+                trace(&format!("Qcur-{il}"), &q[0]);
+                trace(&format!("Kcur-{il}"), &k[0]);
+                trace(&format!("Vcur-{il}"), &v[0]);
+                trace(&format!("Rcur-{il}"), &r[0]);
+            }
 
             // ---- attention: (dot + relbias)/sqrt(hd) against a virtual sink key
             let w_sink = self.load(&nm("attn_sink_proj.weight"), n_head)?;
@@ -583,6 +599,9 @@ impl<'m> InklingRef<'m> {
             let wo = self.load(&nm("attn_output.weight"), d)?;
             let wo_out: Vec<Vec<f32>> = attn.iter().map(|x| wo.mv(x)).collect();
             cur = self.convolve(&wo_out, &nm("attn_post_conv.weight"), None, d)?;
+            if trace_enabled() && trace_layers().contains(&il) {
+                trace(&format!("attn_out-{il}"), &cur[0]);
+            }
 
             // ---- block residual rule
             if il % block_size == 0 {
@@ -596,6 +615,9 @@ impl<'m> InklingRef<'m> {
             }
 
             let ffn_inp = cur.clone();
+            if trace_enabled() && trace_layers().contains(&il) {
+                trace(&format!("ffn_inp-{il}"), &ffn_inp[0]);
+            }
 
             // ---- MoE
             let fq = self.f32_tensor(&nm("ffn_res_query.weight"))?;
@@ -614,6 +636,9 @@ impl<'m> InklingRef<'m> {
                     cur[t][i] = ffn_inp[t][i] + conv[t][i];
                 }
             }
+            if trace_enabled() && trace_layers().contains(&il) {
+                trace(&format!("l_out-{il}"), &cur[0]);
+            }
         }
 
         // ---- output
@@ -622,8 +647,486 @@ impl<'m> InklingRef<'m> {
         let on = self.f32_tensor("output_norm.weight")?;
         let mut last = mixed.last().cloned().unwrap();
         rms_norm_w(&mut last, &on, eps);
+        trace("result_norm", &last);
         self.lm_head(&last)
     }
+
+    /// One-token-at-a-time decode over the same graph; the full-pass
+    /// `forward` is the oracle it is checked against.
+    pub fn session(&self) -> InklingSession<'_, 'm> {
+        InklingSession::new(self)
+    }
+}
+
+/// Per-layer recurrent state for one-token-at-a-time decode.
+struct LayerState {
+    /// Post-convolution, clipped/normalised K and V, one entry per position.
+    k: Vec<Vec<f32>>,
+    v: Vec<Vec<f32>>,
+    /// The last `n_conv - 1` pre-convolution inputs: K, V, attention output,
+    /// MoE output. Oldest first.
+    k_hist: Vec<Vec<f32>>,
+    v_hist: Vec<Vec<f32>>,
+    a_hist: Vec<Vec<f32>>,
+    f_hist: Vec<Vec<f32>>,
+}
+
+impl LayerState {
+    fn new() -> Self {
+        Self {
+            k: Vec::new(),
+            v: Vec::new(),
+            k_hist: Vec::new(),
+            v_hist: Vec::new(),
+            a_hist: Vec::new(),
+            f_hist: Vec::new(),
+        }
+    }
+}
+
+/// One-token-at-a-time decode of the reference graph. The full-pass
+/// `InklingRef::forward` recomputes the prompt for every token; this session
+/// carries the KV cache, the four convolution histories and the current
+/// token's block snapshots, so a step costs one token's weights.
+pub struct InklingSession<'a, 'm> {
+    r: &'a InklingRef<'m>,
+    layers: Vec<LayerState>,
+    pos: usize,
+    blocks: Vec<Vec<f32>>,
+}
+
+impl<'a, 'm> InklingSession<'a, 'm> {
+    pub fn new(r: &'a InklingRef<'m>) -> Self {
+        let n = r.model.shape().n_layer as usize;
+        Self {
+            r,
+            layers: (0..n).map(|_| LayerState::new()).collect(),
+            pos: 0,
+            blocks: Vec::new(),
+        }
+    }
+
+    pub fn bytes_read(&self) -> u64 {
+        self.r.bytes_read()
+    }
+
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+
+    /// Process one token at the current position and return its logits over
+    /// the unpadded vocabulary.
+    pub fn decode(&mut self, token: u32) -> Result<Vec<f32>> {
+        let s = self.r.model.shape();
+        if token as usize >= s.vocab_size as usize {
+            bail!(
+                "inkling2 session: token id {token} is outside the padded vocabulary {}",
+                s.vocab_size
+            );
+        }
+        let d = s.d_embd as usize;
+        let tok_norm = self.r.f32_tensor("token_embd_norm.weight")?;
+        let mut cur = self.r.row("token_embd.weight", token as usize, d)?;
+        rms_norm_w(&mut cur, &tok_norm, s.rms_eps);
+        trace("embd", &cur);
+        self.blocks.clear();
+        for il in 0..s.n_layer as usize {
+            cur = layer_step(
+                self.r,
+                il,
+                self.pos,
+                cur,
+                &mut self.blocks,
+                &mut self.layers[il],
+            )?;
+        }
+        let logits = output_logits(self.r, &cur, &self.blocks)?;
+        self.pos += 1;
+        Ok(logits)
+    }
+
+    /// Process a prompt one token at a time; returns the last token's logits.
+    pub fn prefill(&mut self, tokens: &[u32]) -> Result<Vec<f32>> {
+        let mut last = Vec::new();
+        for &t in tokens {
+            last = self.decode(t)?;
+        }
+        Ok(last)
+    }
+}
+
+/// `out = (x + sum_j w[c*k+j] * history_j) * 1/sqrt((dynamic?2:1)*k + 1)`,
+/// with the input history advanced by `x`. `hist` holds the last `k-1` inputs,
+/// oldest first; missing older inputs are zeros (a fresh sequence).
+fn convolve_step(
+    r: &InklingRef<'_>,
+    x: &[f32],
+    w_name: &str,
+    dynamic: Option<&[f32]>,
+    channels: usize,
+    hist: &mut Vec<Vec<f32>>,
+) -> Result<Vec<f32>> {
+    let s = r.model.shape();
+    let k = s.shortconv_kernel as usize;
+    let w = r.f32_tensor(w_name)?;
+    if w.len() != k * channels {
+        bail!(
+            "inkling2 session: `{w_name}` has {} elems, expected {k}*{channels}",
+            w.len()
+        );
+    }
+    let hlen = hist.len();
+    let mut acc = vec![0.0f32; channels];
+    for c in 0..channels {
+        let mut a = 0.0f32;
+        for j in 0..k - 1 {
+            if j + hlen >= k - 1 {
+                let hi = j + hlen - (k - 1);
+                a += w[c * k + j] * hist[hi][c];
+            }
+        }
+        a += w[c * k + (k - 1)] * x[c];
+        acc[c] = a;
+    }
+    if let Some(dynv) = dynamic {
+        let hd = s.key_len as usize;
+        let n_kv = s.n_head_kv as usize;
+        if channels != n_kv * hd {
+            bail!(
+                "inkling2 session: dynamic conv on {channels} channels, expected {}",
+                n_kv * hd
+            );
+        }
+        for h in 0..n_kv {
+            for lag in 0..k {
+                let src: &[f32] = if lag == 0 {
+                    x
+                } else {
+                    let pidx = (k - 1) - lag;
+                    if pidx < (k - 1) - hlen {
+                        continue;
+                    }
+                    &hist[pidx - ((k - 1) - hlen)]
+                };
+                let tap = dynv[lag + k * h];
+                if tap == 0.0 {
+                    continue;
+                }
+                for c in 0..hd {
+                    acc[h * hd + c] += tap * src[h * hd + c];
+                }
+            }
+        }
+    }
+    let dyn_mult = if dynamic.is_some() { 2.0f32 } else { 1.0f32 };
+    let scale = 1.0 / (dyn_mult * k as f32 + 1.0).sqrt();
+    let mut out = vec![0.0f32; channels];
+    for c in 0..channels {
+        out[c] = (x[c] + acc[c]) * scale;
+    }
+    hist.push(x.to_vec());
+    while hist.len() > k - 1 {
+        hist.remove(0);
+    }
+    Ok(out)
+}
+
+/// The final `mix` + `output_norm` + LM head for one token.
+fn output_logits(r: &InklingRef<'_>, cur: &[f32], blocks: &[Vec<f32>]) -> Result<Vec<f32>> {
+    let s = r.model.shape();
+    let oq = r.f32_tensor("output_res_query.weight")?;
+    let mut states: Vec<Vec<f32>> = Vec::with_capacity(blocks.len() + 1);
+    states.extend(blocks.iter().cloned());
+    states.push(cur.to_vec());
+    let mut last = r.mix_states(&states, &oq, 1)[0].clone();
+    let on = r.f32_tensor("output_norm.weight")?;
+    rms_norm_w(&mut last, &on, s.rms_eps);
+    trace("result_norm", &last);
+    r.lm_head(&last)
+}
+
+/// One layer for one token, with the layer's recurrent state and the current
+/// token's block snapshots (`blocks` is empty at the start of every token).
+fn layer_step(
+    r: &InklingRef<'_>,
+    il: usize,
+    pos: usize,
+    mut cur: Vec<f32>,
+    blocks: &mut Vec<Vec<f32>>,
+    st: &mut LayerState,
+) -> Result<Vec<f32>> {
+    let s = r.model.shape();
+    let d = s.d_embd as usize;
+    let n_head = s.n_head as usize;
+    let n_kv = s.n_head_kv as usize;
+    let hd = s.key_len as usize;
+    let dkv = s.d_kv() as usize;
+    let dq = s.d_q() as usize;
+    let n_rel = s.d_rel as usize;
+    let extent = s.rel_extent as usize;
+    let window = s.sliding_window as usize;
+    let block_size = s.attn_res_block_size as usize;
+    let eps = s.rms_eps;
+    let global = s.is_global(il);
+    let nm = |suffix: &str| format!("blk.{il}.{suffix}");
+    let head_group = n_head / n_kv;
+    let inv_sqrt_hd = 1.0f32 / (hd as f32).sqrt();
+
+    let inp_sa = cur.clone();
+
+    // ---- attention inputs: mix on every layer but the first
+    let (mut in_q, mut in_k, mut in_v) = if il == 0 {
+        (cur.clone(), cur.clone(), cur.clone())
+    } else {
+        let qry = r.f32_tensor(&nm("attn_res_query.weight"))?;
+        let nq = if global { 3 } else { 1 };
+        let mut states: Vec<Vec<f32>> = Vec::with_capacity(blocks.len() + 1);
+        states.extend(blocks.iter().cloned());
+        states.push(cur.clone());
+        let mixed = r.mix_states(&states, &qry, nq);
+        if global {
+            (mixed[0].clone(), mixed[1].clone(), mixed[2].clone())
+        } else {
+            (mixed[0].clone(), mixed[0].clone(), mixed[0].clone())
+        }
+    };
+
+    if global {
+        let gq = r.f32_tensor(&nm("attn_q_inp_norm.weight"))?;
+        rms_norm_w(&mut in_q, &gq, eps);
+        let gk = r.f32_tensor(&nm("attn_k_inp_norm.weight"))?;
+        rms_norm_w(&mut in_k, &gk, eps);
+        let gv = r.f32_tensor(&nm("attn_v_inp_norm.weight"))?;
+        rms_norm_w(&mut in_v, &gv, eps);
+    } else {
+        let an = r.f32_tensor(&nm("attn_norm.weight"))?;
+        rms_norm_w(&mut in_q, &an, eps);
+        in_k = in_q.clone();
+        in_v = in_q.clone();
+    }
+
+    // ---- projections
+    let wq = r.load(&nm("attn_q.weight"), dq)?;
+    let wk = r.load(&nm("attn_k.weight"), dkv)?;
+    let wv = r.load(&nm("attn_v.weight"), dkv)?;
+    let wr = r.load(&nm("attn_rel.weight"), n_head * n_rel)?;
+    let mut q = wq.mv(&in_q);
+    let k0 = wk.mv(&in_k);
+    let v0 = wv.mv(&in_v);
+    let mut rel = wr.mv(&in_q);
+
+    let (kdyn, vdyn) = if global {
+        let kp = r.load(&nm("attn_k_conv_proj.weight"), s.shortconv_kernel as usize * n_kv)?;
+        let vp = r.load(&nm("attn_v_conv_proj.weight"), s.shortconv_kernel as usize * n_kv)?;
+        (Some(kp.mv(&in_k)), Some(vp.mv(&in_v)))
+    } else {
+        (None, None)
+    };
+
+    let mut k = convolve_step(
+        r,
+        &k0,
+        &nm("attn_k_conv.weight"),
+        kdyn.as_deref(),
+        dkv,
+        &mut st.k_hist,
+    )?;
+    let mut v = convolve_step(
+        r,
+        &v0,
+        &nm("attn_v_conv.weight"),
+        vdyn.as_deref(),
+        dkv,
+        &mut st.v_hist,
+    )?;
+
+    // ---- clip / normalise
+    let q_clip = r.f32_tensor(&nm("attn_q_clip.weight"))?;
+    for h in 0..n_head {
+        let row = &mut q[h * hd..(h + 1) * hd];
+        for c in 0..hd {
+            row[c] *= q_clip[h * hd + c];
+        }
+        clip_row(row, s.qk_clip_threshold);
+    }
+    for h in 0..n_kv {
+        clip_row(&mut k[h * hd..(h + 1) * hd], s.qk_clip_threshold);
+        rms_norm_plain(&mut v[h * hd..(h + 1) * hd], eps);
+    }
+    let rel_clip = r.f32_tensor(&nm("attn_rel_clip.weight"))?;
+    for h in 0..n_head {
+        let row = &mut rel[h * n_rel..(h + 1) * n_rel];
+        for c in 0..n_rel {
+            row[c] *= rel_clip[h * n_rel + c];
+        }
+        clip_row(row, s.rel_clip_threshold);
+    }
+    if global {
+        let tau = 1.0
+            + s.log_scaling_alpha
+                * (((pos as f32 + 1.0) / s.log_scaling_n_floor as f32).max(1.0)).ln();
+        for x in q.iter_mut() {
+            *x *= tau;
+        }
+        for x in rel.iter_mut() {
+            *x *= tau;
+        }
+    }
+    if trace_enabled() && trace_layers().contains(&il) {
+        trace(&format!("Qcur-{il}"), &q);
+        trace(&format!("Kcur-{il}"), &k);
+        trace(&format!("Vcur-{il}"), &v);
+        trace(&format!("Rcur-{il}"), &rel);
+    }
+
+    // ---- attention: the current K/V join the cache, then the query reads it
+    st.k.push(k);
+    st.v.push(v);
+    debug_assert_eq!(st.k.len(), pos + 1);
+
+    let w_sink = r.load(&nm("attn_sink_proj.weight"), n_head)?;
+    let rel_bias = r.f32_tensor(&nm("attn_rel_bias.weight"))?;
+    if rel_bias.len() != extent * n_rel {
+        bail!(
+            "inkling2 session: attn_rel_bias has {} elems, expected {extent}*{n_rel}",
+            rel_bias.len()
+        );
+    }
+    let sinks = w_sink.mv(&in_q);
+    let swa = s.sliding_window_pattern[il];
+    let kmin = if swa { pos.saturating_sub(window - 1) } else { 0 };
+    let mut attn = vec![0.0f32; dq];
+    for h in 0..n_head {
+        let kvh = h / head_group;
+        let qv = &q[h * hd..(h + 1) * hd];
+        let mut sc = Vec::with_capacity(pos - kmin + 2);
+        for kk in kmin..=pos {
+            let age = pos - kk;
+            let mut b = 0.0f32;
+            if age < extent {
+                b = dot(
+                    &rel_bias[age * n_rel..(age + 1) * n_rel],
+                    &rel[h * n_rel..(h + 1) * n_rel],
+                );
+            }
+            let raw = dot(qv, &st.k[kk][kvh * hd..(kvh + 1) * hd]);
+            sc.push(raw * inv_sqrt_hd + b);
+        }
+        sc.push(sinks[h]);
+        softmax(&mut sc);
+        sc.pop();
+        for (i, kk) in (kmin..=pos).enumerate() {
+            let p = sc[i];
+            if p == 0.0 {
+                continue;
+            }
+            for c in 0..hd {
+                attn[h * hd + c] += p * st.v[kk][kvh * hd + c];
+            }
+        }
+    }
+
+    // ---- output gate, projection, convolution
+    let w_gate = r.load(&nm("attn_gate.weight"), dq)?;
+    let gate = w_gate.mv(&in_q);
+    for i in 0..dq {
+        attn[i] *= InklingRef::sigmoid(gate[i]);
+    }
+    let wo = r.load(&nm("attn_output.weight"), d)?;
+    let wo_out = wo.mv(&attn);
+    cur = convolve_step(
+        r,
+        &wo_out,
+        &nm("attn_post_conv.weight"),
+        None,
+        d,
+        &mut st.a_hist,
+    )?;
+    if trace_enabled() && trace_layers().contains(&il) {
+        trace(&format!("attn_out-{il}"), &cur);
+    }
+
+    // ---- block residual rule
+    if il % block_size == 0 {
+        blocks.push(inp_sa);
+    } else {
+        for i in 0..d {
+            cur[i] += inp_sa[i];
+        }
+    }
+    if trace_enabled() && trace_layers().contains(&il) {
+        trace(&format!("ffn_inp-{il}"), &cur);
+    }
+
+    let ffn_inp = cur.clone();
+
+    // ---- MoE
+    let fq = r.f32_tensor(&nm("ffn_res_query.weight"))?;
+    let mut states: Vec<Vec<f32>> = Vec::with_capacity(blocks.len() + 1);
+    states.extend(blocks.iter().cloned());
+    states.push(cur.clone());
+    let mut mixed = r.mix_states(&states, &fq, 1)[0].clone();
+    let ffn_norm = r.f32_tensor(&nm("ffn_norm.weight"))?;
+    rms_norm_w(&mut mixed, &ffn_norm, eps);
+    let moe_out = r.moe(il, &mixed)?;
+    let conv = convolve_step(
+        r,
+        &moe_out,
+        &nm("ffn_post_conv.weight"),
+        None,
+        d,
+        &mut st.f_hist,
+    )?;
+    for i in 0..d {
+        cur[i] = ffn_inp[i] + conv[i];
+    }
+    if trace_enabled() && trace_layers().contains(&il) {
+        trace(&format!("l_out-{il}"), &cur);
+    }
+    Ok(cur)
+}
+
+/// Named checkpoints for a differential debug against the reference
+/// implementation. `INKLING2_TRACE=1` enables them, `INKLING2_TRACE_LAYERS`
+/// selects the layers (comma separated, default `0`).
+fn trace_enabled() -> bool {
+    std::env::var("INKLING2_TRACE").map(|v| v != "0").unwrap_or(false)
+}
+
+fn trace_layers() -> Vec<usize> {
+    std::env::var("INKLING2_TRACE_LAYERS")
+        .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
+        .unwrap_or_else(|_| vec![0])
+}
+
+fn trace(name: &str, v: &[f32]) {
+    if !trace_enabled() {
+        return;
+    }
+    let n = v.len();
+    if n == 0 {
+        println!("trace {name} n=0");
+        return;
+    }
+    let mut mn = f32::INFINITY;
+    let mut mx = f32::NEG_INFINITY;
+    let mut sum = 0.0f64;
+    let mut ss = 0.0f64;
+    for x in v {
+        mn = mn.min(*x);
+        mx = mx.max(*x);
+        sum += *x as f64;
+        ss += (*x as f64) * (*x as f64);
+    }
+    let head: Vec<String> = v.iter().take(8).map(|x| format!("{x:.4}")).collect();
+    println!(
+        "trace {name} n={n} first=[{}] mean={:.6} min={:.6} max={:.6} l2={:.6}",
+        head.join(","),
+        sum / n as f64,
+        mn,
+        mx,
+        ss.sqrt()
+    );
 }
 
 #[inline]

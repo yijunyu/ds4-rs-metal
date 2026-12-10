@@ -69,6 +69,15 @@ band above is still untested and still belongs to the served graph. The referenc
 recurrent state and refuses a prompt longer than the 1024-token window; the served graph must carry
 the KV and convolution state that this oracle does not.
 
+**Round 4 added the state** (record: `sim.json`, prediction: `predictions/round4.md`):
+`InklingSession` carries the per-layer K/V cache, the four convolution histories (K, V, the
+attention output and the MoE output, three tokens deep) and the current token's block snapshots.
+The five-token prefill is **bit-identical** (`cmp`) to the full-pass forward, and decoding the sixth
+token is **bit-identical** to the full pass on the six-token prefix; the five-token logits still
+match llama.cpp (argmax 220, cosine 0.999813, top-50 49/50). Each step reads 5,839,342,848 B and
+takes 5.24-5.41 s, so the reference now decodes one token at a time. The KPI is still **0.000**
+because the session is not served.
+
 ### M3 — served decode with the expert cache (KPI 0.1-1)
 
 - Route 8 of 384 experts, stream the missing ones through the existing cache, and keep the served

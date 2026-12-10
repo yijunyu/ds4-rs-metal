@@ -1,20 +1,25 @@
-//! Probe the Inkling-2 loader (campaign milestone M1).
+//! Probe the Inkling-2 loader (campaign milestone M1) and the reference graph
+//! (M2/M3): the full-pass forward and the one-token-at-a-time session.
 //!
 //! Prints the shape, vocabulary, and tensor totals the loader accepts, and
-//! refuses a partial shard set. This is the proof M1 asks for: the loader opens
-//! the five-shard set and accounts for every tensor before any decode graph
-//! exists. It never touches the GPU.
+//! refuses a partial shard set. `--forward` runs the full-pass graph over the
+//! given token ids; `--session` runs the same graph one token at a time with
+//! the KV cache and convolution histories, and can greedily decode further.
+//! No GPU is touched.
 //!
 //! usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N]
+//!        [--meta PREFIX] [--forward --tokens ID[,ID...]]
+//!        [--session --tokens ID[,ID...] [--steps N]] [--top N] [--logits-out PATH]
 //! exit 0 = opened; 2 = refused (the message says why).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
     eprintln!(
         "usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N] [--meta PREFIX] \
-         [--forward --tokens ID[,ID...]] [--top N] [--logits-out PATH]"
+         [--forward --tokens ID[,ID...]] [--session --tokens ID[,ID...] [--steps N]] \
+         [--top N] [--logits-out PATH]"
     );
     ExitCode::from(2)
 }
@@ -24,6 +29,8 @@ fn main() -> ExitCode {
     let mut expect_bytes: Option<u64> = None;
     let mut meta_prefix: Option<String> = None;
     let mut forward = false;
+    let mut session = false;
+    let mut steps: usize = 0;
     let mut tokens: Option<Vec<u32>> = None;
     let mut top: usize = 5;
     let mut logits_out: Option<PathBuf> = None;
@@ -31,6 +38,14 @@ fn main() -> ExitCode {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--forward" => forward = true,
+            "--session" => session = true,
+            "--steps" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(n) => steps = n,
+                None => {
+                    eprintln!("--steps needs a count");
+                    return usage();
+                }
+            },
             "--tokens" => match args.next() {
                 Some(list) => match list
                     .split(',')
@@ -94,6 +109,14 @@ fn main() -> ExitCode {
     let Some(path) = path else {
         return usage();
     };
+    if forward && session {
+        eprintln!("--forward and --session are exclusive");
+        return usage();
+    }
+    if steps > 0 && !session {
+        eprintln!("--steps needs --session");
+        return usage();
+    }
 
     let model = match ds4_metal::inkling2::InklingModel::open(&path) {
         Ok(m) => m,
@@ -155,13 +178,13 @@ fn main() -> ExitCode {
         }
     }
     if forward {
-        let Some(ids) = tokens else {
+        let Some(ids) = tokens.as_ref() else {
             eprintln!("--forward needs --tokens");
             return usage();
         };
         let fw = ds4_metal::inkling2_forward::InklingRef::new(&model);
         let t0 = std::time::Instant::now();
-        let logits = match fw.forward(&ids) {
+        let logits = match fw.forward(ids) {
             Ok(l) => l,
             Err(e) => {
                 eprintln!("forward failed: {e:#}");
@@ -169,43 +192,123 @@ fn main() -> ExitCode {
             }
         };
         let dt = t0.elapsed();
-        let mut order: Vec<usize> = (0..logits.len()).collect();
-        order.sort_by(|&a, &b| {
-            logits[b]
-                .partial_cmp(&logits[a])
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.cmp(&b))
-        });
         println!(
             "forward    {} token(s), {:.3} s, {} B of weights touched",
             ids.len(),
             dt.as_secs_f64(),
             fw.bytes_read()
         );
-        println!("token      {}", order[0]);
-        for (rank, &i) in order.iter().take(top).enumerate() {
-            println!("top        {rank}: id {i}, logit {:.6}", logits[i]);
+        print_top(&logits, top);
+        if let Some(p) = &logits_out {
+            if let Err(e) = save_logits(p, &logits) {
+                eprintln!("{e}");
+                return ExitCode::from(1);
+            }
         }
-        if let Some(p) = logits_out {
-            use std::io::Write;
-            match std::fs::File::create(&p) {
-                Ok(mut f) => {
-                    let bytes: Vec<u8> = logits.iter().flat_map(|v| v.to_le_bytes()).collect();
-                    if let Err(e) = f.write_all(&bytes) {
-                        eprintln!("writing {}: {e}", p.display());
-                        return ExitCode::from(1);
-                    }
-                    println!("logits     {} floats -> {}", logits.len(), p.display());
-                }
+    }
+    if session {
+        let Some(ids) = tokens.as_ref() else {
+            eprintln!("--session needs --tokens");
+            return usage();
+        };
+        let fw = ds4_metal::inkling2_forward::InklingRef::new(&model);
+        let mut sess = fw.session();
+        let mut last: Vec<f32> = Vec::new();
+        let mut prev_bytes = 0u64;
+        for (i, &t) in ids.iter().enumerate() {
+            let t0 = std::time::Instant::now();
+            last = match sess.decode(t) {
+                Ok(l) => l,
                 Err(e) => {
-                    eprintln!("creating {}: {e}", p.display());
+                    eprintln!("session prefill failed: {e:#}");
                     return ExitCode::from(1);
                 }
+            };
+            let dt = t0.elapsed();
+            let bytes = sess.bytes_read();
+            println!(
+                "prefill    {i}: token {t}, argmax {}, {:.3} s, {} B (+{})",
+                argmax(&last),
+                dt.as_secs_f64(),
+                bytes,
+                bytes - prev_bytes
+            );
+            prev_bytes = bytes;
+        }
+        for step in 0..steps {
+            let next = argmax(&last) as u32;
+            let t0 = std::time::Instant::now();
+            last = match sess.decode(next) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("session decode failed: {e:#}");
+                    return ExitCode::from(1);
+                }
+            };
+            let dt = t0.elapsed();
+            let bytes = sess.bytes_read();
+            println!(
+                "decode     {step}: token {next}, argmax {}, {:.3} s, {} B (+{})",
+                argmax(&last),
+                dt.as_secs_f64(),
+                bytes,
+                bytes - prev_bytes
+            );
+            prev_bytes = bytes;
+        }
+        println!(
+            "session    {} prefill + {} decode, pos {}",
+            ids.len(),
+            steps,
+            sess.pos()
+        );
+        print_top(&last, top);
+        if let Some(p) = &logits_out {
+            if let Err(e) = save_logits(p, &last) {
+                eprintln!("{e}");
+                return ExitCode::from(1);
             }
         }
     }
     println!("ok");
     ExitCode::SUCCESS
+}
+
+fn argmax(v: &[f32]) -> usize {
+    let mut best = 0usize;
+    for i in 1..v.len() {
+        if v[i] > v[best] {
+            best = i;
+        }
+    }
+    best
+}
+
+fn print_top(logits: &[f32], top: usize) {
+    if logits.is_empty() {
+        return;
+    }
+    let mut order: Vec<usize> = (0..logits.len()).collect();
+    order.sort_by(|&a, &b| {
+        logits[b]
+            .partial_cmp(&logits[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(&b))
+    });
+    println!("token      {}", order[0]);
+    for (rank, &i) in order.iter().take(top).enumerate() {
+        println!("top        {rank}: id {i}, logit {:.6}", logits[i]);
+    }
+}
+
+fn save_logits(p: &Path, logits: &[f32]) -> Result<(), String> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(p).map_err(|e| format!("creating {}: {e}", p.display()))?;
+    let bytes: Vec<u8> = logits.iter().flat_map(|v| v.to_le_bytes()).collect();
+    f.write_all(&bytes)
+        .map_err(|e| format!("writing {}: {e}", p.display()))?;
+    println!("logits     {} floats -> {}", logits.len(), p.display());
+    Ok(())
 }
 
 fn usage_text() -> String {
@@ -214,6 +317,7 @@ fn usage_text() -> String {
      Resolves a split GGUF set, reads the `inkling2.*` shape, builds the\n\
      vocabulary from shard 0, and checks every tensor the shape requires.\n\
      Prints the totals and exits 0; a partial or malformed set exits 2.\n\
-     No GPU is touched."
+     --forward runs the full-pass graph over --tokens; --session runs it one\n\
+     token at a time and decodes --steps greedy tokens. No GPU is touched."
         .to_string()
 }
