@@ -114,6 +114,13 @@ over 133 positions (5 prefill + 128 decodes) the 8-slot rate is 36.4%, 32-slot 6
 sample said 0.93), and the distinct set per layer is 78-250 (median 146). The M3 band's cache input
 is the 96-slot 0.72 GB/token at the protocol's generated length.
 
+**The CPU prefill's floor (round 9)** (record: `sim.json`, prediction: `predictions/round9.md`):
+the full-pass 32-token prefill read **139,007,805,696 B in 131.3 s** (1.059 GB/s). The 1019-token
+protocol's logical expert read is **3.93 TB**: **1.03 h** at that rate and **4.47 h** at the
+single-stream drive. Neither fits a served request, so the CPU session cannot be the served route;
+the Metal port is the only one. The round's byte witness was falsified (139.0 GB against the
+predicted 126-133) by a **10.53 GB per-token non-expert charge** the prefill budget missed.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

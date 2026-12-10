@@ -699,12 +699,76 @@
             "domain": "inkling2-stream",
             "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The trace used the round-4 session on a five-token prompt plus 128 greedy decodes.",
             "policy": "deepseek/deepseek-v4.1-flash-free",
-            "round": 8
-          },
-          "source": "prospective",
-          "scope": "domain"
-        }
-      ]
+ "round": 8
+ },
+ "source": "prospective",
+ "scope": "domain"
+ },
+ {
+ "action": "measured the full-pass 32-token prefill (the 5-token prompt plus the first 27 greedy tokens of the round-8 chain) and extrapolated the 1019-token protocol's prefill floor; no engine change",
+ "rationale": "the plan has been treating the CPU session as the served proxy without pricing its prefill. Round 6 fixed the per-token expert stream at 3,848,601,600 B; a prefill pays it per prompt token. The frozen protocol's 1019-token prompt is the reader's own protocol, so this is the first number that decides whether any CPU session can serve it",
+ "predicted": {
+ "basis": "the session's steady expert stream is 3,848,601,600 B/token; the dense arm 5,318,291,232 B once; the row 2,592 B/token; the 32-token full pass therefore reads 128.5 GB, and the 1019-token logical read is 3.93 TB",
+ "claim": "0.000: the 32-token prefill reads 126-133 GB, the 1019-token prefill is at least one hour at the measured rate, and the served arm keeps refusing",
+ "direction": "flat",
+ "falsifiers": [
+ "F1 the 32-token prefill's bytes fall outside 126-133 GB",
+ "F2 the extrapolated 1019-token lower bound is below one hour",
+ "F3 the reader exits non-zero or returns a non-zero rate",
+ "F4 the run exceeds the budget and no byte count exists"
+ ],
+ "magnitude": 0,
+ "metric": "served_decode_tok_s",
+ "witnesses": {
+ "W1": "the 32-token full pass reports 126-133 GB of weights touched",
+ "W2": "1019 x 3,848,601,600 + 5,318,291,232 B extrapolates to >= 1 h",
+ "W3": "the frozen reader returns 0.000 with exit 0"
+ }
+ },
+ "observed": {
+ "delta": 0.0,
+ "measured": {
+ "forward_32_s": 131.253,
+ "forward_32_bytes": 139007805696,
+ "forward_32_token": 154552,
+ "predicted_forward_32_bytes": 128473625376,
+ "per_token_extra_bytes": 10534180320,
+ "measured_rate_bps": 1059000000,
+ "logical_1019_bytes": 3927043321632,
+ "extrapolated_1019_s_at_measured": 3708,
+ "extrapolated_1019_h_at_measured": 1.03,
+ "extrapolated_1019_h_at_drive_244mbs": 4.47,
+ "reader_outcome": "0.000, exit 0"
+ },
+ "observed_not_claimed": [
+ "the 10,534,180,320 B gap above the predicted 128,473,625,376 B is the full pass's per-token non-expert charges; the prediction's 0.6 GB estimate under-counted them, so W1 is recorded unrealised",
+ "the 1019-token extrapolation uses the 32-token run's 1.059 GB/s and the single-stream 244 MB/s; the real prefill's rate over the 190 GB expert set, whose page cache does not fit the host, is unmeasured",
+ "the one-hour W2 margin is thin (about three minutes over the threshold at the measured rate); the 4.47 h drive bound is the robust number",
+ "the measurement is a full-pass batch, not the served graph; it prices the stream the served graph must also pay, not the graph itself",
+ "no served path or engine change; the KPI stays 0.000"
+ ],
+ "realised": [
+ "W2: the 1019-token logical read is 3,927,043,321,632 B, which is 1.03 h at the measured 1.059 GB/s and 4.47 h at the drive rate - at least one hour",
+ "W3: the frozen reader returned 0.000 with exit 0",
+ "F3 and F4 were not triggered"
+ ],
+ "unrealised": [
+ "W1: the 32-token prefill read 139,007,805,696 B, 6.0 GB above the 126-133 GB band. The full pass's per-token non-expert charge is 10,534,180,320 B, not the predicted 0.6 GB; the budget missed it."
+ ],
+ "verdict": "partial"
+ },
+ "provenance": {
+ "domain": "inkling2-stream",
+ "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The 32-token prefix is the 5-token prompt plus the first 27 greedy tokens of the round-8 chain.",
+ "host": "ultrahub",
+ "lease_until": "2026-12-11T00:09:23Z",
+ "policy": "deepseek/deepseek-v4.1-flash-free",
+ "round": 9
+ },
+ "source": "prospective",
+ "scope": "domain"
+ }
+ ]
     }
   ]
 }
