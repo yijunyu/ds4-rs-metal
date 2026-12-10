@@ -108,6 +108,12 @@ reads; the 5+1 run's 2.72-3.34 s and the recheck's 3.18-6.53 s do not beat the c
 3.96-4.15 s. The byte lever is real on the logical read; the time lever is not demonstrated with
 f32 residency on this host. A GPU cache would not have this page-cache interaction.
 
+**At the protocol length (round 8)** (record: `sim.json`, prediction: `predictions/round8.md`):
+over 133 positions (5 prefill + 128 decodes) the 8-slot rate is 36.4%, 32-slot 62.0%, **96-slot
+81.2%**, 128-slot 83.8%; the implied expert read at 96 slots is **0.72 GB/token** (the 69-position
+sample said 0.93), and the distinct set per layer is 78-250 (median 146). The M3 band's cache input
+is the 96-slot 0.72 GB/token at the protocol's generated length.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

@@ -618,6 +618,91 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "extended the expert trace to 133 positions (5 prefill + 128 greedy decodes, the frozen protocol's generated length) with the expert cache off, and re-estimated the per-layer LRU hit rate; no engine change",
+          "rationale": "round 5's 69 positions were half the protocol's 128 decodes. The hit rate is a property of the router's stream, not of the cache, so 133 positions is a longer sample of the same quantity at the length M3 must serve",
+          "predicted": {
+            "basis": "the 69-position trace at 8 slots was 38.4%, with 61.7% at 32 and 75.8% at 96; 133 positions is a longer sample; the trace is count-based, independent of the clock and the page cache",
+            "claim": "0.000: the 8-slot hit rate over 133 positions is 30-45% and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the trace is missing, short, or has a row count other than 133 x 48",
+              "F2 an expert id is >= 384",
+              "F3 the 8-slot hit rate falls outside 30-45% -> the 69-position sample was not representative",
+              "F4 the reader exits 3, or reports a rate above 0"
+            ],
+            "magnitude": 0,
+            "metric": "single-stream served decode tok/s, Inkling-2-Small on the ds4 engine",
+            "witnesses": {
+              "W1": "the trace has 133 positions x 48 layers x 8 ids, every id < 384",
+              "W2": "the 8-slot per-layer LRU hit rate over the trace is 30-45% (point estimate ~38%)",
+              "W3": "the frozen KPI reader still returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "kpi_tok_s": 0.0,
+              "reader_outcome": "0.000, exit 0",
+              "trace_rows": 6384,
+              "trace_positions": 133,
+              "trace_layers": 48,
+              "ids_per_row": 8,
+              "max_expert_id": 383,
+              "distinct_per_layer": {
+                "min": 78,
+                "median": 146,
+                "max": 250
+              },
+              "hit_rate_by_slots": {
+                "8": 0.364,
+                "32": 0.62,
+                "96": 0.812,
+                "128": 0.838
+              },
+              "hit_rate_8_per_layer": {
+                "min": 0.105,
+                "median": 0.354,
+                "max": 0.595
+              },
+              "implied_expert_gb_per_token": {
+                "8": 2.45,
+                "32": 1.46,
+                "96": 0.72,
+                "128": 0.62
+              },
+              "trace_run_s": 826.77,
+              "trace_step_bytes": 3848604192,
+              "previous_69_position_rates": {
+                "8": 0.384,
+                "32": 0.617,
+                "96": 0.758
+              }
+            },
+            "observed_not_claimed": [
+              "the session ran with `--expert-cache 0`; the hit rates are the offline simulator's over the router's selection stream, not a live cache's",
+              "the prompt is the five-token one; the frozen protocol's 1019-token prompt may route differently, but the 128 generated tokens match its generation length",
+              "the session's tokens are a greedy chain from that prompt, not the frozen fixture's continuation",
+              "no engine change and no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: the trace has 6,384 rows = 133 positions x 48 layers, eight ids per row, max id 383 < 384",
+              "W2: the 8-slot hit rate over 133 positions is 36.4% (band 30-45%)",
+              "W3: the frozen reader returned 0.000 with exit 0",
+              "F1-F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The trace used the round-4 session on a five-token prompt plus 128 greedy decodes.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 8
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
