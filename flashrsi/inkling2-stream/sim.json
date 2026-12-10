@@ -1086,6 +1086,73 @@
  },
  "source": "prospective",
  "scope": "domain"
+ },
+ {
+ "action": "added the IQ4_XS 136-byte matvec kernel and a `--metal-iq4` dequant debug mode; the first FFN attempt on layer 40 was wrong (0.948), traced to the shared f16_to_f32's subnormal construction; fixed, the IQ4_XS dequant is bit-exact and the FFN matches",
+ "rationale": "round 14's census found layers 40-47 carry IQ4_XS down tensors, the one expert type still without a GPU kernel. Layer 40 is also the first target for round 14's IQ2_S gate/up kernel (its exact type was left open). This round closes both",
+ "predicted": {
+ "basis": "the IQ4_XS 136-byte block (the scales' 6-bit ls, the kvalues_iq4nl table, the low/high nibbles); the CPU dequant is the forward's verified path; the gu is the round-14 IQ2_S kernel's first real target, and the SITU is round-12-verified",
+ "claim": "0.000: layer 40's gate/up matvec and its full FFN with the IQ4_XS down match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
+ "direction": "flat",
+ "falsifiers": [
+ "F1 the gate/up matvec max |diff| > 1e-2 or cosine < 0.99999",
+ "F2 the FFN max |diff| > 1e-2 or cosine < 0.99999",
+ "F3 the chosen layer's down is not IQ4_XS or the gate/up is neither type",
+ "F4 the reader exits non-zero or returns a non-zero rate"
+ ],
+ "magnitude": 0,
+ "metric": "served_decode_tok_s",
+ "witnesses": {
+ "W1": "the gate/up matvec matches within 1e-3 and cosine >= 0.999999",
+ "W2": "the full expert FFN with the IQ4_XS down matches within 1e-3 and cosine >= 0.999999",
+ "W3": "the frozen reader returns 0.000 with exit 0"
+ }
+ },
+ "observed": {
+ "delta": 0.0,
+ "measured": {
+ "layer": 40,
+ "gu_type": "IQ2_S",
+ "dn_type": "IQ4_XS",
+ "gu_max_abs_diff": 1.073e-6,
+ "situ_max_abs_diff": 3.099e-6,
+ "ffn_max_abs_diff": 1.848e-6,
+ "ffn_cosine": 1.0,
+ "cpu_s": 0.046,
+ "gpu_s": 0.006,
+ "first_attempt_ffn_max": 9.484e-1,
+ "first_attempt_ffn_cosine": 0.695316769,
+ "dequant_debug_max": 0.0,
+ "reader_outcome": "0.000, exit 0"
+ },
+ "observed_not_claimed": [
+ "layer 40's gate/up is IQ2_S, not the IQ2_XXS the census printed for layers 0-39: it is the first real target of round 14's IQ2_S kernel, which now matches at 1.073e-6",
+ "the first FFN attempt failed at 0.948/cosine 0.695. The debug mode showed the GPU's IQ4_XS values uniformly ~160x smaller than the CPU's: the shared f16_to_f32 added the implicit 1 to subnormal f16s. The IQ4_XS's d values are subnormal; the IQ2_XXS/IQ3_XXS/IQ2_S d values are normal, so the bug was latent since round 10",
+ "after the fix the IQ4_XS block dequantises bit-exactly (max 0.000e0) and the FFN matches; the first attempt's failure is recorded, not hidden",
+ "one expert (0), one layer (40), the synthetic sin(0.017 i) vector; the attention, the convolution and the served graph are absent",
+ "the GPU time is three dispatches, not a served rate",
+ "no served path; the KPI stays 0.000"
+ ],
+ "realised": [
+ "W1: layer 40's IQ2_S gate/up matvec matches at max |diff| 1.073e-6 and cosine 1.000000000",
+ "W2: the full expert FFN with the IQ4_XS down matches at max |diff| 1.848e-6 and cosine 1.000000000; the SITU intermediate at 3.099e-6",
+ "W3: the frozen reader returned 0.000 with exit 0",
+ "the IQ4_XS dequant debug: max |gpu-cpu| 0.000e0",
+ "F1, F2, F3 and F4 were not triggered"
+ ],
+ "unrealised": [],
+ "verdict": "no-effect"
+ },
+ "provenance": {
+ "domain": "inkling2-stream",
+ "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's FFN check is layer 40 expert 0 with the synthetic sin(0.017 i) vector.",
+ "host": "ultrahub",
+ "lease_until": "2026-12-11T00:09:23Z",
+ "policy": "deepseek/deepseek-v4.1-flash-free",
+ "round": 15
+ },
+ "source": "prospective",
+ "scope": "domain"
  }
  ]
     }

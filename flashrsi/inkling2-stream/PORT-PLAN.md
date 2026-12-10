@@ -159,6 +159,16 @@ unexercised by the subject model. The layer-5 (global) FFN matched with the actu
 **1.967e-6, cosine 1.000000000**. The prediction's IQ2_S witnesses are recorded unrealised; the
 next type to port is the **IQ4_XS down for the last 8 layers**.
 
+**The IQ4_XS down, and a latent f16 bug (round 15)** (record: `sim.json`, prediction:
+`predictions/round15.md`): layer 40's gate/up is **IQ2_S** - the first real target of round 14's
+kernel, which matches at 1.073e-6 - and its down is IQ4_XS. The first FFN attempt failed at
+0.948/cosine 0.695; the new `--metal-iq4` debug showed the GPU's values uniformly ~160x small, i.e.
+the shared `f16_to_f32` added the implicit 1 to **subnormal** f16s. The IQ4_XS's `d` values are
+subnormal; the IQ2_XXS/IQ3_XXS/IQ2_S `d` values are normal, so the bug was latent since round 10.
+Fixed, the IQ4_XS block dequantises **bit-exactly** (max 0.000e0) and the FFN matches at
+**1.848e-6, cosine 1.000000000**. All 48 layers' experts now have GPU kernels: the gate/up
+IQ2_XXS/IQ2_S, the down IQ3_XXS/IQ4_XS.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

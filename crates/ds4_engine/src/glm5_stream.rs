@@ -190,6 +190,11 @@ pub fn iq2s_grid() -> &'static [u64; 1024] {
     iq2s_grid_tbl()
 }
 
+/// IQ4_NL's 16 int8 values, for a GPU port to upload as constant data.
+pub fn iq4nl_values() -> &'static [i8; 16] {
+    &KVALUES_IQ4NL_RAW
+}
+
 /// ggml ksigns table (128 × u8) — sign-bit lookup shared by IQ2_XXS/IQ3_XXS.
 pub fn iq_ksigns() -> &'static [u8; 128] {
     &KSIGNS_IQ2XS_RAW

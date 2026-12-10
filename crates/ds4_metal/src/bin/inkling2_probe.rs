@@ -34,7 +34,17 @@ static inline float f16_to_f32(ushort bits) {
     uint mant = bits & 0x3ffu;
     uint f32bits;
     if (exp == 0u) {
-        f32bits = (mant == 0u) ? (sign << 31) : ((sign << 31) | (103u << 23) | (mant << 13));
+        if (mant == 0u) {
+            f32bits = sign << 31;
+        } else {
+            uint e = 0u;
+            uint m = mant;
+            while ((m & 0x400u) == 0u) {
+                m <<= 1;
+                e += 1u;
+            }
+            f32bits = (sign << 31) | ((113u - e) << 23) | ((m & 0x3ffu) << 13);
+        }
     } else if (exp == 31u) {
         f32bits = (sign << 31) | (255u << 23) | (mant << 13);
     } else {
@@ -202,7 +212,17 @@ static inline float f16_to_f32(ushort bits) {
     uint mant = bits & 0x3ffu;
     uint f32bits;
     if (exp == 0u) {
-        f32bits = (mant == 0u) ? (sign << 31) : ((sign << 31) | (103u << 23) | (mant << 13));
+        if (mant == 0u) {
+            f32bits = sign << 31;
+        } else {
+            uint e = 0u;
+            uint m = mant;
+            while ((m & 0x400u) == 0u) {
+                m <<= 1;
+                e += 1u;
+            }
+            f32bits = (sign << 31) | ((113u - e) << 23) | ((m & 0x3ffu) << 13);
+        }
     } else if (exp == 31u) {
         f32bits = (sign << 31) | (255u << 23) | (mant << 13);
     } else {
@@ -360,6 +380,65 @@ kernel void expert_matvec_iq2s(device const uchar* w [[buffer(0)]],
         }
     }
     out[gid] = acc;
+}
+
+kernel void expert_matvec_iq4xs(device const uchar* w [[buffer(0)]],
+                                constant float* x [[buffer(1)]],
+                                constant float* kv [[buffer(2)]],
+                                device float* out [[buffer(3)]],
+                                constant uint& rows [[buffer(4)]],
+                                constant uint& blocks_per_row [[buffer(5)]],
+                                uint gid [[thread_position_in_grid]]) {
+    if (gid >= rows) {
+        return;
+    }
+    device const uchar* rw = w + (ulong)gid * (ulong)blocks_per_row * 136ul;
+    float acc = 0.0f;
+    for (uint b = 0; b < blocks_per_row; ++b) {
+        device const uchar* blk = rw + (ulong)b * 136ul;
+        ushort h = (ushort)blk[0] | ((ushort)blk[1] << 8);
+        float d = f16_to_f32(h);
+        ushort sh = (ushort)blk[2] | ((ushort)blk[3] << 8);
+        for (uint ib = 0; ib < 8; ++ib) {
+            uint sl = blk[4u + ib / 2u];
+            uint ls = (uint)((sl >> (4u * (ib % 2u))) & 0x0fu) | ((((uint)sh >> (2u * ib)) & 3u) << 4);
+            float dl = d * float((int)ls - 32);
+            uint qbase = 8u + ib * 16u;
+            uint vb = b * 256u + ib * 32u;
+            for (uint j = 0; j < 16; ++j) {
+                uchar q = blk[qbase + j];
+                float v_lo = dl * kv[q & 0x0fu];
+                float v_hi = dl * kv[q >> 4];
+                acc += v_lo * x[vb + j];
+                acc += v_hi * x[vb + 16u + j];
+            }
+        }
+    }
+    out[gid] = acc;
+}
+
+kernel void dequant_iq4xs(device const uchar* w [[buffer(0)]],
+                          constant float* kv [[buffer(1)]],
+                          device float* out [[buffer(2)]],
+                          constant uint& n_blocks [[buffer(3)]],
+                          uint gid [[thread_position_in_grid]]) {
+    uint blk = gid >> 8;
+    if (blk >= n_blocks) {
+        return;
+    }
+    uint vi = gid & 255u;
+    uint ib = vi >> 5;
+    uint j = vi & 31u;
+    device const uchar* b = w + (ulong)blk * 136ul;
+    ushort h = (ushort)b[0] | ((ushort)b[1] << 8);
+    float d = f16_to_f32(h);
+    ushort sh = (ushort)b[2] | ((ushort)b[3] << 8);
+    uint sl = b[4u + ib / 2u];
+    uint ls = (uint)((sl >> (4u * (ib % 2u))) & 0x0fu) | ((((uint)sh >> (2u * ib)) & 3u) << 4);
+    float dl = d * float((int)ls - 32);
+    uchar q = b[8u + ib * 16u + (j & 15u)];
+    float v = (j < 16u) ? kv[q & 0x0fu] : kv[q >> 4];
+    out[gid] = dl * v;
 }
 "#;
 
@@ -536,9 +615,11 @@ fn metal_ffn_run(
     ensure!(
         matches!(
             dn_tt,
-            ds4_engine::gguf::GgmlType::IQ2_XXS | ds4_engine::gguf::GgmlType::IQ3_XXS
+            ds4_engine::gguf::GgmlType::IQ2_XXS
+                | ds4_engine::gguf::GgmlType::IQ3_XXS
+                | ds4_engine::gguf::GgmlType::IQ4_XS
         ),
-        "{dn_name} is {dn_tt:?}; this kernel ports IQ2_XXS and IQ3_XXS"
+        "{dn_name} is {dn_tt:?}; this path needs IQ2_XXS, IQ3_XXS or IQ4_XS"
     );
     let dn_ts = dn_tt.type_size();
     let dn_bs = dn_tt.block_size();
@@ -641,6 +722,12 @@ fn metal_ffn_run(
     let iq2s_pso = device
         .new_compute_pipeline_state_with_function(&iq2s_fn)
         .map_err(|e| anyhow!("iq2s pipeline build failed: {e}"))?;
+    let iq4_fn = lib
+        .get_function("expert_matvec_iq4xs", None)
+        .map_err(|e| anyhow!("expert_matvec_iq4xs lookup failed: {e}"))?;
+    let iq4_pso = device
+        .new_compute_pipeline_state_with_function(&iq4_fn)
+        .map_err(|e| anyhow!("iq4xs pipeline build failed: {e}"))?;
 
     let shared = metal::MTLResourceOptions::StorageModeShared;
     let gu_buf = unsafe {
@@ -683,6 +770,17 @@ fn metal_ffn_run(
         device.new_buffer_with_data(
             iq2s_grid.as_ptr() as *const _,
             (iq2s_grid.len() * std::mem::size_of::<u64>()) as u64,
+            shared,
+        )
+    };
+    let iq4_values: Vec<f32> = ds4_engine::glm5_stream::iq4nl_values()
+        .iter()
+        .map(|&v| v as f32)
+        .collect();
+    let kv_buf = unsafe {
+        device.new_buffer_with_data(
+            iq4_values.as_ptr() as *const _,
+            (iq4_values.len() * std::mem::size_of::<f32>()) as u64,
             shared,
         )
     };
@@ -736,19 +834,30 @@ fn metal_ffn_run(
     enc.end_encoding();
 
     let dn_is_iq3 = matches!(dn_tt, ds4_engine::gguf::GgmlType::IQ3_XXS);
-    let dn_pso = if dn_is_iq3 { &iq3_pso } else { &mv_pso };
-    let dn_grid_buf = if dn_is_iq3 { &iq3_grid_buf } else { &grid_buf };
-    let enc = cmd.new_compute_command_encoder();
-    enc.set_compute_pipeline_state(dn_pso);
-    enc.set_buffer(0, Some(&dn_buf), 0);
-    enc.set_buffer(1, Some(&h_buf), 0);
-    enc.set_buffer(2, Some(dn_grid_buf), 0);
-    enc.set_buffer(3, Some(&ksigns_buf), 0);
-    enc.set_buffer(4, Some(&y_buf), 0);
-    let dn_rows_u32 = dn_rows as u32;
+    let dn_is_iq4 = matches!(dn_tt, ds4_engine::gguf::GgmlType::IQ4_XS);
+    let dn_rows_u32 = d as u32;
     let dn_bpr_u32 = dn_bpr as u32;
-    enc.set_bytes(5, 4, &dn_rows_u32 as *const u32 as *const _);
-    enc.set_bytes(6, 4, &dn_bpr_u32 as *const u32 as *const _);
+    let enc = cmd.new_compute_command_encoder();
+    if dn_is_iq4 {
+        enc.set_compute_pipeline_state(&iq4_pso);
+        enc.set_buffer(0, Some(&dn_buf), 0);
+        enc.set_buffer(1, Some(&h_buf), 0);
+        enc.set_buffer(2, Some(&kv_buf), 0);
+        enc.set_buffer(3, Some(&y_buf), 0);
+        enc.set_bytes(4, 4, &dn_rows_u32 as *const u32 as *const _);
+        enc.set_bytes(5, 4, &dn_bpr_u32 as *const u32 as *const _);
+    } else {
+        let dn_pso = if dn_is_iq3 { &iq3_pso } else { &mv_pso };
+        let dn_grid_buf = if dn_is_iq3 { &iq3_grid_buf } else { &grid_buf };
+        enc.set_compute_pipeline_state(dn_pso);
+        enc.set_buffer(0, Some(&dn_buf), 0);
+        enc.set_buffer(1, Some(&h_buf), 0);
+        enc.set_buffer(2, Some(dn_grid_buf), 0);
+        enc.set_buffer(3, Some(&ksigns_buf), 0);
+        enc.set_buffer(4, Some(&y_buf), 0);
+        enc.set_bytes(5, 4, &dn_rows_u32 as *const u32 as *const _);
+        enc.set_bytes(6, 4, &dn_bpr_u32 as *const u32 as *const _);
+    }
     let groups = (dn_rows as u64 + tg - 1) / tg;
     enc.dispatch_thread_groups(
         metal::MTLSize::new(groups, 1, 1),
@@ -763,6 +872,12 @@ fn metal_ffn_run(
 
     let out = unsafe { std::slice::from_raw_parts(y_buf.contents() as *const f32, dn_rows) };
     let g_gpu = unsafe { std::slice::from_raw_parts(g_buf.contents() as *const f32, gu_rows) };
+    let h_gpu = unsafe { std::slice::from_raw_parts(h_buf.contents() as *const f32, dexp) };
+    let h_max = h
+        .iter()
+        .zip(h_gpu.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
     let mut g_max = 0.0f32;
     let mut g_dot = 0.0f64;
     let mut g_na = 0.0f64;
@@ -789,6 +904,7 @@ fn metal_ffn_run(
         "expert ffn {layer}/{expert}: gu {gu_rows}x{d} ({gu_tt:?}), situ {dexp}, down {dn_rows}x{dexp} ({dn_tt:?})"
     );
     println!("gu matvec  max|gpu-cpu| {g_max:.3e}, cosine {g_cos:.9}");
+    println!("situ h     max|gpu-cpu| {h_max:.3e}");
     println!(
         "ffn        max|gpu-cpu| {max:.3e}, cosine {cosine:.9} (cpu {cpu_s:.3} s, gpu {gpu_s:.3} s)"
     );
@@ -1144,6 +1260,76 @@ fn metal_moe_run(
     Ok(())
 }
 
+fn metal_iq4_run(
+    model: &ds4_metal::inkling2::InklingModel,
+    layer: usize,
+    expert: usize,
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, ensure};
+    let s = model.shape();
+    ensure!(layer < s.n_layer as usize, "layer {layer} outside 0..{}", s.n_layer);
+    let dn_name = format!("blk.{layer}.ffn_down_exps.weight");
+    let (db, dt, _dn) = model.shards().raw_expert(&dn_name, expert, s.n_expert as usize)?;
+    ensure!(
+        matches!(dt, ds4_engine::gguf::GgmlType::IQ4_XS),
+        "{dn_name} is {dt:?}; this debug needs IQ4_XS"
+    );
+    ensure!(db.len() >= 136, "{dn_name}: {} B < 136", db.len());
+    let cpu = ds4_engine::glm5_stream::dequant_blocks(dt, &db[..136], 256)?;
+    ensure!(cpu.len() == 256, "cpu length {}", cpu.len());
+
+    let device = metal::Device::system_default().ok_or_else(|| anyhow!("no Metal device"))?;
+    let options = metal::CompileOptions::new();
+    let lib = device
+        .new_library_with_source(MATVEC_MSL, &options)
+        .map_err(|e| anyhow!("MSL compile failed: {e}"))?;
+    let func = lib
+        .get_function("dequant_iq4xs", None)
+        .map_err(|e| anyhow!("dequant_iq4xs lookup: {e}"))?;
+    let pso = device
+        .new_compute_pipeline_state_with_function(&func)
+        .map_err(|e| anyhow!("dequant pso: {e}"))?;
+    let shared = metal::MTLResourceOptions::StorageModeShared;
+    let kv: Vec<f32> = ds4_engine::glm5_stream::iq4nl_values()
+        .iter()
+        .map(|&v| v as f32)
+        .collect();
+    let w_buf = unsafe {
+        device.new_buffer_with_data(db.as_ptr() as *const _, 136u64, shared)
+    };
+    let kv_buf = unsafe {
+        device.new_buffer_with_data(kv.as_ptr() as *const _, (kv.len() * 4) as u64, shared)
+    };
+    let out_buf = device.new_buffer(256 * 4, shared);
+    let n_blocks: u32 = 1;
+    let queue = device.new_command_queue();
+    let cmd = queue.new_command_buffer();
+    let enc = cmd.new_compute_command_encoder();
+    enc.set_compute_pipeline_state(&pso);
+    enc.set_buffer(0, Some(&w_buf), 0);
+    enc.set_buffer(1, Some(&kv_buf), 0);
+    enc.set_buffer(2, Some(&out_buf), 0);
+    enc.set_bytes(3, 4, &n_blocks as *const u32 as *const _);
+    enc.dispatch_thread_groups(
+        metal::MTLSize::new(1, 1, 1),
+        metal::MTLSize::new(256, 1, 1),
+    );
+    enc.end_encoding();
+    cmd.commit();
+    cmd.wait_until_completed();
+    let out = unsafe { std::slice::from_raw_parts(out_buf.contents() as *const f32, 256) };
+    let mut max = 0.0f32;
+    for (&a, &b) in cpu.iter().zip(out.iter()) {
+        max = max.max((a - b).abs());
+    }
+    let vals = |v: &[f32]| v[..16].iter().map(|x| format!("{x:.5}")).collect::<Vec<_>>().join(",");
+    println!("iq4 debug  {dn_name} expert {expert}: max|gpu-cpu| {max:.3e}");
+    println!("cpu[0..16] {}", vals(&cpu));
+    println!("gpu[0..16] {}", vals(out));
+    ensure!(max <= 1e-3, "dequant max |diff| {max:.3e} > 1e-3");
+    Ok(())
+}
+
 fn usage() -> ExitCode {
     eprintln!(
         "usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N] [--meta PREFIX] \
@@ -1166,6 +1352,7 @@ fn main() -> ExitCode {
     let mut metal_matvec = false;
     let mut metal_ffn = false;
     let mut metal_moe = false;
+    let mut metal_iq4 = false;
     let mut layer: usize = 0;
     let mut expert: usize = 0;
     let mut tokens: Option<Vec<u32>> = None;
@@ -1195,6 +1382,7 @@ fn main() -> ExitCode {
             "--metal-matvec" => metal_matvec = true,
             "--metal-ffn" => metal_ffn = true,
             "--metal-moe" => metal_moe = true,
+            "--metal-iq4" => metal_iq4 = true,
             "--layer" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(n) => layer = n,
                 None => {
@@ -1383,6 +1571,13 @@ fn main() -> ExitCode {
     if metal_moe {
         if let Err(e) = metal_moe_run(&model, layer) {
             eprintln!("metal moe failed: {e:#}");
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if metal_iq4 {
+        if let Err(e) = metal_iq4_run(&model, layer, expert) {
+            eprintln!("metal iq4 debug failed: {e:#}");
             return ExitCode::from(2);
         }
         return ExitCode::SUCCESS;
