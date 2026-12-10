@@ -284,7 +284,7 @@ impl<'m> InklingRef<'m> {
         let ne = self.model.shape().n_expert as usize;
         let router = self.load(&format!("blk.{il}.ffn_gate_inp.weight"), ne)?;
         let bias = self.f32_tensor(&format!("blk.{il}.exp_probs_b.bias"))?;
-        self.moe_sel_with(il, x, &router, &bias)
+        self.moe_sel_with(il, x, &router, &bias, None)
     }
 
     /// The selection and expert math with the router and bias supplied, so a
@@ -295,6 +295,7 @@ impl<'m> InklingRef<'m> {
         x: &[f32],
         router: &Dense,
         bias: &[f32],
+        cache: Option<&mut ExpertCache>,
     ) -> Result<(Vec<f32>, Vec<usize>)> {
         let s = self.model.shape();
         let d = s.d_embd as usize;
@@ -306,16 +307,16 @@ impl<'m> InklingRef<'m> {
 
         let name_gu = format!("blk.{il}.ffn_gate_up_exps.weight");
         let name_dn = format!("blk.{il}.ffn_down_exps.weight");
-        // `h.byte_size / h.n_elems()` is the quantised bytes per element and is
-        // 0 in integer division -- the round-4/5 counter charged no expert
-        // bytes at all. Charge the tensor's bytes per expert, times the
-        // experts actually selected.
-        if let Some(h) = self.shards().handle(&name_gu) {
-            self.add_bytes(h.byte_size / ne as u64 * top as u64);
-        }
-        if let Some(h) = self.shards().handle(&name_dn) {
-            self.add_bytes(h.byte_size / ne as u64 * top as u64);
-        }
+        let gu_bytes = self
+            .shards()
+            .handle(&name_gu)
+            .map(|h| h.byte_size / ne as u64)
+            .unwrap_or(0);
+        let dn_bytes = self
+            .shards()
+            .handle(&name_dn)
+            .map(|h| h.byte_size / ne as u64)
+            .unwrap_or(0);
 
         let logits = router.mv(x);
         let probs: Vec<f32> = logits.iter().map(|v| Self::sigmoid(*v)).collect();
@@ -334,10 +335,24 @@ impl<'m> InklingRef<'m> {
         let scale = s.expert_weights_scale / (sum + 1e-20);
 
         let mut out = vec![0.0f32; d];
+        let mut cache = cache;
         for &e in &sel {
-            let gu = self.shards().dequant_expert(&name_gu, e, ne)?;
+            let (ew, loaded) = match cache.as_deref_mut() {
+                Some(c) => c.get_or_load(self, il, e, ne, &name_gu, &name_dn)?,
+                None => (
+                    Rc::new(ExpertWeights {
+                        gu: self.shards().dequant_expert(&name_gu, e, ne)?,
+                        dn: self.shards().dequant_expert(&name_dn, e, ne)?,
+                    }),
+                    true,
+                ),
+            };
+            // A hit costs no read and no dequant; a miss pays both.
+            if loaded {
+                self.add_bytes(gu_bytes + dn_bytes);
+            }
             let mut g = vec![0.0f32; 2 * dexp];
-            rows_dot(&gu, d, x, &mut g);
+            rows_dot(&ew.gu, d, x, &mut g);
             let mut h = vec![0.0f32; dexp];
             for o in 0..dexp {
                 let gate = g[o];
@@ -346,9 +361,8 @@ impl<'m> InklingRef<'m> {
                 let uu = if lb > 0.0 { lb * (up / lb).tanh() } else { up };
                 h[o] = act * uu;
             }
-            let dn = self.shards().dequant_expert(&name_dn, e, ne)?;
             let mut dv = vec![0.0f32; d];
-            rows_dot(&dn, dexp, &h, &mut dv);
+            rows_dot(&ew.dn, dexp, &h, &mut dv);
             let w = probs[e] * scale;
             for i in 0..d {
                 out[i] += w * dv[i];
@@ -756,6 +770,88 @@ impl SessionDense {
     }
 }
 
+/// One expert's dequantised gate/up and down weights.
+struct ExpertWeights {
+    gu: Vec<f32>,
+    dn: Vec<f32>,
+}
+
+/// Per-layer LRU of dequantised experts; `capacity` slots per layer.
+struct LayerExperts {
+    map: HashMap<usize, Rc<ExpertWeights>>,
+    order: Vec<usize>,
+}
+
+struct ExpertCache {
+    capacity: usize,
+    layers: Vec<LayerExperts>,
+}
+
+impl ExpertCache {
+    fn new(capacity: usize, n_layers: usize) -> Self {
+        Self {
+            capacity,
+            layers: (0..n_layers)
+                .map(|_| LayerExperts {
+                    map: HashMap::new(),
+                    order: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn set_capacity(&mut self, capacity: usize) {
+        self.capacity = capacity;
+        if capacity == 0 {
+            for layer in &mut self.layers {
+                layer.map.clear();
+                layer.order.clear();
+            }
+        }
+    }
+
+    /// The dequantised expert and whether it was loaded (a miss pays the read
+    /// and the dequant; a hit pays neither).
+    fn get_or_load(
+        &mut self,
+        r: &InklingRef<'_>,
+        il: usize,
+        e: usize,
+        ne: usize,
+        gu_name: &str,
+        dn_name: &str,
+    ) -> Result<(Rc<ExpertWeights>, bool)> {
+        if self.capacity == 0 {
+            return Ok((
+                Rc::new(ExpertWeights {
+                    gu: r.shards().dequant_expert(gu_name, e, ne)?,
+                    dn: r.shards().dequant_expert(dn_name, e, ne)?,
+                }),
+                true,
+            ));
+        }
+        let layer = &mut self.layers[il];
+        if let Some(w) = layer.map.get(&e) {
+            if let Some(pos) = layer.order.iter().position(|&x| x == e) {
+                layer.order.remove(pos);
+            }
+            layer.order.push(e);
+            return Ok((Rc::clone(w), false));
+        }
+        let w = Rc::new(ExpertWeights {
+            gu: r.shards().dequant_expert(gu_name, e, ne)?,
+            dn: r.shards().dequant_expert(dn_name, e, ne)?,
+        });
+        while layer.order.len() >= self.capacity {
+            let old = layer.order.remove(0);
+            layer.map.remove(&old);
+        }
+        layer.order.push(e);
+        layer.map.insert(e, Rc::clone(&w));
+        Ok((w, true))
+    }
+}
+
 /// Per-layer recurrent state for one-token-at-a-time decode.
 struct LayerState {
     /// Post-convolution, clipped/normalised K and V, one entry per position.
@@ -794,6 +890,7 @@ pub struct InklingSession<'a, 'm> {
     /// `(position, layer, selected expert ids)` in call order.
     expert_trace: Vec<(usize, usize, Vec<usize>)>,
     dense: SessionDense,
+    experts: ExpertCache,
 }
 
 impl<'a, 'm> InklingSession<'a, 'm> {
@@ -806,6 +903,7 @@ impl<'a, 'm> InklingSession<'a, 'm> {
             blocks: Vec::new(),
             expert_trace: Vec::new(),
             dense: SessionDense::new(),
+            experts: ExpertCache::new(8, n),
         }
     }
 
@@ -819,6 +917,11 @@ impl<'a, 'm> InklingSession<'a, 'm> {
 
     pub fn expert_trace(&self) -> &[(usize, usize, Vec<usize>)] {
         &self.expert_trace
+    }
+
+    /// Set the per-layer expert cache capacity; 0 disables it.
+    pub fn set_expert_cache(&mut self, capacity: usize) {
+        self.experts.set_capacity(capacity);
     }
 
     /// Process one token at the current position and return its logits over
@@ -848,6 +951,7 @@ impl<'a, 'm> InklingSession<'a, 'm> {
                 &mut self.layers[il],
                 &mut self.expert_trace,
                 &mut self.dense,
+                &mut self.experts,
             )?;
         }
         let logits = output_logits(r, &cur, &self.blocks, &mut self.dense)?;
@@ -973,6 +1077,7 @@ fn layer_step(
     st: &mut LayerState,
     expert_trace: &mut Vec<(usize, usize, Vec<usize>)>,
     cache: &mut SessionDense,
+    experts: &mut ExpertCache,
 ) -> Result<Vec<f32>> {
     let s = r.model.shape();
     let d = s.d_embd as usize;
@@ -1192,7 +1297,7 @@ fn layer_step(
     rms_norm_w(&mut mixed, &ffn_norm, eps);
     let router = cache.dense(r, &nm("ffn_gate_inp.weight"), s.n_expert as usize)?;
     let bias = cache.flat(r, &nm("exp_probs_b.bias"))?;
-    let (moe_out, sel) = r.moe_sel_with(il, &mixed, &router, &bias)?;
+    let (moe_out, sel) = r.moe_sel_with(il, &mixed, &router, &bias, Some(experts))?;
     expert_trace.push((pos, il, sel));
     let conv = convolve_step(
         r,

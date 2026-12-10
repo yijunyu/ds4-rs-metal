@@ -31,6 +31,7 @@ fn main() -> ExitCode {
     let mut forward = false;
     let mut session = false;
     let mut steps: usize = 0;
+    let mut expert_cache: usize = 8;
     let mut tokens: Option<Vec<u32>> = None;
     let mut top: usize = 5;
     let mut logits_out: Option<PathBuf> = None;
@@ -44,6 +45,13 @@ fn main() -> ExitCode {
                 Some(n) => steps = n,
                 None => {
                     eprintln!("--steps needs a count");
+                    return usage();
+                }
+            },
+            "--expert-cache" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(n) => expert_cache = n,
+                None => {
+                    eprintln!("--expert-cache needs a slot count");
                     return usage();
                 }
             },
@@ -229,6 +237,7 @@ fn main() -> ExitCode {
         };
         let fw = ds4_metal::inkling2_forward::InklingRef::new(&model);
         let mut sess = fw.session();
+        sess.set_expert_cache(expert_cache);
         let mut last: Vec<f32> = Vec::new();
         let mut prev_bytes = 0u64;
         for (i, &t) in ids.iter().enumerate() {

@@ -100,6 +100,14 @@ same round corrected the byte counter: rounds 4/5 had charged zero expert bytes 
 and one expert instead of eight, and had charged the whole embedding matrix per token; round 4's
 byte witness is therefore recorded unrealised.
 
+**The expert cache, measured (round 7)** (record: `sim.json`, prediction: `predictions/round7.md`):
+an 8-slot per-layer f32 LRU (48.9 GB) cuts the last-eight-of-sixteen expert read to
+**2,754,054,432 B/step** (28.4% fewer than 3,848,604,192 B), bit-identically. But those steps
+averaged **9.46 s**: the 49 GB cache displaces the OS page cache, so the remaining misses are disk
+reads; the 5+1 run's 2.72-3.34 s and the recheck's 3.18-6.53 s do not beat the cache-0 control's
+3.96-4.15 s. The byte lever is real on the logical read; the time lever is not demonstrated with
+f32 residency on this host. A GPU cache would not have this page-cache interaction.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

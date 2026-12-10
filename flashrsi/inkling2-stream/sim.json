@@ -504,6 +504,120 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added a per-layer f32 LRU of dequantised experts to the session (`ExpertCache`, 8 slots/layer = 48.9 GB), charged the expert read only on a miss, and exposed `inkling2_probe --expert-cache N`",
+          "rationale": "round 5 priced a 96-slot cache at 75.8% hits and an 8-slot cache at 38.4%; round 6 removed the dense re-read. This round tests the expert half of the byte budget on the reference, with the same bit-identity gate",
+          "predicted": {
+            "basis": "round 5's trace at 8 slots hits 38.4%, leaving 2.37 GB/token; 8 slots x 48 layers x 127.4 MB is 48.9 GB of f32; the round-6 steady step is 3,848,604,192 B and 3.87-3.91 s",
+            "claim": "0.000: the 8-slot cache is bit-identical, cuts the steady expert read to <= 2.8 GB, and lowers the warm step below 3.5 s, while the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the logits differ from the full-pass oracle",
+              "F2 the steady step reads more than 3.0 GB -> the cache is not hitting",
+              "F3 the steady step averages more than 3.7 s -> the cache saves bytes but not dequant work",
+              "F4 the process cannot hold 49 GB (allocation failure or swap)",
+              "F5 the reader exits 3, or reports a rate above 0"
+            ],
+            "magnitude": 0,
+            "metric": "single-stream served decode tok/s, Inkling-2-Small on the ds4 engine",
+            "witnesses": {
+              "W1": "the 8-slot session's five-token prefill and sixth-token decode are bit-identical to the full-pass oracle",
+              "W2": "over the last eight of sixteen decodes the step reads <= 2.8 GB (predicted 2.4-2.6 GB)",
+              "W3": "those same steps average <= 3.5 s (predicted 2.8-3.3 s)",
+              "W4": "the frozen KPI reader still returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "kpi_tok_s": 0.0,
+              "reader_outcome": "0.000, exit 0",
+              "session5_vs_full5": "bit-identical (cmp)",
+              "session6_vs_full6": "bit-identical (cmp)",
+              "cache_slots": 8,
+              "cache_bytes": 48900000000,
+              "first_step_bytes": 9166892832,
+              "first_step_s": 9.516,
+              "cache8_5plus1_step_bytes": [
+                2820513312,
+                3106255392,
+                3105425952,
+                2433994272,
+                2339023392
+              ],
+              "cache8_5plus1_step_s": [
+                3.179,
+                3.341,
+                3.305,
+                2.81,
+                2.722
+              ],
+              "cache8_last8_bytes": [
+                2837931552,
+                2912166432,
+                2776967712,
+                3117452832,
+                2099729952,
+                3022896672,
+                2776967712,
+                2488322592
+              ],
+              "cache8_last8_mean_bytes": 2754054432,
+              "cache8_last8_s": [
+                12.84,
+                10.92,
+                6.729,
+                12.269,
+                8.478,
+                10.476,
+                7.454,
+                6.478
+              ],
+              "cache8_last8_mean_s": 9.455,
+              "cache8_recheck_step_s": [
+                3.83,
+                3.486,
+                6.534,
+                3.175,
+                3.454
+              ],
+              "control0_step_s": [
+                4.152,
+                3.987,
+                3.963,
+                3.959
+              ],
+              "pagecache_free_before_gb": 95,
+              "swap_used_before_gb": 2.68,
+              "hit_rate_last8": 0.284
+            },
+            "observed_not_claimed": [
+              "the 49 GB f32 cache displaces the OS page cache: the remaining misses are disk reads, and the last eight of sixteen decodes took 9.46 s against the prediction's 3.5 s. The warm 5+1 run's steps were 2.72-3.34 s, but the later recheck (3.18-6.53 s) does not clearly beat the cache-0 control (3.96-4.15 s)",
+              "the byte witness is the logical read charged on cache misses, not a wall-clock measurement; the cache cuts it by 28.4% in the last eight steps",
+              "the first step pays the 49 GB f32 dequant and the dense preload; its 9.17 GB is the preload, not a steady read",
+              "the f32 cache is a CPU proxy: a served GPU cache would not displace the host page cache, so the time failure does not transfer to the Metal path",
+              "no served path or kernel was added; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: the 8-slot session's five-token prefill and sixth-token decode are bit-identical (`cmp`) to the full-pass oracle",
+              "W2: the last eight of sixteen decodes read 2,754,054,432 B on average (<= 2.8 GB), a 28.4% cut from 3,848,604,192 B",
+              "W4: the frozen reader returned 0.000 with exit 0",
+              "F1, F2, F4 and F5 were not triggered"
+            ],
+            "unrealised": [
+              "W3: the last eight decodes averaged 9.455 s, above the predicted 3.5 s; F3 fired. The cause is page-cache displacement by the 49 GB f32 cache, not the dequant saving. The 5+1 run's 2.72-3.34 s and the recheck's 3.18-6.53 s do not establish a warm-phase time gain over the cache-0 control's 3.96-4.15 s"
+            ],
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The session used the round-4 graph on a five-token prompt plus one or sixteen greedy decodes.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 7
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
