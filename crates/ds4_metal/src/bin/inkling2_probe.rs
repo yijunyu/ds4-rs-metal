@@ -323,6 +323,44 @@ kernel void router_matvec_f32(device const float* w [[buffer(0)]],
     }
     out[gid] = acc;
 }
+
+kernel void expert_matvec_iq2s(device const uchar* w [[buffer(0)]],
+                               constant float* x [[buffer(1)]],
+                               constant ulong* grid [[buffer(2)]],
+                               device float* out [[buffer(3)]],
+                               constant uint& rows [[buffer(4)]],
+                               constant uint& blocks_per_row [[buffer(5)]],
+                               uint gid [[thread_position_in_grid]]) {
+    if (gid >= rows) {
+        return;
+    }
+    device const uchar* rw = w + (ulong)gid * (ulong)blocks_per_row * 82ul;
+    float acc = 0.0f;
+    for (uint b = 0; b < blocks_per_row; ++b) {
+        device const uchar* blk = rw + (ulong)b * 82ul;
+        ushort h = (ushort)blk[0] | ((ushort)blk[1] << 8);
+        float d = f16_to_f32(h);
+        for (uint ib32 = 0; ib32 < 8; ++ib32) {
+            uchar sc = blk[74u + ib32];
+            float db0 = d * (0.5f + float(sc & 0x0fu)) * 0.25f;
+            float db1 = d * (0.5f + float(sc >> 4)) * 0.25f;
+            uchar qhb = blk[66u + ib32];
+            for (uint l = 0; l < 4; ++l) {
+                uint idx = (uint)blk[2u + 4u * ib32 + l] | ((((uint)qhb << (8u - 2u * l)) & 0x300u));
+                ulong g = grid[idx];
+                uchar signs = blk[34u + 4u * ib32 + l];
+                float db = (l < 2u) ? db0 : db1;
+                uint vb = b * 256u + ib32 * 32u + l * 8u;
+                for (uint j = 0; j < 8; ++j) {
+                    float s = (signs & (1u << j)) ? -1.0f : 1.0f;
+                    float gv = float((uchar)((g >> (8u * j)) & 255u));
+                    acc += db * gv * s * x[vb + j];
+                }
+            }
+        }
+    }
+    out[gid] = acc;
+}
 "#;
 
 fn metal_matvec_run(
@@ -489,8 +527,11 @@ fn metal_ffn_run(
     let (gu_bytes, gu_tt, gu_n) = model.shards().raw_expert(&gu_name, expert, ne)?;
     let (dn_bytes, dn_tt, dn_n) = model.shards().raw_expert(&dn_name, expert, ne)?;
     ensure!(
-        matches!(gu_tt, ds4_engine::gguf::GgmlType::IQ2_XXS),
-        "{gu_name} is {gu_tt:?}; this path needs the IQ2_XXS gate/up"
+        matches!(
+            gu_tt,
+            ds4_engine::gguf::GgmlType::IQ2_XXS | ds4_engine::gguf::GgmlType::IQ2_S
+        ),
+        "{gu_name} is {gu_tt:?}; this path needs IQ2_XXS or IQ2_S"
     );
     ensure!(
         matches!(
@@ -507,11 +548,12 @@ fn metal_ffn_run(
     );
     let gu_rows = 2 * dexp;
     let gu_bpr = d / 256;
+    let gu_ts = gu_tt.type_size();
     let dn_rows = d;
     let dn_bpr = dexp / dn_bs;
     ensure!(
-        gu_bytes.len() == gu_rows * gu_bpr * 66,
-        "{gu_name}: {} B != {gu_rows} x {gu_bpr} x 66",
+        gu_bytes.len() == gu_rows * gu_bpr * gu_ts,
+        "{gu_name}: {} B != {gu_rows} x {gu_bpr} x {gu_ts}",
         gu_bytes.len()
     );
     ensure!(
@@ -593,6 +635,12 @@ fn metal_ffn_run(
     let iq3_pso = device
         .new_compute_pipeline_state_with_function(&iq3_fn)
         .map_err(|e| anyhow!("iq3 pipeline build failed: {e}"))?;
+    let iq2s_fn = lib
+        .get_function("expert_matvec_iq2s", None)
+        .map_err(|e| anyhow!("expert_matvec_iq2s lookup failed: {e}"))?;
+    let iq2s_pso = device
+        .new_compute_pipeline_state_with_function(&iq2s_fn)
+        .map_err(|e| anyhow!("iq2s pipeline build failed: {e}"))?;
 
     let shared = metal::MTLResourceOptions::StorageModeShared;
     let gu_buf = unsafe {
@@ -630,22 +678,41 @@ fn metal_ffn_run(
             shared,
         )
     };
+    let iq2s_grid = ds4_engine::glm5_stream::iq2s_grid();
+    let iq2s_grid_buf = unsafe {
+        device.new_buffer_with_data(
+            iq2s_grid.as_ptr() as *const _,
+            (iq2s_grid.len() * std::mem::size_of::<u64>()) as u64,
+            shared,
+        )
+    };
 
     let tg: u64 = 256;
     let queue = device.new_command_queue();
     let cmd = queue.new_command_buffer();
 
-    let enc = cmd.new_compute_command_encoder();
-    enc.set_compute_pipeline_state(&mv_pso);
-    enc.set_buffer(0, Some(&gu_buf), 0);
-    enc.set_buffer(1, Some(&x_buf), 0);
-    enc.set_buffer(2, Some(&grid_buf), 0);
-    enc.set_buffer(3, Some(&ksigns_buf), 0);
-    enc.set_buffer(4, Some(&g_buf), 0);
+    let gu_is_iq2s = matches!(gu_tt, ds4_engine::gguf::GgmlType::IQ2_S);
     let gu_rows_u32 = gu_rows as u32;
     let gu_bpr_u32 = gu_bpr as u32;
-    enc.set_bytes(5, 4, &gu_rows_u32 as *const u32 as *const _);
-    enc.set_bytes(6, 4, &gu_bpr_u32 as *const u32 as *const _);
+    let enc = cmd.new_compute_command_encoder();
+    if gu_is_iq2s {
+        enc.set_compute_pipeline_state(&iq2s_pso);
+        enc.set_buffer(0, Some(&gu_buf), 0);
+        enc.set_buffer(1, Some(&x_buf), 0);
+        enc.set_buffer(2, Some(&iq2s_grid_buf), 0);
+        enc.set_buffer(3, Some(&g_buf), 0);
+        enc.set_bytes(4, 4, &gu_rows_u32 as *const u32 as *const _);
+        enc.set_bytes(5, 4, &gu_bpr_u32 as *const u32 as *const _);
+    } else {
+        enc.set_compute_pipeline_state(&mv_pso);
+        enc.set_buffer(0, Some(&gu_buf), 0);
+        enc.set_buffer(1, Some(&x_buf), 0);
+        enc.set_buffer(2, Some(&grid_buf), 0);
+        enc.set_buffer(3, Some(&ksigns_buf), 0);
+        enc.set_buffer(4, Some(&g_buf), 0);
+        enc.set_bytes(5, 4, &gu_rows_u32 as *const u32 as *const _);
+        enc.set_bytes(6, 4, &gu_bpr_u32 as *const u32 as *const _);
+    }
     let groups = (gu_rows as u64 + tg - 1) / tg;
     enc.dispatch_thread_groups(
         metal::MTLSize::new(groups, 1, 1),
@@ -695,6 +762,18 @@ fn metal_ffn_run(
     let gpu_s = t0.elapsed().as_secs_f64();
 
     let out = unsafe { std::slice::from_raw_parts(y_buf.contents() as *const f32, dn_rows) };
+    let g_gpu = unsafe { std::slice::from_raw_parts(g_buf.contents() as *const f32, gu_rows) };
+    let mut g_max = 0.0f32;
+    let mut g_dot = 0.0f64;
+    let mut g_na = 0.0f64;
+    let mut g_nb = 0.0f64;
+    for (&a, &b) in g.iter().zip(g_gpu.iter()) {
+        g_max = g_max.max((a - b).abs());
+        g_dot += (a as f64) * (b as f64);
+        g_na += (a as f64) * (a as f64);
+        g_nb += (b as f64) * (b as f64);
+    }
+    let g_cos = g_dot / (g_na.sqrt() * g_nb.sqrt());
     let mut max = 0.0f32;
     let mut dot = 0.0f64;
     let mut na = 0.0f64;
@@ -707,14 +786,19 @@ fn metal_ffn_run(
     }
     let cosine = dot / (na.sqrt() * nb.sqrt());
     println!(
-        "expert ffn {layer}/{expert}: gu {gu_rows}x{d}, situ {dexp}, down {dn_rows}x{dexp}, type {gu_tt:?}"
+        "expert ffn {layer}/{expert}: gu {gu_rows}x{d} ({gu_tt:?}), situ {dexp}, down {dn_rows}x{dexp} ({dn_tt:?})"
     );
+    println!("gu matvec  max|gpu-cpu| {g_max:.3e}, cosine {g_cos:.9}");
     println!(
-        "diff       max|gpu-cpu| {max:.3e}, cosine {cosine:.9} (cpu {cpu_s:.3} s, gpu {gpu_s:.3} s)"
+        "ffn        max|gpu-cpu| {max:.3e}, cosine {cosine:.9} (cpu {cpu_s:.3} s, gpu {gpu_s:.3} s)"
+    );
+    ensure!(
+        g_max <= 1e-3 && g_cos >= 0.999999,
+        "gu max |diff| {g_max:.3e} or cosine {g_cos:.9} outside the bands"
     );
     ensure!(
         max <= 1e-3 && cosine >= 0.999999,
-        "max |diff| {max:.3e} or cosine {cosine:.9} outside the port's bands"
+        "ffn max |diff| {max:.3e} or cosine {cosine:.9} outside the port's bands"
     );
     Ok(())
 }
@@ -1239,6 +1323,8 @@ fn main() -> ExitCode {
         s.n_swa_layers(),
         s.n_global_layers()
     );
+    let globals: Vec<usize> = (0..s.n_layer as usize).filter(|&il| s.is_global(il)).collect();
+    println!("globals    {globals:?}");
     println!(
         "experts    {} routed, {} used per token, expert ffn {}",
         s.n_expert, s.n_expert_used, s.d_expert_ff

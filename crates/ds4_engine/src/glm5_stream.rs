@@ -185,6 +185,11 @@ pub fn iq3xxs_grid() -> &'static [u32; 256] {
     iq3xxs_grid_tbl()
 }
 
+/// IQ2_S grid (1024 × u64, 8 packed u8 lattice points each) for the GPU.
+pub fn iq2s_grid() -> &'static [u64; 1024] {
+    iq2s_grid_tbl()
+}
+
 /// ggml ksigns table (128 × u8) — sign-bit lookup shared by IQ2_XXS/IQ3_XXS.
 pub fn iq_ksigns() -> &'static [u8; 128] {
     &KSIGNS_IQ2XS_RAW

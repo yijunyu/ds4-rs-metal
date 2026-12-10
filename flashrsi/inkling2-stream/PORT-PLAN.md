@@ -140,7 +140,8 @@ not fused yet.
 IQ2_XXS). The first attempt refused on the type; the round added the IQ3_XXS matvec and the full
 per-expert FFN - gate/up matvec, SITU (betas 4 and 25), down matvec - then matched the CPU oracle at
 **max |diff| 1.907e-6, cosine 1.000000000**: 0.096 s for the CPU oracle against 0.004 s for the
-three GPU dispatches. The 8 global layers' IQ2_S gate/up remain unported.
+three GPU dispatches. The global layers are not distinguished by expert type: their gate/up is
+IQ2_XXS like the sliding layers', and layers 40-47 carry IQ4_XS down tensors (round 14's census).
 
 **The routed MoE (round 13)** (record: `sim.json`, prediction: `predictions/round13.md`):
 the F32 router matvec, the sigmoid/top-8/weights (CPU-side from the router logits), the eight
@@ -148,6 +149,15 @@ selected experts' FFNs and the weighted sum. On layer 0, one token: the router l
 **6.557e-7**, the MoE output at **4.411e-6, cosine 1.000000000**; the GPU-logit selection equals the
 CPU's (373, 337, 10, 185, 236, 197, 286, 246). CPU oracle 0.939 s against 0.020 s for the router
 and 24 dispatches. The attention, the convolution, the 8 global layers and the served graph remain.
+
+**The type census, corrected (round 14)** (record: `sim.json`, prediction:
+`predictions/round14.md`): the expert types are not what rounds 4/5 recorded. The census (the
+probe's FFN over every layer, expert 0) finds the gate/up is **IQ2_XXS** on the 0-39 layers
+(including the global-attention layers 5, 11, ...), and the down is **IQ3_XXS on 0-39** and
+**IQ4_XS on 40-47**. No layer has an IQ2_S gate/up, so the IQ2_S matvec added this round is
+unexercised by the subject model. The layer-5 (global) FFN matched with the actual types at
+**1.967e-6, cosine 1.000000000**. The prediction's IQ2_S witnesses are recorded unrealised; the
+next type to port is the **IQ4_XS down for the last 8 layers**.
 
 ### M4 — toward parity (KPI 1-6.49)
 

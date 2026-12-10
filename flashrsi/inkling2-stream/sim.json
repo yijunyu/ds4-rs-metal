@@ -1019,6 +1019,73 @@
  },
  "source": "prospective",
  "scope": "domain"
+ },
+ {
+ "action": "added an IQ2_S 82-byte matvec kernel and an `iq2s_grid()` accessor, expecting the 8 global-attention layers' gate/up to be IQ2_S, plus a gate/up intermediate check and the global-layer list in the probe; the census refuted the type premise: the gate/up is IQ2_XXS, the down IQ3_XXS at 0-39 and IQ4_XS at 40-47",
+ "rationale": "the plan (rounds 4/5) said the 8 global layers carry IQ2_S gate/up tensors; the census is the direct test of that claim and of the round-12 exact expert coverage. The kernel is the CPU `dequant_iq2_s` ported to the same one-thread-per-row shape",
+ "predicted": {
+ "basis": "the plan's claim that the 8 global-attention layers' fused gate/up tensors are IQ2_S (the round-6 function's own comment says so); the CPU dequant is the forward's verified path; the kernel is the same 82-byte arithmetic (the scales' nibbles, the qh high bits, the qs signs, the 1024-entry u64 grid)",
+ "claim": "0.000: the first global layer's IQ2_S gate/up matvec and its full FFN match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
+ "direction": "flat",
+ "falsifiers": [
+ "F1 the gate/up matvec max |diff| > 1e-2 or cosine < 0.99999",
+ "F2 the FFN max |diff| > 1e-2 or cosine < 0.99999",
+ "F3 the chosen layer's gate/up is not IQ2_S (the wrong layer) or the down is not IQ3_XXS",
+ "F4 the reader exits non-zero or returns a non-zero rate"
+ ],
+ "magnitude": 0,
+ "metric": "served_decode_tok_s",
+ "witnesses": {
+ "W1": "the IQ2_S gate/up matvec matches within 1e-3 and cosine >= 0.999999",
+ "W2": "the full FFN for that global layer matches within 1e-3 and cosine >= 0.999999",
+ "W3": "the frozen reader returns 0.000 with exit 0"
+ }
+ },
+ "observed": {
+ "delta": 0.0,
+ "measured": {
+ "layer": 5,
+ "gu_type": "IQ2_XXS",
+ "dn_type": "IQ3_XXS",
+ "gu_max_abs_diff": 1.073e-6,
+ "gu_cosine": 1.0,
+ "ffn_max_abs_diff": 1.967e-6,
+ "ffn_cosine": 1.0,
+ "cpu_s": 0.133,
+ "gpu_s": 0.004,
+ "iq2s_gu_layers": [],
+ "census_layers_0_39": "gu IQ2_XXS, dn IQ3_XXS",
+ "census_layers_40_47": "dn IQ4_XS; gu passed the IQ2_XXS|IQ2_S check (exact type not printed)",
+ "reader_outcome": "0.000, exit 0"
+ },
+ "observed_not_claimed": [
+ "the predicted premise is false: the census finds no IQ2_S gate/up in the subject model. Layer 5 - a global-attention layer - is IQ2_XXS/IQ3_XXS",
+ "the IQ2_S matvec kernel and the iq2s_grid accessor are added but unexercised by this model",
+ "the last 8 layers (40-47) carry IQ4_XS down tensors and are refused by both down kernels; that is the next type to port",
+ "the exact gate/up type of layers 40-47 is not printed because the down refusal fired first; the gate/up passed the dual-type check",
+ "the layer-5 FFN match is an observation with the actual types, not the predicted witness",
+ "no served path; the KPI stays 0.000"
+ ],
+ "realised": [
+ "the layer-5 (global) expert FFN with the census's actual types matched at max |diff| 1.967e-6 and cosine 1.000000000; the gate/up intermediate at 1.073e-6",
+ "the census: layers 0-39 are IQ2_XXS gate/up and IQ3_XXS down; layers 40-47 are IQ4_XS down",
+ "the frozen reader returned 0.000 with exit 0"
+ ],
+ "unrealised": [
+ "W1 and W2 as predicted: no layer has an IQ2_S gate/up, so the IQ2_S matvec and the IQ2_S FFN claim have no target in the subject model. F3 fired on the chosen layer's type."
+ ],
+ "verdict": "partial"
+ },
+ "provenance": {
+ "domain": "inkling2-stream",
+ "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The census runs `--metal-ffn` for layer 0..47 expert 0.",
+ "host": "ultrahub",
+ "lease_until": "2026-12-11T00:09:23Z",
+ "policy": "deepseek/deepseek-v4.1-flash-free",
+ "round": 14
+ },
+ "source": "prospective",
+ "scope": "domain"
  }
  ]
     }
