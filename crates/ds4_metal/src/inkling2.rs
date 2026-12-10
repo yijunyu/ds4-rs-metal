@@ -116,6 +116,11 @@ pub struct InklingShape {
     pub n_expert_used: u32,
     pub d_expert_ff: u32,
     pub expert_weights_scale: f32,
+    /// SITU activation constants. The GGUF also writes them as
+    /// `inkling2.mlp_gate_softcap` / `mlp_up_softcap`; the reference reads only
+    /// these names, and the values agree (4.0 / 25.0 on the subject model).
+    pub situ_beta: f32,
+    pub situ_linear_beta: f32,
     pub final_logit_softcapping: f32,
     /// Sliding-window extent; every layer also carries a relative-attention
     /// table of the same extent (`rel_extent`), which the retired campaign
@@ -163,6 +168,8 @@ impl InklingShape {
             n_expert_used: req_u32(g, "inkling2.expert_used_count")?,
             d_expert_ff: req_u32(g, "inkling2.expert_feed_forward_length")?,
             expert_weights_scale: req_f32(g, "inkling2.expert_weights_scale")?,
+            situ_beta: req_f32(g, "inkling2.activation.situ_beta")?,
+            situ_linear_beta: req_f32(g, "inkling2.activation.situ_linear_beta")?,
             final_logit_softcapping: req_f32(g, "inkling2.final_logit_softcapping")?,
             sliding_window: req_u32(g, "inkling2.attention.sliding_window")?,
             sliding_window_pattern: req_bool_array(
@@ -592,6 +599,11 @@ mod tests {
             ("inkling2.expert_used_count".into(), MetaValue::U32(8)),
             ("inkling2.expert_feed_forward_length".into(), MetaValue::U32(2304)),
             ("inkling2.expert_weights_scale".into(), MetaValue::F32(8.0)),
+            ("inkling2.activation.situ_beta".into(), MetaValue::F32(4.0)),
+            (
+                "inkling2.activation.situ_linear_beta".into(),
+                MetaValue::F32(25.0),
+            ),
             ("inkling2.final_logit_softcapping".into(), MetaValue::F32(30.0)),
             ("inkling2.attention.sliding_window".into(), MetaValue::U32(1024)),
             (

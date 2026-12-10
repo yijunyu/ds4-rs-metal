@@ -579,6 +579,7 @@ fn dequant_blocks_serial(ttype: GgmlType, bytes: &[u8], n_elems: usize) -> Resul
         GgmlType::Q2_K => dequant_q2_k(bytes),
         GgmlType::Q3_K => dequant_q3_k(bytes),
         GgmlType::IQ2_XXS => dequant_iq2_xxs(bytes),
+        GgmlType::IQ2_S => dequant_iq2_s(bytes),
         GgmlType::IQ2_XS => dequant_iq2_xs(bytes),
         GgmlType::IQ3_XXS => dequant_iq3_xxs(bytes),
         GgmlType::IQ4_XS => dequant_iq4_xs(bytes),
@@ -835,6 +836,46 @@ pub fn dequant_iq2_xxs(bytes: &[u8]) -> Vec<f32> {
                 for i in 0..8 {
                     let s = if (signs & (1u8 << i)) != 0 { -1.0 } else { 1.0 };
                     out.push(dl * (grid_bytes[i] as i8) as f32 * s);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `block_iq2_s` (82 B, 256 w): d(2) qs[64](2..66) qh[8](66..74) scales[8](74..82).
+///
+/// Per ggml dequantize_row_iq2_s: 8 sub-blocks of 32 values; the low/high nibble
+/// of `scales[ib32]` gives `d*(0.5+nibble)*0.25` for each 16-value half; each
+/// 8-value group takes its 1024-entry `iq2s_grid` index from `qs[4*ib32+l]` with
+/// two high bits from `qh[ib32]`, and its sign byte from `qs[32 + 4*ib32+l]`.
+/// The 8 global-attention layers of the subject model carry their fused expert
+/// gate/up tensors in this type, so a full-stack forward cannot skip it.
+pub fn dequant_iq2_s(bytes: &[u8]) -> Vec<f32> {
+    let grid = iq2s_grid_tbl();
+    let kmask = &KMASK_IQ2XS_RAW;
+    let nb = bytes.len() / 82;
+    let mut out = Vec::with_capacity(nb * 256);
+    for ib in 0..nb {
+        let blk = &bytes[ib * 82..(ib + 1) * 82];
+        let d = f16_bits_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+        let qs = &blk[2..66];
+        let qh = &blk[66..74];
+        let scales = &blk[74..82];
+        for ib32 in 0..8usize {
+            let sc = scales[ib32];
+            let db = [
+                d * (0.5 + (sc & 0x0f) as f32) * 0.25,
+                d * (0.5 + (sc >> 4) as f32) * 0.25,
+            ];
+            for l in 0..4usize {
+                let idx = (qs[4 * ib32 + l] as usize)
+                    | ((((qh[ib32] as u32) << (8 - 2 * l)) & 0x300) as usize);
+                let g = grid[idx].to_le_bytes();
+                let signs = qs[32 + 4 * ib32 + l];
+                for j in 0..8usize {
+                    let s = if signs & kmask[j] != 0 { -1.0 } else { 1.0 };
+                    out.push(db[l / 2] * g[j] as f32 * s);
                 }
             }
         }

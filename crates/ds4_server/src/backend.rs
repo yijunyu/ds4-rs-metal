@@ -127,18 +127,20 @@ impl AnyRunner {
                 Some("deepseek41") => {
                     return Ok(AnyRunner::Ds41(V41DecodeRunner::open(path)?));
                 }
-                // Inkling-2 (`inkling2`, Thinking Machines). Milestone M1 of the
-                // inkling2-stream campaign: resolve the split set, parse the
+                // Inkling-2 (`inkling2`, Thinking Machines). Milestones M1/M2 of
+                // the inkling2-stream campaign: resolve the split set, parse the
                 // `inkling2.*` shape, build the vocabulary, and check every
-                // tensor before refusing, because the decode graph does not
-                // exist yet. Without this arm the set fell through to the
-                // DeepSeek layout validator, which mmaps the model DIRECTORY
-                // and reports EINVAL -- a refusal that named the wrong cause.
+                // tensor before refusing. M2 added a CPU reference forward
+                // (`inkling2_forward`, exercised by `inkling2_probe --forward`),
+                // not a served decode graph, so the served path still emits no
+                // token. Without this arm the set fell through to the DeepSeek
+                // layout validator, which mmaps the model DIRECTORY and reports
+                // EINVAL -- a refusal that named the wrong cause.
                 Some("inkling2") => {
                     let m = ds4_metal::inkling2::InklingModel::open(path)?;
                     return Err(anyhow::anyhow!(
-                        "{}; decode is not implemented yet (milestone M1), so the served \
-                         engine emits no token for this model",
+                        "{}; the served path has no decode graph yet (M2 added only a CPU \
+                         reference forward), so the served engine emits no token for this model",
                         m.summary()
                     ));
                 }

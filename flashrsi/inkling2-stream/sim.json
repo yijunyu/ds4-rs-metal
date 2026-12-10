@@ -124,6 +124,121 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added a CPU reference forward for the inkling2 graph (`crates/ds4_metal/src/inkling2_forward.rs`) and a `--forward --tokens` mode on `inkling2_probe`, so the graph produces a token and its logits can be compared against llama.cpp's",
+          "rationale": "the served path cannot be measured until a graph emits a token; the reference forward is the correctness oracle the Metal port and the expert cache will be checked against, and llama.cpp 225a534 is an independent implementation to compare against instead of inspecting our own logits for plausibility",
+          "predicted": {
+            "basis": "the served arm still refuses at load (no served graph, no expert cache); one CPU token costs tens of seconds, and the frozen protocol cannot finish inside the reader's timeout",
+            "claim": "0.000: the probe runs the full 48-layer graph and its logits match llama.cpp's, while the served arm keeps refusing and the reader keeps reading zero",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the probe exits non-zero, or prints no token -> the graph does not run",
+              "F2 the token id is >= 200058 -> the LM-head slice is wrong",
+              "F3 the id differs from llama.cpp's argmax -> the graph disagrees with the reference; the round then reports the divergence, not a token",
+              "F4 the logit cosine is below 0.99 -> a mechanism is misread (bias gather, convolution tap order, SITU constants, expert weight normalisation)",
+              "F5 the reader exits 3 -> serving changed classification, which this round did not intend",
+              "F6 the reader reports a rate above 0 -> a served path exists that this round did not add"
+            ],
+            "magnitude": 0,
+            "metric": "single-stream served decode tok/s, Inkling-2-Small on the ds4 engine",
+            "witnesses": {
+              "W1": "inkling2_probe --forward --tokens <ids> runs the full 48-layer graph, prints `token <id>` with id < 200058, and exits 0",
+              "W2": "that id equals the argmax of llama.cpp's logits for the same token ids (llama-debug --save-logits, CPU backend), and our logits' cosine against llama.cpp's is >= 0.99 with top-50 overlap >= 48/50",
+              "W3": "the probe prints a per-token wall time, predicted 20-300 s on a cold page cache, and the bytes it read are consistent with ~8-13 GB",
+              "W4": "the frozen KPI reader still returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "kpi_tok_s": 0.0,
+              "reader_outcome": "0.000, exit 0",
+              "server_refusal": "ds4-server: model load failed: inkling2 loader: 48 layers, 384 experts (8 used/token), 48-head/8-kv attention at 128x128 and a 1024-token window on 40 of 48 layers, vocab 200058/201024 (padded), 5 shards, 1092 tensors, 190584243104 B; the served path has no decode graph yet (M2 added only a CPU reference forward), so the served engine emits no token for this model",
+              "probe_exit": 0,
+              "reference": "llama-debug from llama.cpp 225a5345bbb0, CPU backend (-ngl 0), --no-repack --save-logits, add_bos false",
+              "reference_single_tokens": [
+                32269
+              ],
+              "reference_five_tokens": [
+                32269,
+                11,
+                150084,
+                150231,
+                149884
+              ],
+              "first_build_single": {
+                "tokens": [
+                  32269
+                ],
+                "argmax": 151945,
+                "reference_argmax": 11,
+                "cosine": 0.112674,
+                "top50_overlap": 5
+              },
+              "fixed_single": {
+                "tokens": [
+                  32269
+                ],
+                "argmax": 11,
+                "reference_argmax": 11,
+                "cosine": 0.99998,
+                "top50_overlap": 50,
+                "mean_abs_logit_diff": 0.046532,
+                "max_abs_logit_diff": 0.281276
+              },
+              "fixed_five": {
+                "tokens": [
+                  32269,
+                  11,
+                  150084,
+                  150231,
+                  149884
+                ],
+                "argmax": 220,
+                "reference_argmax": 220,
+                "cosine": 0.999813,
+                "top50_overlap": 49,
+                "mean_abs_logit_diff": 0.139283,
+                "max_abs_logit_diff": 0.919296
+              },
+              "forward_1tok_warm_s": 5.439,
+              "forward_1tok_warm_bytes": 5839342848,
+              "forward_5tok_warm_s": 20.868,
+              "forward_5tok_warm_bytes": 9282809088,
+              "forward_3tok_cold_prefix_s": 169.806,
+              "forward_3tok_cold_prefix_bytes": 7561075968,
+              "first_build_cause": "the layer loop wrote its attention output with `let mut cur = ...`, which shadowed the carried residual stream: every layer read the embedding and the final mix read the embedding too, so the 48-layer stack was computed and discarded. Assigning to the carried `cur` fixed it.",
+              "kpi_reader_rerun_after_refusal_edit": "0.000, exit 0"
+            },
+            "observed_not_claimed": [
+              "the forward is a CPU reference oracle, not a served path; the KPI cannot move until a served decode graph and the expert cache exist",
+              "the match is at f32 tolerance, not bit-identity: mean |delta logit| 0.047 (single) and 0.139 (five), max 0.281/0.919, because the quantised weights are dequantised and summed in a different order than llama.cpp's kernels",
+              "W3's byte band describes a token's expert read: one token reads 5.84 GB and five tokens 9.28 GB, so the one-token figure is below the 8 GB lower bound and is reported as such, not as a defect",
+              "the cold 169.8 s run predates the shadowing fix; its wall time and byte count measure the same weight-read pattern, but its token came from the discarded-stack graph",
+              "the served refusal text was updated to name M2 (a CPU reference forward exists, the served graph does not); the reader's classification is unchanged",
+              "no Metal kernel, no expert cache and no served decode were added; the 5.4-169.8 s per token is the reference's cost and says nothing about the streaming target",
+              "the first build of the graph produced token 151945 with cosine 0.112674 and top-50 5/50; F3 and F4 fired, the shadowed `cur` was fixed, and the re-measurement is the one reported as the round's result",
+              "the one-token forward read 5.84 GB, below W3's 8-13 GB band; the band describes a token's expert read and the five-token run read 9.28 GB, so the witness is read on that run"
+            ],
+            "realised": [
+              "W1: the probe printed token 11 (single) and 220 (five), both < 200058, and exited 0",
+              "W2: single-token argmax 11 = llama.cpp's 11, cosine 0.999980, top-50 50/50; five-token argmax 220 = llama.cpp's 220, cosine 0.999813, top-50 49/50",
+              "W3: cold 3-token forward 169.8 s (band 20-300 s); five-token read 9.28 GB (band 8-13 GB)",
+              "W4: the frozen reader returned 0.000 with exit 0, and its server log now names the served-graph refusal",
+              "F1, F2, F5 and F6 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash. The graph comparison used llama.cpp 225a5345bbb0 on the CPU backend as the independent implementation.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 3
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

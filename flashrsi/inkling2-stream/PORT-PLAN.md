@@ -55,6 +55,20 @@ streams. KPI stayed **0.000**.
 - **Prediction band**: 0.001-0.05 tok/s. Anything above 0 is the milestone; the band is written
   first so a number inside it is not read as a tuning result.
 
+**Landed in round 3 as a CPU reference, not a served path** (record: `sim.json`, prediction:
+`predictions/round3.md`). `crates/ds4_metal/src/inkling2_forward.rs` runs the full 48-layer graph in
+f32 on the CPU and `inkling2_probe --forward --tokens …` prints its argmax. Against llama.cpp
+225a5345bbb0 (CPU backend, `--save-logits`) the single token 32269 gives the same argmax (11), cosine
+**0.999980** and top-50 **50/50**; the five-token prompt 32269,11,150084,150231,149884 gives argmax
+220, cosine **0.999813** and top-50 **49/50**. The first build of the graph did **not** match (token
+151945, cosine 0.112674, top-50 5/50): the layer loop wrote its output with `let mut cur = …`, which
+shadowed the carried residual stream, so every layer read the embedding and the final mix read the
+embedding too. The falsifier caught it before the round was recorded; the fix is a plain assignment
+to the carried `cur`. The KPI stayed **0.000** because the forward is not the served path, so the
+band above is still untested and still belongs to the served graph. The reference also carries no
+recurrent state and refuses a prompt longer than the 1024-token window; the served graph must carry
+the KV and convolution state that this oracle does not.
+
 ### M3 — served decode with the expert cache (KPI 0.1-1)
 
 - Route 8 of 384 experts, stream the missing ones through the existing cache, and keep the served
