@@ -121,6 +121,13 @@ single-stream drive. Neither fits a served request, so the CPU session cannot be
 the Metal port is the only one. The round's byte witness was falsified (139.0 GB against the
 predicted 126-133) by a **10.53 GB per-token non-expert charge** the prefill budget missed.
 
+**The first Metal kernel (round 10)** (record: `sim.json`, prediction: `predictions/round10.md`):
+the IQ2_XXS 66-byte block dequantisation is now a Metal kernel - one thread per output element,
+the 256-entry grid and 128-entry signs as constant buffers, the f16 scale built from its bits. On
+layer 0's first gate/up expert (82,944 blocks, 21,233,664 values) it matches the CPU
+`dequant_iq2_xxs` **bit-for-bit** (max |diff| 0.000e0), 0.078 s on the CPU against 0.007 s for the
+GPU dispatch. The IQ2_S type, the matvec and the SITU pair are not ported yet.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

@@ -843,6 +843,11 @@ pub fn dequant_iq2_xxs(bytes: &[u8]) -> Vec<f32> {
     out
 }
 
+/// The IQ2_XXS grid and sign tables, for a GPU port to upload as constant data.
+pub fn iq2xxs_tables() -> (&'static [u64; 256], &'static [u8; 128]) {
+    (iq2xxs_grid_tbl(), &KSIGNS_IQ2XS_RAW)
+}
+
 /// `block_iq2_s` (82 B, 256 w): d(2) qs[64](2..66) qh[8](66..74) scales[8](74..82).
 ///
 /// Per ggml dequantize_row_iq2_s: 8 sub-blocks of 32 values; the low/high nibble

@@ -767,6 +767,68 @@
  },
  "source": "prospective",
  "scope": "domain"
+ },
+ {
+ "action": "added `glm5_stream::iq2xxs_tables()` and an `inkling2_probe --metal-dequant` mode that runs the IQ2_XXS 66-byte block dequantisation as a Metal kernel and checks it against the CPU `dequant_iq2_xxs`; the first GPU kernel on the Inkling path",
+ "rationale": "round 9 priced the CPU prefill at 1.03-4.47 h and ruled the CPU session out as the served route, so the Metal port is the only one. The dequantisation is the smallest faithful first kernel: the matvec, the SITU pair and the served graph all read what it produces, and its correctness can be settled bit-for-bit against the CPU oracle",
+ "predicted": {
+ "basis": "`dequant_iq2_xxs` is exact f32 arithmetic with a fixed operation order (f16 decode, dl = d*(0.5+n)*0.25, grid byte, sign); the MSL kernel performs the same operations in the same order, with the f16 scale built from its bits. The 256-entry grid and 128-entry signs are uploaded as constant buffers",
+ "claim": "0.000: the Metal kernel matches the CPU dequantisation with max |diff| <= 1e-6 and the served arm keeps refusing",
+ "direction": "flat",
+ "falsifiers": [
+ "F1 max |diff| > 1e-5, or the lengths disagree",
+ "F2 the MSL library or pipeline fails to compile, or the command buffer does not complete",
+ "F3 the selected expert is not IQ2_XXS",
+ "F4 the reader exits non-zero or returns a non-zero rate"
+ ],
+ "magnitude": 0,
+ "metric": "served_decode_tok_s",
+ "witnesses": {
+ "W1": "the Metal output for layer 0 expert 0 matches `dequant_iq2_xxs` with max |diff| <= 1e-6",
+ "W2": "the kernel compiles, dispatches and completes; the GPU time is reported, not witnessed",
+ "W3": "the frozen reader returns 0.000 with exit 0"
+ }
+ },
+ "observed": {
+ "delta": 0.0,
+ "measured": {
+ "tensor": "blk.0.ffn_gate_up_exps.weight",
+ "expert": 0,
+ "type": "IQ2_XXS",
+ "blocks": 82944,
+ "values": 21233664,
+ "max_abs_diff": 0.0,
+ "first_diff_at": 0,
+ "cpu_dequant_s": 0.078,
+ "gpu_dispatch_s": 0.007,
+ "reader_outcome": "0.000, exit 0"
+ },
+ "observed_not_claimed": [
+ "the GPU time is one dispatch of one expert (5.47 MB) and is not a matvec or a served rate; it excludes the upload of the expert bytes and the 85 MB output comparison",
+ "only the IQ2_XXS 66-byte type is ported; the 8 global layers' experts are IQ2_S (82-byte) and have no kernel",
+ "the kernel dequantises; the expert matvec's K=4608 accumulation, the router, the SITU pair and the served graph are unported",
+ "the CPU time is a single-threaded scalar reference, not the engine's tuned dequant",
+ "no served path; the KPI stays 0.000"
+ ],
+ "realised": [
+ "W1: the Metal dequantisation of layer 0 expert 0 (82,944 blocks, 21,233,664 values) matches the CPU bit-for-bit (max |diff| 0.000e0, first difference never)",
+ "W2: the MSL compiled, the pipeline built, the command buffer completed; the GPU dispatch took 0.007 s against the CPU's 0.078 s",
+ "W3: the frozen reader returned 0.000 with exit 0",
+ "F1, F2, F3 and F4 were not triggered"
+ ],
+ "unrealised": [],
+ "verdict": "no-effect"
+ },
+ "provenance": {
+ "domain": "inkling2-stream",
+ "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's kernel check is layer 0's first gate/up expert.",
+ "host": "ultrahub",
+ "lease_until": "2026-12-11T00:09:23Z",
+ "policy": "deepseek/deepseek-v4.1-flash-free",
+ "round": 10
+ },
+ "source": "prospective",
+ "scope": "domain"
  }
  ]
     }

@@ -1,25 +1,198 @@
 //! Probe the Inkling-2 loader (campaign milestone M1) and the reference graph
 //! (M2/M3): the full-pass forward and the one-token-at-a-time session.
 //!
-//! Prints the shape, vocabulary, and tensor totals the loader accepts, and
+//! Print the shape, vocabulary, and tensor totals the loader accepts, and
 //! refuses a partial shard set. `--forward` runs the full-pass graph over the
 //! given token ids; `--session` runs the same graph one token at a time with
 //! the KV cache and convolution histories, and can greedily decode further.
-//! No GPU is touched.
+//! `--metal-dequant` runs the IQ2_XXS dequantisation as a Metal kernel and
+//! checks it against `ds4_engine::glm5_stream::dequant_iq2_xxs`.
 //!
 //! usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N]
 //!        [--meta PREFIX] [--forward --tokens ID[,ID...]]
-//!        [--session --tokens ID[,ID...] [--steps N]] [--top N] [--logits-out PATH]
+//!        [--session --tokens ID[,ID...] [--steps N]]
+//!        [--metal-dequant [--layer N --expert N]] [--top N] [--logits-out PATH]
 //! exit 0 = opened; 2 = refused (the message says why).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// The IQ2_XXS block dequantisation as a Metal kernel: one thread per output
+/// element, the 256-entry grid and 128-entry signs as constant buffers, and the
+/// f16 scale decoded by bit construction so both sides compute the same value.
+const DEQUANT_MSL: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+static inline float f16_to_f32(ushort bits) {
+    uint sign = (bits >> 15) & 1u;
+    uint exp = (bits >> 10) & 0x1fu;
+    uint mant = bits & 0x3ffu;
+    uint f32bits;
+    if (exp == 0u) {
+        f32bits = (mant == 0u) ? (sign << 31) : ((sign << 31) | (103u << 23) | (mant << 13));
+    } else if (exp == 31u) {
+        f32bits = (sign << 31) | (255u << 23) | (mant << 13);
+    } else {
+        f32bits = (sign << 31) | ((exp - 15u + 127u) << 23) | (mant << 13);
+    }
+    return as_type<float>(f32bits);
+}
+
+kernel void dequant_iq2xxs(device const uchar* q [[buffer(0)]],
+                           device float* out [[buffer(1)]],
+                           constant ulong* grid [[buffer(2)]],
+                           constant uchar* ksigns [[buffer(3)]],
+                           constant uint& n [[buffer(4)]],
+                           uint gid [[thread_position_in_grid]]) {
+    if (gid >= n) {
+        return;
+    }
+    uint blk = gid >> 8;
+    uint i = gid & 255u;
+    uint ib32 = i >> 5;
+    uint k = (i >> 3) & 3u;
+    uint ii = i & 7u;
+    device const uchar* b = q + blk * 66u;
+    ushort h = (ushort)b[0] | ((ushort)b[1] << 8);
+    float d = f16_to_f32(h);
+    uint base = 2u + 8u * ib32;
+    uint aux_g = (uint)b[base] | ((uint)b[base + 1] << 8) | ((uint)b[base + 2] << 16) | ((uint)b[base + 3] << 24);
+    uint aux_s = (uint)b[base + 4] | ((uint)b[base + 5] << 8) | ((uint)b[base + 6] << 16) | ((uint)b[base + 7] << 24);
+    uint idx = (aux_g >> (8u * k)) & 255u;
+    ulong g = grid[idx];
+    uchar gb = (uchar)((g >> (8u * ii)) & 255u);
+    uchar signs = ksigns[(aux_s >> (7u * k)) & 127u];
+    float s = (signs & (1u << ii)) ? -1.0f : 1.0f;
+    float dl = d * (0.5f + float(aux_s >> 28)) * 0.25f;
+    out[gid] = dl * float((int8_t)gb) * s;
+}
+"#;
+
+fn metal_dequant_run(
+    model: &ds4_metal::inkling2::InklingModel,
+    layer: usize,
+    expert: usize,
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, ensure};
+    let s = model.shape();
+    ensure!(
+        layer < s.n_layer as usize,
+        "layer {layer} outside 0..{}",
+        s.n_layer
+    );
+    ensure!(
+        expert < s.n_expert as usize,
+        "expert {expert} outside 0..{}",
+        s.n_expert
+    );
+    let name = format!("blk.{layer}.ffn_gate_up_exps.weight");
+    let (bytes, tt, n) = model
+        .shards()
+        .raw_expert(&name, expert, s.n_expert as usize)?;
+    ensure!(
+        matches!(tt, ds4_engine::gguf::GgmlType::IQ2_XXS),
+        "{name} expert {expert} is {tt:?}, not IQ2_XXS; this kernel ports IQ2_XXS only"
+    );
+    ensure!(
+        bytes.len() % 66 == 0,
+        "{name}: {} B is not a whole IQ2_XXS block",
+        bytes.len()
+    );
+    let blocks = bytes.len() / 66;
+    let elems = blocks * 256;
+    ensure!(elems == n, "{name}: {blocks} blocks x 256 = {elems} != {n}");
+
+    let t0 = std::time::Instant::now();
+    let cpu = ds4_engine::glm5_stream::dequant_iq2_xxs(bytes);
+    let cpu_s = t0.elapsed().as_secs_f64();
+    ensure!(
+        cpu.len() == elems,
+        "cpu dequant length {} != {elems}",
+        cpu.len()
+    );
+
+    let device = metal::Device::system_default().ok_or_else(|| anyhow!("no Metal device"))?;
+    let (grid, ksigns) = ds4_engine::glm5_stream::iq2xxs_tables();
+    let options = metal::CompileOptions::new();
+    let lib = device
+        .new_library_with_source(DEQUANT_MSL, &options)
+        .map_err(|e| anyhow!("MSL compile failed: {e}"))?;
+    let func = lib
+        .get_function("dequant_iq2xxs", None)
+        .map_err(|e| anyhow!("dequant_iq2xxs lookup failed: {e}"))?;
+    let pso = device
+        .new_compute_pipeline_state_with_function(&func)
+        .map_err(|e| anyhow!("pipeline build failed: {e}"))?;
+
+    let shared = metal::MTLResourceOptions::StorageModeShared;
+    let q_buf = unsafe {
+        device.new_buffer_with_data(bytes.as_ptr() as *const _, bytes.len() as u64, shared)
+    };
+    let out_buf = device.new_buffer(
+        (elems * std::mem::size_of::<f32>()) as u64,
+        shared,
+    );
+    let grid_buf = unsafe {
+        device.new_buffer_with_data(
+            grid.as_ptr() as *const _,
+            (grid.len() * std::mem::size_of::<u64>()) as u64,
+            shared,
+        )
+    };
+    let ksigns_buf = unsafe {
+        device.new_buffer_with_data(ksigns.as_ptr() as *const _, ksigns.len() as u64, shared)
+    };
+    let n_elems = elems as u32;
+
+    let queue = device.new_command_queue();
+    let cmd = queue.new_command_buffer();
+    let enc = cmd.new_compute_command_encoder();
+    enc.set_compute_pipeline_state(&pso);
+    enc.set_buffer(0, Some(&q_buf), 0);
+    enc.set_buffer(1, Some(&out_buf), 0);
+    enc.set_buffer(2, Some(&grid_buf), 0);
+    enc.set_buffer(3, Some(&ksigns_buf), 0);
+    enc.set_bytes(
+        4,
+        std::mem::size_of::<u32>() as u64,
+        &n_elems as *const u32 as *const _,
+    );
+    let tg: u64 = 256;
+    let groups = (elems as u64 + tg - 1) / tg;
+    enc.dispatch_thread_groups(
+        metal::MTLSize::new(groups, 1, 1),
+        metal::MTLSize::new(tg, 1, 1),
+    );
+    enc.end_encoding();
+    let t0 = std::time::Instant::now();
+    cmd.commit();
+    cmd.wait_until_completed();
+    let gpu_s = t0.elapsed().as_secs_f64();
+
+    let out = unsafe { std::slice::from_raw_parts(out_buf.contents() as *const f32, elems) };
+    let mut max = 0.0f32;
+    let mut at = 0usize;
+    for (i, (a, b)) in cpu.iter().zip(out.iter()).enumerate() {
+        let diff = (a - b).abs();
+        if diff > max {
+            max = diff;
+            at = i;
+        }
+    }
+    println!("metal      {name} expert {expert}: {blocks} blocks, {elems} values, type {tt:?}");
+    println!(
+        "diff       max|gpu-cpu| {max:.3e} (first at {at}; cpu {cpu_s:.3} s, gpu {gpu_s:.3} s)"
+    );
+    ensure!(max <= 1e-6, "max |diff| {max:.3e} > 1e-6; the port is wrong");
+    Ok(())
+}
+
 fn usage() -> ExitCode {
     eprintln!(
         "usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N] [--meta PREFIX] \
          [--forward --tokens ID[,ID...]] [--session --tokens ID[,ID...] [--steps N]] \
-         [--top N] [--logits-out PATH]"
+         [--metal-dequant [--layer N --expert N]] [--top N] [--logits-out PATH]"
     );
     ExitCode::from(2)
 }
@@ -32,6 +205,9 @@ fn main() -> ExitCode {
     let mut session = false;
     let mut steps: usize = 0;
     let mut expert_cache: usize = 8;
+    let mut metal_dequant = false;
+    let mut layer: usize = 0;
+    let mut expert: usize = 0;
     let mut tokens: Option<Vec<u32>> = None;
     let mut top: usize = 5;
     let mut logits_out: Option<PathBuf> = None;
@@ -52,6 +228,21 @@ fn main() -> ExitCode {
                 Some(n) => expert_cache = n,
                 None => {
                     eprintln!("--expert-cache needs a slot count");
+                    return usage();
+                }
+            },
+            "--metal-dequant" => metal_dequant = true,
+            "--layer" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(n) => layer = n,
+                None => {
+                    eprintln!("--layer needs a number");
+                    return usage();
+                }
+            },
+            "--expert" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(n) => expert = n,
+                None => {
+                    eprintln!("--expert needs a number");
                     return usage();
                 }
             },
@@ -200,6 +391,13 @@ fn main() -> ExitCode {
         for (k, v) in rows {
             println!("meta       {k} = {v:?}");
         }
+    }
+    if metal_dequant {
+        if let Err(e) = metal_dequant_run(&model, layer, expert) {
+            eprintln!("metal dequant failed: {e:#}");
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
     }
     if forward {
         let Some(ids) = tokens.as_ref() else {
