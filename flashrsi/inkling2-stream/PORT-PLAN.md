@@ -40,6 +40,14 @@ the KPI movement it predicts, so a round that does not move the KPI is visible a
   this model, and refuses a partial set. **Prediction**: KPI flat at 0.000 — this milestone is
   instrument construction, and it is recorded as such.
 
+**Landed in round 2** (record: `sim.json`, prediction: `predictions/round2.md`). The probe reads
+`48 layers, 384 experts (8 used/token), 40 sliding-window / 8 global, vocab 200058/201024, 5 shards
+190,584,243,104 B, 1092 tensors` and exits 0; a one-shard directory is refused. Two facts were found
+by running it, not by reading: the GGUF split keys are typed `u16`, and
+`blk.N.attn_res_query.weight` is `[4608, 3]` on global layers against `[4608]` on sliding ones with
+no metadata key declaring the 3 — the loader pins the observed value and M2 must identify the three
+streams. KPI stayed **0.000**.
+
 ### M2 — one greedy token (KPI above 0)
 
 - The smallest graph that emits a valid token id: embedding → one block → final norm → lm head, then

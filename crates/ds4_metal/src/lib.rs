@@ -92,6 +92,7 @@ pub mod glm5_stream_metal;
 
 #[cfg(target_os = "macos")]
 pub mod laguna_session;
+pub mod inkling2;
 
 /// MoE matvec codegen: composable Rust intrinsics → MSL.
 pub mod msl;

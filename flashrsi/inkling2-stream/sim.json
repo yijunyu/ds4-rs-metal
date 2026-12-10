@@ -54,6 +54,76 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added the M1 inkling2 loader (split-set resolution, inkling2 shape, vocabulary, 1092-tensor contract), the inkling2_probe binary, and the inkling2 arm in AnyRunner::open that loads and then refuses because no decode graph exists",
+          "rationale": "replace a refusal that named the wrong cause (mmapping the model directory) with the loader's own verdict, and fix the shape and tensor contract before any graph work is credited against the KPI",
+          "predicted": {
+            "basis": "M1 adds split-set resolution, inkling2 shape/vocab parsing and a tensor contract, then refuses after loading; no token can be emitted without a graph",
+            "claim": "0.000: the loader opens the five-shard set, the tensor contract checks 1092 tensors, and the served arm still refuses because no decode graph exists",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 a rate above 0 -> a graph exists that this round did not add",
+              "F2 MISSING -> the shard-byte guard or path is wrong",
+              "F3 exit 3 -> the failure is not a load refusal",
+              "F4 no loader summary in the server log -> the inkling2 arm did not run",
+              "F5 probe tensor count or bytes differ -> the tensor contract moved"
+            ],
+            "magnitude": 0,
+            "metric": "single-stream served decode tok/s, Inkling-2-Small on the ds4 engine",
+            "witnesses": {
+              "W1": "probe prints 48 layers, 384 experts (8 used), vocab 200058/201024, 5 shards 190584243104 B, 1092 tensors, ok",
+              "W2": "a directory holding one shard is refused: split set declares 5 shards but 1 file(s) are present",
+              "W3": "the server's model-load-failed line carries the loader summary instead of mmap(EINVAL)",
+              "W4": "the KPI reader returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "experts": 384,
+              "experts_used": 8,
+              "global_layers": 8,
+              "kpi_tok_s": 0.0,
+              "layers": 48,
+              "lm_head_width": 201024,
+              "partial_set_refusal": "split set declares 5 shards but 1 file(s) are present: a partial set must not be opened",
+              "probe_exit": 0,
+              "reader_outcome": "0.000, exit 0",
+              "server_exit": 1,
+              "server_refusal": "ds4-server: model load failed: inkling2 loader: 48 layers, 384 experts (8 used/token), 48-head/8-kv attention at 128x128 and a 1024-token window on 40 of 48 layers, vocab 200058/201024 (padded), 5 shards, 1092 tensors, 190584243104 B; decode is not implemented yet (milestone M1), so the served engine emits no token for this model",
+              "shard_bytes": 190584243104,
+              "shards": 5,
+              "single_shard_input_exit": 0,
+              "swa_layers": 40,
+              "tensors": 1092,
+              "vocab_ids": 200058
+            },
+            "metric": "single-stream served decode tok/s, Inkling-2-Small on the ds4 engine",
+            "observed_not_claimed": [
+              "no decode graph exists: M1 is instrument construction and the KPI cannot move until M2",
+              "the GGUF split keys are typed u16; the first loader build read only u32/u64 and refused a valid set, so the loader now accepts u8/u16/u32/u64 as well as their signed forms",
+              "blk.N.attn_res_query.weight is [4608] on sliding-window layers and [4608, 3] on global layers; no inkling2.* key declares the 3, so the loader pins the observed value and M2 must identify the three streams",
+              "the tokenizer has 200058 ids against a 201024-wide lm head; the 966 gap is reserved, not missing",
+              "the round does not say whether the streaming engine can reach 6.49 on this architecture"
+            ],
+            "realised": [
+              "W1: probe printed the predicted totals and ok",
+              "W2: the one-shard directory was refused with the predicted message",
+              "W3: the server log carries the loader summary, not the directory mmap error",
+              "W4: the reader returned 0.000 with exit 0"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 2
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
