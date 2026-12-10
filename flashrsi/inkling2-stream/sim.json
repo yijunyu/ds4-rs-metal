@@ -276,6 +276,8 @@
                 5.236
               ],
               "session_step_bytes": 5839342848,
+              "session_step_bytes_corrected": 9687944448,
+              "byte_counter_defect": "the expert charge used h.byte_size / h.n_elems() * per_expert, which is 0 in integer division, and charged one expert instead of eight; `row` also charged the whole token_embd matrix per token. Round 6 corrects both: the step's actual read is 5,839,342,848 B of non-expert tensors + 3,848,601,600 B of experts = 9,687,944,448 B.",
               "session_prefill_total_s": 26.451,
               "session_prefill_total_bytes": 29196714240,
               "session_decode_step": {
@@ -301,7 +303,7 @@
             },
             "observed_not_claimed": [
               "the session is still a CPU reference; the served arm refuses, so the KPI cannot move until a served decode graph and the expert cache exist",
-              "the 5.24-5.41 s per step is the CPU reference's cost, not a served rate; the session caches the KV and the convolution histories, not the dense weights, so each step still reads 5.84 GB",
+              "the 5.24-5.41 s per step is the CPU reference's cost, not a served rate; the session caches the KV and the convolution histories, not the dense weights, so each step re-reads the dense weights and the experts: 9,687,944,448 B once the round-6 counter correction is applied",
               "the full pass's 76.2 s for five tokens is a slow-phase sample; the same run measured 20.9 s in round 3, while the session's five steps took 26.45 s",
               "the session stores the whole K/V prefix (no SWA ring) and has no context policy; a long-context serving path still needs both",
               "bit-identity is claimed for this f32 CPU path only; it is not a bit-identity claim for a Metal port"
@@ -309,11 +311,12 @@
             "realised": [
               "W1: the five-token prefill is bit-identical to the full pass (`cmp`), argmax 220, and matches llama.cpp's 220 with cosine 0.999813 and top-50 49/50",
               "W2: the sixth-token decode (token 220 -> argmax 37786) is bit-identical to the full pass on the six-token prefix",
-              "W3: every step read 5,839,342,848 B and took 5.24-5.41 s, inside the predicted 4-8 GB and 3-8 s bands",
               "W4: the frozen reader returned 0.000 with exit 0",
-              "F1-F5 were not triggered"
+              "F1, F2, F4 and F5 were not triggered"
             ],
-            "unrealised": [],
+            "unrealised": [
+              "W3 was recorded realised on the instrument's 5,839,342,848 B, which omitted the expert stream; the corrected read is 9,687,944,448 B, above the predicted 4-8 GB band. The 5.24-5.41 s time was inside the 3-8 s band. Round 6 found and fixed the counter."
+            ],
             "verdict": "no-effect"
           },
           "provenance": {
@@ -381,6 +384,7 @@
               "implied_expert_bytes_per_token_32": 1474414413,
               "trace_run_s": 652.5,
               "trace_step_bytes": 5839342848,
+              "trace_step_bytes_corrected": 9687944448,
               "prefill_chain_argmax": [
                 11,
                 68014,
@@ -394,6 +398,7 @@
               "the trace is 69 positions from a five-token prompt, not the frozen 1019-token protocol; a longer prompt and a 128-token generation would move the distinct counts and the hit rate",
               "the hit rate is an aggregate over layers applied to the 3,848,601,600 B zero-hit total; the eight global layers carry IQ2_S and the 40 sliding layers IQ2_XXS, so the exact byte saving differs by layer",
               "the trace run's 7.8-12.8 s per step is a contended page-cache sample, not the 5.24 s of the round-4 warm run; the byte count is exact and the timing is not used",
+              "the step counter in this run had the round-4 defect (no expert bytes, one expert instead of eight); the corrected read is 9,687,944,448 B per step, and the hit-rate curve is unaffected",
               "the simulator counts hits per expert occurrence with a per-layer LRU; a different replacement policy or a global slot budget would give a different curve",
               "no served path or kernel was added; the KPI stays 0.000"
             ],
@@ -412,6 +417,90 @@
             "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The trace used the round-4 session on a five-token prompt plus 64 greedy decodes.",
             "policy": "deepseek/deepseek-v4.1-flash-free",
             "round": 5
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "kept the dense weights, the small norms/clips, the router and the LM head dequantised in `InklingSession` (a `SessionDense` cache keyed by tensor name) and corrected the byte counter: `row()` now charges the embedding row instead of the matrix, and the expert charge is `byte_size / n_expert * used` instead of an integer-division zero",
+          "rationale": "the dense bytes do not change from token to token; a decode step should read them once, not every step. The counter correction was forced by the first cached run: the expert charge had been zero since round 4, so the recorded 5.84 GB was the non-expert read",
+          "predicted": {
+            "basis": "the session's steady step read 5,839,342,848 B (the counter's value); of that, 3,848,601,600 B was believed to be the experts, and the rest the dense weights, the lm head, the router and the embedding row. The dense residency removes the non-expert re-read; no served path is added",
+            "claim": "0.000: the cached session reproduces the full-pass logits bit-identically and its steady step stops re-reading the dense weights, while the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the logits differ from the full-pass oracle -> a cached value or a load order is wrong",
+              "F2 the steady step reads more than 4.5 GB -> the cache is not being hit",
+              "F3 the reader exits 3, or reports a rate above 0",
+              "F4 the process cannot hold the cache (allocation failure or swap)"
+            ],
+            "magnitude": 0,
+            "metric": "single-stream served decode tok/s, Inkling-2-Small on the ds4 engine",
+            "witnesses": {
+              "W1": "the cached session's five-token prefill and sixth-token decode are bit-identical (`cmp`) to the full-pass oracle",
+              "W2": "the steady-state decode step reads <= 4.2 GB (predicted ~3.85 GB), down from the corrected uncached figure",
+              "W3": "the frozen KPI reader still returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "kpi_tok_s": 0.0,
+              "reader_outcome": "0.000, exit 0",
+              "session5_vs_full5": "bit-identical (cmp)",
+              "session6_vs_full6": "bit-identical (cmp)",
+              "first_step_bytes": 9166892832,
+              "steady_step_bytes": 3848604192,
+              "uncached_corrected_step_bytes": 9166892832,
+              "dense_resident_saving_bytes_per_step": 5318288640,
+              "warm_steady_steps_s": [
+                4.072,
+                4.248,
+                3.949,
+                3.865
+              ],
+              "cold_steps_s": [
+                29.407,
+                29.24,
+                10.743,
+                5.167,
+                10.332,
+                28.478
+              ],
+              "round4_uncached_warm_steps_s": [
+                5.412,
+                5.239,
+                5.275,
+                5.289,
+                5.236
+              ],
+              "expert_bytes_per_token": 3848601600,
+              "embedding_row_bytes": 2592,
+              "embedding_matrix_overcount": 521051616,
+              "expert_counter_fix": "the round-4/5 charge was h.byte_size / h.n_elems() * per_expert = 0 (integer division) and one expert, not eight; it is now h.byte_size / n_expert * used. The 5,839,342,848 B recorded in rounds 4/5 was the non-expert read; the experts add 3,848,601,600 B",
+              "row_counter_fix": "`row()` charged the whole token_embd matrix (521,051,616 B) per token; it now charges the 2,592 B row"
+            },
+            "observed_not_claimed": [
+              "the round-4 and round-5 per-step byte figures omitted the expert stream; the closed-form expert bytes (3,848,601,600 B/token) came from the probe's separate `expertread` line, not the session counter. Round 4's W3 is corrected to unrealised in this record",
+              "the first step is the preload (dense + lm head + router + experts); the steady state is the experts plus the 2,592 B embedding row",
+              "the warm steady step fell to 3.87-4.25 s from 5.24-5.41 s, but the cold run was 5.2-29.4 s: the disk/page-cache state dominates the wall clock, so the time is reported, not witnessed",
+              "the resident dense set is ~5.3 GB quantised expanded to f32; the exact RSS was not sampled, but both runs completed without exhausting the host",
+              "no served path or kernel was added; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: the cached session's five-token prefill and sixth-token decode are bit-identical (`cmp`) to the full-pass oracle",
+              "W2: the steady-state step reads 3,848,604,192 B (<= 4.2 GB), down from the corrected 9,166,892,832 B uncached",
+              "W3: the frozen reader returned 0.000 with exit 0",
+              "F1-F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The session used the round-4 graph on a five-token prompt plus one greedy decode.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 6
           },
           "source": "prospective",
           "scope": "domain"

@@ -92,6 +92,14 @@ is 61-223 (median 122). A per-layer LRU hits 38.4% at 8 slots, 50.7% at 16, 61.7
 at 96 slots the implied read is **0.93 GB/token**, at 32 slots 1.47 GB. M3's band therefore starts
 from 0.93 GB of expert reads plus the dense weights, not from 3.85 GB.
 
+**Dense residency (round 6)** (record: `sim.json`, prediction: `predictions/round6.md`): the session
+keeps the dequantised dense weights, the norms/clips, the router and the LM head; a steady step
+reads **3,848,604,192 B** (the experts plus the 2,592 B embedding row) instead of **9,166,892,832 B**,
+a 58% cut, with bit-identical logits. Warm steady steps fell to 3.87-4.25 s from 5.24-5.41 s. The
+same round corrected the byte counter: rounds 4/5 had charged zero expert bytes (integer division)
+and one expert instead of eight, and had charged the whole embedding matrix per token; round 4's
+byte witness is therefore recorded unrealised.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

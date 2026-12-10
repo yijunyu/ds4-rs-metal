@@ -41,6 +41,8 @@ use anyhow::{anyhow, bail, Result};
 use ds4_engine::gguf::GgmlType;
 use ds4_engine::glm5_stream::{dequant_blocks, ShardedGguf};
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::inkling2::InklingModel;
 
@@ -115,8 +117,10 @@ impl<'m> InklingRef<'m> {
     }
 
     /// One row of a quantised `[n_cols, n_rows]` tensor (embedding lookup).
+    /// The byte counter charges the row, not the tensor: the graph reads one
+    /// row per token, and charging the matrix was a per-step overcount.
     fn row(&self, name: &str, row: usize, n_cols: usize) -> Result<Vec<f32>> {
-        let (bytes, tt, _n) = self.raw(name)?;
+        let (bytes, tt, _n) = self.shards().raw_handle(name)?;
         let bs = tt.block_size();
         let ts = tt.type_size();
         if bs == 0 || n_cols % bs != 0 {
@@ -129,6 +133,7 @@ impl<'m> InklingRef<'m> {
         if off + row_bytes > bytes.len() {
             bail!("inkling2 forward: `{name}` row {row} is outside the tensor");
         }
+        self.add_bytes(row_bytes as u64);
         dequant_blocks(tt, &bytes[off..off + row_bytes], n_cols)
     }
 
@@ -276,6 +281,21 @@ impl<'m> InklingRef<'m> {
     /// `moe`, also returning the selected expert ids (ascending selection
     /// order: best first). The session records them for the cache trace.
     fn moe_sel(&self, il: usize, x: &[f32]) -> Result<(Vec<f32>, Vec<usize>)> {
+        let ne = self.model.shape().n_expert as usize;
+        let router = self.load(&format!("blk.{il}.ffn_gate_inp.weight"), ne)?;
+        let bias = self.f32_tensor(&format!("blk.{il}.exp_probs_b.bias"))?;
+        self.moe_sel_with(il, x, &router, &bias)
+    }
+
+    /// The selection and expert math with the router and bias supplied, so a
+    /// session can keep them resident instead of re-reading them per token.
+    fn moe_sel_with(
+        &self,
+        il: usize,
+        x: &[f32],
+        router: &Dense,
+        bias: &[f32],
+    ) -> Result<(Vec<f32>, Vec<usize>)> {
         let s = self.model.shape();
         let d = s.d_embd as usize;
         let ne = s.n_expert as usize;
@@ -286,17 +306,17 @@ impl<'m> InklingRef<'m> {
 
         let name_gu = format!("blk.{il}.ffn_gate_up_exps.weight");
         let name_dn = format!("blk.{il}.ffn_down_exps.weight");
-        let per_gu = (2 * dexp * d) as u64;
-        let per_dn = (dexp * d) as u64;
+        // `h.byte_size / h.n_elems()` is the quantised bytes per element and is
+        // 0 in integer division -- the round-4/5 counter charged no expert
+        // bytes at all. Charge the tensor's bytes per expert, times the
+        // experts actually selected.
         if let Some(h) = self.shards().handle(&name_gu) {
-            self.add_bytes(h.byte_size / h.n_elems() * per_gu);
+            self.add_bytes(h.byte_size / ne as u64 * top as u64);
         }
         if let Some(h) = self.shards().handle(&name_dn) {
-            self.add_bytes(h.byte_size / h.n_elems() * per_dn);
+            self.add_bytes(h.byte_size / ne as u64 * top as u64);
         }
 
-        let router = self.load(&format!("blk.{il}.ffn_gate_inp.weight"), ne)?;
-        let bias = self.f32_tensor(&format!("blk.{il}.exp_probs_b.bias"))?;
         let logits = router.mv(x);
         let probs: Vec<f32> = logits.iter().map(|v| Self::sigmoid(*v)).collect();
 
@@ -365,6 +385,31 @@ impl<'m> InklingRef<'m> {
             out[start..end].copy_from_slice(&o);
             start = end;
         }
+        let cap = s.final_logit_softcapping;
+        let unpad = s.unpadded_vocab_size as usize;
+        out.truncate(unpad);
+        if cap != 0.0 {
+            for v in out.iter_mut() {
+                *v = cap * (*v / cap).tanh();
+            }
+        }
+        Ok(out)
+    }
+
+    /// The LM head over a resident f32 weight (the session's cache), with the
+    /// same softcap and slice as `lm_head`.
+    fn lm_head_from(&self, x: &[f32], w: &[f32]) -> Result<Vec<f32>> {
+        let s = self.model.shape();
+        let d = s.d_embd as usize;
+        if d == 0 || w.len() % d != 0 {
+            bail!(
+                "inkling2 forward: resident output weight has {} elems, not divisible by {d}",
+                w.len()
+            );
+        }
+        let rows = w.len() / d;
+        let mut out = vec![0.0f32; rows];
+        rows_dot(w, d, x, &mut out);
         let cap = s.final_logit_softcapping;
         let unpad = s.unpadded_vocab_size as usize;
         out.truncate(unpad);
@@ -664,6 +709,53 @@ impl<'m> InklingRef<'m> {
     }
 }
 
+/// Dense-weight residency for one session: the dequantised q/k/v/rel/gate/
+/// output/projections, the small f32 norms and clips, the router and the LM
+/// head, keyed by tensor name.
+struct SessionDense {
+    dense: HashMap<String, Rc<Dense>>,
+    flat: HashMap<String, Rc<Vec<f32>>>,
+    lm_head: Option<Rc<Vec<f32>>>,
+}
+
+impl SessionDense {
+    fn new() -> Self {
+        Self {
+            dense: HashMap::new(),
+            flat: HashMap::new(),
+            lm_head: None,
+        }
+    }
+
+    fn dense(&mut self, r: &InklingRef<'_>, name: &str, rows: usize) -> Result<Rc<Dense>> {
+        if let Some(d) = self.dense.get(name) {
+            return Ok(Rc::clone(d));
+        }
+        let d = Rc::new(r.load(name, rows)?);
+        self.dense.insert(name.to_string(), Rc::clone(&d));
+        Ok(d)
+    }
+
+    fn flat(&mut self, r: &InklingRef<'_>, name: &str) -> Result<Rc<Vec<f32>>> {
+        if let Some(v) = self.flat.get(name) {
+            return Ok(Rc::clone(v));
+        }
+        let v = Rc::new(r.f32_tensor(name)?);
+        self.flat.insert(name.to_string(), Rc::clone(&v));
+        Ok(v)
+    }
+
+    fn lm_head(&mut self, r: &InklingRef<'_>) -> Result<Rc<Vec<f32>>> {
+        if let Some(w) = &self.lm_head {
+            return Ok(Rc::clone(w));
+        }
+        let (bytes, tt, n) = r.raw("output.weight")?;
+        let w = Rc::new(dequant_blocks(tt, bytes, n)?);
+        self.lm_head = Some(Rc::clone(&w));
+        Ok(w)
+    }
+}
+
 /// Per-layer recurrent state for one-token-at-a-time decode.
 struct LayerState {
     /// Post-convolution, clipped/normalised K and V, one entry per position.
@@ -701,6 +793,7 @@ pub struct InklingSession<'a, 'm> {
     blocks: Vec<Vec<f32>>,
     /// `(position, layer, selected expert ids)` in call order.
     expert_trace: Vec<(usize, usize, Vec<usize>)>,
+    dense: SessionDense,
 }
 
 impl<'a, 'm> InklingSession<'a, 'm> {
@@ -712,6 +805,7 @@ impl<'a, 'm> InklingSession<'a, 'm> {
             pos: 0,
             blocks: Vec::new(),
             expert_trace: Vec::new(),
+            dense: SessionDense::new(),
         }
     }
 
@@ -730,7 +824,8 @@ impl<'a, 'm> InklingSession<'a, 'm> {
     /// Process one token at the current position and return its logits over
     /// the unpadded vocabulary.
     pub fn decode(&mut self, token: u32) -> Result<Vec<f32>> {
-        let s = self.r.model.shape();
+        let r = self.r;
+        let s = r.model.shape();
         if token as usize >= s.vocab_size as usize {
             bail!(
                 "inkling2 session: token id {token} is outside the padded vocabulary {}",
@@ -738,23 +833,24 @@ impl<'a, 'm> InklingSession<'a, 'm> {
             );
         }
         let d = s.d_embd as usize;
-        let tok_norm = self.r.f32_tensor("token_embd_norm.weight")?;
-        let mut cur = self.r.row("token_embd.weight", token as usize, d)?;
+        let tok_norm = self.dense.flat(r, "token_embd_norm.weight")?;
+        let mut cur = r.row("token_embd.weight", token as usize, d)?;
         rms_norm_w(&mut cur, &tok_norm, s.rms_eps);
         trace("embd", &cur);
         self.blocks.clear();
         for il in 0..s.n_layer as usize {
             cur = layer_step(
-                self.r,
+                r,
                 il,
                 self.pos,
                 cur,
                 &mut self.blocks,
                 &mut self.layers[il],
                 &mut self.expert_trace,
+                &mut self.dense,
             )?;
         }
-        let logits = output_logits(self.r, &cur, &self.blocks)?;
+        let logits = output_logits(r, &cur, &self.blocks, &mut self.dense)?;
         self.pos += 1;
         Ok(logits)
     }
@@ -779,10 +875,11 @@ fn convolve_step(
     dynamic: Option<&[f32]>,
     channels: usize,
     hist: &mut Vec<Vec<f32>>,
+    cache: &mut SessionDense,
 ) -> Result<Vec<f32>> {
     let s = r.model.shape();
     let k = s.shortconv_kernel as usize;
-    let w = r.f32_tensor(w_name)?;
+    let w = cache.flat(r, w_name)?;
     if w.len() != k * channels {
         bail!(
             "inkling2 session: `{w_name}` has {} elems, expected {k}*{channels}",
@@ -846,17 +943,23 @@ fn convolve_step(
 }
 
 /// The final `mix` + `output_norm` + LM head for one token.
-fn output_logits(r: &InklingRef<'_>, cur: &[f32], blocks: &[Vec<f32>]) -> Result<Vec<f32>> {
+fn output_logits(
+    r: &InklingRef<'_>,
+    cur: &[f32],
+    blocks: &[Vec<f32>],
+    cache: &mut SessionDense,
+) -> Result<Vec<f32>> {
     let s = r.model.shape();
-    let oq = r.f32_tensor("output_res_query.weight")?;
+    let oq = cache.flat(r, "output_res_query.weight")?;
     let mut states: Vec<Vec<f32>> = Vec::with_capacity(blocks.len() + 1);
     states.extend(blocks.iter().cloned());
     states.push(cur.to_vec());
     let mut last = r.mix_states(&states, &oq, 1)[0].clone();
-    let on = r.f32_tensor("output_norm.weight")?;
+    let on = cache.flat(r, "output_norm.weight")?;
     rms_norm_w(&mut last, &on, s.rms_eps);
     trace("result_norm", &last);
-    r.lm_head(&last)
+    let w = cache.lm_head(r)?;
+    r.lm_head_from(&last, &w)
 }
 
 /// One layer for one token, with the layer's recurrent state and the current
@@ -869,6 +972,7 @@ fn layer_step(
     blocks: &mut Vec<Vec<f32>>,
     st: &mut LayerState,
     expert_trace: &mut Vec<(usize, usize, Vec<usize>)>,
+    cache: &mut SessionDense,
 ) -> Result<Vec<f32>> {
     let s = r.model.shape();
     let d = s.d_embd as usize;
@@ -893,7 +997,7 @@ fn layer_step(
     let (mut in_q, mut in_k, mut in_v) = if il == 0 {
         (cur.clone(), cur.clone(), cur.clone())
     } else {
-        let qry = r.f32_tensor(&nm("attn_res_query.weight"))?;
+        let qry = cache.flat(r, &nm("attn_res_query.weight"))?;
         let nq = if global { 3 } else { 1 };
         let mut states: Vec<Vec<f32>> = Vec::with_capacity(blocks.len() + 1);
         states.extend(blocks.iter().cloned());
@@ -907,32 +1011,32 @@ fn layer_step(
     };
 
     if global {
-        let gq = r.f32_tensor(&nm("attn_q_inp_norm.weight"))?;
+        let gq = cache.flat(r, &nm("attn_q_inp_norm.weight"))?;
         rms_norm_w(&mut in_q, &gq, eps);
-        let gk = r.f32_tensor(&nm("attn_k_inp_norm.weight"))?;
+        let gk = cache.flat(r, &nm("attn_k_inp_norm.weight"))?;
         rms_norm_w(&mut in_k, &gk, eps);
-        let gv = r.f32_tensor(&nm("attn_v_inp_norm.weight"))?;
+        let gv = cache.flat(r, &nm("attn_v_inp_norm.weight"))?;
         rms_norm_w(&mut in_v, &gv, eps);
     } else {
-        let an = r.f32_tensor(&nm("attn_norm.weight"))?;
+        let an = cache.flat(r, &nm("attn_norm.weight"))?;
         rms_norm_w(&mut in_q, &an, eps);
         in_k = in_q.clone();
         in_v = in_q.clone();
     }
 
     // ---- projections
-    let wq = r.load(&nm("attn_q.weight"), dq)?;
-    let wk = r.load(&nm("attn_k.weight"), dkv)?;
-    let wv = r.load(&nm("attn_v.weight"), dkv)?;
-    let wr = r.load(&nm("attn_rel.weight"), n_head * n_rel)?;
+    let wq = cache.dense(r, &nm("attn_q.weight"), dq)?;
+    let wk = cache.dense(r, &nm("attn_k.weight"), dkv)?;
+    let wv = cache.dense(r, &nm("attn_v.weight"), dkv)?;
+    let wr = cache.dense(r, &nm("attn_rel.weight"), n_head * n_rel)?;
     let mut q = wq.mv(&in_q);
     let k0 = wk.mv(&in_k);
     let v0 = wv.mv(&in_v);
     let mut rel = wr.mv(&in_q);
 
     let (kdyn, vdyn) = if global {
-        let kp = r.load(&nm("attn_k_conv_proj.weight"), s.shortconv_kernel as usize * n_kv)?;
-        let vp = r.load(&nm("attn_v_conv_proj.weight"), s.shortconv_kernel as usize * n_kv)?;
+        let kp = cache.dense(r, &nm("attn_k_conv_proj.weight"), s.shortconv_kernel as usize * n_kv)?;
+        let vp = cache.dense(r, &nm("attn_v_conv_proj.weight"), s.shortconv_kernel as usize * n_kv)?;
         (Some(kp.mv(&in_k)), Some(vp.mv(&in_v)))
     } else {
         (None, None)
@@ -945,6 +1049,7 @@ fn layer_step(
         kdyn.as_deref(),
         dkv,
         &mut st.k_hist,
+        cache,
     )?;
     let mut v = convolve_step(
         r,
@@ -953,10 +1058,11 @@ fn layer_step(
         vdyn.as_deref(),
         dkv,
         &mut st.v_hist,
+        cache,
     )?;
 
     // ---- clip / normalise
-    let q_clip = r.f32_tensor(&nm("attn_q_clip.weight"))?;
+    let q_clip = cache.flat(r, &nm("attn_q_clip.weight"))?;
     for h in 0..n_head {
         let row = &mut q[h * hd..(h + 1) * hd];
         for c in 0..hd {
@@ -968,7 +1074,7 @@ fn layer_step(
         clip_row(&mut k[h * hd..(h + 1) * hd], s.qk_clip_threshold);
         rms_norm_plain(&mut v[h * hd..(h + 1) * hd], eps);
     }
-    let rel_clip = r.f32_tensor(&nm("attn_rel_clip.weight"))?;
+    let rel_clip = cache.flat(r, &nm("attn_rel_clip.weight"))?;
     for h in 0..n_head {
         let row = &mut rel[h * n_rel..(h + 1) * n_rel];
         for c in 0..n_rel {
@@ -999,8 +1105,8 @@ fn layer_step(
     st.v.push(v);
     debug_assert_eq!(st.k.len(), pos + 1);
 
-    let w_sink = r.load(&nm("attn_sink_proj.weight"), n_head)?;
-    let rel_bias = r.f32_tensor(&nm("attn_rel_bias.weight"))?;
+    let w_sink = cache.dense(r, &nm("attn_sink_proj.weight"), n_head)?;
+    let rel_bias = cache.flat(r, &nm("attn_rel_bias.weight"))?;
     if rel_bias.len() != extent * n_rel {
         bail!(
             "inkling2 session: attn_rel_bias has {} elems, expected {extent}*{n_rel}",
@@ -1042,12 +1148,12 @@ fn layer_step(
     }
 
     // ---- output gate, projection, convolution
-    let w_gate = r.load(&nm("attn_gate.weight"), dq)?;
+    let w_gate = cache.dense(r, &nm("attn_gate.weight"), dq)?;
     let gate = w_gate.mv(&in_q);
     for i in 0..dq {
         attn[i] *= InklingRef::sigmoid(gate[i]);
     }
-    let wo = r.load(&nm("attn_output.weight"), d)?;
+    let wo = cache.dense(r, &nm("attn_output.weight"), d)?;
     let wo_out = wo.mv(&attn);
     cur = convolve_step(
         r,
@@ -1056,6 +1162,7 @@ fn layer_step(
         None,
         d,
         &mut st.a_hist,
+        cache,
     )?;
     if trace_enabled() && trace_layers().contains(&il) {
         trace(&format!("attn_out-{il}"), &cur);
@@ -1076,14 +1183,16 @@ fn layer_step(
     let ffn_inp = cur.clone();
 
     // ---- MoE
-    let fq = r.f32_tensor(&nm("ffn_res_query.weight"))?;
+    let fq = cache.flat(r, &nm("ffn_res_query.weight"))?;
     let mut states: Vec<Vec<f32>> = Vec::with_capacity(blocks.len() + 1);
     states.extend(blocks.iter().cloned());
     states.push(cur.clone());
     let mut mixed = r.mix_states(&states, &fq, 1)[0].clone();
-    let ffn_norm = r.f32_tensor(&nm("ffn_norm.weight"))?;
+    let ffn_norm = cache.flat(r, &nm("ffn_norm.weight"))?;
     rms_norm_w(&mut mixed, &ffn_norm, eps);
-    let (moe_out, sel) = r.moe_sel(il, &mixed)?;
+    let router = cache.dense(r, &nm("ffn_gate_inp.weight"), s.n_expert as usize)?;
+    let bias = cache.flat(r, &nm("exp_probs_b.bias"))?;
+    let (moe_out, sel) = r.moe_sel_with(il, &mixed, &router, &bias)?;
     expert_trace.push((pos, il, sel));
     let conv = convolve_step(
         r,
@@ -1092,6 +1201,7 @@ fn layer_step(
         None,
         d,
         &mut st.f_hist,
+        cache,
     )?;
     for i in 0..d {
         cur[i] = ffn_inp[i] + conv[i];
