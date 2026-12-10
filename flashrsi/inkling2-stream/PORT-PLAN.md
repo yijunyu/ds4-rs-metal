@@ -128,6 +128,13 @@ layer 0's first gate/up expert (82,944 blocks, 21,233,664 values) it matches the
 `dequant_iq2_xxs` **bit-for-bit** (max |diff| 0.000e0), 0.078 s on the CPU against 0.007 s for the
 GPU dispatch. The IQ2_S type, the matvec and the SITU pair are not ported yet.
 
+**The fused matvec (round 11)** (record: `sim.json`, prediction: `predictions/round11.md`):
+the IQ2_XXS gate/up matvec now dequantises each row's 18 blocks in place and accumulates the dot
+with one thread per row. On layer 0 expert 0 (4,608 x 4,608) it matches the CPU oracle at
+**max |diff| 1.371e-6, cosine 1.000000000**: 0.042 s on the CPU against 0.003 s for the GPU
+dispatch. The SITU gate/up activation, the router, the down projection and the served graph are
+not fused yet.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

@@ -829,6 +829,69 @@
  },
  "source": "prospective",
  "scope": "domain"
+ },
+ {
+ "action": "added an `inkling2_probe --metal-matvec` mode and the fused IQ2_XXS gate/up matvec kernel (one thread per output row, the row's 18 blocks dequantised in place and accumulated against a hidden vector); checked against the CPU dequant+dot oracle",
+ "rationale": "round 10 proved the dequantisation is bit-exact on the GPU; the matvec is the arithmetic the served expert path actually performs. The kernel keeps the CPU oracle's index order (block, ib32, k, ii), so the only expected difference is FMA contraction, which the band covers",
+ "predicted": {
+ "basis": "the dequant values are bit-identical (round 10); the dot uses the same x and the same index order on both sides; the residual difference is the compiler's FMA contraction, a few ulp of the product",
+ "claim": "0.000: the 4,608 gate/up outputs match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
+ "direction": "flat",
+ "falsifiers": [
+ "F1 max |diff| > 1e-2 or cosine < 0.99999",
+ "F2 the MSL library or pipeline fails, or the command buffer does not complete",
+ "F3 the expert is not IQ2_XXS, or rows x 18 x 66 != bytes.len()",
+ "F4 the reader exits non-zero or returns a non-zero rate"
+ ],
+ "magnitude": 0,
+ "metric": "served_decode_tok_s",
+ "witnesses": {
+ "W1": "the Metal gate/up matvec matches the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999",
+ "W2": "the kernel compiles, dispatches and completes; the GPU time is reported, not witnessed",
+ "W3": "the frozen reader returns 0.000 with exit 0"
+ }
+ },
+ "observed": {
+ "delta": 0.0,
+ "measured": {
+ "tensor": "blk.0.ffn_gate_up_exps.weight",
+ "expert": 0,
+ "type": "IQ2_XXS",
+ "rows": 4608,
+ "d": 4608,
+ "blocks_per_row": 18,
+ "max_abs_diff": 1.371e-6,
+ "cosine": 1.0,
+ "cpu_s": 0.042,
+ "gpu_s": 0.003,
+ "reader_outcome": "0.000, exit 0"
+ },
+ "observed_not_claimed": [
+ "the kernel is the gate/up matvec only; the SITU activation (beta 4, lb 25), the router, the down projection and the served graph are unported",
+ "x is the deterministic synthetic sin(0.017 i), not the model's hidden state; the hidden state's magnitudes are not exercised",
+ "one expert, one dispatch; the GPU time is not a served rate and excludes the upload and the comparison",
+ "the CPU oracle is the scalar dequant+dot, not the engine's tuned path",
+ "no served path; the KPI stays 0.000"
+ ],
+ "realised": [
+ "W1: the fused gate/up matvec for layer 0 expert 0 (4,608 rows x 4,608) matches the CPU oracle at max |diff| 1.371e-6 and cosine 1.000000000",
+ "W2: the MSL compiled, the pipeline built, the command buffer completed; the GPU dispatch took 0.003 s against the CPU oracle's 0.042 s",
+ "W3: the frozen reader returned 0.000 with exit 0",
+ "F1, F2, F3 and F4 were not triggered"
+ ],
+ "unrealised": [],
+ "verdict": "no-effect"
+ },
+ "provenance": {
+ "domain": "inkling2-stream",
+ "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's matvec check is layer 0's first gate/up expert with the synthetic sin(0.017 i) vector.",
+ "host": "ultrahub",
+ "lease_until": "2026-12-11T00:09:23Z",
+ "policy": "deepseek/deepseek-v4.1-flash-free",
+ "round": 11
+ },
+ "source": "prospective",
+ "scope": "domain"
  }
  ]
     }

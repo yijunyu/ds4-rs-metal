@@ -6,12 +6,14 @@
 //! given token ids; `--session` runs the same graph one token at a time with
 //! the KV cache and convolution histories, and can greedily decode further.
 //! `--metal-dequant` runs the IQ2_XXS dequantisation as a Metal kernel and
-//! checks it against `ds4_engine::glm5_stream::dequant_iq2_xxs`.
+//! `--metal-matvec` runs the fused gate/up matvec over one expert; both are
+//! checked against `ds4_engine::glm5_stream` CPU oracles.
 //!
 //! usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N]
 //!        [--meta PREFIX] [--forward --tokens ID[,ID...]]
 //!        [--session --tokens ID[,ID...] [--steps N]]
-//!        [--metal-dequant [--layer N --expert N]] [--top N] [--logits-out PATH]
+//!        [--metal-dequant [--layer N --expert N]] [--metal-matvec [--layer N --expert N]] \\
+//!        [--top N] [--logits-out PATH]
 //! exit 0 = opened; 2 = refused (the message says why).
 
 use std::path::{Path, PathBuf};
@@ -188,11 +190,209 @@ fn metal_dequant_run(
     Ok(())
 }
 
+const MATVEC_MSL: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+static inline float f16_to_f32(ushort bits) {
+    uint sign = (bits >> 15) & 1u;
+    uint exp = (bits >> 10) & 0x1fu;
+    uint mant = bits & 0x3ffu;
+    uint f32bits;
+    if (exp == 0u) {
+        f32bits = (mant == 0u) ? (sign << 31) : ((sign << 31) | (103u << 23) | (mant << 13));
+    } else if (exp == 31u) {
+        f32bits = (sign << 31) | (255u << 23) | (mant << 13);
+    } else {
+        f32bits = (sign << 31) | ((exp - 15u + 127u) << 23) | (mant << 13);
+    }
+    return as_type<float>(f32bits);
+}
+
+kernel void expert_matvec_iq2xxs(device const uchar* w [[buffer(0)]],
+                                 constant float* x [[buffer(1)]],
+                                 constant ulong* grid [[buffer(2)]],
+                                 constant uchar* ksigns [[buffer(3)]],
+                                 device float* out [[buffer(4)]],
+                                 constant uint& rows [[buffer(5)]],
+                                 constant uint& blocks_per_row [[buffer(6)]],
+                                 uint gid [[thread_position_in_grid]]) {
+    if (gid >= rows) {
+        return;
+    }
+    device const uchar* rw = w + (ulong)gid * (ulong)blocks_per_row * 66ul;
+    float acc = 0.0f;
+    for (uint b = 0; b < blocks_per_row; ++b) {
+        device const uchar* blk = rw + (ulong)b * 66ul;
+        ushort h = (ushort)blk[0] | ((ushort)blk[1] << 8);
+        float d = f16_to_f32(h);
+        for (uint ib32 = 0; ib32 < 8; ++ib32) {
+            uint base = 2u + 8u * ib32;
+            uint aux_g = (uint)blk[base] | ((uint)blk[base + 1] << 8) | ((uint)blk[base + 2] << 16) | ((uint)blk[base + 3] << 24);
+            uint aux_s = (uint)blk[base + 4] | ((uint)blk[base + 5] << 8) | ((uint)blk[base + 6] << 16) | ((uint)blk[base + 7] << 24);
+            float dl = d * (0.5f + float(aux_s >> 28)) * 0.25f;
+            for (uint k = 0; k < 4; ++k) {
+                uint idx = (aux_g >> (8u * k)) & 255u;
+                ulong g = grid[idx];
+                uchar signs = ksigns[(aux_s >> (7u * k)) & 127u];
+                uint vbase = b * 256u + ib32 * 32u + k * 8u;
+                for (uint ii = 0; ii < 8; ++ii) {
+                    uchar gb = (uchar)((g >> (8u * ii)) & 255u);
+                    float s = (signs & (1u << ii)) ? -1.0f : 1.0f;
+                    acc += dl * float((int8_t)gb) * s * x[vbase + ii];
+                }
+            }
+        }
+    }
+    out[gid] = acc;
+}
+"#;
+
+fn metal_matvec_run(
+    model: &ds4_metal::inkling2::InklingModel,
+    layer: usize,
+    expert: usize,
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, ensure};
+    let s = model.shape();
+    ensure!(
+        layer < s.n_layer as usize,
+        "layer {layer} outside 0..{}",
+        s.n_layer
+    );
+    ensure!(
+        expert < s.n_expert as usize,
+        "expert {expert} outside 0..{}",
+        s.n_expert
+    );
+    let name = format!("blk.{layer}.ffn_gate_up_exps.weight");
+    let (bytes, tt, n) = model
+        .shards()
+        .raw_expert(&name, expert, s.n_expert as usize)?;
+    ensure!(
+        matches!(tt, ds4_engine::gguf::GgmlType::IQ2_XXS),
+        "{name} expert {expert} is {tt:?}, not IQ2_XXS; this kernel ports IQ2_XXS only"
+    );
+    let d = s.d_embd as usize;
+    let rows = 2 * s.d_expert_ff as usize;
+    let bpr = d / 256;
+    ensure!(
+        d % 256 == 0 && rows * bpr * 66 == bytes.len(),
+        "{name}: d {d}, rows {rows}, {} B is not rows x {bpr} blocks x 66",
+        bytes.len()
+    );
+    ensure!(n == rows * d, "{name}: {n} values != {rows} x {d}");
+    let x: Vec<f32> = (0..d).map(|i| (i as f32 * 0.017).sin()).collect();
+
+    let t0 = std::time::Instant::now();
+    let deq = ds4_engine::glm5_stream::dequant_iq2_xxs(bytes);
+    ensure!(
+        deq.len() == rows * d,
+        "cpu dequant length {} != {}",
+        deq.len(),
+        rows * d
+    );
+    let mut cpu = vec![0.0f32; rows];
+    for (r, slot) in cpu.iter_mut().enumerate() {
+        let row = &deq[r * d..(r + 1) * d];
+        let mut acc = 0.0f32;
+        for i in 0..d {
+            acc += row[i] * x[i];
+        }
+        *slot = acc;
+    }
+    let cpu_s = t0.elapsed().as_secs_f64();
+
+    let device = metal::Device::system_default().ok_or_else(|| anyhow!("no Metal device"))?;
+    let (grid, ksigns) = ds4_engine::glm5_stream::iq2xxs_tables();
+    let options = metal::CompileOptions::new();
+    let lib = device
+        .new_library_with_source(MATVEC_MSL, &options)
+        .map_err(|e| anyhow!("MSL compile failed: {e}"))?;
+    let func = lib
+        .get_function("expert_matvec_iq2xxs", None)
+        .map_err(|e| anyhow!("expert_matvec_iq2xxs lookup failed: {e}"))?;
+    let pso = device
+        .new_compute_pipeline_state_with_function(&func)
+        .map_err(|e| anyhow!("pipeline build failed: {e}"))?;
+
+    let shared = metal::MTLResourceOptions::StorageModeShared;
+    let w_buf = unsafe {
+        device.new_buffer_with_data(bytes.as_ptr() as *const _, bytes.len() as u64, shared)
+    };
+    let x_buf = unsafe {
+        device.new_buffer_with_data(
+            x.as_ptr() as *const _,
+            (d * std::mem::size_of::<f32>()) as u64,
+            shared,
+        )
+    };
+    let out_buf = device.new_buffer((rows * std::mem::size_of::<f32>()) as u64, shared);
+    let grid_buf = unsafe {
+        device.new_buffer_with_data(
+            grid.as_ptr() as *const _,
+            (grid.len() * std::mem::size_of::<u64>()) as u64,
+            shared,
+        )
+    };
+    let ksigns_buf = unsafe {
+        device.new_buffer_with_data(ksigns.as_ptr() as *const _, ksigns.len() as u64, shared)
+    };
+    let rows_u32 = rows as u32;
+    let bpr_u32 = bpr as u32;
+
+    let queue = device.new_command_queue();
+    let cmd = queue.new_command_buffer();
+    let enc = cmd.new_compute_command_encoder();
+    enc.set_compute_pipeline_state(&pso);
+    enc.set_buffer(0, Some(&w_buf), 0);
+    enc.set_buffer(1, Some(&x_buf), 0);
+    enc.set_buffer(2, Some(&grid_buf), 0);
+    enc.set_buffer(3, Some(&ksigns_buf), 0);
+    enc.set_buffer(4, Some(&out_buf), 0);
+    enc.set_bytes(5, 4, &rows_u32 as *const u32 as *const _);
+    enc.set_bytes(6, 4, &bpr_u32 as *const u32 as *const _);
+    let tg: u64 = 256;
+    let groups = (rows as u64 + tg - 1) / tg;
+    enc.dispatch_thread_groups(
+        metal::MTLSize::new(groups, 1, 1),
+        metal::MTLSize::new(tg, 1, 1),
+    );
+    enc.end_encoding();
+    let t0 = std::time::Instant::now();
+    cmd.commit();
+    cmd.wait_until_completed();
+    let gpu_s = t0.elapsed().as_secs_f64();
+
+    let out = unsafe { std::slice::from_raw_parts(out_buf.contents() as *const f32, rows) };
+    let mut max = 0.0f32;
+    let mut dot = 0.0f64;
+    let mut na = 0.0f64;
+    let mut nb = 0.0f64;
+    for (&a, &b) in cpu.iter().zip(out.iter()) {
+        max = max.max((a - b).abs());
+        dot += (a as f64) * (b as f64);
+        na += (a as f64) * (a as f64);
+        nb += (b as f64) * (b as f64);
+    }
+    let cosine = dot / (na.sqrt() * nb.sqrt());
+    println!("matvec     {name} expert {expert}: {rows} rows x {d}, type {tt:?}");
+    println!(
+        "diff       max|gpu-cpu| {max:.3e}, cosine {cosine:.9} (cpu {cpu_s:.3} s, gpu {gpu_s:.3} s)"
+    );
+    ensure!(
+        max <= 1e-3 && cosine >= 0.999999,
+        "max |diff| {max:.3e} or cosine {cosine:.9} outside the port's bands"
+    );
+    Ok(())
+}
+
 fn usage() -> ExitCode {
     eprintln!(
         "usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N] [--meta PREFIX] \
          [--forward --tokens ID[,ID...]] [--session --tokens ID[,ID...] [--steps N]] \
-         [--metal-dequant [--layer N --expert N]] [--top N] [--logits-out PATH]"
+         [--metal-dequant [--layer N --expert N]] [--metal-matvec [--layer N --expert N]] \\
+//!        [--top N] [--logits-out PATH]"
     );
     ExitCode::from(2)
 }
@@ -206,6 +406,7 @@ fn main() -> ExitCode {
     let mut steps: usize = 0;
     let mut expert_cache: usize = 8;
     let mut metal_dequant = false;
+    let mut metal_matvec = false;
     let mut layer: usize = 0;
     let mut expert: usize = 0;
     let mut tokens: Option<Vec<u32>> = None;
@@ -232,6 +433,7 @@ fn main() -> ExitCode {
                 }
             },
             "--metal-dequant" => metal_dequant = true,
+            "--metal-matvec" => metal_matvec = true,
             "--layer" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(n) => layer = n,
                 None => {
@@ -395,6 +597,15 @@ fn main() -> ExitCode {
     if metal_dequant {
         if let Err(e) = metal_dequant_run(&model, layer, expert) {
             eprintln!("metal dequant failed: {e:#}");
+            return ExitCode::from(2);
+        }
+        if !metal_matvec {
+            return ExitCode::SUCCESS;
+        }
+    }
+    if metal_matvec {
+        if let Err(e) = metal_matvec_run(&model, layer, expert) {
+            eprintln!("metal matvec failed: {e:#}");
             return ExitCode::from(2);
         }
         return ExitCode::SUCCESS;
