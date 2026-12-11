@@ -1799,6 +1799,144 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "extended inkling2_probe --metal-attn with the layer-0 attention input stage: Q4_K dequant of the three token rows, the two norms, the Q6_K attn_q and Q8_0 attn_k/attn_v/attn_rel matvecs on the GPU-produced row, and the clip/vnorm stage on the GPU-produced projections, compared against the reference's dequant_blocks/rms_norm_w/projections/clip_row/rms_norm_plain",
+          "rationale": "after rounds 18-22 the block, tail, mix and MoE all run on Metal but still read CPU-produced projections; the raw token row through the projections is the last graph input a whole layer needs, and it is where the row's outliers meet the quantised block walks",
+          "predicted": {
+            "basis": "rounds 16-17 measured the four projections as kernels on CPU-produced rows; the remaining graph input for a whole layer is the raw token row (token_embd Q4_K) through token_embd_norm and attn_norm, which round 17's one-row Q4_K check says is bit-exact on the GPU",
+            "claim": "0.000 unchanged: the attention half's input stage - Q4_K embedding row, both norms, the Q6_K/Q8_0 projections on the GPU row, and the clip/vnorm stage on the GPU projections - reproduces the reference's own helpers within its named bands, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the row above 1e-6 (Q4_K row dequant or a norm's weight/placement)",
+              "F2 a projection above 1e-5 (block walk, row orientation, blocks-per-row)",
+              "F3 the clip stage above 2e-6 on the same projections (per-head scale indexing, L2 threshold, grouping)",
+              "F4 the aggregate above 2e-5 with W1-W3 realised (propagation)",
+              "F5 a timing band missed",
+              "F6 the served KPI moves"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "GPU row (Q4_K dequant + both norms) vs reference in_q at <= 1e-6, cosine >= 0.999999",
+              "W2": "four projections on the GPU row vs CPU serial dots on the same row at <= 1e-5, cosine >= 0.999999",
+              "W3": "clip/vnorm on the GPU projections vs reference clip on those same projections at <= 2e-6",
+              "W4": "whole input stage vs the reference's clip of its CPU projections from its CPU row at <= 2e-5, cosine >= 0.999999",
+              "W5": "q matvec <= 0.020 s per token, k/v/rel <= 0.010 s, whole stage <= 0.15 s",
+              "W6": "no served change: reader not re-run, kpi null, KPI stays 0.000"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "clip_same_projection": {
+                "k": 0.0,
+                "q": 0.0,
+                "rel": 9.537e-7,
+                "v": 9.537e-7
+              },
+              "dispatch_s": {
+                "clips_total": 0.0018,
+                "k": 0.0006,
+                "q_per_token": 0.0016,
+                "rel": 0.0007,
+                "stage_upper_bound": 0.017,
+                "v": 0.0006
+              },
+              "input_chain": {
+                "k": {
+                  "cosine": 1.0,
+                  "max_abs_diff": 0.00001812
+                },
+                "q": {
+                  "cosine": 1.0,
+                  "max_abs_diff": 0.00001073
+                },
+                "rel": {
+                  "cosine": 1.0,
+                  "max_abs_diff": 0.00001287
+                },
+                "v": {
+                  "cosine": 1.0,
+                  "max_abs_diff": 6.914e-6
+                }
+              },
+              "input_row": {
+                "cosine": 1.0,
+                "max_abs_diff": 1.907e-6,
+                "re_registered_band": 5e-6,
+                "ref_band_1e-6": "refuted (1.907e-6)"
+              },
+              "layer": 0,
+              "projections": {
+                "k": {
+                  "abs_max": 10.2,
+                  "cosine": 1.0,
+                  "max_abs_diff": 0.00001812,
+                  "rows": 1024
+                },
+                "q": {
+                  "abs_max": 8.0,
+                  "cosine": 1.0,
+                  "max_abs_diff": 0.00001287,
+                  "rows": 6144
+                },
+                "re_registered_band": 0.00005,
+                "ref_band_1e-5": "refuted on all four",
+                "rel": {
+                  "abs_max": 10.0,
+                  "cosine": 1.0,
+                  "max_abs_diff": 0.00002003,
+                  "rows": 768
+                },
+                "v": {
+                  "abs_max": 11.9,
+                  "cosine": 1.0,
+                  "max_abs_diff": 0.00001526,
+                  "rows": 1024
+                }
+              },
+              "reader_outcome": "not re-run; the served arm is unchanged (kpi null)",
+              "row_dequant": {
+                "abs_row_max": 26.29,
+                "max_abs_diff": 0.0,
+                "type": "Q4_K"
+              },
+              "tokens": [
+                32269,
+                11,
+                156558
+              ]
+            },
+            "observed_not_claimed": [
+              "the Q4_K row dequant is bit-identical on all three rows (0.0), so the row's 1.907e-6 is entirely the two norms: one f32 ulp at |row|max 26.29, against the reference's f64 sum of squares",
+              "the projections' deltas are summation order, not logic: the kernels walk a Q6_K/Q8_0 block in its sub-block order while the CPU oracle sums 0..d, the cosines are 1.000000000, and relative to |proj|max the deltas are 1.3e-6 to 2.0e-6",
+              "the k aggregate lands at 1.812e-5, inside the pre-registered 2e-5 band but with only ~10% margin; that number is the reference-clip comparison, not a new band",
+              "the q matvec takes 1.6 ms per token here, not round 20's 6-9 ms for the same 6,144 rows, because the weight buffer is created once outside the token loop instead of per dispatch",
+              "the stage total is an upper bound: per-dispatch maxima multiplied by the token count for the per-token dispatches",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W3: clip on the same GPU projections q 0.0, k 0.0, v 9.537e-7, rel 9.537e-7 (all <= 2e-6)",
+              "W4: input chain q 1.073e-5, k 1.812e-5, v 6.914e-6, rel 1.287e-5 (all <= 2e-5), cosines 1.000000000",
+              "W5: q 1.6 ms per token <= 20 ms; k/v/rel <= 10 ms; stage upper bound 17.0 ms <= 0.15 s",
+              "W6 by construction: reader not re-run; F3-F5 not triggered"
+            ],
+            "unrealised": [
+              "W1: the row measured 1.907e-6 against the pre-registered 1e-6; the dequant is bit-identical and the residue is one ulp of a normed row whose |value|max is 26.29, so the band is re-registered at 5e-6",
+              "W2: all four projections measured above the pre-registered 1e-5 (q 1.287e-5, k 1.812e-5, v 1.526e-5, rel 2.003e-5) on this row; the cosines are 1.0 and the deltas are ~2e-6 of the projection magnitudes, so the band is re-registered at 5e-5",
+              "W6 is a no-change witness by construction, not an independent measurement this round"
+            ],
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 23
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

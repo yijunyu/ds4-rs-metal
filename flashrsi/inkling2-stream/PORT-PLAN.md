@@ -266,6 +266,23 @@ from that wall). A layer's FFN half is now one GPU chain; what remains for a who
 attention half's *inputs* (the projections, wired from the embedding row), the block-stack
 bookkeeping and the stateful session - then the served graph.
 
+**The attention half's inputs from the raw token row (round 23)** (record: `sim.json`, prediction:
+`predictions/round23.md`): `token_embd` is **Q4_K**; the row is dequantised on the GPU and is
+**bit-identical** to `dequant_blocks` (0.0) on all three tokens, then `token_embd_norm` and
+`attn_norm` run as `rms_norm_w_rows`. The row lands at **1.907e-6** (|row|max 26.29) against the
+pre-registered 1e-6 - one f32 ulp of the reference's f64 sum of squares - so that band is
+re-registered at 5e-6 with the dequant asserted bit-exact underneath it. The four projections on
+the GPU row: **q 1.287e-5** (6,144 rows), **k 1.812e-5**, **v 1.526e-5**, **rel 2.003e-5** (all
+pre-registered at 1e-5, all refuted on this row), with cosines 1.000000000 and the deltas at
+1.3-2.0e-6 of the projections' own magnitudes; re-registered at 5e-5. The clip/vnorm stage on the
+**same** GPU projections is **q 0.0, k 0.0, v 9.537e-7, rel 9.537e-7**, and the whole chain (GPU
+row -> GPU projections -> GPU clip) lands at **q 1.073e-5, k 1.812e-5, v 6.914e-6, rel 1.287e-5**
+inside the pre-registered 2e-5, cosines 1.0. Dispatch: q **1.6 ms** per token (round 20's 6-9 ms
+was a per-dispatch weight buffer), k/v 0.6 ms, rel 0.7 ms, clips 1.8 ms total, stage upper bound
+**17.0 ms**. A whole layer's inputs and its FFN half are now one GPU chain from the token id; what
+remains for a whole layer is the block-stack bookkeeping (the `il % 6` push rule, `l_out`, the
+global layers' tau scaling) and the stateful session - then the served graph.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab
