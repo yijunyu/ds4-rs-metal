@@ -137,3 +137,4 @@
 {"ts":"2026-12-09T16:39:16Z","campaign":"inkling2-small","kind":"prediction_unrealised","detail":"2 of 5 named claim(s) refuted by the measurement"}
 {"ts":"2026-12-09T16:39:16Z","campaign":"inkling2-small","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
 {"ts":"2026-12-10T14:58:57Z","campaign":"inkling2-stream","kind":"idle_ready","detail":"go reported READY 3 times with no round recorded: READY by contract is not READY in fact"}
+{"ts":"2026-12-11T00:51:36Z","campaign":"inkling2-stream","kind":"prediction_unrealised","detail":"2 of 6 named claim(s) refuted by the measurement"}

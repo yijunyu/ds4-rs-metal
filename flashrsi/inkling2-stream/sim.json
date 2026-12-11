@@ -152,42 +152,22 @@
           "observed": {
             "delta": 0.0,
             "measured": {
-              "kpi_tok_s": 0.0,
-              "reader_outcome": "0.000, exit 0",
-              "server_refusal": "ds4-server: model load failed: inkling2 loader: 48 layers, 384 experts (8 used/token), 48-head/8-kv attention at 128x128 and a 1024-token window on 40 of 48 layers, vocab 200058/201024 (padded), 5 shards, 1092 tensors, 190584243104 B; the served path has no decode graph yet (M2 added only a CPU reference forward), so the served engine emits no token for this model",
-              "probe_exit": 0,
-              "reference": "llama-debug from llama.cpp 225a5345bbb0, CPU backend (-ngl 0), --no-repack --save-logits, add_bos false",
-              "reference_single_tokens": [
-                32269
-              ],
-              "reference_five_tokens": [
-                32269,
-                11,
-                150084,
-                150231,
-                149884
-              ],
+              "first_build_cause": "the layer loop wrote its attention output with `let mut cur = ...`, which shadowed the carried residual stream: every layer read the embedding and the final mix read the embedding too, so the 48-layer stack was computed and discarded. Assigning to the carried `cur` fixed it.",
               "first_build_single": {
+                "argmax": 151945,
+                "cosine": 0.112674,
+                "reference_argmax": 11,
                 "tokens": [
                   32269
                 ],
-                "argmax": 151945,
-                "reference_argmax": 11,
-                "cosine": 0.112674,
                 "top50_overlap": 5
               },
-              "fixed_single": {
-                "tokens": [
-                  32269
-                ],
-                "argmax": 11,
-                "reference_argmax": 11,
-                "cosine": 0.99998,
-                "top50_overlap": 50,
-                "mean_abs_logit_diff": 0.046532,
-                "max_abs_logit_diff": 0.281276
-              },
               "fixed_five": {
+                "argmax": 220,
+                "cosine": 0.999813,
+                "max_abs_logit_diff": 0.919296,
+                "mean_abs_logit_diff": 0.139283,
+                "reference_argmax": 220,
                 "tokens": [
                   32269,
                   11,
@@ -195,21 +175,41 @@
                   150231,
                   149884
                 ],
-                "argmax": 220,
-                "reference_argmax": 220,
-                "cosine": 0.999813,
-                "top50_overlap": 49,
-                "mean_abs_logit_diff": 0.139283,
-                "max_abs_logit_diff": 0.919296
+                "top50_overlap": 49
               },
-              "forward_1tok_warm_s": 5.439,
+              "fixed_single": {
+                "argmax": 11,
+                "cosine": 0.99998,
+                "max_abs_logit_diff": 0.281276,
+                "mean_abs_logit_diff": 0.046532,
+                "reference_argmax": 11,
+                "tokens": [
+                  32269
+                ],
+                "top50_overlap": 50
+              },
               "forward_1tok_warm_bytes": 5839342848,
-              "forward_5tok_warm_s": 20.868,
-              "forward_5tok_warm_bytes": 9282809088,
-              "forward_3tok_cold_prefix_s": 169.806,
+              "forward_1tok_warm_s": 5.439,
               "forward_3tok_cold_prefix_bytes": 7561075968,
-              "first_build_cause": "the layer loop wrote its attention output with `let mut cur = ...`, which shadowed the carried residual stream: every layer read the embedding and the final mix read the embedding too, so the 48-layer stack was computed and discarded. Assigning to the carried `cur` fixed it.",
-              "kpi_reader_rerun_after_refusal_edit": "0.000, exit 0"
+              "forward_3tok_cold_prefix_s": 169.806,
+              "forward_5tok_warm_bytes": 9282809088,
+              "forward_5tok_warm_s": 20.868,
+              "kpi_reader_rerun_after_refusal_edit": "0.000, exit 0",
+              "kpi_tok_s": 0.0,
+              "probe_exit": 0,
+              "reader_outcome": "0.000, exit 0",
+              "reference": "llama-debug from llama.cpp 225a5345bbb0, CPU backend (-ngl 0), --no-repack --save-logits, add_bos false",
+              "reference_five_tokens": [
+                32269,
+                11,
+                150084,
+                150231,
+                149884
+              ],
+              "reference_single_tokens": [
+                32269
+              ],
+              "server_refusal": "ds4-server: model load failed: inkling2 loader: 48 layers, 384 experts (8 used/token), 48-head/8-kv attention at 128x128 and a 1024-token window on 40 of 48 layers, vocab 200058/201024 (padded), 5 shards, 1092 tensors, 190584243104 B; the served path has no decode graph yet (M2 added only a CPU reference forward), so the served engine emits no token for this model"
             },
             "observed_not_claimed": [
               "the forward is a CPU reference oracle, not a served path; the KPI cannot move until a served decode graph and the expert cache exist",
@@ -266,8 +266,29 @@
           "observed": {
             "delta": 0.0,
             "measured": {
+              "byte_counter_defect": "the expert charge used h.byte_size / h.n_elems() * per_expert, which is 0 in integer division, and charged one expert instead of eight; `row` also charged the whole token_embd matrix per token. Round 6 corrects both: the step's actual read is 5,839,342,848 B of non-expert tensors + 3,848,601,600 B of experts = 9,687,944,448 B.",
+              "full5_bytes": 9282809088,
+              "full5_refactor_bit_identical_to_round3": true,
+              "full5_s": 76.154,
+              "full6_argmax": 37786,
+              "full6_bytes": 10143675648,
+              "full6_s": 34.462,
               "kpi_tok_s": 0.0,
               "reader_outcome": "0.000, exit 0",
+              "server_refusal": "ds4-server: model load failed: inkling2 loader: 48 layers, 384 experts (8 used/token), 48-head/8-kv attention at 128x128 and a 1024-token window on 40 of 48 layers, vocab 200058/201024 (padded), 5 shards, 1092 tensors, 190584243104 B; the served path has no decode graph yet (M2 added only a CPU reference forward), so the served engine emits no token for this model",
+              "session5_vs_full5": "bit-identical (cmp)",
+              "session5_vs_llamacpp": {
+                "argmax": "220/220",
+                "cosine": 0.999813,
+                "top50_overlap": 49
+              },
+              "session6_vs_full6": "bit-identical (cmp)",
+              "session_decode_step": {
+                "argmax": 37786,
+                "bytes": 5839342848,
+                "s": 5.237,
+                "token": 220
+              },
               "session_prefill_steps_s": [
                 5.412,
                 5.239,
@@ -275,31 +296,10 @@
                 5.289,
                 5.236
               ],
-              "session_step_bytes": 5839342848,
-              "session_step_bytes_corrected": 9687944448,
-              "byte_counter_defect": "the expert charge used h.byte_size / h.n_elems() * per_expert, which is 0 in integer division, and charged one expert instead of eight; `row` also charged the whole token_embd matrix per token. Round 6 corrects both: the step's actual read is 5,839,342,848 B of non-expert tensors + 3,848,601,600 B of experts = 9,687,944,448 B.",
-              "session_prefill_total_s": 26.451,
               "session_prefill_total_bytes": 29196714240,
-              "session_decode_step": {
-                "token": 220,
-                "argmax": 37786,
-                "s": 5.237,
-                "bytes": 5839342848
-              },
-              "session5_vs_full5": "bit-identical (cmp)",
-              "session6_vs_full6": "bit-identical (cmp)",
-              "session5_vs_llamacpp": {
-                "argmax": "220/220",
-                "cosine": 0.999813,
-                "top50_overlap": 49
-              },
-              "full5_refactor_bit_identical_to_round3": true,
-              "full5_s": 76.154,
-              "full5_bytes": 9282809088,
-              "full6_s": 34.462,
-              "full6_bytes": 10143675648,
-              "full6_argmax": 37786,
-              "server_refusal": "ds4-server: model load failed: inkling2 loader: 48 layers, 384 experts (8 used/token), 48-head/8-kv attention at 128x128 and a 1024-token window on 40 of 48 layers, vocab 200058/201024 (padded), 5 shards, 1092 tensors, 190584243104 B; the served path has no decode graph yet (M2 added only a CPU reference forward), so the served engine emits no token for this model"
+              "session_prefill_total_s": 26.451,
+              "session_step_bytes": 5839342848,
+              "session_step_bytes_corrected": 9687944448
             },
             "observed_not_claimed": [
               "the session is still a CPU reference; the served arm refuses, so the KPI cannot move until a served decode graph and the expert cache exist",
@@ -354,37 +354,30 @@
           "observed": {
             "delta": 0.0,
             "measured": {
-              "kpi_tok_s": 0.0,
-              "reader_outcome": "0.000, exit 0",
-              "trace_rows": 3312,
-              "trace_positions": 69,
-              "trace_layers": 48,
-              "ids_per_row": 8,
-              "max_expert_id": 383,
               "distinct_per_layer": {
-                "min": 61,
+                "max": 223,
                 "median": 122,
-                "max": 223
+                "min": 61
+              },
+              "expert_bytes_per_token_zero_hit": 3848601600,
+              "hit_rate_96_per_layer": {
+                "max": 0.889,
+                "median": 0.777,
+                "min": 0.449
               },
               "hit_rate_by_slots": {
-                "8": 0.384,
+                "128": 0.769,
                 "16": 0.507,
                 "32": 0.617,
                 "64": 0.718,
-                "96": 0.758,
-                "128": 0.769
+                "8": 0.384,
+                "96": 0.758
               },
-              "hit_rate_96_per_layer": {
-                "min": 0.449,
-                "median": 0.777,
-                "max": 0.889
-              },
-              "expert_bytes_per_token_zero_hit": 3848601600,
-              "implied_expert_bytes_per_token_96": 931361587,
+              "ids_per_row": 8,
               "implied_expert_bytes_per_token_32": 1474414413,
-              "trace_run_s": 652.5,
-              "trace_step_bytes": 5839342848,
-              "trace_step_bytes_corrected": 9687944448,
+              "implied_expert_bytes_per_token_96": 931361587,
+              "kpi_tok_s": 0.0,
+              "max_expert_id": 383,
               "prefill_chain_argmax": [
                 11,
                 68014,
@@ -392,7 +385,14 @@
                 149884,
                 220
               ],
-              "session_math_unchanged": "the five-token prefill chain and the sixth decode (37786) match round 4; `moe_sel` is a pure refactor"
+              "reader_outcome": "0.000, exit 0",
+              "session_math_unchanged": "the five-token prefill chain and the sixth decode (37786) match round 4; `moe_sel` is a pure refactor",
+              "trace_layers": 48,
+              "trace_positions": 69,
+              "trace_rows": 3312,
+              "trace_run_s": 652.5,
+              "trace_step_bytes": 5839342848,
+              "trace_step_bytes_corrected": 9687944448
             },
             "observed_not_claimed": [
               "the trace is 69 positions from a five-token prompt, not the frozen 1019-token protocol; a longer prompt and a 128-token generation would move the distinct counts and the hit rate",
@@ -445,20 +445,6 @@
           "observed": {
             "delta": 0.0,
             "measured": {
-              "kpi_tok_s": 0.0,
-              "reader_outcome": "0.000, exit 0",
-              "session5_vs_full5": "bit-identical (cmp)",
-              "session6_vs_full6": "bit-identical (cmp)",
-              "first_step_bytes": 9166892832,
-              "steady_step_bytes": 3848604192,
-              "uncached_corrected_step_bytes": 9166892832,
-              "dense_resident_saving_bytes_per_step": 5318288640,
-              "warm_steady_steps_s": [
-                4.072,
-                4.248,
-                3.949,
-                3.865
-              ],
               "cold_steps_s": [
                 29.407,
                 29.24,
@@ -467,6 +453,14 @@
                 10.332,
                 28.478
               ],
+              "dense_resident_saving_bytes_per_step": 5318288640,
+              "embedding_matrix_overcount": 521051616,
+              "embedding_row_bytes": 2592,
+              "expert_bytes_per_token": 3848601600,
+              "expert_counter_fix": "the round-4/5 charge was h.byte_size / h.n_elems() * per_expert = 0 (integer division) and one expert, not eight; it is now h.byte_size / n_expert * used. The 5,839,342,848 B recorded in rounds 4/5 was the non-expert read; the experts add 3,848,601,600 B",
+              "first_step_bytes": 9166892832,
+              "kpi_tok_s": 0.0,
+              "reader_outcome": "0.000, exit 0",
               "round4_uncached_warm_steps_s": [
                 5.412,
                 5.239,
@@ -474,11 +468,17 @@
                 5.289,
                 5.236
               ],
-              "expert_bytes_per_token": 3848601600,
-              "embedding_row_bytes": 2592,
-              "embedding_matrix_overcount": 521051616,
-              "expert_counter_fix": "the round-4/5 charge was h.byte_size / h.n_elems() * per_expert = 0 (integer division) and one expert, not eight; it is now h.byte_size / n_expert * used. The 5,839,342,848 B recorded in rounds 4/5 was the non-expert read; the experts add 3,848,601,600 B",
-              "row_counter_fix": "`row()` charged the whole token_embd matrix (521,051,616 B) per token; it now charges the 2,592 B row"
+              "row_counter_fix": "`row()` charged the whole token_embd matrix (521,051,616 B) per token; it now charges the 2,592 B row",
+              "session5_vs_full5": "bit-identical (cmp)",
+              "session6_vs_full6": "bit-identical (cmp)",
+              "steady_step_bytes": 3848604192,
+              "uncached_corrected_step_bytes": 9166892832,
+              "warm_steady_steps_s": [
+                4.072,
+                4.248,
+                3.949,
+                3.865
+              ]
             },
             "observed_not_claimed": [
               "the round-4 and round-5 per-step byte figures omitted the expert stream; the closed-form expert bytes (3,848,601,600 B/token) came from the probe's separate `expertread` line, not the session counter. Round 4's W3 is corrected to unrealised in this record",
@@ -531,14 +531,6 @@
           "observed": {
             "delta": 0.0,
             "measured": {
-              "kpi_tok_s": 0.0,
-              "reader_outcome": "0.000, exit 0",
-              "session5_vs_full5": "bit-identical (cmp)",
-              "session6_vs_full6": "bit-identical (cmp)",
-              "cache_slots": 8,
-              "cache_bytes": 48900000000,
-              "first_step_bytes": 9166892832,
-              "first_step_s": 9.516,
               "cache8_5plus1_step_bytes": [
                 2820513312,
                 3106255392,
@@ -564,6 +556,7 @@
                 2488322592
               ],
               "cache8_last8_mean_bytes": 2754054432,
+              "cache8_last8_mean_s": 9.455,
               "cache8_last8_s": [
                 12.84,
                 10.92,
@@ -574,7 +567,6 @@
                 7.454,
                 6.478
               ],
-              "cache8_last8_mean_s": 9.455,
               "cache8_recheck_step_s": [
                 3.83,
                 3.486,
@@ -582,15 +574,23 @@
                 3.175,
                 3.454
               ],
+              "cache_bytes": 48900000000,
+              "cache_slots": 8,
               "control0_step_s": [
                 4.152,
                 3.987,
                 3.963,
                 3.959
               ],
+              "first_step_bytes": 9166892832,
+              "first_step_s": 9.516,
+              "hit_rate_last8": 0.284,
+              "kpi_tok_s": 0.0,
               "pagecache_free_before_gb": 95,
-              "swap_used_before_gb": 2.68,
-              "hit_rate_last8": 0.284
+              "reader_outcome": "0.000, exit 0",
+              "session5_vs_full5": "bit-identical (cmp)",
+              "session6_vs_full6": "bit-identical (cmp)",
+              "swap_used_before_gb": 2.68
             },
             "observed_not_claimed": [
               "the 49 GB f32 cache displaces the OS page cache: the remaining misses are disk reads, and the last eight of sixteen decodes took 9.46 s against the prediction's 3.5 s. The warm 5+1 run's steps were 2.72-3.34 s, but the later recheck (3.18-6.53 s) does not clearly beat the cache-0 control (3.96-4.15 s)",
@@ -643,42 +643,42 @@
           "observed": {
             "delta": 0.0,
             "measured": {
-              "kpi_tok_s": 0.0,
-              "reader_outcome": "0.000, exit 0",
-              "trace_rows": 6384,
-              "trace_positions": 133,
-              "trace_layers": 48,
-              "ids_per_row": 8,
-              "max_expert_id": 383,
               "distinct_per_layer": {
-                "min": 78,
+                "max": 250,
                 "median": 146,
-                "max": 250
-              },
-              "hit_rate_by_slots": {
-                "8": 0.364,
-                "32": 0.62,
-                "96": 0.812,
-                "128": 0.838
+                "min": 78
               },
               "hit_rate_8_per_layer": {
-                "min": 0.105,
+                "max": 0.595,
                 "median": 0.354,
-                "max": 0.595
+                "min": 0.105
               },
+              "hit_rate_by_slots": {
+                "128": 0.838,
+                "32": 0.62,
+                "8": 0.364,
+                "96": 0.812
+              },
+              "ids_per_row": 8,
               "implied_expert_gb_per_token": {
-                "8": 2.45,
+                "128": 0.62,
                 "32": 1.46,
-                "96": 0.72,
-                "128": 0.62
+                "8": 2.45,
+                "96": 0.72
               },
-              "trace_run_s": 826.77,
-              "trace_step_bytes": 3848604192,
+              "kpi_tok_s": 0.0,
+              "max_expert_id": 383,
               "previous_69_position_rates": {
-                "8": 0.384,
                 "32": 0.617,
+                "8": 0.384,
                 "96": 0.758
-              }
+              },
+              "reader_outcome": "0.000, exit 0",
+              "trace_layers": 48,
+              "trace_positions": 133,
+              "trace_rows": 6384,
+              "trace_run_s": 826.77,
+              "trace_step_bytes": 3848604192
             },
             "observed_not_claimed": [
               "the session ran with `--expert-cache 0`; the hit rates are the offline simulator's over the router's selection stream, not a live cache's",
@@ -699,462 +699,527 @@
             "domain": "inkling2-stream",
             "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The trace used the round-4 session on a five-token prompt plus 128 greedy decodes.",
             "policy": "deepseek/deepseek-v4.1-flash-free",
- "round": 8
- },
- "source": "prospective",
- "scope": "domain"
- },
- {
- "action": "measured the full-pass 32-token prefill (the 5-token prompt plus the first 27 greedy tokens of the round-8 chain) and extrapolated the 1019-token protocol's prefill floor; no engine change",
- "rationale": "the plan has been treating the CPU session as the served proxy without pricing its prefill. Round 6 fixed the per-token expert stream at 3,848,601,600 B; a prefill pays it per prompt token. The frozen protocol's 1019-token prompt is the reader's own protocol, so this is the first number that decides whether any CPU session can serve it",
- "predicted": {
- "basis": "the session's steady expert stream is 3,848,601,600 B/token; the dense arm 5,318,291,232 B once; the row 2,592 B/token; the 32-token full pass therefore reads 128.5 GB, and the 1019-token logical read is 3.93 TB",
- "claim": "0.000: the 32-token prefill reads 126-133 GB, the 1019-token prefill is at least one hour at the measured rate, and the served arm keeps refusing",
- "direction": "flat",
- "falsifiers": [
- "F1 the 32-token prefill's bytes fall outside 126-133 GB",
- "F2 the extrapolated 1019-token lower bound is below one hour",
- "F3 the reader exits non-zero or returns a non-zero rate",
- "F4 the run exceeds the budget and no byte count exists"
- ],
- "magnitude": 0,
- "metric": "served_decode_tok_s",
- "witnesses": {
- "W1": "the 32-token full pass reports 126-133 GB of weights touched",
- "W2": "1019 x 3,848,601,600 + 5,318,291,232 B extrapolates to >= 1 h",
- "W3": "the frozen reader returns 0.000 with exit 0"
- }
- },
- "observed": {
- "delta": 0.0,
- "measured": {
- "forward_32_s": 131.253,
- "forward_32_bytes": 139007805696,
- "forward_32_token": 154552,
- "predicted_forward_32_bytes": 128473625376,
- "per_token_extra_bytes": 10534180320,
- "measured_rate_bps": 1059000000,
- "logical_1019_bytes": 3927043321632,
- "extrapolated_1019_s_at_measured": 3708,
- "extrapolated_1019_h_at_measured": 1.03,
- "extrapolated_1019_h_at_drive_244mbs": 4.47,
- "reader_outcome": "0.000, exit 0"
- },
- "observed_not_claimed": [
- "the 10,534,180,320 B gap above the predicted 128,473,625,376 B is the full pass's per-token non-expert charges; the prediction's 0.6 GB estimate under-counted them, so W1 is recorded unrealised",
- "the 1019-token extrapolation uses the 32-token run's 1.059 GB/s and the single-stream 244 MB/s; the real prefill's rate over the 190 GB expert set, whose page cache does not fit the host, is unmeasured",
- "the one-hour W2 margin is thin (about three minutes over the threshold at the measured rate); the 4.47 h drive bound is the robust number",
- "the measurement is a full-pass batch, not the served graph; it prices the stream the served graph must also pay, not the graph itself",
- "no served path or engine change; the KPI stays 0.000"
- ],
- "realised": [
- "W2: the 1019-token logical read is 3,927,043,321,632 B, which is 1.03 h at the measured 1.059 GB/s and 4.47 h at the drive rate - at least one hour",
- "W3: the frozen reader returned 0.000 with exit 0",
- "F3 and F4 were not triggered"
- ],
- "unrealised": [
- "W1: the 32-token prefill read 139,007,805,696 B, 6.0 GB above the 126-133 GB band. The full pass's per-token non-expert charge is 10,534,180,320 B, not the predicted 0.6 GB; the budget missed it."
- ],
- "verdict": "partial"
- },
- "provenance": {
- "domain": "inkling2-stream",
- "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The 32-token prefix is the 5-token prompt plus the first 27 greedy tokens of the round-8 chain.",
- "host": "ultrahub",
- "lease_until": "2026-12-11T00:09:23Z",
- "policy": "deepseek/deepseek-v4.1-flash-free",
- "round": 9
- },
- "source": "prospective",
- "scope": "domain"
- },
- {
- "action": "added `glm5_stream::iq2xxs_tables()` and an `inkling2_probe --metal-dequant` mode that runs the IQ2_XXS 66-byte block dequantisation as a Metal kernel and checks it against the CPU `dequant_iq2_xxs`; the first GPU kernel on the Inkling path",
- "rationale": "round 9 priced the CPU prefill at 1.03-4.47 h and ruled the CPU session out as the served route, so the Metal port is the only one. The dequantisation is the smallest faithful first kernel: the matvec, the SITU pair and the served graph all read what it produces, and its correctness can be settled bit-for-bit against the CPU oracle",
- "predicted": {
- "basis": "`dequant_iq2_xxs` is exact f32 arithmetic with a fixed operation order (f16 decode, dl = d*(0.5+n)*0.25, grid byte, sign); the MSL kernel performs the same operations in the same order, with the f16 scale built from its bits. The 256-entry grid and 128-entry signs are uploaded as constant buffers",
- "claim": "0.000: the Metal kernel matches the CPU dequantisation with max |diff| <= 1e-6 and the served arm keeps refusing",
- "direction": "flat",
- "falsifiers": [
- "F1 max |diff| > 1e-5, or the lengths disagree",
- "F2 the MSL library or pipeline fails to compile, or the command buffer does not complete",
- "F3 the selected expert is not IQ2_XXS",
- "F4 the reader exits non-zero or returns a non-zero rate"
- ],
- "magnitude": 0,
- "metric": "served_decode_tok_s",
- "witnesses": {
- "W1": "the Metal output for layer 0 expert 0 matches `dequant_iq2_xxs` with max |diff| <= 1e-6",
- "W2": "the kernel compiles, dispatches and completes; the GPU time is reported, not witnessed",
- "W3": "the frozen reader returns 0.000 with exit 0"
- }
- },
- "observed": {
- "delta": 0.0,
- "measured": {
- "tensor": "blk.0.ffn_gate_up_exps.weight",
- "expert": 0,
- "type": "IQ2_XXS",
- "blocks": 82944,
- "values": 21233664,
- "max_abs_diff": 0.0,
- "first_diff_at": 0,
- "cpu_dequant_s": 0.078,
- "gpu_dispatch_s": 0.007,
- "reader_outcome": "0.000, exit 0"
- },
- "observed_not_claimed": [
- "the GPU time is one dispatch of one expert (5.47 MB) and is not a matvec or a served rate; it excludes the upload of the expert bytes and the 85 MB output comparison",
- "only the IQ2_XXS 66-byte type is ported; the 8 global layers' experts are IQ2_S (82-byte) and have no kernel",
- "the kernel dequantises; the expert matvec's K=4608 accumulation, the router, the SITU pair and the served graph are unported",
- "the CPU time is a single-threaded scalar reference, not the engine's tuned dequant",
- "no served path; the KPI stays 0.000"
- ],
- "realised": [
- "W1: the Metal dequantisation of layer 0 expert 0 (82,944 blocks, 21,233,664 values) matches the CPU bit-for-bit (max |diff| 0.000e0, first difference never)",
- "W2: the MSL compiled, the pipeline built, the command buffer completed; the GPU dispatch took 0.007 s against the CPU's 0.078 s",
- "W3: the frozen reader returned 0.000 with exit 0",
- "F1, F2, F3 and F4 were not triggered"
- ],
- "unrealised": [],
- "verdict": "no-effect"
- },
- "provenance": {
- "domain": "inkling2-stream",
- "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's kernel check is layer 0's first gate/up expert.",
- "host": "ultrahub",
- "lease_until": "2026-12-11T00:09:23Z",
- "policy": "deepseek/deepseek-v4.1-flash-free",
- "round": 10
- },
- "source": "prospective",
- "scope": "domain"
- },
- {
- "action": "added an `inkling2_probe --metal-matvec` mode and the fused IQ2_XXS gate/up matvec kernel (one thread per output row, the row's 18 blocks dequantised in place and accumulated against a hidden vector); checked against the CPU dequant+dot oracle",
- "rationale": "round 10 proved the dequantisation is bit-exact on the GPU; the matvec is the arithmetic the served expert path actually performs. The kernel keeps the CPU oracle's index order (block, ib32, k, ii), so the only expected difference is FMA contraction, which the band covers",
- "predicted": {
- "basis": "the dequant values are bit-identical (round 10); the dot uses the same x and the same index order on both sides; the residual difference is the compiler's FMA contraction, a few ulp of the product",
- "claim": "0.000: the 4,608 gate/up outputs match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
- "direction": "flat",
- "falsifiers": [
- "F1 max |diff| > 1e-2 or cosine < 0.99999",
- "F2 the MSL library or pipeline fails, or the command buffer does not complete",
- "F3 the expert is not IQ2_XXS, or rows x 18 x 66 != bytes.len()",
- "F4 the reader exits non-zero or returns a non-zero rate"
- ],
- "magnitude": 0,
- "metric": "served_decode_tok_s",
- "witnesses": {
- "W1": "the Metal gate/up matvec matches the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999",
- "W2": "the kernel compiles, dispatches and completes; the GPU time is reported, not witnessed",
- "W3": "the frozen reader returns 0.000 with exit 0"
- }
- },
- "observed": {
- "delta": 0.0,
- "measured": {
- "tensor": "blk.0.ffn_gate_up_exps.weight",
- "expert": 0,
- "type": "IQ2_XXS",
- "rows": 4608,
- "d": 4608,
- "blocks_per_row": 18,
- "max_abs_diff": 1.371e-6,
- "cosine": 1.0,
- "cpu_s": 0.042,
- "gpu_s": 0.003,
- "reader_outcome": "0.000, exit 0"
- },
- "observed_not_claimed": [
- "the kernel is the gate/up matvec only; the SITU activation (beta 4, lb 25), the router, the down projection and the served graph are unported",
- "x is the deterministic synthetic sin(0.017 i), not the model's hidden state; the hidden state's magnitudes are not exercised",
- "one expert, one dispatch; the GPU time is not a served rate and excludes the upload and the comparison",
- "the CPU oracle is the scalar dequant+dot, not the engine's tuned path",
- "no served path; the KPI stays 0.000"
- ],
- "realised": [
- "W1: the fused gate/up matvec for layer 0 expert 0 (4,608 rows x 4,608) matches the CPU oracle at max |diff| 1.371e-6 and cosine 1.000000000",
- "W2: the MSL compiled, the pipeline built, the command buffer completed; the GPU dispatch took 0.003 s against the CPU oracle's 0.042 s",
- "W3: the frozen reader returned 0.000 with exit 0",
- "F1, F2, F3 and F4 were not triggered"
- ],
- "unrealised": [],
- "verdict": "no-effect"
- },
- "provenance": {
- "domain": "inkling2-stream",
- "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's matvec check is layer 0's first gate/up expert with the synthetic sin(0.017 i) vector.",
- "host": "ultrahub",
- "lease_until": "2026-12-11T00:09:23Z",
- "policy": "deepseek/deepseek-v4.1-flash-free",
- "round": 11
- },
- "source": "prospective",
- "scope": "domain"
- },
- {
- "action": "added an `inkling2_probe --metal-ffn` mode: the gate/up matvec, the SITU pair activation and the down matvec as three dispatches, checked against the CPU oracle. The first attempt refused because the down tensor is IQ3_XXS, not IQ2_XXS; the round then added the IQ3_XXS matvec kernel and the full FFN matched",
- "rationale": "the per-expert FFN is the unit the MoE composes eight times per layer. Rounds 10/11 ported the dequantisation and the gate/up matvec; this round adds the activation and the down projection and settles the tensor types the plan had been assuming",
- "predicted": {
- "basis": "round 11's gate/up matvec is 1.371e-6 and the down tensor was believed to be the same IQ2_XXS layout (rows = d, 9 blocks per row); the only new arithmetic is the SITU's fast exp/tanh and the down dot, so the residual is ~1e-5",
- "claim": "0.000: the 4,608 down outputs match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
- "direction": "flat",
- "falsifiers": [
- "F1 max |diff| > 1e-2 or cosine < 0.99999",
- "F2 the MSL library or either pipeline fails, or the command buffer does not complete",
- "F3 either tensor is not IQ2_XXS, or the byte/row arithmetic disagrees",
- "F4 the reader exits non-zero or returns a non-zero rate"
- ],
- "magnitude": 0,
- "metric": "served_decode_tok_s",
- "witnesses": {
- "W1": "the Metal expert FFN matches the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999",
- "W2": "the two pipelines compile, the three dispatches complete in order, and the GPU time is reported, not witnessed",
- "W3": "the frozen reader returns 0.000 with exit 0"
- }
- },
- "observed": {
- "delta": 0.0,
- "measured": {
- "gu_type": "IQ2_XXS",
- "dn_type": "IQ3_XXS",
- "gu_rows": 4608,
- "gu_d": 4608,
- "situ_width": 2304,
- "dn_rows": 4608,
- "dn_width": 2304,
- "max_abs_diff": 1.907e-6,
- "cosine": 1.0,
- "cpu_s": 0.096,
- "gpu_s": 0.004,
- "reader_outcome": "0.000, exit 0"
- },
- "observed_not_claimed": [
- "the prediction's basis said the down tensor is IQ2_XXS; it is IQ3_XXS (98-byte blocks, a different grid). F3 fired at the first attempt; the round added the IQ3_XXS matvec and the full FFN then matched, so the claim's realisation is post-correction",
- "the gate/up is IQ2_XXS for layer 0; the 8 global layers' gate/up is IQ2_S and remains unported, and their down type is not censused",
- "one expert and the synthetic sin(0.017 i) vector; the model's hidden-state magnitudes are not exercised",
- "the SITU's fast MSL exp/tanh against libm is inside the observed 1.9e-6; the band covers it, but the error is not isolated",
- "the GPU time is three dispatches, not a served rate; no router, no expert selection, no served graph; the KPI stays 0.000"
- ],
- "realised": [
- "W1: with the IQ3_XXS down kernel, the full expert FFN for layer 0 expert 0 matches the CPU oracle at max |diff| 1.907e-6 and cosine 1.000000000",
- "W2: both pipelines compiled, the three dispatches completed in order; the GPU took 0.004 s against the CPU oracle's 0.096 s",
- "W3: the frozen reader returned 0.000 with exit 0",
- "F1, F2 and F4 were not triggered; F3 fired on the tensor type and was corrected in-round"
- ],
- "unrealised": [],
- "verdict": "no-effect"
- },
- "provenance": {
- "domain": "inkling2-stream",
- "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's FFN check is layer 0's first expert with the synthetic sin(0.017 i) vector.",
- "host": "ultrahub",
- "lease_until": "2026-12-11T00:09:23Z",
- "policy": "deepseek/deepseek-v4.1-flash-free",
- "round": 12
- },
- "source": "prospective",
- "scope": "domain"
- },
- {
- "action": "added an `inkling2_probe --metal-moe` mode: the F32 router matvec, the sigmoid/top-8/weights on the CPU from the router logits, the eight selected experts' round-12 FFNs on the GPU, and the weighted sum; checked against the forward's `moe_sel_with` oracle",
- "rationale": "the routed MoE is the layer unit the served path composes eight times. Round 12 closed the single expert; this round adds the router, the selection and the composition, isolating the GPU arithmetic from the selection's tie/rounding sensitivity",
- "predicted": {
- "basis": "round 12's per-expert FFN is 1.907e-6, and eight of them under weights that sum to 8 are ~3e-6; the router is expected F32 (the arch's expert_router_f32) and a plain F32 dot differs only by FMA; the selection key and weight formula are copied from `moe_sel_with`",
- "claim": "0.000: the 384 router logits match within 1e-5, the MoE output for the CPU-selected ids matches within 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
- "direction": "flat",
- "falsifiers": [
- "F1 the router logit diff > 1e-4",
- "F2 the MoE max |diff| > 1e-2 or cosine < 0.99999",
- "F3 the router is neither F32 nor IQ2_XXS, the gate/up is not IQ2_XXS, or the down is neither type",
- "F4 the reader exits non-zero or returns a non-zero rate"
- ],
- "magnitude": 0,
- "metric": "served_decode_tok_s",
- "witnesses": {
- "W1": "the Metal router logits match the CPU within 1e-5",
- "W2": "the MoE output for the CPU-selected ids matches within 1e-3 and cosine >= 0.999999",
- "W3": "the frozen reader returns 0.000 with exit 0",
- "O1": "observation only: the ids from the GPU's own logits are reported against the CPU's"
- }
- },
- "observed": {
- "delta": 0.0,
- "measured": {
- "router_type": "F32",
- "router_max_abs_diff": 6.557e-7,
- "selected_ids": [373, 337, 10, 185, 236, 197, 286, 246],
- "gpu_selection_equal": true,
- "moe_max_abs_diff": 4.411e-6,
- "cosine": 1.0,
- "cpu_s": 0.939,
- "gpu_s": 0.020,
- "reader_outcome": "0.000, exit 0"
- },
- "observed_not_claimed": [
- "the top-8 selection, the renormalisation and the eight scalar weights are computed on the CPU from the CPU router logits; the GPU computes the router and the eight expert FFNs",
- "the ids selected from the GPU's own logits equal the CPU's on this one token; one sample is not a stability claim for the selection's rounding sensitivity",
- "one layer (0, sliding-window) and the synthetic sin(0.017 i) vector; the 8 global layers' IQ2_S gate/up are unported, and the attention, the convolution and the served graph are absent",
- "the GPU time is the router plus 24 dispatches, not a served rate",
- "no served path; the KPI stays 0.000"
- ],
- "realised": [
- "W1: the Metal F32 router's 384 logits match the CPU within 6.557e-7",
- "W2: the MoE output for the CPU-selected ids matches the oracle at max |diff| 4.411e-6 and cosine 1.000000000",
- "W3: the frozen reader returned 0.000 with exit 0",
- "O1 observed: the GPU-logit selection's ids equal the CPU's (373, 337, 10, 185, 236, 197, 286, 246)",
- "F1, F2, F3 and F4 were not triggered"
- ],
- "unrealised": [],
- "verdict": "no-effect"
- },
- "provenance": {
- "domain": "inkling2-stream",
- "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's MoE check is layer 0 with the synthetic sin(0.017 i) vector.",
- "host": "ultrahub",
- "lease_until": "2026-12-11T00:09:23Z",
- "policy": "deepseek/deepseek-v4.1-flash-free",
- "round": 13
- },
- "source": "prospective",
- "scope": "domain"
- },
- {
- "action": "added an IQ2_S 82-byte matvec kernel and an `iq2s_grid()` accessor, expecting the 8 global-attention layers' gate/up to be IQ2_S, plus a gate/up intermediate check and the global-layer list in the probe; the census refuted the type premise: the gate/up is IQ2_XXS, the down IQ3_XXS at 0-39 and IQ4_XS at 40-47",
- "rationale": "the plan (rounds 4/5) said the 8 global layers carry IQ2_S gate/up tensors; the census is the direct test of that claim and of the round-12 exact expert coverage. The kernel is the CPU `dequant_iq2_s` ported to the same one-thread-per-row shape",
- "predicted": {
- "basis": "the plan's claim that the 8 global-attention layers' fused gate/up tensors are IQ2_S (the round-6 function's own comment says so); the CPU dequant is the forward's verified path; the kernel is the same 82-byte arithmetic (the scales' nibbles, the qh high bits, the qs signs, the 1024-entry u64 grid)",
- "claim": "0.000: the first global layer's IQ2_S gate/up matvec and its full FFN match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
- "direction": "flat",
- "falsifiers": [
- "F1 the gate/up matvec max |diff| > 1e-2 or cosine < 0.99999",
- "F2 the FFN max |diff| > 1e-2 or cosine < 0.99999",
- "F3 the chosen layer's gate/up is not IQ2_S (the wrong layer) or the down is not IQ3_XXS",
- "F4 the reader exits non-zero or returns a non-zero rate"
- ],
- "magnitude": 0,
- "metric": "served_decode_tok_s",
- "witnesses": {
- "W1": "the IQ2_S gate/up matvec matches within 1e-3 and cosine >= 0.999999",
- "W2": "the full FFN for that global layer matches within 1e-3 and cosine >= 0.999999",
- "W3": "the frozen reader returns 0.000 with exit 0"
- }
- },
- "observed": {
- "delta": 0.0,
- "measured": {
- "layer": 5,
- "gu_type": "IQ2_XXS",
- "dn_type": "IQ3_XXS",
- "gu_max_abs_diff": 1.073e-6,
- "gu_cosine": 1.0,
- "ffn_max_abs_diff": 1.967e-6,
- "ffn_cosine": 1.0,
- "cpu_s": 0.133,
- "gpu_s": 0.004,
- "iq2s_gu_layers": [],
- "census_layers_0_39": "gu IQ2_XXS, dn IQ3_XXS",
- "census_layers_40_47": "dn IQ4_XS; gu passed the IQ2_XXS|IQ2_S check (exact type not printed)",
- "reader_outcome": "0.000, exit 0"
- },
- "observed_not_claimed": [
- "the predicted premise is false: the census finds no IQ2_S gate/up in the subject model. Layer 5 - a global-attention layer - is IQ2_XXS/IQ3_XXS",
- "the IQ2_S matvec kernel and the iq2s_grid accessor are added but unexercised by this model",
- "the last 8 layers (40-47) carry IQ4_XS down tensors and are refused by both down kernels; that is the next type to port",
- "the exact gate/up type of layers 40-47 is not printed because the down refusal fired first; the gate/up passed the dual-type check",
- "the layer-5 FFN match is an observation with the actual types, not the predicted witness",
- "no served path; the KPI stays 0.000"
- ],
- "realised": [
- "the layer-5 (global) expert FFN with the census's actual types matched at max |diff| 1.967e-6 and cosine 1.000000000; the gate/up intermediate at 1.073e-6",
- "the census: layers 0-39 are IQ2_XXS gate/up and IQ3_XXS down; layers 40-47 are IQ4_XS down",
- "the frozen reader returned 0.000 with exit 0"
- ],
- "unrealised": [
- "W1 and W2 as predicted: no layer has an IQ2_S gate/up, so the IQ2_S matvec and the IQ2_S FFN claim have no target in the subject model. F3 fired on the chosen layer's type."
- ],
- "verdict": "partial"
- },
- "provenance": {
- "domain": "inkling2-stream",
- "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The census runs `--metal-ffn` for layer 0..47 expert 0.",
- "host": "ultrahub",
- "lease_until": "2026-12-11T00:09:23Z",
- "policy": "deepseek/deepseek-v4.1-flash-free",
- "round": 14
- },
- "source": "prospective",
- "scope": "domain"
- },
- {
- "action": "added the IQ4_XS 136-byte matvec kernel and a `--metal-iq4` dequant debug mode; the first FFN attempt on layer 40 was wrong (0.948), traced to the shared f16_to_f32's subnormal construction; fixed, the IQ4_XS dequant is bit-exact and the FFN matches",
- "rationale": "round 14's census found layers 40-47 carry IQ4_XS down tensors, the one expert type still without a GPU kernel. Layer 40 is also the first target for round 14's IQ2_S gate/up kernel (its exact type was left open). This round closes both",
- "predicted": {
- "basis": "the IQ4_XS 136-byte block (the scales' 6-bit ls, the kvalues_iq4nl table, the low/high nibbles); the CPU dequant is the forward's verified path; the gu is the round-14 IQ2_S kernel's first real target, and the SITU is round-12-verified",
- "claim": "0.000: layer 40's gate/up matvec and its full FFN with the IQ4_XS down match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
- "direction": "flat",
- "falsifiers": [
- "F1 the gate/up matvec max |diff| > 1e-2 or cosine < 0.99999",
- "F2 the FFN max |diff| > 1e-2 or cosine < 0.99999",
- "F3 the chosen layer's down is not IQ4_XS or the gate/up is neither type",
- "F4 the reader exits non-zero or returns a non-zero rate"
- ],
- "magnitude": 0,
- "metric": "served_decode_tok_s",
- "witnesses": {
- "W1": "the gate/up matvec matches within 1e-3 and cosine >= 0.999999",
- "W2": "the full expert FFN with the IQ4_XS down matches within 1e-3 and cosine >= 0.999999",
- "W3": "the frozen reader returns 0.000 with exit 0"
- }
- },
- "observed": {
- "delta": 0.0,
- "measured": {
- "layer": 40,
- "gu_type": "IQ2_S",
- "dn_type": "IQ4_XS",
- "gu_max_abs_diff": 1.073e-6,
- "situ_max_abs_diff": 3.099e-6,
- "ffn_max_abs_diff": 1.848e-6,
- "ffn_cosine": 1.0,
- "cpu_s": 0.046,
- "gpu_s": 0.006,
- "first_attempt_ffn_max": 9.484e-1,
- "first_attempt_ffn_cosine": 0.695316769,
- "dequant_debug_max": 0.0,
- "reader_outcome": "0.000, exit 0"
- },
- "observed_not_claimed": [
- "layer 40's gate/up is IQ2_S, not the IQ2_XXS the census printed for layers 0-39: it is the first real target of round 14's IQ2_S kernel, which now matches at 1.073e-6",
- "the first FFN attempt failed at 0.948/cosine 0.695. The debug mode showed the GPU's IQ4_XS values uniformly ~160x smaller than the CPU's: the shared f16_to_f32 added the implicit 1 to subnormal f16s. The IQ4_XS's d values are subnormal; the IQ2_XXS/IQ3_XXS/IQ2_S d values are normal, so the bug was latent since round 10",
- "after the fix the IQ4_XS block dequantises bit-exactly (max 0.000e0) and the FFN matches; the first attempt's failure is recorded, not hidden",
- "one expert (0), one layer (40), the synthetic sin(0.017 i) vector; the attention, the convolution and the served graph are absent",
- "the GPU time is three dispatches, not a served rate",
- "no served path; the KPI stays 0.000"
- ],
- "realised": [
- "W1: layer 40's IQ2_S gate/up matvec matches at max |diff| 1.073e-6 and cosine 1.000000000",
- "W2: the full expert FFN with the IQ4_XS down matches at max |diff| 1.848e-6 and cosine 1.000000000; the SITU intermediate at 3.099e-6",
- "W3: the frozen reader returned 0.000 with exit 0",
- "the IQ4_XS dequant debug: max |gpu-cpu| 0.000e0",
- "F1, F2, F3 and F4 were not triggered"
- ],
- "unrealised": [],
- "verdict": "no-effect"
- },
- "provenance": {
- "domain": "inkling2-stream",
- "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's FFN check is layer 40 expert 0 with the synthetic sin(0.017 i) vector.",
- "host": "ultrahub",
- "lease_until": "2026-12-11T00:09:23Z",
- "policy": "deepseek/deepseek-v4.1-flash-free",
- "round": 15
- },
- "source": "prospective",
- "scope": "domain"
- }
- ]
+            "round": 8
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "measured the full-pass 32-token prefill (the 5-token prompt plus the first 27 greedy tokens of the round-8 chain) and extrapolated the 1019-token protocol's prefill floor; no engine change",
+          "rationale": "the plan has been treating the CPU session as the served proxy without pricing its prefill. Round 6 fixed the per-token expert stream at 3,848,601,600 B; a prefill pays it per prompt token. The frozen protocol's 1019-token prompt is the reader's own protocol, so this is the first number that decides whether any CPU session can serve it",
+          "predicted": {
+            "basis": "the session's steady expert stream is 3,848,601,600 B/token; the dense arm 5,318,291,232 B once; the row 2,592 B/token; the 32-token full pass therefore reads 128.5 GB, and the 1019-token logical read is 3.93 TB",
+            "claim": "0.000: the 32-token prefill reads 126-133 GB, the 1019-token prefill is at least one hour at the measured rate, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the 32-token prefill's bytes fall outside 126-133 GB",
+              "F2 the extrapolated 1019-token lower bound is below one hour",
+              "F3 the reader exits non-zero or returns a non-zero rate",
+              "F4 the run exceeds the budget and no byte count exists"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "the 32-token full pass reports 126-133 GB of weights touched",
+              "W2": "1019 x 3,848,601,600 + 5,318,291,232 B extrapolates to >= 1 h",
+              "W3": "the frozen reader returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "extrapolated_1019_h_at_drive_244mbs": 4.47,
+              "extrapolated_1019_h_at_measured": 1.03,
+              "extrapolated_1019_s_at_measured": 3708,
+              "forward_32_bytes": 139007805696,
+              "forward_32_s": 131.253,
+              "forward_32_token": 154552,
+              "logical_1019_bytes": 3927043321632,
+              "measured_rate_bps": 1059000000,
+              "per_token_extra_bytes": 10534180320,
+              "predicted_forward_32_bytes": 128473625376,
+              "reader_outcome": "0.000, exit 0"
+            },
+            "observed_not_claimed": [
+              "the 10,534,180,320 B gap above the predicted 128,473,625,376 B is the full pass's per-token non-expert charges; the prediction's 0.6 GB estimate under-counted them, so W1 is recorded unrealised",
+              "the 1019-token extrapolation uses the 32-token run's 1.059 GB/s and the single-stream 244 MB/s; the real prefill's rate over the 190 GB expert set, whose page cache does not fit the host, is unmeasured",
+              "the one-hour W2 margin is thin (about three minutes over the threshold at the measured rate); the 4.47 h drive bound is the robust number",
+              "the measurement is a full-pass batch, not the served graph; it prices the stream the served graph must also pay, not the graph itself",
+              "no served path or engine change; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W2: the 1019-token logical read is 3,927,043,321,632 B, which is 1.03 h at the measured 1.059 GB/s and 4.47 h at the drive rate - at least one hour",
+              "W3: the frozen reader returned 0.000 with exit 0",
+              "F3 and F4 were not triggered"
+            ],
+            "unrealised": [
+              "W1: the 32-token prefill read 139,007,805,696 B, 6.0 GB above the 126-133 GB band. The full pass's per-token non-expert charge is 10,534,180,320 B, not the predicted 0.6 GB; the budget missed it."
+            ],
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The 32-token prefix is the 5-token prompt plus the first 27 greedy tokens of the round-8 chain.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 9
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "added `glm5_stream::iq2xxs_tables()` and an `inkling2_probe --metal-dequant` mode that runs the IQ2_XXS 66-byte block dequantisation as a Metal kernel and checks it against the CPU `dequant_iq2_xxs`; the first GPU kernel on the Inkling path",
+          "rationale": "round 9 priced the CPU prefill at 1.03-4.47 h and ruled the CPU session out as the served route, so the Metal port is the only one. The dequantisation is the smallest faithful first kernel: the matvec, the SITU pair and the served graph all read what it produces, and its correctness can be settled bit-for-bit against the CPU oracle",
+          "predicted": {
+            "basis": "`dequant_iq2_xxs` is exact f32 arithmetic with a fixed operation order (f16 decode, dl = d*(0.5+n)*0.25, grid byte, sign); the MSL kernel performs the same operations in the same order, with the f16 scale built from its bits. The 256-entry grid and 128-entry signs are uploaded as constant buffers",
+            "claim": "0.000: the Metal kernel matches the CPU dequantisation with max |diff| <= 1e-6 and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 max |diff| > 1e-5, or the lengths disagree",
+              "F2 the MSL library or pipeline fails to compile, or the command buffer does not complete",
+              "F3 the selected expert is not IQ2_XXS",
+              "F4 the reader exits non-zero or returns a non-zero rate"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "the Metal output for layer 0 expert 0 matches `dequant_iq2_xxs` with max |diff| <= 1e-6",
+              "W2": "the kernel compiles, dispatches and completes; the GPU time is reported, not witnessed",
+              "W3": "the frozen reader returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "blocks": 82944,
+              "cpu_dequant_s": 0.078,
+              "expert": 0,
+              "first_diff_at": 0,
+              "gpu_dispatch_s": 0.007,
+              "max_abs_diff": 0.0,
+              "reader_outcome": "0.000, exit 0",
+              "tensor": "blk.0.ffn_gate_up_exps.weight",
+              "type": "IQ2_XXS",
+              "values": 21233664
+            },
+            "observed_not_claimed": [
+              "the GPU time is one dispatch of one expert (5.47 MB) and is not a matvec or a served rate; it excludes the upload of the expert bytes and the 85 MB output comparison",
+              "only the IQ2_XXS 66-byte type is ported; the 8 global layers' experts are IQ2_S (82-byte) and have no kernel",
+              "the kernel dequantises; the expert matvec's K=4608 accumulation, the router, the SITU pair and the served graph are unported",
+              "the CPU time is a single-threaded scalar reference, not the engine's tuned dequant",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: the Metal dequantisation of layer 0 expert 0 (82,944 blocks, 21,233,664 values) matches the CPU bit-for-bit (max |diff| 0.000e0, first difference never)",
+              "W2: the MSL compiled, the pipeline built, the command buffer completed; the GPU dispatch took 0.007 s against the CPU's 0.078 s",
+              "W3: the frozen reader returned 0.000 with exit 0",
+              "F1, F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's kernel check is layer 0's first gate/up expert.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 10
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "added an `inkling2_probe --metal-matvec` mode and the fused IQ2_XXS gate/up matvec kernel (one thread per output row, the row's 18 blocks dequantised in place and accumulated against a hidden vector); checked against the CPU dequant+dot oracle",
+          "rationale": "round 10 proved the dequantisation is bit-exact on the GPU; the matvec is the arithmetic the served expert path actually performs. The kernel keeps the CPU oracle's index order (block, ib32, k, ii), so the only expected difference is FMA contraction, which the band covers",
+          "predicted": {
+            "basis": "the dequant values are bit-identical (round 10); the dot uses the same x and the same index order on both sides; the residual difference is the compiler's FMA contraction, a few ulp of the product",
+            "claim": "0.000: the 4,608 gate/up outputs match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 max |diff| > 1e-2 or cosine < 0.99999",
+              "F2 the MSL library or pipeline fails, or the command buffer does not complete",
+              "F3 the expert is not IQ2_XXS, or rows x 18 x 66 != bytes.len()",
+              "F4 the reader exits non-zero or returns a non-zero rate"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "the Metal gate/up matvec matches the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999",
+              "W2": "the kernel compiles, dispatches and completes; the GPU time is reported, not witnessed",
+              "W3": "the frozen reader returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "blocks_per_row": 18,
+              "cosine": 1.0,
+              "cpu_s": 0.042,
+              "d": 4608,
+              "expert": 0,
+              "gpu_s": 0.003,
+              "max_abs_diff": 1.371e-6,
+              "reader_outcome": "0.000, exit 0",
+              "rows": 4608,
+              "tensor": "blk.0.ffn_gate_up_exps.weight",
+              "type": "IQ2_XXS"
+            },
+            "observed_not_claimed": [
+              "the kernel is the gate/up matvec only; the SITU activation (beta 4, lb 25), the router, the down projection and the served graph are unported",
+              "x is the deterministic synthetic sin(0.017 i), not the model's hidden state; the hidden state's magnitudes are not exercised",
+              "one expert, one dispatch; the GPU time is not a served rate and excludes the upload and the comparison",
+              "the CPU oracle is the scalar dequant+dot, not the engine's tuned path",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: the fused gate/up matvec for layer 0 expert 0 (4,608 rows x 4,608) matches the CPU oracle at max |diff| 1.371e-6 and cosine 1.000000000",
+              "W2: the MSL compiled, the pipeline built, the command buffer completed; the GPU dispatch took 0.003 s against the CPU oracle's 0.042 s",
+              "W3: the frozen reader returned 0.000 with exit 0",
+              "F1, F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's matvec check is layer 0's first gate/up expert with the synthetic sin(0.017 i) vector.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 11
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "added an `inkling2_probe --metal-ffn` mode: the gate/up matvec, the SITU pair activation and the down matvec as three dispatches, checked against the CPU oracle. The first attempt refused because the down tensor is IQ3_XXS, not IQ2_XXS; the round then added the IQ3_XXS matvec kernel and the full FFN matched",
+          "rationale": "the per-expert FFN is the unit the MoE composes eight times per layer. Rounds 10/11 ported the dequantisation and the gate/up matvec; this round adds the activation and the down projection and settles the tensor types the plan had been assuming",
+          "predicted": {
+            "basis": "round 11's gate/up matvec is 1.371e-6 and the down tensor was believed to be the same IQ2_XXS layout (rows = d, 9 blocks per row); the only new arithmetic is the SITU's fast exp/tanh and the down dot, so the residual is ~1e-5",
+            "claim": "0.000: the 4,608 down outputs match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 max |diff| > 1e-2 or cosine < 0.99999",
+              "F2 the MSL library or either pipeline fails, or the command buffer does not complete",
+              "F3 either tensor is not IQ2_XXS, or the byte/row arithmetic disagrees",
+              "F4 the reader exits non-zero or returns a non-zero rate"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "the Metal expert FFN matches the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999",
+              "W2": "the two pipelines compile, the three dispatches complete in order, and the GPU time is reported, not witnessed",
+              "W3": "the frozen reader returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "cosine": 1.0,
+              "cpu_s": 0.096,
+              "dn_rows": 4608,
+              "dn_type": "IQ3_XXS",
+              "dn_width": 2304,
+              "gpu_s": 0.004,
+              "gu_d": 4608,
+              "gu_rows": 4608,
+              "gu_type": "IQ2_XXS",
+              "max_abs_diff": 1.907e-6,
+              "reader_outcome": "0.000, exit 0",
+              "situ_width": 2304
+            },
+            "observed_not_claimed": [
+              "the prediction's basis said the down tensor is IQ2_XXS; it is IQ3_XXS (98-byte blocks, a different grid). F3 fired at the first attempt; the round added the IQ3_XXS matvec and the full FFN then matched, so the claim's realisation is post-correction",
+              "the gate/up is IQ2_XXS for layer 0; the 8 global layers' gate/up is IQ2_S and remains unported, and their down type is not censused",
+              "one expert and the synthetic sin(0.017 i) vector; the model's hidden-state magnitudes are not exercised",
+              "the SITU's fast MSL exp/tanh against libm is inside the observed 1.9e-6; the band covers it, but the error is not isolated",
+              "the GPU time is three dispatches, not a served rate; no router, no expert selection, no served graph; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: with the IQ3_XXS down kernel, the full expert FFN for layer 0 expert 0 matches the CPU oracle at max |diff| 1.907e-6 and cosine 1.000000000",
+              "W2: both pipelines compiled, the three dispatches completed in order; the GPU took 0.004 s against the CPU oracle's 0.096 s",
+              "W3: the frozen reader returned 0.000 with exit 0",
+              "F1, F2 and F4 were not triggered; F3 fired on the tensor type and was corrected in-round"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's FFN check is layer 0's first expert with the synthetic sin(0.017 i) vector.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "added an `inkling2_probe --metal-moe` mode: the F32 router matvec, the sigmoid/top-8/weights on the CPU from the router logits, the eight selected experts' round-12 FFNs on the GPU, and the weighted sum; checked against the forward's `moe_sel_with` oracle",
+          "rationale": "the routed MoE is the layer unit the served path composes eight times. Round 12 closed the single expert; this round adds the router, the selection and the composition, isolating the GPU arithmetic from the selection's tie/rounding sensitivity",
+          "predicted": {
+            "basis": "round 12's per-expert FFN is 1.907e-6, and eight of them under weights that sum to 8 are ~3e-6; the router is expected F32 (the arch's expert_router_f32) and a plain F32 dot differs only by FMA; the selection key and weight formula are copied from `moe_sel_with`",
+            "claim": "0.000: the 384 router logits match within 1e-5, the MoE output for the CPU-selected ids matches within 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the router logit diff > 1e-4",
+              "F2 the MoE max |diff| > 1e-2 or cosine < 0.99999",
+              "F3 the router is neither F32 nor IQ2_XXS, the gate/up is not IQ2_XXS, or the down is neither type",
+              "F4 the reader exits non-zero or returns a non-zero rate"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "O1": "observation only: the ids from the GPU's own logits are reported against the CPU's",
+              "W1": "the Metal router logits match the CPU within 1e-5",
+              "W2": "the MoE output for the CPU-selected ids matches within 1e-3 and cosine >= 0.999999",
+              "W3": "the frozen reader returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "cosine": 1.0,
+              "cpu_s": 0.939,
+              "gpu_s": 0.02,
+              "gpu_selection_equal": true,
+              "moe_max_abs_diff": 4.411e-6,
+              "reader_outcome": "0.000, exit 0",
+              "router_max_abs_diff": 6.557e-7,
+              "router_type": "F32",
+              "selected_ids": [
+                373,
+                337,
+                10,
+                185,
+                236,
+                197,
+                286,
+                246
+              ]
+            },
+            "observed_not_claimed": [
+              "the top-8 selection, the renormalisation and the eight scalar weights are computed on the CPU from the CPU router logits; the GPU computes the router and the eight expert FFNs",
+              "the ids selected from the GPU's own logits equal the CPU's on this one token; one sample is not a stability claim for the selection's rounding sensitivity",
+              "one layer (0, sliding-window) and the synthetic sin(0.017 i) vector; the 8 global layers' IQ2_S gate/up are unported, and the attention, the convolution and the served graph are absent",
+              "the GPU time is the router plus 24 dispatches, not a served rate",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: the Metal F32 router's 384 logits match the CPU within 6.557e-7",
+              "W2: the MoE output for the CPU-selected ids matches the oracle at max |diff| 4.411e-6 and cosine 1.000000000",
+              "W3: the frozen reader returned 0.000 with exit 0",
+              "O1 observed: the GPU-logit selection's ids equal the CPU's (373, 337, 10, 185, 236, 197, 286, 246)",
+              "F1, F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's MoE check is layer 0 with the synthetic sin(0.017 i) vector.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 13
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "added an IQ2_S 82-byte matvec kernel and an `iq2s_grid()` accessor, expecting the 8 global-attention layers' gate/up to be IQ2_S, plus a gate/up intermediate check and the global-layer list in the probe; the census refuted the type premise: the gate/up is IQ2_XXS, the down IQ3_XXS at 0-39 and IQ4_XS at 40-47",
+          "rationale": "the plan (rounds 4/5) said the 8 global layers carry IQ2_S gate/up tensors; the census is the direct test of that claim and of the round-12 exact expert coverage. The kernel is the CPU `dequant_iq2_s` ported to the same one-thread-per-row shape",
+          "predicted": {
+            "basis": "the plan's claim that the 8 global-attention layers' fused gate/up tensors are IQ2_S (the round-6 function's own comment says so); the CPU dequant is the forward's verified path; the kernel is the same 82-byte arithmetic (the scales' nibbles, the qh high bits, the qs signs, the 1024-entry u64 grid)",
+            "claim": "0.000: the first global layer's IQ2_S gate/up matvec and its full FFN match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the gate/up matvec max |diff| > 1e-2 or cosine < 0.99999",
+              "F2 the FFN max |diff| > 1e-2 or cosine < 0.99999",
+              "F3 the chosen layer's gate/up is not IQ2_S (the wrong layer) or the down is not IQ3_XXS",
+              "F4 the reader exits non-zero or returns a non-zero rate"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "the IQ2_S gate/up matvec matches within 1e-3 and cosine >= 0.999999",
+              "W2": "the full FFN for that global layer matches within 1e-3 and cosine >= 0.999999",
+              "W3": "the frozen reader returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "census_layers_0_39": "gu IQ2_XXS, dn IQ3_XXS",
+              "census_layers_40_47": "dn IQ4_XS; gu passed the IQ2_XXS|IQ2_S check (exact type not printed)",
+              "cpu_s": 0.133,
+              "dn_type": "IQ3_XXS",
+              "ffn_cosine": 1.0,
+              "ffn_max_abs_diff": 1.967e-6,
+              "gpu_s": 0.004,
+              "gu_cosine": 1.0,
+              "gu_max_abs_diff": 1.073e-6,
+              "gu_type": "IQ2_XXS",
+              "iq2s_gu_layers": [],
+              "layer": 5,
+              "reader_outcome": "0.000, exit 0"
+            },
+            "observed_not_claimed": [
+              "the predicted premise is false: the census finds no IQ2_S gate/up in the subject model. Layer 5 - a global-attention layer - is IQ2_XXS/IQ3_XXS",
+              "the IQ2_S matvec kernel and the iq2s_grid accessor are added but unexercised by this model",
+              "the last 8 layers (40-47) carry IQ4_XS down tensors and are refused by both down kernels; that is the next type to port",
+              "the exact gate/up type of layers 40-47 is not printed because the down refusal fired first; the gate/up passed the dual-type check",
+              "the layer-5 FFN match is an observation with the actual types, not the predicted witness",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "the layer-5 (global) expert FFN with the census's actual types matched at max |diff| 1.967e-6 and cosine 1.000000000; the gate/up intermediate at 1.073e-6",
+              "the census: layers 0-39 are IQ2_XXS gate/up and IQ3_XXS down; layers 40-47 are IQ4_XS down",
+              "the frozen reader returned 0.000 with exit 0"
+            ],
+            "unrealised": [
+              "W1 and W2 as predicted: no layer has an IQ2_S gate/up, so the IQ2_S matvec and the IQ2_S FFN claim have no target in the subject model. F3 fired on the chosen layer's type."
+            ],
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The census runs `--metal-ffn` for layer 0..47 expert 0.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 14
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "added the IQ4_XS 136-byte matvec kernel and a `--metal-iq4` dequant debug mode; the first FFN attempt on layer 40 was wrong (0.948), traced to the shared f16_to_f32's subnormal construction; fixed, the IQ4_XS dequant is bit-exact and the FFN matches",
+          "rationale": "round 14's census found layers 40-47 carry IQ4_XS down tensors, the one expert type still without a GPU kernel. Layer 40 is also the first target for round 14's IQ2_S gate/up kernel (its exact type was left open). This round closes both",
+          "predicted": {
+            "basis": "the IQ4_XS 136-byte block (the scales' 6-bit ls, the kvalues_iq4nl table, the low/high nibbles); the CPU dequant is the forward's verified path; the gu is the round-14 IQ2_S kernel's first real target, and the SITU is round-12-verified",
+            "claim": "0.000: layer 40's gate/up matvec and its full FFN with the IQ4_XS down match the CPU oracle at max |diff| <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the gate/up matvec max |diff| > 1e-2 or cosine < 0.99999",
+              "F2 the FFN max |diff| > 1e-2 or cosine < 0.99999",
+              "F3 the chosen layer's down is not IQ4_XS or the gate/up is neither type",
+              "F4 the reader exits non-zero or returns a non-zero rate"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "the gate/up matvec matches within 1e-3 and cosine >= 0.999999",
+              "W2": "the full expert FFN with the IQ4_XS down matches within 1e-3 and cosine >= 0.999999",
+              "W3": "the frozen reader returns 0.000 with exit 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "cpu_s": 0.046,
+              "dequant_debug_max": 0.0,
+              "dn_type": "IQ4_XS",
+              "ffn_cosine": 1.0,
+              "ffn_max_abs_diff": 1.848e-6,
+              "first_attempt_ffn_cosine": 0.695316769,
+              "first_attempt_ffn_max": 0.9484,
+              "gpu_s": 0.006,
+              "gu_max_abs_diff": 1.073e-6,
+              "gu_type": "IQ2_S",
+              "layer": 40,
+              "reader_outcome": "0.000, exit 0",
+              "situ_max_abs_diff": 3.099e-6
+            },
+            "observed_not_claimed": [
+              "layer 40's gate/up is IQ2_S, not the IQ2_XXS the census printed for layers 0-39: it is the first real target of round 14's IQ2_S kernel, which now matches at 1.073e-6",
+              "the first FFN attempt failed at 0.948/cosine 0.695. The debug mode showed the GPU's IQ4_XS values uniformly ~160x smaller than the CPU's: the shared f16_to_f32 added the implicit 1 to subnormal f16s. The IQ4_XS's d values are subnormal; the IQ2_XXS/IQ3_XXS/IQ2_S d values are normal, so the bug was latent since round 10",
+              "after the fix the IQ4_XS block dequantises bit-exactly (max 0.000e0) and the FFN matches; the first attempt's failure is recorded, not hidden",
+              "one expert (0), one layer (40), the synthetic sin(0.017 i) vector; the attention, the convolution and the served graph are absent",
+              "the GPU time is three dispatches, not a served rate",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: layer 40's IQ2_S gate/up matvec matches at max |diff| 1.073e-6 and cosine 1.000000000",
+              "W2: the full expert FFN with the IQ4_XS down matches at max |diff| 1.848e-6 and cosine 1.000000000; the SITU intermediate at 3.099e-6",
+              "W3: the frozen reader returned 0.000 with exit 0",
+              "the IQ4_XS dequant debug: max |gpu-cpu| 0.000e0",
+              "F1, F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The round's FFN check is layer 40 expert 0 with the synthetic sin(0.017 i) vector.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 15
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "added a Q6_K 210-byte dequantisation kernel, a fused dense Q6_K matvec kernel and an inkling2_probe --metal-q6k mode; on blk.0.attn_q.weight (6144 x 4608) the first attempt's second-half scale index was wrong (997/2048 values), the fix makes the dequant bit-identical and the matvec matches at 5.96e-6",
+          "rationale": "rounds 10-15 closed the routed experts; every other dense tensor is a k-quant and Q6_K carries the attention q/gate/output projections and the whole LM head, so no served graph can run without it. Layer 0's attn_q is the largest Q6_K tensor reachable without the attention mechanisms, and the probe's Metal buffer/dispatch pattern is already established",
+          "predicted": {
+            "basis": "the CPU Q6_K dequant (ggml's block_q6_K: ql[128], qh[64], 16 signed scales, f16 d, 210 B per 256) is the forward's verified path and matches llama.cpp; blk.0.attn_q.weight is the largest Q6_K tensor reachable without the graph (6144 x 4608); the probe already has the Metal buffer/dispatch pattern from rounds 10-15",
+            "claim": "0.000: the Q6_K dequantisation is bit-identical to the CPU over the first 8 blocks (2,048 values), the fused 6,144-row matvec matches the dequantise-then-dot oracle at max |diff| <= 1e-3 and cosine >= 0.999999, the GPU dispatch takes <= 0.010 s, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the dequantisation is not bit-identical -> the ql/qh nibble packing or the scale layout was misread",
+              "F2 matvec cosine < 0.999999 or max |diff| > 1e-3",
+              "F3 the GPU dispatch is slower than 0.010 s",
+              "F4 blk.0.attn_q.weight is not Q6_K",
+              "F5 the served KPI moves"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "Q6_K dequant of blk.0.attn_q.weight's first 8 blocks is bit-identical (max |diff| 0.0)",
+              "W2": "the 6,144 x 4,608 Q6_K matvec matches the CPU oracle at max |diff| <= 1e-3, cosine >= 0.999999",
+              "W3": "the GPU dispatch is <= 0.010 s, against a CPU oracle of 0.03-0.20 s",
+              "W4": "no served change: the reader is not re-run, kpi is null, the campaign's measured KPI stays 0.000"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "blocks_per_row": 18,
+              "cols": 4608,
+              "cpu_s": 0.313,
+              "dequant_max_abs_diff": 0.0,
+              "dequant_mismatches": 0,
+              "dequant_values_checked": 2048,
+              "gpu_s": 0.007,
+              "layer": 0,
+              "matvec_cosine": 1.0,
+              "matvec_max_abs_diff": 5.96e-6,
+              "reader_outcome": "not re-run; the served arm is unchanged (kpi null)",
+              "rows": 6144,
+              "tensor": "blk.0.attn_q.weight",
+              "tensor_bytes": 23224320,
+              "type": "Q6_K"
+            },
+            "observed_not_claimed": [
+              "blk.0.attn_q.weight is Q6_K as the plan's census said; F4 was not triggered",
+              "the first GPU attempt disagreed on 997 of 2048 values: every value in the second 128-value half (hf=1) was wrong because the scale index omitted the n/16 base (8*hf). After the fix the dequantisation is bit-identical",
+              "the CPU oracle took 0.313 s, above the predicted 0.03-0.20 s band, because it dequantises all 28.3 M values before the dot; the GPU 0.007 s is one dispatch, not a served rate",
+              "one tensor (layer 0's attn_q); the attention mechanisms, the Q8_0/Q4_K types and the served graph are absent",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: 8 blocks, max |gpu-cpu| 0.000e0, 0 of 2,048 values disagree",
+              "W2: max |diff| 5.960e-6 and cosine 1.000000000",
+              "W3 (GPU half): 0.007 s <= 0.010 s",
+              "F1, F2, F3, F4 and F5 were not triggered"
+            ],
+            "unrealised": [
+              "W3 (CPU half): the oracle took 0.313 s, above the predicted 0.03-0.20 s",
+              "W4 is a no-change witness by construction: the reader was not re-run, so it is not an independent measurement this round"
+            ],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 16
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

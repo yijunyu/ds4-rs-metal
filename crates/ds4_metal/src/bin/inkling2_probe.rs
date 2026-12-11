@@ -417,6 +417,69 @@ kernel void expert_matvec_iq4xs(device const uchar* w [[buffer(0)]],
     out[gid] = acc;
 }
 
+kernel void dense_matvec_q6k(device const uchar* w [[buffer(0)]],
+                             constant float* x [[buffer(1)]],
+                             device float* out [[buffer(2)]],
+                             constant uint& rows [[buffer(3)]],
+                             constant uint& blocks_per_row [[buffer(4)]],
+                             uint gid [[thread_position_in_grid]]) {
+    if (gid >= rows) {
+        return;
+    }
+    device const uchar* rw = w + (ulong)gid * (ulong)blocks_per_row * 210ul;
+    float acc = 0.0f;
+    for (uint b = 0; b < blocks_per_row; ++b) {
+        device const uchar* blk = rw + (ulong)b * 210ul;
+        ushort h = (ushort)blk[208] | ((ushort)blk[209] << 8);
+        float d = f16_to_f32(h);
+        uint vb = b * 256u;
+        for (uint hf = 0; hf < 2u; ++hf) {
+            for (uint group = 0; group < 4u; ++group) {
+                for (uint l = 0; l < 32u; ++l) {
+                    uint ql = hf * 64u + l + ((group == 1u || group == 3u) ? 32u : 0u);
+                    uchar qlb = blk[ql];
+                    uint nib = (group >= 2u) ? (uint)(qlb >> 4) : (uint)(qlb & 0x0fu);
+                    uint qhb = blk[128u + hf * 32u + l];
+                    uint bits = (qhb >> (2u * group)) & 3u;
+                    int q = (int)(nib | (bits << 4)) - 32;
+                    uint is = 8u * hf + (l >> 4) + 2u * group;
+                    float sc = (float)(int8_t)blk[192u + is];
+                    uint vi = vb + hf * 128u + group * 32u + l;
+                    acc += d * sc * (float)q * x[vi];
+                }
+            }
+        }
+    }
+    out[gid] = acc;
+}
+
+kernel void dequant_q6k(device const uchar* w [[buffer(0)]],
+                        device float* out [[buffer(1)]],
+                        constant uint& n_blocks [[buffer(2)]],
+                        uint gid [[thread_position_in_grid]]) {
+    uint blk = gid >> 8;
+    if (blk >= n_blocks) {
+        return;
+    }
+    uint vi = gid & 255u;
+    uint hf = vi >> 7;
+    uint rem = vi & 127u;
+    uint group = rem >> 5;
+    uint l = rem & 31u;
+    device const uchar* b = w + (ulong)blk * 210ul;
+    ushort h = (ushort)b[208] | ((ushort)b[209] << 8);
+    float d = f16_to_f32(h);
+    uint ql = hf * 64u + l + ((group == 1u || group == 3u) ? 32u : 0u);
+    uchar qlb = b[ql];
+    uint nib = (group >= 2u) ? (uint)(qlb >> 4) : (uint)(qlb & 0x0fu);
+    uint qhb = b[128u + hf * 32u + l];
+    uint bits = (qhb >> (2u * group)) & 3u;
+    int q = (int)(nib | (bits << 4)) - 32;
+    uint is = 8u * hf + (l >> 4) + 2u * group;
+    float sc = (float)(int8_t)b[192u + is];
+    out[gid] = d * sc * (float)q;
+}
+
 kernel void dequant_iq4xs(device const uchar* w [[buffer(0)]],
                           constant float* kv [[buffer(1)]],
                           device float* out [[buffer(2)]],
@@ -1330,12 +1393,212 @@ fn metal_iq4_run(
     Ok(())
 }
 
+/// The Q6_K dequantisation and dense matvec: `blk.{layer}.attn_q.weight` is
+/// the largest Q6_K tensor reachable without running the graph, and the type
+/// is what the attention projections and the LM head are made of.
+fn metal_q6k_run(
+    model: &ds4_metal::inkling2::InklingModel,
+    layer: usize,
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, ensure};
+    let s = model.shape();
+    ensure!(
+        layer < s.n_layer as usize,
+        "layer {layer} outside 0..{}",
+        s.n_layer
+    );
+    let d = s.d_embd as usize;
+    ensure!(d % 256 == 0, "d_embd {d} is not a whole number of Q6_K blocks");
+    let bpr = d / 256;
+    let name = format!("blk.{layer}.attn_q.weight");
+    let (bytes, tt, n) = model.shards().raw_handle(&name)?;
+    println!("q6k type   {name}: {tt:?}, {n} values, {} B", bytes.len());
+    ensure!(
+        matches!(tt, ds4_engine::gguf::GgmlType::Q6_K),
+        "{name} is {tt:?}; this kernel ports Q6_K only"
+    );
+    let rows = s.d_q() as usize;
+    ensure!(n == rows * d, "{name}: {n} values != {rows} rows x {d}");
+    ensure!(
+        bytes.len() == rows * bpr * 210,
+        "{name}: {} B is not {rows} x {bpr} blocks x 210",
+        bytes.len()
+    );
+
+    let device = metal::Device::system_default().ok_or_else(|| anyhow!("no Metal device"))?;
+    let options = metal::CompileOptions::new();
+    let lib = device
+        .new_library_with_source(MATVEC_MSL, &options)
+        .map_err(|e| anyhow!("MSL compile failed: {e}"))?;
+    let shared = metal::MTLResourceOptions::StorageModeShared;
+    let queue = device.new_command_queue();
+
+    // W1: the first 8 blocks' dequantisation against the CPU, bit for bit.
+    let probe_blocks = 8usize;
+    let head = &bytes[..probe_blocks * 210];
+    let cpu_head = ds4_engine::glm5_stream::dequant_q6_k(head);
+    ensure!(cpu_head.len() == probe_blocks * 256);
+    let dq_func = lib
+        .get_function("dequant_q6k", None)
+        .map_err(|e| anyhow!("dequant_q6k lookup: {e}"))?;
+    let dq_pso = device
+        .new_compute_pipeline_state_with_function(&dq_func)
+        .map_err(|e| anyhow!("dequant pso: {e}"))?;
+    let head_buf = unsafe {
+        device.new_buffer_with_data(head.as_ptr() as *const _, head.len() as u64, shared)
+    };
+    let dq_out = device.new_buffer((probe_blocks * 256 * 4) as u64, shared);
+    let nb: u32 = probe_blocks as u32;
+    let cmd = queue.new_command_buffer();
+    let enc = cmd.new_compute_command_encoder();
+    enc.set_compute_pipeline_state(&dq_pso);
+    enc.set_buffer(0, Some(&head_buf), 0);
+    enc.set_buffer(1, Some(&dq_out), 0);
+    enc.set_bytes(2, 4, &nb as *const u32 as *const _);
+    enc.dispatch_thread_groups(
+        metal::MTLSize::new(probe_blocks as u64, 1, 1),
+        metal::MTLSize::new(256, 1, 1),
+    );
+    enc.end_encoding();
+    cmd.commit();
+    cmd.wait_until_completed();
+    let dq = unsafe {
+        std::slice::from_raw_parts(dq_out.contents() as *const f32, probe_blocks * 256)
+    };
+    let mut dq_max = 0.0f32;
+    let mut dq_bad = 0usize;
+    let mut dq_at = 0usize;
+    for (i, (&a, &b)) in cpu_head.iter().zip(dq.iter()).enumerate() {
+        let ad = (a - b).abs();
+        if ad > 0.0 {
+            dq_bad += 1;
+            if ad > dq_max {
+                dq_max = ad;
+                dq_at = i;
+            }
+        }
+    }
+    println!(
+        "q6k deq    first {probe_blocks} blocks: max|gpu-cpu| {dq_max:.3e} at {dq_at} (cpu {:.6} gpu {:.6}, {dq_bad} of {} disagree)",
+        cpu_head[dq_at],
+        dq[dq_at],
+        cpu_head.len()
+    );
+    let mut by_group = [[0usize; 4]; 2];
+    for i in 0..probe_blocks * 256 {
+        if cpu_head[i] != dq[i] {
+            let vi = i & 255;
+            by_group[(vi >> 7) as usize][((vi & 127) >> 5) as usize] += 1;
+        }
+    }
+    println!("q6k deq    disagreements by [hf][group]: {by_group:?}");
+    for i in 0..probe_blocks * 256 {
+        if cpu_head[i] != dq[i] {
+            let vi = i & 255;
+            println!(
+                "q6k deq    first mismatch blk {} vi {vi} (hf {} group {} l {}): cpu {:.6} gpu {:.6}",
+                i >> 8,
+                vi >> 7,
+                (vi & 127) >> 5,
+                vi & 31,
+                cpu_head[i],
+                dq[i]
+            );
+            break;
+        }
+    }
+    ensure!(
+        dq_max == 0.0,
+        "dequant max |diff| {dq_max:.3e} is not bit-identical"
+    );
+
+    // W2: the fused matvec over the whole tensor against a dequantise-then-dot
+    // CPU oracle.
+    let x: Vec<f32> = (0..d).map(|i| (i as f32 * 0.017).sin()).collect();
+    let t0 = std::time::Instant::now();
+    let deq = ds4_engine::glm5_stream::dequant_blocks(tt, bytes, n)?;
+    ensure!(deq.len() == rows * d, "cpu dequant {} != {}", deq.len(), rows * d);
+    let mut cpu = vec![0.0f32; rows];
+    for (r, slot) in cpu.iter_mut().enumerate() {
+        let row = &deq[r * d..(r + 1) * d];
+        let mut acc = 0.0f32;
+        for i in 0..d {
+            acc += row[i] * x[i];
+        }
+        *slot = acc;
+    }
+    let cpu_s = t0.elapsed().as_secs_f64();
+
+    let mv_func = lib
+        .get_function("dense_matvec_q6k", None)
+        .map_err(|e| anyhow!("dense_matvec_q6k lookup: {e}"))?;
+    let mv_pso = device
+        .new_compute_pipeline_state_with_function(&mv_func)
+        .map_err(|e| anyhow!("matvec pso: {e}"))?;
+    let w_buf = unsafe {
+        device.new_buffer_with_data(bytes.as_ptr() as *const _, bytes.len() as u64, shared)
+    };
+    let x_buf = unsafe {
+        device.new_buffer_with_data(
+            x.as_ptr() as *const _,
+            (d * std::mem::size_of::<f32>()) as u64,
+            shared,
+        )
+    };
+    let out_buf = device.new_buffer((rows * std::mem::size_of::<f32>()) as u64, shared);
+    let rows_u32 = rows as u32;
+    let bpr_u32 = bpr as u32;
+    let cmd = queue.new_command_buffer();
+    let enc = cmd.new_compute_command_encoder();
+    enc.set_compute_pipeline_state(&mv_pso);
+    enc.set_buffer(0, Some(&w_buf), 0);
+    enc.set_buffer(1, Some(&x_buf), 0);
+    enc.set_buffer(2, Some(&out_buf), 0);
+    enc.set_bytes(3, 4, &rows_u32 as *const u32 as *const _);
+    enc.set_bytes(4, 4, &bpr_u32 as *const u32 as *const _);
+    let tg: u64 = 256;
+    let groups = (rows as u64 + tg - 1) / tg;
+    enc.dispatch_thread_groups(
+        metal::MTLSize::new(groups, 1, 1),
+        metal::MTLSize::new(tg, 1, 1),
+    );
+    enc.end_encoding();
+    let t0 = std::time::Instant::now();
+    cmd.commit();
+    cmd.wait_until_completed();
+    let gpu_s = t0.elapsed().as_secs_f64();
+
+    let out = unsafe { std::slice::from_raw_parts(out_buf.contents() as *const f32, rows) };
+    let mut max = 0.0f32;
+    let mut dot = 0.0f64;
+    let mut na = 0.0f64;
+    let mut nb2 = 0.0f64;
+    for (&a, &b) in cpu.iter().zip(out.iter()) {
+        max = max.max((a - b).abs());
+        dot += (a as f64) * (b as f64);
+        na += (a as f64) * (a as f64);
+        nb2 += (b as f64) * (b as f64);
+    }
+    let cosine = dot / (na.sqrt() * nb2.sqrt());
+    println!(
+        "q6k matvec {name}: {rows} rows x {d}, {bpr} blocks/row, cpu {cpu_s:.3} s, gpu {gpu_s:.3} s"
+    );
+    println!("q6k diff   max|gpu-cpu| {max:.3e}, cosine {cosine:.9}");
+    ensure!(
+        max <= 1e-3 && cosine >= 0.999999,
+        "max |diff| {max:.3e} or cosine {cosine:.9} outside the port's bands"
+    );
+    Ok(())
+}
+
 fn usage() -> ExitCode {
     eprintln!(
         "usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N] [--meta PREFIX] \
          [--forward --tokens ID[,ID...]] [--session --tokens ID[,ID...] [--steps N]] \
-         [--metal-dequant [--layer N --expert N]] [--metal-matvec [--layer N --expert N]] \\
-//!        [--top N] [--logits-out PATH]"
+         [--metal-dequant [--layer N --expert N]] [--metal-matvec [--layer N --expert N]] \
+         [--metal-ffn [--layer N --expert N]] [--metal-moe [--layer N]] \
+         [--metal-iq4 [--layer N --expert N]] [--metal-q6k [--layer N]] \
+         [--top N] [--logits-out PATH]"
     );
     ExitCode::from(2)
 }
@@ -1353,6 +1616,7 @@ fn main() -> ExitCode {
     let mut metal_ffn = false;
     let mut metal_moe = false;
     let mut metal_iq4 = false;
+    let mut metal_q6k = false;
     let mut layer: usize = 0;
     let mut expert: usize = 0;
     let mut tokens: Option<Vec<u32>> = None;
@@ -1383,6 +1647,7 @@ fn main() -> ExitCode {
             "--metal-ffn" => metal_ffn = true,
             "--metal-moe" => metal_moe = true,
             "--metal-iq4" => metal_iq4 = true,
+            "--metal-q6k" => metal_q6k = true,
             "--layer" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(n) => layer = n,
                 None => {
@@ -1578,6 +1843,13 @@ fn main() -> ExitCode {
     if metal_iq4 {
         if let Err(e) = metal_iq4_run(&model, layer, expert) {
             eprintln!("metal iq4 debug failed: {e:#}");
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if metal_q6k {
+        if let Err(e) = metal_q6k_run(&model, layer) {
+            eprintln!("metal q6k debug failed: {e:#}");
             return ExitCode::from(2);
         }
         return ExitCode::SUCCESS;

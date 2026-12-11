@@ -169,6 +169,19 @@ Fixed, the IQ4_XS block dequantises **bit-exactly** (max 0.000e0) and the FFN ma
 **1.848e-6, cosine 1.000000000**. All 48 layers' experts now have GPU kernels: the gate/up
 IQ2_XXS/IQ2_S, the down IQ3_XXS/IQ4_XS.
 
+**The Q6_K matvec, and the dense half (round 16)** (record: `sim.json`, prediction:
+`predictions/round16.md`): `blk.0.attn_q.weight` is **Q6_K**, 6,144 x 4,608, 23,224,320 B, as the
+census said. The 210-byte block has no grid and no signs, so none of the expert kernels applied.
+The first GPU attempt disagreed on **997 of 2,048** values - every value in the second 128-value
+half - because the scale index omitted the `n/16` base (`8*hf`); fixed, the dequantisation is
+**bit-identical** over 8 blocks (0 of 2,048 disagree) and the 6,144-row matvec matches the
+dequantise-then-dot oracle at **max |diff| 5.960e-6, cosine 1.000000000**. The GPU dispatch takes
+**0.007 s**; the CPU oracle **0.313 s** (it dequantises all 28.3 M values first, above the
+predicted 0.03-0.20 s band). Q6_K is the type of `attn_q`, `attn_gate`, `attn_output` on the 40
+sliding-window layers and of the whole 201,024-row LM head. The remaining dense types are **Q8_0**
+(`attn_k`, `attn_v`, `attn_rel`) and **Q4_K** (`token_embd`); the attention mechanisms and the
+served graph are still absent, so the KPI remains 0.000.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab
