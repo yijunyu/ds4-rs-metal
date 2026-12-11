@@ -246,6 +246,81 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "extended `inkling2_probe --metal-mix --proj --attn`: layer 1's relative-position scores, sink softmax and value sum, then the gate/output/post-conv tail, all on the GPU's chained rows and against the reference's own layer-1 `attention_block`/`attention_tail` on the same rows",
+          "rationale": "rounds 1-3 carried layer 1's input, projections and pre-block mechanisms onto Metal; the block and the tail complete the attention half of the layer, which is the last piece before the residual, the ffn mix and the MoE close the whole layer",
+          "predicted": {
+            "basis": "layer 0's registered bands: scores <= 1e-4/cosine, sink value sum <= 1e-4, gate <= 2e-5, output projection <= 2e-5/cosine, post-conv <= 1e-5, whole tail vs attention_tail <= 1e-4. The reference's attention_block(il,...) and attention_tail(il,...) are the layer-parameterised helpers the earlier whole-layer rounds checked against the graph. The layer-1 tensors: attn_rel_bias (f32, 1024x16), attn_gate/attn_output (Q6_K), attn_post_conv (f32)",
+            "claim": "0.000: layer 1's scores, block output and tail chain match the reference's own helpers on the GPU's chained rows within the layer-0 bands (<= 1e-4/cosine for the block and tail, <= 2e-5 for gate/projection, <= 1e-5 for the post-conv), the earlier witnesses hold, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 any W1-W6 band miss -> the block or tail kernel misreads a real layer-1 tensor or the chained row",
+              "F2 a tail tensor is not Q6_K or the wrong shape -> the model reading is wrong",
+              "F3 layer 1 is not sliding, or the window/threadgroup bound is exceeded",
+              "F4 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "scores on the GPU's chained rows and blk.1.attn_rel_bias, swa=pattern[1]: max |diff| <= 1e-4, cosine >= 0.999999",
+              "W2": "sink softmax + value sum on the GPU's scores and normed V: max |diff| <= 1e-4, cosine >= 0.999999",
+              "W3": "tail gate (Q6_K blk.1.attn_gate + sigmoid on the reference input): max |diff| <= 2e-5",
+              "W4": "output projection (Q6_K blk.1.attn_output, 4,608 x 6,144): max |diff| <= 2e-5, cosine >= 0.999999",
+              "W5": "post-conv (4,608 channels, 4 taps) on the GPU projection output: max |diff| <= 1e-5",
+              "W6": "whole tail vs attention_tail(1, GPU attn rows, reference input): max |diff| <= 1e-4, cosine >= 0.999999",
+              "W7": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "layer": 1,
+              "layer_kind": "sliding",
+              "tokens": "100,200,300,400,500,600,700,800",
+              "token_count": 8,
+              "scores_max_abs_diff": 0.000005841,
+              "block_max_abs_diff": 0.000004053,
+              "gate_max_abs_diff": 0.000002146,
+              "proj_max_abs_diff": 0.000002503,
+              "post_conv_max_abs_diff": 0.0000004768,
+              "tail_chain_max_abs_diff": 0.000003815,
+              "scores_dispatch_s": 0.0007,
+              "block_dispatch_s": 0.0003,
+              "gate_dispatch_s": 0.0032,
+              "proj_dispatch_s": 0.0035,
+              "post_conv_dispatch_s": 0.0018,
+              "cosines": "1.000000000 for scores, block, projection and tail chain",
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+            },
+            "observed_not_claimed": [
+              "K is clipped per KV head on the CPU (no K-clip kernel exists; the layer-0 probe does the same), and the sink projection stays the reference's; neither is a GPU witness this round",
+              "the block and tail oracles consume the GPU's chained rows, so the bands are the layer-0 chain bands; the chained-input error is carried by the projection witnesses, not re-measured",
+              "one layer, 8 synthetic in-vocabulary tokens: the sliding-window mask is trivial at 8 tokens and the kernel's 1024-wide threadgroup table is not exercised at its bound",
+              "the relative-position bias table is read on the GPU by the scores kernel but built per layer on the CPU side only through the tensor; the gate's sigmoid and the projection are kernel witnesses",
+              "the residual add, the ffn mix, the ffn norm, the MoE and the ffn post-conv are not in this round; no served path exists and the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: scores 5.841e-6 <= 1e-4, cosine 1.000000000",
+              "W2: block 4.053e-6 <= 1e-4, cosine 1.000000000",
+              "W3: gate 2.146e-6 <= 2e-5",
+              "W4: projection 2.503e-6 <= 2e-5, cosine 1.000000000",
+              "W5: post-conv 4.768e-7 <= 1e-5",
+              "W6: tail chain 3.815e-6 <= 1e-4, cosine 1.000000000",
+              "W7: reader 0.000, exit 0, same load-refusal text",
+              "F1, F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 4
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

@@ -2596,7 +2596,8 @@ fn metal_mix_run(
             conv_out.push(got);
         }
 
-        for (tag, pi, rows_n, rowlen, suffix, thr) in [
+        let mut clip_out: Vec<Vec<f32>> = vec![Vec::new(); 2];
+        for (ci, (tag, pi, rows_n, rowlen, suffix, thr)) in [
             (
                 "q",
                 0usize,
@@ -2613,7 +2614,10 @@ fn metal_mix_run(
                 "attn_rel_clip.weight",
                 s.rel_clip_threshold,
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let name = format!("blk.{il}.{suffix}");
             let sc = f32t(&name)?;
             ensure!(
@@ -2659,6 +2663,7 @@ fn metal_mix_run(
                 "attn clip  {tag} (layer {il}): {n_tok} x {rows_n} rows of {rowlen}, max|gpu-cpu| {mx:.3e}, {dt:.4} s"
             );
             ensure!(mx <= 1e-5, "clip {tag}: max |diff| {mx:.3e} > 1e-5");
+            clip_out[ci] = got;
         }
 
         let xf = conv_out[1].clone();
@@ -2679,7 +2684,7 @@ fn metal_mix_run(
             },
             n_tok * n_kv,
         );
-        let got = read(&ob, xf.len());
+        let v_norm_gpu = read(&ob, xf.len());
         let mut cpu: Vec<f32> = Vec::with_capacity(xf.len());
         for t in 0..n_tok {
             for h in 0..n_kv {
@@ -2689,11 +2694,321 @@ fn metal_mix_run(
                 cpu.extend_from_slice(&row);
             }
         }
-        let mx = max_diff(&got, &cpu);
+        let mx = max_diff(&v_norm_gpu, &cpu);
         println!(
             "attn vnorm v (layer {il}): {n_tok} x {n_kv} heads of {hd}, max|gpu-cpu| {mx:.3e}, {dt:.4} s"
         );
         ensure!(mx <= 5e-6, "vnorm: max |diff| {mx:.3e} > 5e-6");
+
+        // ---- The attention block: relative-position scores, the sink softmax
+        // and the value sum, on the GPU's chained rows against the reference
+        // block on the same rows. K is clipped per KV head on the CPU (no
+        // K-clip kernel exists; the layer-0 probe does the same), and the sink
+        // projection stays the reference's.
+        let extent = s.rel_extent as usize;
+        let window = s.sliding_window as usize;
+        let swa = s.sliding_window_pattern[il];
+        let inv_sqrt_hd = 1.0f32 / (hd as f32).sqrt();
+        ensure!(
+            window <= 1024,
+            "the sink kernel's threadgroup table is 1024 wide, window {window}"
+        );
+        ensure!(n_tok <= window, "{n_tok} tokens exceed the {window}-token window");
+
+        let q_rows: Vec<Vec<f32>> = clip_out[0].chunks(dq).map(|c| c.to_vec()).collect();
+        let r_rows: Vec<Vec<f32>> =
+            clip_out[1].chunks(n_head * n_rel).map(|c| c.to_vec()).collect();
+        let v_rows: Vec<Vec<f32>> = v_norm_gpu.chunks(dkv).map(|c| c.to_vec()).collect();
+        let mut k_rows: Vec<Vec<f32>> = conv_out[0].chunks(dkv).map(|c| c.to_vec()).collect();
+        for t in 0..n_tok {
+            for h in 0..n_kv {
+                ds4_metal::inkling2_forward::clip_row(
+                    &mut k_rows[t][h * hd..(h + 1) * hd],
+                    s.qk_clip_threshold,
+                );
+            }
+        }
+        let in_q_rows: Vec<Vec<f32>> = (0..n_tok)
+            .map(|t| norm_cpu[t * d..(t + 1) * d].to_vec())
+            .collect();
+        let mut cpu_scores: Vec<f32> = Vec::new();
+        let (cpu_attn, sinks) = r.attention_block(
+            il,
+            &q_rows,
+            &k_rows,
+            &v_rows,
+            &r_rows,
+            &in_q_rows,
+            Some(&mut cpu_scores),
+        )?;
+        ensure!(
+            cpu_scores.len() == n_tok * n_head * n_tok,
+            "block scores {} != {}",
+            cpu_scores.len(),
+            n_tok * n_head * n_tok
+        );
+
+        let scores_pso = pso("attn_scores")?;
+        let sink_pso = pso("attn_sink_sum")?;
+        let rel_bias_name = format!("blk.{il}.attn_rel_bias.weight");
+        let rel_bias = f32t(&rel_bias_name)?;
+        ensure!(
+            rel_bias.len() == extent * n_rel,
+            "{rel_bias_name}: {} != {extent}*{n_rel}",
+            rel_bias.len()
+        );
+        let qf: Vec<f32> = q_rows.iter().flatten().copied().collect();
+        let kf: Vec<f32> = k_rows.iter().flatten().copied().collect();
+        let vf: Vec<f32> = v_rows.iter().flatten().copied().collect();
+        let rf: Vec<f32> = r_rows.iter().flatten().copied().collect();
+        let qb = f32_buf(&qf);
+        let kb = f32_buf(&kf);
+        let vb = f32_buf(&vf);
+        let rb = f32_buf(&rf);
+        let rbb = f32_buf(&rel_bias);
+        let sinkf: Vec<f32> = sinks.iter().flatten().copied().collect();
+        let sib = f32_buf(&sinkf);
+        let n_scores = n_tok * n_head * n_tok;
+        let score_buf = device.new_buffer((n_scores * 4) as u64, shared);
+        let nt = n_tok as u32;
+        let nh = n_head as u32;
+        let nkv = n_kv as u32;
+        let hdu = hd as u32;
+        let nrel = n_rel as u32;
+        let ext = extent as u32;
+        let win = window as u32;
+        let sw = if swa { 1u32 } else { 0u32 };
+        let t_scores = run(
+            &scores_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&qb), 0);
+                enc.set_buffer(1, Some(&kb), 0);
+                enc.set_buffer(2, Some(&rb), 0);
+                enc.set_buffer(3, Some(&rbb), 0);
+                enc.set_buffer(4, Some(&score_buf), 0);
+                enc.set_bytes(5, 4, &nt as *const u32 as *const _);
+                enc.set_bytes(6, 4, &nh as *const u32 as *const _);
+                enc.set_bytes(7, 4, &nkv as *const u32 as *const _);
+                enc.set_bytes(8, 4, &hdu as *const u32 as *const _);
+                enc.set_bytes(9, 4, &nrel as *const u32 as *const _);
+                enc.set_bytes(10, 4, &ext as *const u32 as *const _);
+                enc.set_bytes(11, 4, &inv_sqrt_hd as *const f32 as *const _);
+                enc.set_bytes(12, 4, &win as *const u32 as *const _);
+                enc.set_bytes(13, 4, &sw as *const u32 as *const _);
+            },
+            n_scores,
+        );
+        let gpu_scores = read(&score_buf, n_scores);
+        let s_max = max_diff(&gpu_scores, &cpu_scores);
+        let s_cos = cosine(&gpu_scores, &cpu_scores);
+        println!(
+            "attn scores (layer {il}) {n_tok} x {n_head} x {n_tok}: max|gpu-cpu| {s_max:.3e}, cosine {s_cos:.9}, {t_scores:.4} s"
+        );
+        ensure!(
+            s_max <= 1e-4 && s_cos >= 0.999999,
+            "scores: max |diff| {s_max:.3e} or cosine {s_cos:.9} outside the port's bands"
+        );
+
+        let attn_n = n_tok * n_head * hd;
+        let attn_buf = device.new_buffer((attn_n * 4) as u64, shared);
+        let t_chain = run_groups(
+            &sink_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&score_buf), 0);
+                enc.set_buffer(1, Some(&vb), 0);
+                enc.set_buffer(2, Some(&sib), 0);
+                enc.set_buffer(3, Some(&attn_buf), 0);
+                enc.set_bytes(4, 4, &nt as *const u32 as *const _);
+                enc.set_bytes(5, 4, &nh as *const u32 as *const _);
+                enc.set_bytes(6, 4, &nkv as *const u32 as *const _);
+                enc.set_bytes(7, 4, &hdu as *const u32 as *const _);
+                enc.set_bytes(8, 4, &win as *const u32 as *const _);
+                enc.set_bytes(9, 4, &sw as *const u32 as *const _);
+            },
+            n_tok * n_head,
+            hd,
+        );
+        let attn_gpu = read(&attn_buf, attn_n);
+        let cpu_attn_f: Vec<f32> = cpu_attn.iter().flatten().copied().collect();
+        let a_max = max_diff(&attn_gpu, &cpu_attn_f);
+        let a_cos = cosine(&attn_gpu, &cpu_attn_f);
+        println!(
+            "attn block  (layer {il}) {n_tok} x {n_head} x {hd}: max|gpu-cpu| {a_max:.3e}, cosine {a_cos:.9}, {t_chain:.4} s"
+        );
+        ensure!(
+            a_max <= 1e-4 && a_cos >= 0.999999,
+            "block: max |diff| {a_max:.3e} or cosine {a_cos:.9} outside the port's bands"
+        );
+
+        // ---- The tail: gate (Q6_K + sigmoid), output projection (Q6_K) and
+        // the 4-tap post-convolution, against the reference's attention_tail on
+        // the GPU's attention rows.
+        let gate_name = format!("blk.{il}.attn_gate.weight");
+        let (gate_bytes, gate_tt, gate_n) = model.shards().raw_handle(&gate_name)?;
+        ensure!(
+            matches!(gate_tt, ds4_engine::gguf::GgmlType::Q6_K),
+            "{gate_name} is {gate_tt:?}; the tail port expects Q6_K"
+        );
+        ensure!(gate_n == dq * d, "{gate_name}: {gate_n} != {dq} x {d}");
+        let gate_bpr = d / 256;
+        ensure!(
+            gate_bytes.len() == dq * gate_bpr * 210,
+            "{gate_name}: {} B is not {dq} x {gate_bpr} blocks x 210",
+            gate_bytes.len()
+        );
+        let wo_name = format!("blk.{il}.attn_output.weight");
+        let (wo_bytes, wo_tt, wo_n) = model.shards().raw_handle(&wo_name)?;
+        ensure!(
+            matches!(wo_tt, ds4_engine::gguf::GgmlType::Q6_K),
+            "{wo_name} is {wo_tt:?}; the tail port expects Q6_K"
+        );
+        ensure!(wo_n == d * dq, "{wo_name}: {wo_n} != {d} x {dq}");
+        let wo_bpr = dq / 256;
+        ensure!(
+            wo_bytes.len() == d * wo_bpr * 210,
+            "{wo_name}: {} B is not {d} x {wo_bpr} blocks x 210",
+            wo_bytes.len()
+        );
+        let q6k_pso = pso("dense_matvec_q6k")?;
+        let sig_pso = pso("sigmoid_mul")?;
+        let gated_buf = unsafe {
+            device.new_buffer_with_data(attn_gpu.as_ptr() as *const _, (attn_n * 4) as u64, shared)
+        };
+        let gate_bytes_buf = unsafe {
+            device.new_buffer_with_data(gate_bytes.as_ptr() as *const _, gate_bytes.len() as u64, shared)
+        };
+        let gate_buf = device.new_buffer((dq * 4) as u64, shared);
+        let dq_u = dq as u32;
+        let gate_bpr_u = gate_bpr as u32;
+        let mut gate_max_t = 0.0f64;
+        for t in 0..n_tok {
+            let xb = f32_buf(&in_q_rows[t]);
+            gate_max_t = gate_max_t.max(run(
+                &q6k_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&gate_bytes_buf), 0);
+                    enc.set_buffer(1, Some(&xb), 0);
+                    enc.set_buffer(2, Some(&gate_buf), 0);
+                    enc.set_bytes(3, 4, &dq_u as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &gate_bpr_u as *const u32 as *const _);
+                },
+                dq,
+            ));
+            run(
+                &sig_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&gate_buf), 0);
+                    enc.set_buffer(1, Some(&gated_buf), (t * dq * 4) as u64);
+                    enc.set_bytes(2, 4, &dq_u as *const u32 as *const _);
+                },
+                dq,
+            );
+        }
+        let gate_w = f32t(&gate_name)?;
+        ensure!(gate_w.len() == dq * d, "{gate_name}: {} != {dq}x{d}", gate_w.len());
+        let mut gated_cpu = Vec::with_capacity(attn_n);
+        for t in 0..n_tok {
+            for r_ in 0..dq {
+                let row = &gate_w[r_ * d..(r_ + 1) * d];
+                let mut acc = 0.0f32;
+                for i in 0..d {
+                    acc += row[i] * in_q_rows[t][i];
+                }
+                let g = 1.0f32 / (1.0 + (-acc).exp());
+                gated_cpu.push(attn_gpu[t * dq + r_] * g);
+            }
+        }
+        let gated_gpu = read(&gated_buf, attn_n);
+        let g_max = max_diff(&gated_gpu, &gated_cpu);
+        println!("tail gate  (layer {il}) {n_tok} x {dq}: max|gpu-cpu| {g_max:.3e}, {gate_max_t:.4} s/dispatch");
+        ensure!(g_max <= 2e-5, "gate: max |diff| {g_max:.3e} > 2e-5");
+
+        let proj_buf = device.new_buffer((n_tok * d * 4) as u64, shared);
+        let wo_bytes_buf = unsafe {
+            device.new_buffer_with_data(wo_bytes.as_ptr() as *const _, wo_bytes.len() as u64, shared)
+        };
+        let d_u = d as u32;
+        let wo_bpr_u = wo_bpr as u32;
+        let mut proj_max_t = 0.0f64;
+        for t in 0..n_tok {
+            proj_max_t = proj_max_t.max(run(
+                &q6k_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&wo_bytes_buf), 0);
+                    enc.set_buffer(1, Some(&gated_buf), (t * dq * 4) as u64);
+                    enc.set_buffer(2, Some(&proj_buf), (t * d * 4) as u64);
+                    enc.set_bytes(3, 4, &d_u as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &wo_bpr_u as *const u32 as *const _);
+                },
+                d,
+            ));
+        }
+        let wo_w = f32t(&wo_name)?;
+        ensure!(wo_w.len() == d * dq, "{wo_name}: {} != {d}x{dq}", wo_w.len());
+        let mut proj_cpu = Vec::with_capacity(n_tok * d);
+        for t in 0..n_tok {
+            for r_ in 0..d {
+                let row = &wo_w[r_ * dq..(r_ + 1) * dq];
+                let x = &gated_gpu[t * dq..(t + 1) * dq];
+                let mut acc = 0.0f32;
+                for i in 0..dq {
+                    acc += row[i] * x[i];
+                }
+                proj_cpu.push(acc);
+            }
+        }
+        let proj_gpu_tail = read(&proj_buf, n_tok * d);
+        let p_max = max_diff(&proj_gpu_tail, &proj_cpu);
+        let p_cos = cosine(&proj_gpu_tail, &proj_cpu);
+        println!(
+            "tail proj  (layer {il}) {n_tok} x {d} (cols {dq}, {wo_bpr} blocks): max|gpu-cpu| {p_max:.3e}, cosine {p_cos:.9}, {proj_max_t:.4} s/dispatch"
+        );
+        ensure!(
+            p_max <= 2e-5 && p_cos >= 0.999999,
+            "projection: max |diff| {p_max:.3e} or cosine {p_cos:.9} outside the port's bands"
+        );
+
+        let post_conv_name = format!("blk.{il}.attn_post_conv.weight");
+        let proj_vec: Vec<Vec<f32>> = proj_gpu_tail.chunks_exact(d).map(|c| c.to_vec()).collect();
+        let conv_cpu = r.convolve(&proj_vec, &post_conv_name, None, d)?;
+        let conv_w = f32t(&post_conv_name)?;
+        ensure!(conv_w.len() == kk * d, "{post_conv_name}: {} != {kk}*{d}", conv_w.len());
+        let proj_ref = f32_buf(&proj_gpu_tail);
+        let conv_wb = f32_buf(&conv_w);
+        let conv_buf = device.new_buffer((n_tok * d * 4) as u64, shared);
+        let chd = d as u32;
+        let ku = kk as u32;
+        let t_conv = run(
+            &conv_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&proj_ref), 0);
+                enc.set_buffer(1, Some(&conv_wb), 0);
+                enc.set_buffer(2, Some(&conv_buf), 0);
+                enc.set_bytes(3, 4, &nt as *const u32 as *const _);
+                enc.set_bytes(4, 4, &chd as *const u32 as *const _);
+                enc.set_bytes(5, 4, &ku as *const u32 as *const _);
+                enc.set_bytes(6, 4, &conv_scale as *const f32 as *const _);
+            },
+            n_tok * d,
+        );
+        let conv_gpu = read(&conv_buf, n_tok * d);
+        let conv_cpu_f: Vec<f32> = conv_cpu.iter().flatten().copied().collect();
+        let c_max = max_diff(&conv_gpu, &conv_cpu_f);
+        println!("tail conv  (layer {il}) {n_tok} x {d} channels, {kk} taps: max|gpu-cpu| {c_max:.3e}, {t_conv:.4} s");
+        ensure!(c_max <= 1e-5, "post-conv: max |diff| {c_max:.3e} > 1e-5");
+
+        let attn_vec: Vec<Vec<f32>> = attn_gpu.chunks_exact(dq).map(|c| c.to_vec()).collect();
+        let tail_cpu = r.attention_tail(il, &attn_vec, &in_q_rows)?;
+        let tail_cpu_f: Vec<f32> = tail_cpu.iter().flatten().copied().collect();
+        let t_max = max_diff(&conv_gpu, &tail_cpu_f);
+        let t_cos = cosine(&conv_gpu, &tail_cpu_f);
+        println!(
+            "tail chain (layer {il}) {n_tok} x {d}: max|gpu-cpu| {t_max:.3e}, cosine {t_cos:.9}"
+        );
+        ensure!(
+            t_max <= 1e-4 && t_cos >= 0.999999,
+            "tail chain: max |diff| {t_max:.3e} or cosine {t_cos:.9} outside the port's bands"
+        );
     }
     Ok(())
 }
