@@ -1397,6 +1397,88 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "extracted the reference attention block into InklingRef::attention_block (forward now calls it; the method can emit its padded scores), added the attn_scores and attn_sink_sum Metal kernels, and extended inkling2_probe --metal-attn to check scores, the sink softmax over CPU scores, and the full GPU chain",
+          "rationale": "after round 18 the remaining attention mechanisms are the ones that couple tokens and heads: the relative-position bias, the sink key and the value sum; giving the block a single reference implementation keeps the oracle identical to the served graph's code path",
+          "predicted": {
+            "basis": "round 18 ported the row/tap mechanisms and measured the contraction (FMA) difference on the convolution; the reference's attention block is now a method that forward itself calls, so the probe compares against the exact code path, with the padded scores exposed for localisation",
+            "claim": "0.000 unchanged: the relative-position scores, the sink softmax (sink as a value-zero key) and the value sum reproduce the reference attention block within their named bands, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 a score mismatch above 1e-4 (bias/scale order, age row, head r-slice, kv-head mapping)",
+              "F2 the sink-sum mismatch above 2e-5 with correct scores (sink scaled, included in the value sum, or dropped from the denominator)",
+              "F3 the chain exceeds its band with W1 and W2 realised (layout or masking interaction)",
+              "F4 a dispatch above 0.005 s",
+              "F5 the served KPI moves"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "GPU scores 3x48x3 match the block's scores at max |diff| <= 1e-4, cosine >= 0.999999",
+              "W2": "sink sum over the CPU scores matches the block's attention rows at <= 2e-5, cosine >= 0.999999",
+              "W3": "the full chain (GPU scores -> GPU sink sum) matches at <= 1e-4, cosine >= 0.999999",
+              "W4": "each dispatch (scores, sink-sum, chain) <= 0.005 s",
+              "W5": "no served change: reader not re-run, kpi null, measured KPI stays 0.000"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "chain": {
+                "cosine": 1.0,
+                "dispatch_s": 0.0003,
+                "max_abs_diff": 1.55e-6
+              },
+              "head_group": 6,
+              "layer": 0,
+              "reader_outcome": "not re-run; the served arm is unchanged (kpi null)",
+              "rel_extent": 1024,
+              "score_abs_max": 13.328,
+              "scores": {
+                "cosine": 1.0,
+                "dispatch_s": 0.0003,
+                "max_abs_diff": 4.053e-6
+              },
+              "sink_sum_cpu_scores": {
+                "cosine": 1.0,
+                "dispatch_s": 0.0003,
+                "max_abs_diff": 4.768e-7
+              },
+              "tokens": [
+                32269,
+                11,
+                156558
+              ],
+              "window_tokens": 1024
+            },
+            "observed_not_claimed": [
+              "the oracle is the extracted InklingRef::attention_block that forward now calls; the extraction is a mechanical refactor of the reference path, but the full forward was not re-run this round",
+              "the window mask (kmin) and the age >= rel_extent mask are implemented but unexercised at 3 tokens: kmin = 0 and age < 3",
+              "the sink projection is still the CPU dequantise-then-dot path (InklingRef::load(...).mv); the block's mechanisms, not the projection, are what this round ports",
+              "the block consumes CPU-produced and CPU-clipped projections, so the chain is mechanism-level, not the served layer",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: scores 4.053e-6 <= 1e-4, cosine 1.000000000",
+              "W2: sink sum over CPU scores 4.768e-7 <= 2e-5, cosine 1.000000000",
+              "W3: full chain 1.550e-6 <= 1e-4, cosine 1.000000000",
+              "W4: each dispatch 0.0003 s <= 0.005 s",
+              "W5 by construction: the reader was not re-run; F1-F4 were not triggered"
+            ],
+            "unrealised": [
+              "W5 is a no-change witness by construction, not an independent measurement this round"
+            ],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 19
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

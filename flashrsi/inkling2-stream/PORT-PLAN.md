@@ -206,6 +206,19 @@ pre-registered band is recorded refuted, and the probe now checks the contracted
 relative-position bias, the sink softmax and the value-weighted sum - the rest of the attention
 block - are next, then the served graph.
 
+**The attention block (round 19)** (record: `sim.json`, prediction: `predictions/round19.md`): the
+reference block is now `InklingRef::attention_block`, called by `forward` itself and by the probe,
+so the oracle is the code path the reference runs (it can also emit its padded `[t][h][n_tok]`
+scores). Two Metal kernels close the mechanisms: `attn_scores` (`(q.k)/sqrt(128) + dot(rel_bias[age], r)`,
+window/causal masked) and `attn_sink_sum` (one threadgroup per token/head; lane 0 forms the softmax
+with the sink as a value-zero key, the lanes share the value sum). On layer 0, tokens
+32269/11/156558: scores **4.053e-6** (cosine 1.000000000, |score|max 13.328), the sink sum over the
+CPU scores **4.768e-7**, the full GPU chain **1.550e-6**; each dispatch **0.3 ms**. The window mask
+and the `age >= rel_extent` mask are implemented but not exercised at 3 tokens, and the sink
+projection is still the CPU dequantise-then-dot path. What remains of a layer: the output gate,
+output projection, post-convolution, the residual/block rule, the MoE and the stateful session -
+then the served graph.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

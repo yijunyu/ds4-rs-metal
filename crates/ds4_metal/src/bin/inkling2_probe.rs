@@ -629,6 +629,113 @@ kernel void vnorm_heads(device const float* x [[buffer(0)]],
     }
 }
 
+// Scores for the attention block: (q.k)/sqrt(hd) + dot(rel_bias[age], r).
+// Entries outside the causal range or the sliding window stay 0.
+kernel void attn_scores(device const float* q [[buffer(0)]],
+                        device const float* k [[buffer(1)]],
+                        device const float* r [[buffer(2)]],
+                        device const float* rel_bias [[buffer(3)]],
+                        device float* out [[buffer(4)]],
+                        constant uint& n_tok [[buffer(5)]],
+                        constant uint& n_head [[buffer(6)]],
+                        constant uint& n_kv [[buffer(7)]],
+                        constant uint& hd [[buffer(8)]],
+                        constant uint& n_rel [[buffer(9)]],
+                        constant uint& extent [[buffer(10)]],
+                        constant float& inv_sqrt_hd [[buffer(11)]],
+                        constant uint& window [[buffer(12)]],
+                        constant uint& swa [[buffer(13)]],
+                        uint gid [[thread_position_in_grid]]) {
+    uint total = n_tok * n_head * n_tok;
+    if (gid >= total) {
+        return;
+    }
+    uint t = gid / (n_head * n_tok);
+    uint rem = gid % (n_head * n_tok);
+    uint h = rem / n_tok;
+    uint kk = rem % n_tok;
+    uint idx = (t * n_head + h) * n_tok + kk;
+    uint kmin = 0u;
+    if (swa != 0u) {
+        kmin = (t >= window - 1u) ? (t - (window - 1u)) : 0u;
+    }
+    if (kk > t || kk < kmin) {
+        out[idx] = 0.0f;
+        return;
+    }
+    uint grp = n_head / n_kv;
+    uint kvh = h / grp;
+    float raw = 0.0f;
+    uint qb = (t * n_head + h) * hd;
+    uint kb = (kk * n_kv + kvh) * hd;
+    for (uint c = 0; c < hd; ++c) {
+        raw += q[qb + c] * k[kb + c];
+    }
+    float b = 0.0f;
+    uint age = t - kk;
+    if (age < extent) {
+        uint rb = age * n_rel;
+        uint rbase = (t * n_head + h) * n_rel;
+        for (uint c = 0; c < n_rel; ++c) {
+            b += rel_bias[rb + c] * r[rbase + c];
+        }
+    }
+    out[idx] = raw * inv_sqrt_hd + b;
+}
+
+// The sink competes as a key with value zero: one threadgroup per (token,
+// head), lane 0 forms the softmax weights, then the lanes share the value sum.
+kernel void attn_sink_sum(device const float* scores [[buffer(0)]],
+                          device const float* v [[buffer(1)]],
+                          device const float* sinks [[buffer(2)]],
+                          device float* out [[buffer(3)]],
+                          constant uint& n_tok [[buffer(4)]],
+                          constant uint& n_head [[buffer(5)]],
+                          constant uint& n_kv [[buffer(6)]],
+                          constant uint& hd [[buffer(7)]],
+                          constant uint& window [[buffer(8)]],
+                          constant uint& swa [[buffer(9)]],
+                          uint tgid [[threadgroup_position_in_grid]],
+                          uint lane [[thread_index_in_threadgroup]],
+                          uint tg_size [[threads_per_threadgroup]]) {
+    uint t = tgid / n_head;
+    uint h = tgid % n_head;
+    uint kmin = 0u;
+    if (swa != 0u) {
+        kmin = (t >= window - 1u) ? (t - (window - 1u)) : 0u;
+    }
+    if (t >= n_tok) {
+        return;
+    }
+    threadgroup float w[1024];
+    float sink = sinks[t * n_head + h];
+    if (lane == 0u) {
+        float mx = sink;
+        for (uint kk = kmin; kk <= t; ++kk) {
+            mx = max(mx, scores[(t * n_head + h) * n_tok + kk]);
+        }
+        float den = exp(sink - mx);
+        for (uint kk = kmin; kk <= t; ++kk) {
+            den += exp(scores[(t * n_head + h) * n_tok + kk] - mx);
+        }
+        float inv = 1.0f / den;
+        for (uint kk = kmin; kk <= t; ++kk) {
+            w[kk - kmin] = exp(scores[(t * n_head + h) * n_tok + kk] - mx) * inv;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint grp = n_head / n_kv;
+    uint kvh = h / grp;
+    uint ob = (t * n_head + h) * hd;
+    for (uint c = lane; c < hd; c += tg_size) {
+        float acc = 0.0f;
+        for (uint kk = kmin; kk <= t; ++kk) {
+            acc += w[kk - kmin] * v[(kk * n_kv + kvh) * hd + c];
+        }
+        out[ob + c] = acc;
+    }
+}
+
 kernel void dequant_q6k(device const uchar* w [[buffer(0)]],
                         device float* out [[buffer(1)]],
                         constant uint& n_blocks [[buffer(2)]],
@@ -2010,7 +2117,6 @@ fn metal_attn_run(
     let k0 = mv("blk.0.attn_k.weight", dkv, d)?;
     let v0 = mv("blk.0.attn_v.weight", dkv, d)?;
     let r0 = mv("blk.0.attn_rel.weight", n_head * n_rel, d)?;
-    drop(in_q);
 
     // Metal contracts `acc += w * x` into an FMA by default, while the Rust
     // reference rounds the product and the sum separately. Recompute the same
@@ -2104,6 +2210,25 @@ fn metal_attn_run(
             ds4_metal::inkling2_forward::rms_norm_plain(&mut v_cpu[t][h * hd..(h + 1) * hd], eps);
         }
     }
+    // K is clipped per kv head just before the block, as the reference does.
+    let mut k_cpu = k0.clone();
+    for t in 0..n_tok {
+        for h in 0..n_kv {
+            ds4_metal::inkling2_forward::clip_row(
+                &mut k_cpu[t][h * hd..(h + 1) * hd],
+                s.qk_clip_threshold,
+            );
+        }
+    }
+    let mut cpu_scores: Vec<f32> = Vec::new();
+    let (cpu_attn, sinks) =
+        r.attention_block(0, &q_cpu, &k_cpu, &v_cpu, &r_cpu, &in_q, Some(&mut cpu_scores))?;
+    ensure!(
+        cpu_scores.len() == n_tok * n_head * n_tok,
+        "block scores {} != {}",
+        cpu_scores.len(),
+        n_tok * n_head * n_tok
+    );
 
     let device = metal::Device::system_default().ok_or_else(|| anyhow!("no Metal device"))?;
     let options = metal::CompileOptions::new();
@@ -2124,25 +2249,34 @@ fn metal_attn_run(
     let dyn_pso = pso("conv_taps_dynamic")?;
     let clip_pso = pso("scale_clip_rows")?;
     let vnorm_pso = pso("vnorm_heads")?;
+    let scores_pso = pso("attn_scores")?;
+    let sink_pso = pso("attn_sink_sum")?;
     let f32_buf = |v: &[f32]| unsafe {
         device.new_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
     };
-    let run = |pso: &metal::ComputePipelineState,
-               setup: &dyn Fn(&metal::ComputeCommandEncoderRef),
-               threads: usize| {
+    let run_groups = |pso: &metal::ComputePipelineState,
+                      setup: &dyn Fn(&metal::ComputeCommandEncoderRef),
+                      groups: usize,
+                      tg: usize| -> f64 {
         let cmd = queue.new_command_buffer();
         let enc = cmd.new_compute_command_encoder();
         enc.set_compute_pipeline_state(pso);
         setup(enc);
-        let tg: u64 = 256;
-        let groups = (threads as u64 + tg - 1) / tg;
         enc.dispatch_thread_groups(
-            metal::MTLSize::new(groups, 1, 1),
-            metal::MTLSize::new(tg, 1, 1),
+            metal::MTLSize::new(groups as u64, 1, 1),
+            metal::MTLSize::new(tg as u64, 1, 1),
         );
         enc.end_encoding();
+        let t0 = std::time::Instant::now();
         cmd.commit();
         cmd.wait_until_completed();
+        t0.elapsed().as_secs_f64()
+    };
+    let run = |pso: &metal::ComputePipelineState,
+               setup: &dyn Fn(&metal::ComputeCommandEncoderRef),
+               threads: usize| -> f64 {
+        let tg = 256usize;
+        run_groups(pso, setup, (threads + tg - 1) / tg, tg)
     };
     let flat = |v: &[Vec<f32>]| -> Vec<f32> { v.iter().flatten().copied().collect() };
     let max_diff = |a: &[f32], b: &[f32]| -> f32 {
@@ -2150,6 +2284,17 @@ fn metal_attn_run(
             .zip(b.iter())
             .map(|(x, y)| (x - y).abs())
             .fold(0.0f32, f32::max)
+    };
+    let cosine = |a: &[f32], b: &[f32]| -> f64 {
+        let mut dot = 0.0f64;
+        let mut na = 0.0f64;
+        let mut nb = 0.0f64;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            dot += (x as f64) * (y as f64);
+            na += (x as f64) * (x as f64);
+            nb += (y as f64) * (y as f64);
+        }
+        dot / (na.sqrt() * nb.sqrt())
     };
     let read = |buf: &metal::BufferRef, n: usize| -> Vec<f32> {
         unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, n) }.to_vec()
@@ -2298,6 +2443,145 @@ fn metal_attn_run(
         println!("attn vnorm v: {n_tok} x {n_kv} heads of {hd}, max|gpu-cpu| {max:.3e}");
         ensure!(max <= 1e-6, "vnorm: max |diff| {max:.3e} > 1e-6");
     }
+
+    // W5: the attention block - relative-position scores, the sink softmax and
+    // the value sum - against the reference block (the code `forward` runs).
+    let extent = s.rel_extent as usize;
+    let window = s.sliding_window as usize;
+    let swa = s.sliding_window_pattern[0];
+    let inv_sqrt_hd = 1.0f32 / (hd as f32).sqrt();
+    ensure!(
+        window <= 1024,
+        "the sink kernel's threadgroup table is 1024 wide, window {window}"
+    );
+    ensure!(n_tok <= window, "{n_tok} tokens exceed the {window}-token window");
+    let rel_bias = f32t("blk.0.attn_rel_bias.weight")?;
+    ensure!(
+        rel_bias.len() == extent * n_rel,
+        "attn_rel_bias: {} != {extent}*{n_rel}",
+        rel_bias.len()
+    );
+    let vf = flat(&v_cpu);
+    let qf = flat(&q_cpu);
+    let kf = flat(&k_cpu);
+    let rf = flat(&r_cpu);
+    let sinkf = flat(&sinks);
+    let qb = f32_buf(&qf);
+    let kb = f32_buf(&kf);
+    let vb = f32_buf(&vf);
+    let rb = f32_buf(&rf);
+    let rbb = f32_buf(&rel_bias);
+    let sib = f32_buf(&sinkf);
+    let n_scores = n_tok * n_head * n_tok;
+    let score_buf = device.new_buffer((n_scores * 4) as u64, shared);
+    let nt = n_tok as u32;
+    let nh = n_head as u32;
+    let nkv = n_kv as u32;
+    let hdu = hd as u32;
+    let nrel = n_rel as u32;
+    let ext = extent as u32;
+    let inv = inv_sqrt_hd;
+    let win = window as u32;
+    let sw = if swa { 1u32 } else { 0u32 };
+    let t_scores = run(
+        &scores_pso,
+        &|enc| {
+            enc.set_buffer(0, Some(&qb), 0);
+            enc.set_buffer(1, Some(&kb), 0);
+            enc.set_buffer(2, Some(&rb), 0);
+            enc.set_buffer(3, Some(&rbb), 0);
+            enc.set_buffer(4, Some(&score_buf), 0);
+            enc.set_bytes(5, 4, &nt as *const u32 as *const _);
+            enc.set_bytes(6, 4, &nh as *const u32 as *const _);
+            enc.set_bytes(7, 4, &nkv as *const u32 as *const _);
+            enc.set_bytes(8, 4, &hdu as *const u32 as *const _);
+            enc.set_bytes(9, 4, &nrel as *const u32 as *const _);
+            enc.set_bytes(10, 4, &ext as *const u32 as *const _);
+            enc.set_bytes(11, 4, &inv as *const f32 as *const _);
+            enc.set_bytes(12, 4, &win as *const u32 as *const _);
+            enc.set_bytes(13, 4, &sw as *const u32 as *const _);
+        },
+        n_scores,
+    );
+    let gpu_scores = read(&score_buf, n_scores);
+    let s_max = max_diff(&gpu_scores, &cpu_scores);
+    let s_cos = cosine(&gpu_scores, &cpu_scores);
+    let s_scale = cpu_scores.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    println!(
+        "attn scores {n_tok} x {n_head} x {n_tok}: |score|max {s_scale:.3}, max|gpu-cpu| {s_max:.3e}, cosine {s_cos:.9}, {t_scores:.4} s"
+    );
+    ensure!(
+        s_max <= 1e-4 && s_cos >= 0.999999,
+        "scores: max |diff| {s_max:.3e} or cosine {s_cos:.9} outside the port's bands"
+    );
+
+    // W2: the sink softmax and the value sum over the CPU scores, so a score
+    // error cannot hide inside the chain.
+    let attn_n = n_tok * n_head * hd;
+    let cpu_score_buf = f32_buf(&cpu_scores);
+    let attn_a = device.new_buffer((attn_n * 4) as u64, shared);
+    let t_sink_cpu = run_groups(
+        &sink_pso,
+        &|enc| {
+            enc.set_buffer(0, Some(&cpu_score_buf), 0);
+            enc.set_buffer(1, Some(&vb), 0);
+            enc.set_buffer(2, Some(&sib), 0);
+            enc.set_buffer(3, Some(&attn_a), 0);
+            enc.set_bytes(4, 4, &nt as *const u32 as *const _);
+            enc.set_bytes(5, 4, &nh as *const u32 as *const _);
+            enc.set_bytes(6, 4, &nkv as *const u32 as *const _);
+            enc.set_bytes(7, 4, &hdu as *const u32 as *const _);
+            enc.set_bytes(8, 4, &win as *const u32 as *const _);
+            enc.set_bytes(9, 4, &sw as *const u32 as *const _);
+        },
+        n_tok * n_head,
+        hd,
+    );
+    let cpu_attn_f = flat(&cpu_attn);
+    let got = read(&attn_a, attn_n);
+    let max2 = max_diff(&got, &cpu_attn_f);
+    let cos2 = cosine(&got, &cpu_attn_f);
+    println!(
+        "attn sink   cpu-scores: max|gpu-cpu| {max2:.3e}, cosine {cos2:.9}, {t_sink_cpu:.4} s"
+    );
+    ensure!(
+        max2 <= 2e-5 && cos2 >= 0.999999,
+        "sink sum: max |diff| {max2:.3e} or cosine {cos2:.9} outside the port's bands"
+    );
+
+    // W3: the full chain, GPU scores feeding the GPU sink sum.
+    let attn_b = device.new_buffer((attn_n * 4) as u64, shared);
+    let t_chain = run_groups(
+        &sink_pso,
+        &|enc| {
+            enc.set_buffer(0, Some(&score_buf), 0);
+            enc.set_buffer(1, Some(&vb), 0);
+            enc.set_buffer(2, Some(&sib), 0);
+            enc.set_buffer(3, Some(&attn_b), 0);
+            enc.set_bytes(4, 4, &nt as *const u32 as *const _);
+            enc.set_bytes(5, 4, &nh as *const u32 as *const _);
+            enc.set_bytes(6, 4, &nkv as *const u32 as *const _);
+            enc.set_bytes(7, 4, &hdu as *const u32 as *const _);
+            enc.set_bytes(8, 4, &win as *const u32 as *const _);
+            enc.set_bytes(9, 4, &sw as *const u32 as *const _);
+        },
+        n_tok * n_head,
+        hd,
+    );
+    let got = read(&attn_b, attn_n);
+    let max3 = max_diff(&got, &cpu_attn_f);
+    let cos3 = cosine(&got, &cpu_attn_f);
+    println!(
+        "attn chain  gpu-scores: max|gpu-cpu| {max3:.3e}, cosine {cos3:.9}, {t_chain:.4} s"
+    );
+    ensure!(
+        max3 <= 1e-4 && cos3 >= 0.999999,
+        "chain: max |diff| {max3:.3e} or cosine {cos3:.9} outside the port's bands"
+    );
+    ensure!(
+        t_scores <= 0.005 && t_sink_cpu <= 0.005 && t_chain <= 0.005,
+        "dispatch over 0.005 s: scores {t_scores:.4}, sink {t_sink_cpu:.4}, chain {t_chain:.4}"
+    );
 
     Ok(())
 }

@@ -267,6 +267,110 @@ impl<'m> InklingRef<'m> {
         Ok(out)
     }
 
+    /// The attention block for one layer over `n_tok` tokens: per
+    /// (token, head, key) a score of `(q.k)/sqrt(hd) + rel-bias(age)`, a
+    /// virtual sink key whose logit is `sink` and whose value is zero, a
+    /// softmax over keys+sink, and the value-weighted sum. The sink therefore
+    /// only takes probability mass away from the keys; it adds no value.
+    ///
+    /// Returns the attention rows and the per-(token, head) sink logits.
+    /// `scores_out`, when supplied, receives the padded `[t][h][n_tok]`
+    /// scores (entries outside the window or the causal range are 0) for the
+    /// Metal port's intermediate check; the forward passes `None`.
+    pub fn attention_block(
+        &self,
+        il: usize,
+        q: &[Vec<f32>],
+        k: &[Vec<f32>],
+        v: &[Vec<f32>],
+        r: &[Vec<f32>],
+        in_q: &[Vec<f32>],
+        mut scores_out: Option<&mut Vec<f32>>,
+    ) -> Result<(Vec<Vec<f32>>, Vec<Vec<f32>>)> {
+        let s = self.model.shape();
+        let n_tok = q.len();
+        if n_tok == 0 || k.len() != n_tok || v.len() != n_tok || r.len() != n_tok || in_q.len() != n_tok {
+            bail!(
+                "inkling2 attention: inconsistent token counts q {} k {} v {} r {} in_q {}",
+                n_tok,
+                k.len(),
+                v.len(),
+                r.len(),
+                in_q.len()
+            );
+        }
+        let n_head = s.n_head as usize;
+        let n_kv = s.n_head_kv as usize;
+        let hd = s.key_len as usize;
+        let n_rel = s.d_rel as usize;
+        let extent = s.rel_extent as usize;
+        let window = s.sliding_window as usize;
+        let dq = s.d_q() as usize;
+        if n_head % n_kv != 0 {
+            bail!("inkling2 attention: {n_head} heads over {n_kv} kv heads");
+        }
+        let head_group = n_head / n_kv;
+        let inv_sqrt_hd = 1.0f32 / (hd as f32).sqrt();
+        let w_sink = self.load(&format!("blk.{il}.attn_sink_proj.weight"), n_head)?;
+        let rel_bias = self.f32_tensor(&format!("blk.{il}.attn_rel_bias.weight"))?;
+        if rel_bias.len() != extent * n_rel {
+            bail!(
+                "inkling2 forward: attn_rel_bias has {} elems, expected {extent}*{n_rel}",
+                rel_bias.len()
+            );
+        }
+        if let Some(out) = scores_out.as_deref_mut() {
+            out.clear();
+            out.resize(n_tok * n_head * n_tok, 0.0);
+        }
+        let mut attn = vec![vec![0.0f32; dq]; n_tok];
+        let mut sinks = Vec::with_capacity(n_tok);
+        let swa = s.sliding_window_pattern[il];
+        for t in 0..n_tok {
+            let kmin = if swa { t.saturating_sub(window - 1) } else { 0 };
+            let sink = w_sink.mv(&in_q[t]);
+            sinks.push(sink.clone());
+            for h in 0..n_head {
+                let kvh = h / head_group;
+                let qv = &q[t][h * hd..(h + 1) * hd];
+                let nk = t - kmin + 1;
+                let mut sc = Vec::with_capacity(nk + 1);
+                for kk in kmin..=t {
+                    let age = t - kk;
+                    let mut b = 0.0f32;
+                    if age < extent {
+                        let row = &rel_bias[age * n_rel..(age + 1) * n_rel];
+                        let rv = &r[t][h * n_rel..(h + 1) * n_rel];
+                        b = dot(row, rv);
+                    }
+                    let raw = dot(qv, &k[kk][kvh * hd..(kvh + 1) * hd]);
+                    let score = raw * inv_sqrt_hd + b;
+                    if let Some(out) = scores_out.as_deref_mut() {
+                        out[(t * n_head + h) * n_tok + kk] = score;
+                    }
+                    sc.push(score);
+                }
+                // `soft_max_ext` scales the dot product and adds the
+                // (already sink-shifted) bias unscaled; with the zero-filled
+                // sinks tensor the sink competes as a key of logit `sink`
+                // and value zero: p_k = exp(d_k) / (sum_j exp(d_j) + exp(sink)).
+                sc.push(sink[h]);
+                softmax(&mut sc);
+                sc.pop();
+                for (i, kk) in (kmin..=t).enumerate() {
+                    let p = sc[i];
+                    if p == 0.0 {
+                        continue;
+                    }
+                    for c in 0..hd {
+                        attn[t][h * hd + c] += p * v[kk][kvh * hd + c];
+                    }
+                }
+            }
+        }
+        Ok((attn, sinks))
+    }
+
     fn sigmoid(x: f32) -> f32 {
         1.0 / (1.0 + (-x).exp())
     }
@@ -604,54 +708,9 @@ impl<'m> InklingRef<'m> {
                 trace(&format!("Rcur-{il}"), &r[0]);
             }
 
-            // ---- attention: (dot + relbias)/sqrt(hd) against a virtual sink key
-            let w_sink = self.load(&nm("attn_sink_proj.weight"), n_head)?;
-            let rel_bias = self.f32_tensor(&nm("attn_rel_bias.weight"))?;
-            if rel_bias.len() != extent * n_rel {
-                bail!(
-                    "inkling2 forward: attn_rel_bias has {} elems, expected {extent}*{n_rel}",
-                    rel_bias.len()
-                );
-            }
-            let mut attn = vec![vec![0.0f32; dq]; n_tok];
-            let swa = s.sliding_window_pattern[il];
-            for t in 0..n_tok {
-                let kmin = if swa { t.saturating_sub(window - 1) } else { 0 };
-                let sinks = w_sink.mv(&in_q[t]);
-                for h in 0..n_head {
-                    let kvh = h / head_group;
-                    let qv = &q[t][h * hd..(h + 1) * hd];
-                    let nk = t - kmin + 1;
-                    let mut sc = Vec::with_capacity(nk + 1);
-                    for kk in kmin..=t {
-                        let age = t - kk;
-                        let mut b = 0.0f32;
-                        if age < extent {
-                            let row = &rel_bias[age * n_rel..(age + 1) * n_rel];
-                            let rv = &r[t][h * n_rel..(h + 1) * n_rel];
-                            b = dot(row, rv);
-                        }
-                        let raw = dot(qv, &k[kk][kvh * hd..(kvh + 1) * hd]);
-                        sc.push(raw * inv_sqrt_hd + b);
-                    }
-                    // `soft_max_ext` scales the dot product and adds the
-                    // (already sink-shifted) bias unscaled; with the zero-filled
-                    // sinks tensor the sink competes as a key of logit `sink`
-                    // and value zero: p_k = exp(d_k) / (sum_j exp(d_j) + exp(sink)).
-                    sc.push(sinks[h]);
-                    softmax(&mut sc);
-                    sc.pop();
-                    for (i, kk) in (kmin..=t).enumerate() {
-                        let p = sc[i];
-                        if p == 0.0 {
-                            continue;
-                        }
-                        for c in 0..hd {
-                            attn[t][h * hd + c] += p * v[kk][kvh * hd + c];
-                        }
-                    }
-                }
-            }
+            // ---- attention
+            let (mut attn, _sinks) =
+                self.attention_block(il, &q, &k, &v, &r, &in_q, None)?;
 
             // ---- output gate, projection, convolution
             let w_gate = self.load(&nm("attn_gate.weight"), dq)?;
