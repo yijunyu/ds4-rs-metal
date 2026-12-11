@@ -182,6 +182,16 @@ sliding-window layers and of the whole 201,024-row LM head. The remaining dense 
 (`attn_k`, `attn_v`, `attn_rel`) and **Q4_K** (`token_embd`); the attention mechanisms and the
 served graph are still absent, so the KPI remains 0.000.
 
+**The dense type closure (round 17)** (record: `sim.json`, prediction: `predictions/round17.md`):
+the census holds - `blk.0.attn_k.weight` and `attn_v` are **Q8_0** (1,024 x 4,608), `attn_rel` is
+**Q8_0** (768 x 4,608), and `token_embd.weight` is **Q4_K** (201,024 x 4,608). The Q8_0 34-byte
+block dequantises **bit-exactly** over 8 blocks, and the three matvecs match the dequantise-then-dot
+oracle at **4.172e-6 / 5.364e-6 / 5.603e-6, cosine 1.000000000**, with dispatches of
+**1.3 / 0.7 / 1.0 ms** (CPU 0.034 / 0.044 / 0.019 s). The Q4_K 144-byte block is checked the way
+the graph reads it - one 4,608-value row (token 32269, 18 blocks) - and is **bit-identical**. Every
+dense tensor the graph reads now has a GPU path; the attention mechanisms (row-L2 clips, relative
+position bias, per-query sink), the f16 norms and the served graph are what remain.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

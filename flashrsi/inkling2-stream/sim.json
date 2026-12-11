@@ -1218,6 +1218,96 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added a Q8_0 34-byte dequantisation and fused dense matvec kernel, a Q4_K 144-byte row-dequantisation kernel, and inkling2_probe --metal-q8/--metal-q4k modes; layer 0's attn_k/attn_v/attn_rel and token_embd row 32269 all match their CPU oracles first try",
+          "rationale": "round 16 closed Q6_K; Q8_0 (attn_k/attn_v/attn_rel) and Q4_K (token_embd) were the last two dense types the graph reads, so this round completes the dense type closure and lets the next round be about the attention mechanisms instead of formats",
+          "predicted": {
+            "basis": "the CPU Q8_0 (34 B: f16 d, 32 i8) and Q4_K (144 B: d, dmin, 12 scale bytes, 128 qs) dequantisers are the reference forward's verified path; layer 0's attn_k/attn_v/attn_rel give the Q8_0 matvec oracle and token_embd row 32269 gives the Q4_K row oracle; the probe's Metal buffer/dispatch pattern is established from rounds 10-16",
+            "claim": "0.000: attn_k/attn_v/attn_rel are Q8_0 and token_embd is Q4_K, both dequantisations are bit-identical, the three Q8_0 matvecs match at max |diff| <= 1e-3 and cosine >= 0.999999 with each dispatch <= 0.005 s, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 any of the four tensors has a different type",
+              "F2 a dequantisation is not bit-identical (qs signedness, q4k scale/min packing, nibble order)",
+              "F3 a matvec falls outside 1e-3 / 0.999999",
+              "F4 a dispatch exceeds 0.005 s",
+              "F5 the served KPI moves"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "the census confirms Q8_0 for attn_k/attn_v/attn_rel and Q4_K for token_embd",
+              "W2": "the Q8_0 dequant of the first 8 blocks is bit-identical (max |diff| 0.0)",
+              "W3": "the Q8_0 matvecs (1024x4608 twice, 768x4608) match at 1e-3 / 0.999999, each dispatch <= 0.005 s",
+              "W4": "the Q4_K row 32269 (18 blocks, 4608 values) is bit-identical",
+              "W5": "no served change: the reader is not re-run, kpi is null, the measured KPI stays 0.000"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "attn_k": {
+                "cosine": 1.0,
+                "cpu_s": 0.034,
+                "gpu_s": 0.0013,
+                "max_abs_diff": 4.172e-6,
+                "rows": 1024
+              },
+              "attn_rel": {
+                "cosine": 1.0,
+                "cpu_s": 0.019,
+                "gpu_s": 0.001,
+                "max_abs_diff": 5.603e-6,
+                "rows": 768
+              },
+              "attn_v": {
+                "cosine": 1.0,
+                "cpu_s": 0.044,
+                "gpu_s": 0.0007,
+                "max_abs_diff": 5.364e-6,
+                "rows": 1024
+              },
+              "layer": 0,
+              "q4k_blocks_per_row": 18,
+              "q4k_row": 32269,
+              "q4k_row_max_abs_diff": 0.0,
+              "q8_blocks_per_row": 144,
+              "q8_dequant_max_abs_diff": 0.0,
+              "reader_outcome": "not re-run; the served arm is unchanged (kpi null)",
+              "types": {
+                "attn_k": "Q8_0",
+                "attn_rel": "Q8_0",
+                "attn_v": "Q8_0",
+                "token_embd": "Q4_K"
+              }
+            },
+            "observed_not_claimed": [
+              "attn_v was not named in the prediction's W3 but was checked with the same kernel and matched at 5.364e-6",
+              "the Q4_K check is one 4,608-value row (the graph's access pattern: one embedding row per token), not a 201,024-row matvec",
+              "the GPU times are single dispatches, not a served rate",
+              "with Q6_K (round 16) and Q8_0/Q4_K (this round), every dense tensor the graph reads has a GPU path; the attention mechanisms, the f16 norms/clips and the served graph are still absent",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: attn_k/attn_v/attn_rel are Q8_0 and token_embd is Q4_K",
+              "W2: 8 blocks, max |gpu-cpu| 0.000e0",
+              "W3: attn_k 4.172e-6, attn_v 5.364e-6, attn_rel 5.603e-6, all cosine 1.000000000; GPU 0.0013/0.0007/0.0010 s, all <= 0.005 s",
+              "W4: token_embd row 32269, max |gpu-cpu| 0.000e0",
+              "F1-F5 were not triggered"
+            ],
+            "unrealised": [
+              "W5 is a no-change witness by construction: the reader was not re-run, so it is not an independent measurement this round"
+            ],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 17
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
