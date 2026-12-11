@@ -2199,6 +2199,7 @@ fn metal_mix_run(
     layer: usize,
     tokens: &[u32],
     with_proj: bool,
+    with_attn: bool,
 ) -> anyhow::Result<()> {
     use anyhow::{anyhow, ensure};
     let s = model.shape();
@@ -2217,6 +2218,8 @@ fn metal_mix_run(
     let dq = s.d_q() as usize;
     let dkv = s.d_kv() as usize;
     let n_head = s.n_head as usize;
+    let n_kv = s.n_head_kv as usize;
+    let hd = s.key_len as usize;
     let n_rel = s.d_rel as usize;
 
     let f32t = |name: &str| -> anyhow::Result<Vec<f32>> {
@@ -2527,6 +2530,170 @@ fn metal_mix_run(
             );
         }
         println!("proj       max single dispatch {t_proj:.4} s");
+    }
+
+    if with_attn {
+        let kk = s.shortconv_kernel as usize;
+        let conv_scale = 1.0f32 / ((kk as f32) + 1.0).sqrt();
+        let conv_pso = pso("conv_taps")?;
+        let clip_pso = pso("scale_clip_rows")?;
+        let vnorm_pso = pso("vnorm_heads")?;
+
+        let fma_conv = |rows: &[&[f32]], w: &[f32]| -> Vec<f32> {
+            let n = rows.len();
+            let mut out = Vec::with_capacity(n * dkv);
+            for t in 0..n {
+                for c in 0..dkv {
+                    let mut acc = 0.0f32;
+                    for j in 0..kk {
+                        let src = t as isize + j as isize - (kk as isize - 1);
+                        if src >= 0 {
+                            acc = w[c * kk + j].mul_add(rows[src as usize][c], acc);
+                        }
+                    }
+                    out.push((rows[t][c] + acc) * conv_scale);
+                }
+            }
+            out
+        };
+
+        let mut conv_out: Vec<Vec<f32>> = Vec::new();
+        for (tag, pi, suffix) in [
+            ("k", 1usize, "attn_k_conv.weight"),
+            ("v", 2usize, "attn_v_conv.weight"),
+        ] {
+            let name = format!("blk.{il}.{suffix}");
+            let w = f32t(&name)?;
+            ensure!(w.len() == kk * dkv, "{name}: {} != {kk}*{dkv}", w.len());
+            let rows: Vec<&[f32]> = proj_gpu[pi].chunks(dkv).collect();
+            let xf = proj_gpu[pi].clone();
+            let xb = f32_buf(&xf);
+            let wb = f32_buf(&w);
+            let ob = device.new_buffer((xf.len() * 4) as u64, shared);
+            let nt = n_tok as u32;
+            let ch = dkv as u32;
+            let ku = kk as u32;
+            let dt = run(
+                &conv_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&xb), 0);
+                    enc.set_buffer(1, Some(&wb), 0);
+                    enc.set_buffer(2, Some(&ob), 0);
+                    enc.set_bytes(3, 4, &nt as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &ch as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &ku as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &conv_scale as *const f32 as *const _);
+                },
+                n_tok * dkv,
+            );
+            let got = read(&ob, xf.len());
+            let cpu = fma_conv(&rows, &w);
+            let mx = max_diff(&got, &cpu);
+            println!(
+                "attn conv  {tag} (layer {il}): {n_tok} x {dkv}, fma max|gpu-cpu| {mx:.3e}, {dt:.4} s"
+            );
+            ensure!(mx <= 1e-6, "static conv {tag}: fma |diff| {mx:.3e} > 1e-6");
+            conv_out.push(got);
+        }
+
+        for (tag, pi, rows_n, rowlen, suffix, thr) in [
+            (
+                "q",
+                0usize,
+                n_head,
+                hd,
+                "attn_q_clip.weight",
+                s.qk_clip_threshold,
+            ),
+            (
+                "r",
+                3usize,
+                n_head,
+                n_rel,
+                "attn_rel_clip.weight",
+                s.rel_clip_threshold,
+            ),
+        ] {
+            let name = format!("blk.{il}.{suffix}");
+            let sc = f32t(&name)?;
+            ensure!(
+                sc.len() == rows_n * rowlen,
+                "{name}: {} != {rows_n}x{rowlen}",
+                sc.len()
+            );
+            let xf = proj_gpu[pi].clone();
+            let xb = f32_buf(&xf);
+            let sb = f32_buf(&sc);
+            let ob = device.new_buffer((xf.len() * 4) as u64, shared);
+            let nt = n_tok as u32;
+            let rw = rows_n as u32;
+            let rl = rowlen as u32;
+            let dt = run(
+                &clip_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&xb), 0);
+                    enc.set_buffer(1, Some(&sb), 0);
+                    enc.set_buffer(2, Some(&ob), 0);
+                    enc.set_bytes(3, 4, &nt as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &rw as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &rl as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &thr as *const f32 as *const _);
+                },
+                n_tok * rows_n,
+            );
+            let got = read(&ob, xf.len());
+            let mut cpu: Vec<f32> = Vec::with_capacity(xf.len());
+            for t in 0..n_tok {
+                for r in 0..rows_n {
+                    let base = t * rows_n * rowlen + r * rowlen;
+                    let mut row = xf[base..base + rowlen].to_vec();
+                    for c in 0..rowlen {
+                        row[c] *= sc[r * rowlen + c];
+                    }
+                    ds4_metal::inkling2_forward::clip_row(&mut row, thr);
+                    cpu.extend_from_slice(&row);
+                }
+            }
+            let mx = max_diff(&got, &cpu);
+            println!(
+                "attn clip  {tag} (layer {il}): {n_tok} x {rows_n} rows of {rowlen}, max|gpu-cpu| {mx:.3e}, {dt:.4} s"
+            );
+            ensure!(mx <= 1e-5, "clip {tag}: max |diff| {mx:.3e} > 1e-5");
+        }
+
+        let xf = conv_out[1].clone();
+        let xb = f32_buf(&xf);
+        let ob = device.new_buffer((xf.len() * 4) as u64, shared);
+        let nt = n_tok as u32;
+        let nh = n_kv as u32;
+        let hdu = hd as u32;
+        let dt = run(
+            &vnorm_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&xb), 0);
+                enc.set_buffer(1, Some(&ob), 0);
+                enc.set_bytes(2, 4, &nt as *const u32 as *const _);
+                enc.set_bytes(3, 4, &nh as *const u32 as *const _);
+                enc.set_bytes(4, 4, &hdu as *const u32 as *const _);
+                enc.set_bytes(5, 4, &eps as *const f32 as *const _);
+            },
+            n_tok * n_kv,
+        );
+        let got = read(&ob, xf.len());
+        let mut cpu: Vec<f32> = Vec::with_capacity(xf.len());
+        for t in 0..n_tok {
+            for h in 0..n_kv {
+                let base = t * dkv + h * hd;
+                let mut row = xf[base..base + hd].to_vec();
+                ds4_metal::inkling2_forward::rms_norm_plain(&mut row, eps);
+                cpu.extend_from_slice(&row);
+            }
+        }
+        let mx = max_diff(&got, &cpu);
+        println!(
+            "attn vnorm v (layer {il}): {n_tok} x {n_kv} heads of {hd}, max|gpu-cpu| {mx:.3e}, {dt:.4} s"
+        );
+        ensure!(mx <= 5e-6, "vnorm: max |diff| {mx:.3e} > 5e-6");
     }
     Ok(())
 }
@@ -4893,7 +5060,7 @@ fn usage() -> ExitCode {
          [--metal-iq4 [--layer N --expert N]] [--metal-q6k [--layer N]] \
          [--metal-q8 [--layer N]] [--metal-q4k [--row N]] \
          [--metal-attn [--tokens ID[,ID...]]] \
-         [--metal-mix [--layer N --tokens ID[,ID...]] [--proj]] \
+         [--metal-mix [--layer N --tokens ID[,ID...]] [--proj] [--attn]] \
          [--top N] [--logits-out PATH]"
     );
     ExitCode::from(2)
@@ -4918,6 +5085,7 @@ fn main() -> ExitCode {
     let mut metal_attn = false;
     let mut metal_mix = false;
     let mut metal_proj = false;
+    let mut metal_mech = false;
     let mut row: usize = 0;
     let mut layer: usize = 0;
     let mut expert: usize = 0;
@@ -4955,6 +5123,7 @@ fn main() -> ExitCode {
             "--metal-attn" => metal_attn = true,
             "--metal-mix" => metal_mix = true,
             "--proj" => metal_proj = true,
+            "--attn" => metal_mech = true,
             "--row" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(n) => row = n,
                 None => {
@@ -5194,7 +5363,7 @@ fn main() -> ExitCode {
         let toks = tokens
             .clone()
             .unwrap_or_else(|| vec![100, 200, 300, 400, 500, 600, 700, 800]);
-        if let Err(e) = metal_mix_run(&model, layer, &toks, metal_proj) {
+        if let Err(e) = metal_mix_run(&model, layer, &toks, metal_proj || metal_mech, metal_mech) {
             eprintln!("metal mix debug failed: {e:#}");
             return ExitCode::from(2);
         }

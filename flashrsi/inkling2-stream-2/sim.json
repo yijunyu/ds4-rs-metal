@@ -165,6 +165,87 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "extended `inkling2_probe --metal-mix --proj --attn`: after the chained q/k/v/rel projections, the causal 4-tap convolution on K and V, the Q/R scale-then-clip, and the per-head RMS norm on the convolved V now run on the GPU's own chained rows for layer 1, checked against the reference's own formulas on the same rows",
+          "rationale": "rounds 1-2 carried layer 1's input and projections onto Metal; the three mechanisms between the projections and the attention block are the remaining per-layer attention pieces before the scores/sink/tail. They are layer-agnostic kernels already verified at layer 0, but no witness had run them on layer 1's tensors or on a chained real row",
+          "predicted": {
+            "basis": "the layer-0 witnesses register the bands: static conv fma <= 1e-6, clips <= 1e-5, V norm <= 5e-6 on convolved V (the 1e-6 band was refuted in round 24 and re-registered). The reference's convolve adds the input, FMA-sums the taps and scales by 1/sqrt(k+1); K is clipped per KV head over 128 values, R per head over 16, V RMS-normed per KV head with eps 1e-6. The layer-1 weights are the reference's per-layer f32 tensors",
+            "claim": "0.000: layer 1's static K/V convolution matches the FMA oracle bit-for-bit or within 1e-6, the Q and R clips match at <= 1e-5, the convolved-V per-head RMS norm matches at <= 5e-6, the round-1/2 witnesses hold, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 any W1-W5 band miss -> the kernel misreads a real layer-1 tensor or the chained row",
+              "F2 a layer-1 weight is missing or the wrong shape -> the model reading is wrong",
+              "F3 layer 1 is not sliding -> the shape reading is wrong",
+              "F4 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "static 4-tap conv on the GPU's K rows vs the reference's FMA formula on the same rows: max |diff| <= 1e-6",
+              "W2": "the same on the GPU's V rows: max |diff| <= 1e-6",
+              "W3": "Q scale-then-clip (48 heads x 128) on the GPU's q rows: max |diff| <= 1e-5",
+              "W4": "R scale-then-clip (48 heads x 16) on the GPU's rel rows: max |diff| <= 1e-5",
+              "W5": "per-head RMS norm on the GPU's convolved V (8 heads x 128): max |diff| <= 5e-6",
+              "W6": "the round-1/2 witnesses (mix, norm, q/k/v/rel) still print and hold",
+              "W7": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "layer": 1,
+              "layer_kind": "sliding",
+              "tokens": "100,200,300,400,500,600,700,800",
+              "token_count": 8,
+              "conv_k_max_abs_diff": 0.0,
+              "conv_v_max_abs_diff": 0.0,
+              "q_clip_max_abs_diff": 0.000002861,
+              "r_clip_max_abs_diff": 0.000001431,
+              "vnorm_max_abs_diff": 0.0000009537,
+              "conv_k_dispatch_s": 0.002,
+              "conv_v_dispatch_s": 0.0004,
+              "q_clip_dispatch_s": 0.0006,
+              "r_clip_dispatch_s": 0.0003,
+              "vnorm_dispatch_s": 0.0004,
+              "mix_max_abs_diff": 0.00001097,
+              "norm_max_abs_diff": 0.00002193,
+              "proj_max_abs_diffs": {
+                "q": 0.00002098,
+                "k": 0.00001621,
+                "v": 0.0000267,
+                "rel": 0.00004673
+              },
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+            },
+            "observed_not_claimed": [
+              "the convolution is bit-exact (0.000e0) against an FMA oracle that consumes the GPU's own K/V rows; the separate-rounding reference differs by up to ~1e-6, which the layer-0 rounds documented as the contraction",
+              "all five mechanisms are isolated-kernel witnesses: the oracle consumes the GPU's chained rows, so the bands are the mechanism bands. The chained-input error is carried by the projection witnesses (1.6e-5-4.7e-5), not re-measured here",
+              "one layer, 8 synthetic in-vocabulary tokens; the sliding window (1024) is not reached, so the mask and the conv history beyond 8 tokens are not exercised",
+              "the relative-position scores, the sink softmax, the attention tail, the residual, the ffn mix and the MoE are not in this round",
+              "no served path; the KPI stays 0.000. W6/W7 are no-change witnesses"
+            ],
+            "realised": [
+              "W1: conv K 0.000e0 <= 1e-6",
+              "W2: conv V 0.000e0 <= 1e-6",
+              "W3: Q clip 2.861e-6 <= 1e-5",
+              "W4: R clip 1.431e-6 <= 1e-5",
+              "W5: V norm 9.537e-7 <= 5e-6",
+              "W6: mix 1.097e-5, norm 2.193e-5, q/k/v/rel 2.098e-5/1.621e-5/2.670e-5/4.673e-5, unchanged",
+              "W7: reader 0.000, exit 0, same load-refusal text",
+              "F1, F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 3
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
