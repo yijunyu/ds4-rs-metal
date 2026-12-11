@@ -147,3 +147,4 @@
 {"ts":"2026-12-11T04:20:40Z","campaign":"inkling2-stream","kind":"prediction_unrealised","detail":"3 of 7 named claim(s) refuted by the measurement"}
 {"ts":"2026-12-11T05:01:47Z","campaign":"inkling2-stream","kind":"prediction_unrealised","detail":"3 of 8 named claim(s) refuted by the measurement"}
 {"ts":"2026-12-11T14:22:39Z","campaign":"inkling2-stream","kind":"contract_replaced","detail":"spec --force replaced the contract: rounds before and after are measured against different rules"}
+{"ts":"2026-12-11T14:34:41Z","campaign":"inkling2-stream-2","kind":"idle_ready","detail":"go reported READY 3 times with no round recorded: READY by contract is not READY in fact"}

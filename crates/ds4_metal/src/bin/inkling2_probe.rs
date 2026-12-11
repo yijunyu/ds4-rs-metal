@@ -2191,10 +2191,14 @@ fn metal_q8_run(
 /// the real block stack, and the norm that follows it. States are the pushed
 /// snapshots then the current residual stream - the reference's order. The mix
 /// itself is permutation invariant, but the order keeps the oracle comparable.
+/// With `with_proj`, the q/k/v/rel projections then run on the GPU's own normed
+/// row and are checked against the reference's projections of its own row, so
+/// the round-1 input error is inside the witness rather than bypassed.
 fn metal_mix_run(
     model: &ds4_metal::inkling2::InklingModel,
     layer: usize,
     tokens: &[u32],
+    with_proj: bool,
 ) -> anyhow::Result<()> {
     use anyhow::{anyhow, ensure};
     let s = model.shape();
@@ -2210,6 +2214,10 @@ fn metal_mix_run(
     let eps = s.rms_eps;
     let mix_eps = 1e-6f32;
     let nq = if s.is_global(il) { 3usize } else { 1usize };
+    let dq = s.d_q() as usize;
+    let dkv = s.d_kv() as usize;
+    let n_head = s.n_head as usize;
+    let n_rel = s.d_rel as usize;
 
     let f32t = |name: &str| -> anyhow::Result<Vec<f32>> {
         let (b, t, n) = model.shards().raw_handle(name)?;
@@ -2298,6 +2306,67 @@ fn metal_mix_run(
     let scale = 1.0f32 / (d as f32).sqrt();
     let qb = f32_buf(&qry);
     let nb = f32_buf(&attn_norm);
+
+    // The projection set for the chained witness: q is Q6_K, k/v/rel are Q8_0
+    // (censused on layer 1 with --metal-q6k/--metal-q8). The GPU reads the
+    // GPU's own normed row; the oracle reads the reference's own row.
+    struct Proj {
+        name: String,
+        rows: usize,
+        bpr: usize,
+        tt: ds4_engine::gguf::GgmlType,
+        wbuf: metal::Buffer,
+        pso: metal::ComputePipelineState,
+        bytes: Vec<u8>,
+    }
+    let mut projs: Vec<Proj> = Vec::new();
+    if with_proj {
+        ensure!(
+            nq == 1,
+            "the projection chain is written for a sliding layer's one query set"
+        );
+        for (suffix, rows) in [
+            ("attn_q.weight", dq),
+            ("attn_k.weight", dkv),
+            ("attn_v.weight", dkv),
+            ("attn_rel.weight", n_head * n_rel),
+        ] {
+            let name = format!("blk.{il}.{suffix}");
+            let (bytes, tt, n) = model.shards().raw_handle(&name)?;
+            ensure!(n == rows * d, "{name}: {n} values != {rows} rows x {d}");
+            let (block_bytes, values_per_block, kernel) = match tt {
+                ds4_engine::gguf::GgmlType::Q6_K => (210usize, 256usize, "dense_matvec_q6k"),
+                ds4_engine::gguf::GgmlType::Q8_0 => (34usize, 32usize, "dense_matvec_q8_0"),
+                other => {
+                    return Err(anyhow!(
+                        "{name} is {other:?}; this chain ports Q6_K and Q8_0"
+                    ));
+                }
+            };
+            let bpr = d / values_per_block;
+            ensure!(
+                bytes.len() == rows * bpr * block_bytes,
+                "{name}: {} B is not {rows} x {bpr} blocks x {block_bytes}",
+                bytes.len()
+            );
+            let wbuf = unsafe {
+                device.new_buffer_with_data(bytes.as_ptr() as *const _, bytes.len() as u64, shared)
+            };
+            let pso = pso(kernel)?;
+            projs.push(Proj {
+                name,
+                rows,
+                bpr,
+                tt,
+                wbuf,
+                pso,
+                bytes: bytes.to_vec(),
+            });
+        }
+    }
+    let mut proj_gpu: Vec<Vec<f32>> = vec![Vec::new(); projs.len()];
+    let mut t_proj = 0.0f64;
+
     let ns_u = ns as u32;
     let nq_u = nq as u32;
     let du = d as u32;
@@ -2366,6 +2435,27 @@ fn metal_mix_run(
         ));
         let normed_gpu = read(&nbuf, nq * d);
 
+        if with_proj {
+            for (pi, p) in projs.iter().enumerate() {
+                let xb = f32_buf(&normed_gpu);
+                let ob = device.new_buffer((p.rows * 4) as u64, shared);
+                let rows_u32 = p.rows as u32;
+                let bpr_u32 = p.bpr as u32;
+                t_proj = t_proj.max(run(
+                    &p.pso,
+                    &|enc| {
+                        enc.set_buffer(0, Some(&p.wbuf), 0);
+                        enc.set_buffer(1, Some(&xb), 0);
+                        enc.set_buffer(2, Some(&ob), 0);
+                        enc.set_bytes(3, 4, &rows_u32 as *const u32 as *const _);
+                        enc.set_bytes(4, 4, &bpr_u32 as *const u32 as *const _);
+                    },
+                    p.rows,
+                ));
+                proj_gpu[pi].extend_from_slice(&read(&ob, p.rows));
+            }
+        }
+
         mix_gpu.extend_from_slice(&mixed_gpu);
         for row in &mixed_cpu {
             mix_cpu.extend_from_slice(row);
@@ -2393,6 +2483,51 @@ fn metal_mix_run(
         w2 <= 4e-5 && w2c >= 0.999999,
         "norm: max |diff| {w2:.3e} or cosine {w2c:.9} outside the port's bands"
     );
+
+    if with_proj {
+        for (pi, p) in projs.iter().enumerate() {
+            let deq = ds4_engine::glm5_stream::dequant_blocks(p.tt, &p.bytes, p.rows * d)?;
+            ensure!(
+                deq.len() == p.rows * d,
+                "{} dequant {} != {}x{d}",
+                p.name,
+                deq.len(),
+                p.rows
+            );
+            let mut cpu: Vec<f32> = Vec::with_capacity(n_tok * p.rows);
+            for t in 0..n_tok {
+                let x = &norm_cpu[t * d..(t + 1) * d];
+                for r in 0..p.rows {
+                    let row = &deq[r * d..(r + 1) * d];
+                    let mut acc = 0.0f32;
+                    for i in 0..d {
+                        acc += row[i] * x[i];
+                    }
+                    cpu.push(acc);
+                }
+            }
+            let g = &proj_gpu[pi];
+            ensure!(
+                g.len() == n_tok * p.rows,
+                "{} gpu {} != {n_tok} x {}",
+                p.name,
+                g.len(),
+                p.rows
+            );
+            let mx = max_diff(g, &cpu);
+            let cs = cosine(g, &cpu);
+            println!(
+                "proj       {} ({:?}), {n_tok} tok x {}: max|gpu-cpu| {mx:.3e}, cosine {cs:.9}",
+                p.name, p.tt, p.rows
+            );
+            ensure!(
+                mx <= 1e-3 && cs >= 0.999999,
+                "{}: max |diff| {mx:.3e} or cosine {cs:.9} outside the port's bands",
+                p.name
+            );
+        }
+        println!("proj       max single dispatch {t_proj:.4} s");
+    }
     Ok(())
 }
 
@@ -4758,7 +4893,7 @@ fn usage() -> ExitCode {
          [--metal-iq4 [--layer N --expert N]] [--metal-q6k [--layer N]] \
          [--metal-q8 [--layer N]] [--metal-q4k [--row N]] \
          [--metal-attn [--tokens ID[,ID...]]] \
-        [--metal-mix [--layer N --tokens ID[,ID...]]] \
+         [--metal-mix [--layer N --tokens ID[,ID...]] [--proj]] \
          [--top N] [--logits-out PATH]"
     );
     ExitCode::from(2)
@@ -4782,6 +4917,7 @@ fn main() -> ExitCode {
     let mut metal_q4k = false;
     let mut metal_attn = false;
     let mut metal_mix = false;
+    let mut metal_proj = false;
     let mut row: usize = 0;
     let mut layer: usize = 0;
     let mut expert: usize = 0;
@@ -4818,6 +4954,7 @@ fn main() -> ExitCode {
             "--metal-q4k" => metal_q4k = true,
             "--metal-attn" => metal_attn = true,
             "--metal-mix" => metal_mix = true,
+            "--proj" => metal_proj = true,
             "--row" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(n) => row = n,
                 None => {
@@ -5057,7 +5194,7 @@ fn main() -> ExitCode {
         let toks = tokens
             .clone()
             .unwrap_or_else(|| vec![100, 200, 300, 400, 500, 600, 700, 800]);
-        if let Err(e) = metal_mix_run(&model, layer, &toks) {
+        if let Err(e) = metal_mix_run(&model, layer, &toks, metal_proj) {
             eprintln!("metal mix debug failed: {e:#}");
             return ExitCode::from(2);
         }

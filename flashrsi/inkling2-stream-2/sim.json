@@ -71,6 +71,100 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "extended `inkling2_probe --metal-mix --proj`: the layer's q/k/v/rel projections now run on the GPU's own normed attention input (round 1's mix+norm chain) and are checked against the reference's projections of its own row, on layer 1",
+          "rationale": "round 1 put layer 1's attention input on Metal; the projections had only ever run on a synthetic sin(0.017 i) vector. A 48-layer Metal forward chains these kernels, so the first question is whether the chained input still reproduces the reference's q/k/v/rel. This is the first dense projection on a real token row",
+          "predicted": {
+            "basis": "--metal-q6k --layer 1 and --metal-q8 --layer 1 census layer 1: attn_q is Q6_K (6,144 rows x 4,608, 18 blocks/row, 8.106e-6 on a synthetic x), attn_k/attn_v are Q8_0 (1,024 rows, 144 blocks/row, ~7e-6), attn_rel is Q8_0 (768 rows, 5.007e-6). The chained input (the GPU's mix+norm row, 2.193e-5 vs the reference) is inside the witness, so a few e-5, not the synthetic 5e-6-8e-6, is expected",
+            "claim": "0.000: layer 1's q, k, v and rel projections on the GPU-built input match the reference's projections of its own input at max |diff| <= 1e-3 and cosine >= 0.999999, the round-1 mix/norm witnesses still hold, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 any projection max |diff| > 1e-3 or cosine < 0.999999 -> the chained input or a projection kernel misreads the real row",
+              "F2 a tensor is not the census's type (q Q6_K; k/v/rel Q8_0) -> the model reading is wrong",
+              "F3 layer 1 is not sliding or the query set is not one row -> the shape reading is wrong",
+              "F4 the reader exits non-zero or prints anything but 0.000 -> serving changed classification"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "q (blk.1.attn_q, Q6_K) on the GPU normed rows vs the reference's q: max |diff| <= 1e-3, cosine >= 0.999999",
+              "W2": "k (Q8_0) the same",
+              "W3": "v (Q8_0) the same",
+              "W4": "rel (Q8_0, 768 rows) the same",
+              "W5": "the round-1 mix (max |diff| <= 2e-5) and norm (<= 4e-5) witnesses still print and hold",
+              "W6": "the frozen reader prints 0.000, exits 0, and its stderr still names the missing decode graph"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "layer": 1,
+              "layer_kind": "sliding",
+              "tokens": "100,200,300,400,500,600,700,800",
+              "token_count": 8,
+              "states": 2,
+              "nq": 1,
+              "q": {
+                "tensor": "blk.1.attn_q.weight",
+                "type": "Q6_K",
+                "rows": 6144,
+                "max_abs_diff": 0.00002098,
+                "cosine": 1.0
+              },
+              "k": {
+                "tensor": "blk.1.attn_k.weight",
+                "type": "Q8_0",
+                "rows": 1024,
+                "max_abs_diff": 0.00001621,
+                "cosine": 1.0
+              },
+              "v": {
+                "tensor": "blk.1.attn_v.weight",
+                "type": "Q8_0",
+                "rows": 1024,
+                "max_abs_diff": 0.0000267,
+                "cosine": 1.0
+              },
+              "rel": {
+                "tensor": "blk.1.attn_rel.weight",
+                "type": "Q8_0",
+                "rows": 768,
+                "max_abs_diff": 0.00004673,
+                "cosine": 1.0
+              },
+              "mix_max_abs_diff": 0.00001097,
+              "norm_max_abs_diff": 0.00002193,
+              "max_dispatch_s": 0.0062,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+            },
+            "observed_not_claimed": [
+              "the projection kernels themselves were already layer-parameterised and verified on layer 1 with a synthetic vector (8.106e-6 q, ~7e-6 k/v, 5.007e-6 rel); this round's new element is the real chained row, and the numbers rise to 1.6e-5-4.7e-5 as the propagated 2.2e-5 input difference predicts",
+              "the rel projection (768 = 48 heads x 16) is the learned per-head query set; its 4.673e-5 is the largest of the four and still 20x inside the band",
+              "one layer, 8 synthetic in-vocabulary tokens, one query set. The convolution, clips, scores, sink, softmax and tail of layer 1 are not in this witness; nor are the residual, the ffn mix or the MoE",
+              "the oracle is dequantise-then-dot in f32 on the reference's row, not an independent implementation; llama.cpp agreement is inherited from the forward's earlier full-pass rounds",
+              "the dispatch time (0.0062 s for the 6,144-row q) is a probe, not a served rate; no served path exists and the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: q max |gpu-cpu| 2.098e-5 <= 1e-3 and cosine 1.000000000",
+              "W2: k 1.621e-5 and cosine 1.000000000",
+              "W3: v 2.670e-5 and cosine 1.000000000",
+              "W4: rel 4.673e-5 and cosine 1.000000000",
+              "W5: mix 1.097e-5 and norm 2.193e-5, unchanged",
+              "W6: reader 0.000, exit 0, same load-refusal text",
+              "F1, F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 2
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
