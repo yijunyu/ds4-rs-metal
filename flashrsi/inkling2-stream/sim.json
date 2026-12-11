@@ -1570,6 +1570,106 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "made InklingRef::mix_states public, added the mix_weights/mix_apply/rms_norm_w_rows/residual_add Metal kernels, and extended inkling2_probe --metal-attn with the 2-state/1-query mix, the 9-state/3-query mix, the ffn norm on the mixed rows and the residual add, each against its reference helper plus weight- and apply-level witnesses",
+          "rationale": "the attention half of a layer is on Metal; the residual mix, the ffn norm and the residual add are the remaining per-row mechanisms before the MoE, and the mix is where the carried block states first enter the computation",
+          "predicted": {
+            "basis": "rounds 18-20 carry layer 0's attention rows and the layer input; the mix/norm/add mechanisms are pure per-row arithmetic, and the 2-state case is two independently produced states (token embedding after token_embd_norm, and round 20's GPU attention-tail output)",
+            "claim": "0.000 unchanged: the pre-MoE path (residual mix at 2 states/1 query and at the 9-state/3-query maximum, the 4,608-wide ffn norm, the residual add) reproduces the reference within its named bands, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 mix mismatch above 1e-5 (state eps, query scaling, softmax or weighted-sum order)",
+              "F2 the 9-state case fails while the 2-state case passes (per-query weight table or inv-norm sharing)",
+              "F3 norm mismatch above 1e-5 (sum-of-squares reduction or weight order)",
+              "F4 the residual add is not bit-exact (layout or aliasing)",
+              "F5 a dispatch above 0.005 s",
+              "F6 the served KPI moves"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "2-state/1-query mix vs mix_states at <= 1e-5, cosine >= 0.999999",
+              "W2": "9-state/3-query mix at <= 1e-5, cosine >= 0.999999",
+              "W3": "rms_norm_w_rows on W1's rows at <= 1e-5",
+              "W4": "residual add bit-exact (0.0)",
+              "W5": "each dispatch (mix weights, mix apply, norm, add) <= 0.005 s",
+              "W6": "no served change: reader not re-run, kpi null, KPI stays 0.000"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "ffn_norm": {
+                "dispatch_s": 0.0003,
+                "max_abs_diff": 3.576e-7,
+                "width": 4608
+              },
+              "layer": 0,
+              "mix_2state_1query": {
+                "apply_with_reference_weights": 9.537e-7,
+                "cosine": 1.0,
+                "dispatch_s": {
+                  "apply": 0.0003,
+                  "weights": 0.0008
+                },
+                "ref_max_abs_diff": 3.815e-6,
+                "serial_order_delta": 0.00003052,
+                "weights_max_abs_diff": 1.49e-7
+              },
+              "mix_9state_3query": {
+                "apply_with_reference_weights": 1.907e-6,
+                "cosine": 1.0,
+                "dispatch_s": {
+                  "apply": 0.0003,
+                  "weights": 0.0005
+                },
+                "re_registered_band": 0.00002,
+                "ref_band_1e-5": "refuted (1.335e-5)",
+                "ref_max_abs_diff": 0.00001335,
+                "serial_order_delta": 0.00001907,
+                "weights_max_abs_diff": 6.258e-7
+              },
+              "reader_outcome": "not re-run; the served arm is unchanged (kpi null)",
+              "residual_add": {
+                "dispatch_s": 0.0003,
+                "max_abs_diff": 0.0
+              },
+              "tokens": [
+                32269,
+                11,
+                156558
+              ]
+            },
+            "observed_not_claimed": [
+              "the 9-state mix is two real states plus seven scaled compositions of them; only the 2-state case has two independently produced states",
+              "the first kernel version summed serially in f32 (one thread per query) and the reference delta was 3.242e-5 on the 2-state case; parallelising to a 256-lane tree reduction moved it to 3.815e-6, so the tree is the accurate side and the serial delta is printed as a diagnostic, not asserted",
+              "the 9-state reference delta of 1.335e-5 is accounted for by the measured weight difference: a 6.258e-7 maximum weight error multiplied by the ~20 spread between constructed states, while the weighted sum given the reference weights lands at 1.907e-6",
+              "the pre-registered W2 band of 1e-5 is refuted; the probe now asserts the reference at 2e-5 together with the two component witnesses (weights <= 1e-6, apply-with-reference-weights <= 2e-6), so the refutation does not hide a logic error",
+              "the residual mix kernel is one threadgroup per query; the first form was one thread per query and took 12.7 ms at 9 states, outside W5",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: 2-state mix 3.815e-6 <= 1e-5, cosine 1.000000000",
+              "W3: ffn norm 3.576e-7 <= 1e-5",
+              "W4: residual add 0.0, bit-exact",
+              "W5: weights 0.8/0.5 ms, apply 0.3/0.3 ms, norm 0.3 ms, add 0.3 ms, all <= 5 ms",
+              "W6 by construction: reader not re-run; F1, F3, F4, F5 not triggered"
+            ],
+            "unrealised": [
+              "W2: the 9-state mix measured 1.335e-5 against the pre-registered 1e-5 band; the component witnesses place the cause in f32 summation order, not in the weight table or the inv-norm sharing (F2 excluded at mechanism level)",
+              "W6 is a no-change witness by construction, not an independent measurement this round"
+            ],
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 21
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

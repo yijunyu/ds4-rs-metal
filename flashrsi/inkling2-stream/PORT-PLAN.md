@@ -231,6 +231,24 @@ and is dispatch-time variation, not a correctness signal. What remains of a laye
 residual rule, the residual-mix queries, the MoE path and the stateful session - then the served
 graph.
 
+**The pre-MoE path (round 21)** (record: `sim.json`, prediction: `predictions/round21.md`):
+`mix_states` is now public and the probe holds the residual mix (`mix_weights`, one threadgroup per
+query: 256-lane tree reductions of the sum of squares and of the score dot; `mix_apply`), the
+4,608-wide weighted RMS (`rms_norm_w_rows`) and the residual add. The 2-state/1-query mix (two
+independently produced states: the layer input and round 20's GPU tail) lands at **3.815e-6**,
+cosine 1.000000000; the 9-state/3-query mix (two real states plus seven scaled compositions) at
+**1.335e-5**, which **refutes** the pre-registered 1e-5 band. The probes that localise it: the GPU
+weights differ from the reference weights by **6.258e-7** max, and the weighted sum given the
+reference weights lands at **1.907e-6**, so the residue is a weight error multiplied by the ~20
+spread between constructed states - f32 summation order against the reference's f64 sums, not a
+weight-table or inv-norm-sharing bug. The band is re-registered at **2e-5** with the two component
+witnesses (weights <= 1e-6, apply <= 2e-6) asserted alongside it. The ffn norm is **3.576e-7** and
+the residual add **0.0** (bit-exact); dispatches **0.8/0.3 / 0.5/0.3 / 0.3 / 0.3 ms**. A first
+one-thread-per-query kernel summed serially in f32 and measured 3.242e-5 on the 2-state case and
+12.7 ms at 9 states; the tree form is both more accurate and inside the band. What remains of a
+layer: the MoE (router, SITU, expert matvecs - kernels exist, not yet wired), the block-stack
+bookkeeping and the stateful session - then the served graph.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

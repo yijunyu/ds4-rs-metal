@@ -140,7 +140,7 @@ impl<'m> InklingRef<'m> {
     /// One query set's weighted read of `states` (raw; normalised here), each
     /// of the `nq` learned queries reading all states with scale `1/sqrt(d)`.
     /// The state order is irrelevant: softmax weights are permutation invariant.
-    fn mix_states(&self, states: &[Vec<f32>], query: &[f32], nq: usize) -> Vec<Vec<f32>> {
+    pub fn mix_states(&self, states: &[Vec<f32>], query: &[f32], nq: usize) -> Vec<Vec<f32>> {
         let d = states[0].len();
         let scale = 1.0f32 / (d as f32).sqrt();
         let normed: Vec<Vec<f32>> = states
