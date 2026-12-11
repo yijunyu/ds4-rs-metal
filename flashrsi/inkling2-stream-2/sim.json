@@ -517,6 +517,75 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "generalised `--metal-mix --proj --attn` to the reference's block-boundary rule (push `inp_sa` into the block stack, no residual add, ffn input = the attention tail) and ran layer 6, the first boundary layer after layer 0",
+          "rationale": "round 7 closed a non-boundary layer whole; every sixth layer follows the other branch of the block rule and its ffn mix reads one more state. Layer 6 is the nearest boundary layer that reuses the verified sliding chain",
+          "predicted": {
+            "basis": "crates/ds4_metal/src/inkling2_forward.rs: at il % 6 == 0 the reference pushes inp_sa, does not add it, sets ffn_inp = cur (the tail), mixes over the pushed stack plus cur, and finishes cur = ffn_inp + conv. Layer 6 is sliding (the global pattern is 5, 11, ..., 47). The whole-layer band inherited from layers 0/1 is 5e-5/cosine 0.999999",
+            "claim": "0.000: layer 6's whole output matches forward_upto(7) at max |diff| <= 5e-5 and cosine >= 0.999999, the boundary rule is applied, the layer-6 mechanism witnesses hold, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the whole-layer band missed -> the push/residual rule or a layer-6 mechanism is misread",
+              "F2 a layer-6 tensor is outside the kernels' type support",
+              "F3 layer 6 is global rather than sliding",
+              "F4 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "layer-6 whole output vs forward_upto(7): max |diff| <= 5e-5, cosine >= 0.999999",
+              "W2": "the boundary rule: ffn input = the attention tail (no residual add), ffn mix reads blocks + 2 states",
+              "W3": "layer-6 mechanism witnesses hold their registered bands",
+              "W4": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "layer": 6,
+              "layer_kind": "sliding, block boundary",
+              "tokens": "100,200,300,400,500,600,700,800",
+              "token_count": 8,
+              "boundary_rule": "push inp_sa, ffn_inp = tail, no residual add",
+              "ffn_mix_states": 3,
+              "tail_chain_max_abs_diff": 0.000009537,
+              "ffn_mix_max_abs_diff": 0.00001144,
+              "ffn_mix_cosine": 1.0,
+              "ffn_norm_max_abs_diff": 0.0000002384,
+              "moe_same_row_max": 0.00001526,
+              "moe_ids_match_ref": true,
+              "ffn_post_conv_max_abs_diff": 0.000007629,
+              "whole_layer_max_abs_diff": 0.0001526,
+              "whole_layer_cosine": 1.0,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+            },
+            "observed_not_claimed": [
+              "the boundary rule is right by construction of the chain (push, 3 ffn states, ffn_inp = tail) and the whole-layer cosine is 1.000000000; the registered absolute band of 5e-5 is what failed",
+              "the 1.526e-4 is propagation, not a mechanism miss: every layer-6 mechanism is at 2.4e-7-1.14e-5, the MoE on the chain's own row agrees with the reference at 1.526e-5 with identical ids, and the whole-layer cosine is exactly 1",
+              "the analysis: the chain's ffn input differs from the reference's by ~1.1e-5 (the mix), and the routed experts' gain turns that into a ~1.5e-4 difference in the layer output; an absolute band inherited from layer 0 does not transfer past depth, where the residual stream is larger",
+              "W1 is recorded unrealised as registered; the band was not moved after the measurement",
+              "8 synthetic in-vocabulary tokens, one boundary layer; the global layers and the 48-layer loop are not covered; no served path, KPI 0.000"
+            ],
+            "realised": [
+              "W2: boundary push applied, ffn input = tail, ffn mix over 3 states (mix 1.144e-5, cosine 1)",
+              "W3: layer-6 mechanisms hold (tail chain 9.537e-6, ffn norm 2.384e-7, MoE same-row 1.526e-5 with identical ids, post-conv 7.629e-6)",
+              "W4: reader 0.000, exit 0, same load-refusal text",
+              "F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [
+              "W1: whole layer 1.526e-4 > 5e-5 as registered (cosine 1.000000000). The absolute band inherited from layers 0/1 does not transfer; the failure is the band, not the mechanism"
+            ],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 8
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

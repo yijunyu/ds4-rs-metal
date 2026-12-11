@@ -3063,20 +3063,35 @@ fn metal_mix_run(
             n_tok * d,
         );
         let residual_gpu = read(&add_buf, n_tok * d);
-        let mut residual_cpu = Vec::with_capacity(n_tok * d);
-        for t in 0..n_tok {
-            for i in 0..d {
-                residual_cpu.push(cur[t][i] + conv_gpu[t * d + i]);
+        let block_size = s.attn_res_block_size as usize;
+        let boundary = il % block_size == 0;
+        let ffn_inp: Vec<f32> = if boundary {
+            conv_gpu.clone()
+        } else {
+            residual_gpu.clone()
+        };
+        if boundary {
+            // The reference's block rule pushes `inp_sa` and does NOT add it:
+            // the ffn input is the attention tail itself.
+            println!(
+                "ffn block  (layer {il}): boundary push, ffn input is the attention tail (no residual add)"
+            );
+        } else {
+            let mut residual_cpu = Vec::with_capacity(n_tok * d);
+            for t in 0..n_tok {
+                for i in 0..d {
+                    residual_cpu.push(cur[t][i] + conv_gpu[t * d + i]);
+                }
             }
+            let r_max = max_diff(&residual_gpu, &residual_cpu);
+            println!(
+                "ffn resid  (layer {il}) {n_tok} x {d}: max|gpu-cpu| {r_max:.3e}, {t_add:.4} s"
+            );
+            ensure!(
+                r_max == 0.0,
+                "residual add: max |diff| {r_max:.3e} is not bit-exact"
+            );
         }
-        let r_max = max_diff(&residual_gpu, &residual_cpu);
-        println!(
-            "ffn resid  (layer {il}) {n_tok} x {d}: max|gpu-cpu| {r_max:.3e}, {t_add:.4} s"
-        );
-        ensure!(
-            r_max == 0.0,
-            "residual add: max |diff| {r_max:.3e} is not bit-exact"
-        );
 
         let fq_name = format!("blk.{il}.ffn_res_query.weight");
         let fq = f32t(&fq_name)?;
@@ -3084,7 +3099,7 @@ fn metal_mix_run(
         let fn_name = format!("blk.{il}.ffn_norm.weight");
         let ffn_norm_w = f32t(&fn_name)?;
         ensure!(ffn_norm_w.len() == d, "{fn_name}: {} != {d}", ffn_norm_w.len());
-        let ns2 = blocks.len() + 1;
+        let ns2 = blocks.len() + 1 + boundary as usize;
         ensure!(ns2 <= 16, "the mix kernel takes at most 16 states, got {ns2}");
         let fqb = f32_buf(&fq);
         let ns2_u = ns2 as u32;
@@ -3097,7 +3112,10 @@ fn metal_mix_run(
             for bl in &blocks {
                 states.push(bl[t].clone());
             }
-            states.push(residual_gpu[t * d..(t + 1) * d].to_vec());
+            if boundary {
+                states.push(cur[t].clone());
+            }
+            states.push(ffn_inp[t * d..(t + 1) * d].to_vec());
             let sf: Vec<f32> = states.iter().flatten().copied().collect();
             let sb = f32_buf(&sf);
             let wb = device.new_buffer((ns2 * 4) as u64, shared);
@@ -3377,7 +3395,7 @@ fn metal_mix_run(
         );
         ensure!(pc_max <= 1e-5, "ffn post-conv: max |diff| {pc_max:.3e} > 1e-5");
 
-        let out_a = f32_buf(&residual_gpu);
+        let out_a = f32_buf(&ffn_inp);
         let out_b = f32_buf(&pc_gpu);
         let out_buf = device.new_buffer((n_tok * d * 4) as u64, shared);
         let nadd2 = (n_tok * d) as u32;
@@ -3395,7 +3413,7 @@ fn metal_mix_run(
         let mut layer_cpu = Vec::with_capacity(n_tok * d);
         for t in 0..n_tok {
             for i in 0..d {
-                layer_cpu.push(residual_gpu[t * d + i] + pc_gpu[t * d + i]);
+                layer_cpu.push(ffn_inp[t * d + i] + pc_gpu[t * d + i]);
             }
         }
         let lr_max = max_diff(&layer_gpu, &layer_cpu);
