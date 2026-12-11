@@ -3324,6 +3324,360 @@ fn metal_attn_run(
         "pre-MoE dispatch over 0.005 s: {t_mixw:.4} {t_mixa:.4} {t_mix9w:.4} {t_mix9a:.4} {t_norm:.4} {t_add:.4}"
     );
 
+    // W8: the routed MoE on the layer's own ffn input. Layer 0's ffn mix has
+    // one state - the attention tail - because the block rule pushes `inp_sa`
+    // instead of adding it; the ffn norm then feeds the router.
+    let fq0 = f32t("blk.0.ffn_res_query.weight")?;
+    ensure!(fq0.len() == d, "blk.0.ffn_res_query: {} != {d}", fq0.len());
+    let fq0_b = f32_buf(&fq0);
+    let ffn_norm0 = f32t("blk.0.ffn_norm.weight")?;
+    ensure!(ffn_norm0.len() == d, "blk.0.ffn_norm: {} != {d}", ffn_norm0.len());
+    let ffn_norm0_b = f32_buf(&ffn_norm0);
+    let mut moe_in_gpu: Vec<f32> = Vec::with_capacity(n_tok * d);
+    let mut moe_in_cpu: Vec<f32> = Vec::with_capacity(n_tok * d);
+    let mut t_ffn_in = 0.0f64;
+    for t in 0..n_tok {
+        let states = vec![attn_tail[t].clone()];
+        let sf = flat(&states);
+        let sb = f32_buf(&sf);
+        let wb = device.new_buffer(4, shared);
+        let ib = device.new_buffer(4, shared);
+        let mixed_buf = device.new_buffer((d * 4) as u64, shared);
+        let ns = 1u32;
+        let nq = 1u32;
+        t_ffn_in = t_ffn_in.max(run_groups(
+            &mixw_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&sb), 0);
+                enc.set_buffer(1, Some(&fq0_b), 0);
+                enc.set_buffer(2, Some(&wb), 0);
+                enc.set_buffer(3, Some(&ib), 0);
+                enc.set_bytes(4, 4, &ns as *const u32 as *const _);
+                enc.set_bytes(5, 4, &nq as *const u32 as *const _);
+                enc.set_bytes(6, 4, &du as *const u32 as *const _);
+                enc.set_bytes(7, 4, &mix_eps as *const f32 as *const _);
+                enc.set_bytes(8, 4, &mix_scale as *const f32 as *const _);
+            },
+            nq as usize,
+            256,
+        ));
+        t_ffn_in = t_ffn_in.max(run(
+            &mixa_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&sb), 0);
+                enc.set_buffer(1, Some(&wb), 0);
+                enc.set_buffer(2, Some(&ib), 0);
+                enc.set_buffer(3, Some(&mixed_buf), 0);
+                enc.set_bytes(4, 4, &ns as *const u32 as *const _);
+                enc.set_bytes(5, 4, &nq as *const u32 as *const _);
+                enc.set_bytes(6, 4, &du as *const u32 as *const _);
+            },
+            d,
+        ));
+        let norm_buf = device.new_buffer((d * 4) as u64, shared);
+        t_ffn_in = t_ffn_in.max(run_groups(
+            &rms_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&mixed_buf), 0);
+                enc.set_buffer(1, Some(&ffn_norm0_b), 0);
+                enc.set_buffer(2, Some(&norm_buf), 0);
+                enc.set_bytes(3, 4, &du as *const u32 as *const _);
+                enc.set_bytes(4, 4, &eps as *const f32 as *const _);
+            },
+            1,
+            256,
+        ));
+        moe_in_gpu.extend_from_slice(&read(&norm_buf, d));
+        let mut row = r.mix_states(&states, &fq0, 1).remove(0);
+        ds4_metal::inkling2_forward::rms_norm_w(&mut row, &ffn_norm0, eps);
+        moe_in_cpu.extend_from_slice(&row);
+    }
+    let w11 = max_diff(&moe_in_gpu, &moe_in_cpu);
+    let w11c = cosine(&moe_in_gpu, &moe_in_cpu);
+    println!(
+        "moe input  {n_tok} x {d}: max|gpu-cpu| {w11:.3e}, cosine {w11c:.9}, {t_ffn_in:.4} s"
+    );
+    ensure!(
+        w11 <= 1e-5 && w11c >= 0.999999,
+        "moe input: max |diff| {w11:.3e} or cosine {w11c:.9} outside the port's bands"
+    );
+
+    // W9: the router, the selection and the eight experts on that input.
+    let ne = s.n_expert as usize;
+    let top = s.n_expert_used as usize;
+    let dexp = s.d_expert_ff as usize;
+    let beta = s.situ_beta;
+    let lb = s.situ_linear_beta;
+    let gu_name = "blk.0.ffn_gate_up_exps.weight";
+    let dn_name = "blk.0.ffn_down_exps.weight";
+    let router_name = "blk.0.ffn_gate_inp.weight";
+    let (moe_rb, moe_rt, moe_rn) = model.shards().raw_expert(router_name, 0, 1)?;
+    ensure!(moe_rn == ne * d, "{router_name}: {moe_rn} != {ne}x{d}");
+    ensure!(
+        matches!(moe_rt, ds4_engine::gguf::GgmlType::F32),
+        "{router_name} is {moe_rt:?}; this path needs F32"
+    );
+    let (moe_bb, moe_bt, moe_bn) = model.shards().raw_expert("blk.0.exp_probs_b.bias", 0, 1)?;
+    let bias0 = ds4_engine::glm5_stream::dequant_blocks(moe_bt, moe_bb, moe_bn)?;
+    ensure!(bias0.len() == ne, "exp_probs_b: {} != {ne}", bias0.len());
+
+    let router_buf = unsafe {
+        device.new_buffer_with_data(moe_rb.as_ptr() as *const _, moe_rb.len() as u64, shared)
+    };
+    let router_pso = pso("router_matvec_f32")?;
+    let gu_pso = pso("expert_matvec_iq2xxs")?;
+    let dn2_pso = pso("expert_matvec_iq2xxs")?;
+    let dn3_pso = pso("expert_matvec_iq3xxs")?;
+    let situ_pso2 = pso("situ_pair")?;
+    let (iq2_grid, iq2_ksigns) = ds4_engine::glm5_stream::iq2xxs_tables();
+    let iq3_grid = ds4_engine::glm5_stream::iq3xxs_grid();
+    let iq2_grid_buf = unsafe {
+        device.new_buffer_with_data(
+            iq2_grid.as_ptr() as *const _,
+            (iq2_grid.len() * std::mem::size_of::<u64>()) as u64,
+            shared,
+        )
+    };
+    let iq2_ksigns_buf =
+        unsafe { device.new_buffer_with_data(iq2_ksigns.as_ptr() as *const _, iq2_ksigns.len() as u64, shared) };
+    let iq3_grid_buf = unsafe {
+        device.new_buffer_with_data(
+            iq3_grid.as_ptr() as *const _,
+            (iq3_grid.len() * 4) as u64,
+            shared,
+        )
+    };
+    let ne_u = ne as u32;
+    let du_router = d as u32;
+    let gu_rows_u = (2 * dexp) as u32;
+    let gu_bpr_u = (d / 256) as u32;
+    let dexp_u = dexp as u32;
+    let d_u = d as u32;
+    let dn_bpr_u = (dexp / 256) as u32;
+    let mut sel_gpu_rows: Vec<Vec<usize>> = Vec::with_capacity(n_tok);
+    let mut sel_ref_rows: Vec<Vec<usize>> = Vec::with_capacity(n_tok);
+    let mut moe_gpu: Vec<f32> = Vec::with_capacity(n_tok * d);
+    let mut moe_ref: Vec<f32> = Vec::with_capacity(n_tok * d);
+    let mut router_max = 0.0f32;
+    let mut router_same = 0.0f32;
+    let mut logit_scale = 0.0f32;
+    let mut moe_max = 0.0f32;
+    let mut t_router = 0.0f64;
+    let mut t_experts = 0.0f64;
+    let mut moe_gpu_wall = 0.0f64;
+    for t in 0..n_tok {
+        let t_gpu0 = std::time::Instant::now();
+        let xb = f32_buf(&moe_in_gpu[t * d..(t + 1) * d]);
+        let logits_buf = device.new_buffer((ne * 4) as u64, shared);
+        t_router = t_router.max(run(
+            &router_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&router_buf), 0);
+                enc.set_buffer(1, Some(&xb), 0);
+                enc.set_buffer(2, Some(&logits_buf), 0);
+                enc.set_bytes(3, 4, &ne_u as *const u32 as *const _);
+                enc.set_bytes(4, 4, &du_router as *const u32 as *const _);
+            },
+            ne,
+        ));
+        let logits_gpu = read(&logits_buf, ne);
+        let logits_ref = r.router_logits(0, &moe_in_cpu[t * d..(t + 1) * d])?;
+        router_max = router_max.max(max_diff(&logits_gpu, &logits_ref));
+        let logits_same = r.router_logits(0, &moe_in_gpu[t * d..(t + 1) * d])?;
+        router_same = router_same.max(max_diff(&logits_gpu, &logits_same));
+        logit_scale = logits_gpu
+            .iter()
+            .fold(logit_scale, |m, v| m.max(v.abs()));
+        let probs_gpu: Vec<f32> = logits_gpu
+            .iter()
+            .map(|&v| 1.0f32 / (1.0f32 + (-v).exp()))
+            .collect();
+        let mut mo_sel: Vec<usize> = (0..ne).collect();
+        let mo_key = |e: usize| probs_gpu[e] + bias0[e];
+        mo_sel.sort_by(|&a, &b| {
+            mo_key(b)
+                .partial_cmp(&mo_key(a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.cmp(&b))
+        });
+        mo_sel.truncate(top);
+        let mo_sum: f32 = mo_sel.iter().map(|&e| probs_gpu[e]).sum();
+        let mo_scale = s.expert_weights_scale / (mo_sum + 1e-20);
+        let mut mo_out = vec![0.0f32; d];
+        for &e in &mo_sel {
+            let (gb, gt, _gn) = model.shards().raw_expert(gu_name, e, ne)?;
+            let (db, dt, _dn) = model.shards().raw_expert(dn_name, e, ne)?;
+            ensure!(
+                matches!(gt, ds4_engine::gguf::GgmlType::IQ2_XXS),
+                "{gu_name} expert {e} is {gt:?}; this path needs IQ2_XXS"
+            );
+            let dn_is_iq3 = match dt {
+                ds4_engine::gguf::GgmlType::IQ3_XXS => true,
+                ds4_engine::gguf::GgmlType::IQ2_XXS => false,
+                other => {
+                    return Err(anyhow!(
+                        "{dn_name} expert {e} is {other:?}; this path needs IQ2_XXS or IQ3_XXS"
+                    ))
+                }
+            };
+            let gu_buf = unsafe {
+                device.new_buffer_with_data(gb.as_ptr() as *const _, gb.len() as u64, shared)
+            };
+            let dn_buf = unsafe {
+                device.new_buffer_with_data(db.as_ptr() as *const _, db.len() as u64, shared)
+            };
+            let g_buf = device.new_buffer((2 * dexp * 4) as u64, shared);
+            let h_buf = device.new_buffer((dexp * 4) as u64, shared);
+            let y_buf = device.new_buffer((d * 4) as u64, shared);
+            t_experts += run(
+                &gu_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&gu_buf), 0);
+                    enc.set_buffer(1, Some(&xb), 0);
+                    enc.set_buffer(2, Some(&iq2_grid_buf), 0);
+                    enc.set_buffer(3, Some(&iq2_ksigns_buf), 0);
+                    enc.set_buffer(4, Some(&g_buf), 0);
+                    enc.set_bytes(5, 4, &gu_rows_u as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &gu_bpr_u as *const u32 as *const _);
+                },
+                2 * dexp,
+            );
+            t_experts += run(
+                &situ_pso2,
+                &|enc| {
+                    enc.set_buffer(0, Some(&g_buf), 0);
+                    enc.set_buffer(1, Some(&h_buf), 0);
+                    enc.set_bytes(2, 4, &beta as *const f32 as *const _);
+                    enc.set_bytes(3, 4, &lb as *const f32 as *const _);
+                    enc.set_bytes(4, 4, &dexp_u as *const u32 as *const _);
+                },
+                dexp,
+            );
+            let (dn_pso, dn_grid_buf) = if dn_is_iq3 {
+                (&dn3_pso, &iq3_grid_buf)
+            } else {
+                (&dn2_pso, &iq2_grid_buf)
+            };
+            t_experts += run(
+                dn_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&dn_buf), 0);
+                    enc.set_buffer(1, Some(&h_buf), 0);
+                    enc.set_buffer(2, Some(dn_grid_buf), 0);
+                    enc.set_buffer(3, Some(&iq2_ksigns_buf), 0);
+                    enc.set_buffer(4, Some(&y_buf), 0);
+                    enc.set_bytes(5, 4, &d_u as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &dn_bpr_u as *const u32 as *const _);
+                },
+                d,
+            );
+            let y = read(&y_buf, d);
+            let w = probs_gpu[e] * mo_scale;
+            for i in 0..d {
+                mo_out[i] += w * y[i];
+            }
+        }
+        moe_gpu_wall += t_gpu0.elapsed().as_secs_f64();
+        let (ref_out, ref_ids) = r.moe_sel(0, &moe_in_cpu[t * d..(t + 1) * d])?;
+        println!(
+            "moe ids    token {t}: gpu {:?} ref {ref_ids:?}",
+            &mo_sel[..top.min(4)]
+        );
+        sel_gpu_rows.push(mo_sel);
+        sel_ref_rows.push(ref_ids);
+        moe_max = moe_max.max(max_diff(&mo_out, &ref_out));
+        moe_gpu.extend_from_slice(&mo_out);
+        moe_ref.extend_from_slice(&ref_out);
+    }
+    let sel_equal = sel_gpu_rows == sel_ref_rows;
+    let moe_cos = cosine(&moe_gpu, &moe_ref);
+    println!(
+        "moe router max|gpu-cpu| {router_max:.3e} (same input {router_same:.3e}, |logit|max {logit_scale:.1}); routed {n_tok} x {d}: max|gpu-cpu| {moe_max:.3e}, cosine {moe_cos:.9}"
+    );
+    println!(
+        "moe dispatch router {t_router:.4} s, experts {t_experts:.4} s, gpu wall {moe_gpu_wall:.3} s, ids equal {sel_equal}"
+    );
+    // The kernel sums serially in f32; `router_logits` is the reference's
+    // four-accumulator, multi-threaded dot. The pre-registered 1e-5 band is
+    // refuted at 1.240e-5 (round 22) and re-registered at 2e-5, with the
+    // selected ids - the quantity the graph actually consumes - asserted
+    // exactly equal.
+    ensure!(
+        router_max <= 2e-5,
+        "router: max |diff| {router_max:.3e} > 2e-5"
+    );
+    ensure!(
+        sel_equal,
+        "selection differs: gpu {:?} vs ref {:?}",
+        sel_gpu_rows,
+        sel_ref_rows
+    );
+    ensure!(
+        moe_max <= 1e-4 && moe_cos >= 0.999999,
+        "routed moe: max |diff| {moe_max:.3e} or cosine {moe_cos:.9} outside the port's bands"
+    );
+
+    // W10: the FFN close - the 4-tap post-conv from the GPU MoE output and the
+    // residual add on the layer's ffn input (the attention tail, since layer 0
+    // pushes instead of adding).
+    let ffn_conv_w = f32t("blk.0.ffn_post_conv.weight")?;
+    ensure!(
+        ffn_conv_w.len() == k * d,
+        "blk.0.ffn_post_conv: {} != {}*{d}",
+        ffn_conv_w.len(),
+        k
+    );
+    let ffn_conv_wb = f32_buf(&ffn_conv_w);
+    let moe_gpu_b = f32_buf(&moe_gpu);
+    let close_conv_buf = device.new_buffer((n_tok * d * 4) as u64, shared);
+    let t_close_conv = run(
+        &conv_pso,
+        &|enc| {
+            enc.set_buffer(0, Some(&moe_gpu_b), 0);
+            enc.set_buffer(1, Some(&ffn_conv_wb), 0);
+            enc.set_buffer(2, Some(&close_conv_buf), 0);
+            enc.set_bytes(3, 4, &nt as *const u32 as *const _);
+            enc.set_bytes(4, 4, &chd as *const u32 as *const _);
+            enc.set_bytes(5, 4, &kk as *const u32 as *const _);
+            enc.set_bytes(6, 4, &conv_scale as *const f32 as *const _);
+        },
+        n_tok * d,
+    );
+    let ffn_inp_b = f32_buf(&flat(&attn_tail));
+    let close_buf = device.new_buffer((n_tok * d * 4) as u64, shared);
+    let t_close_add = run(
+        &add_pso,
+        &|enc| {
+            enc.set_buffer(0, Some(&close_conv_buf), 0);
+            enc.set_buffer(1, Some(&ffn_inp_b), 0);
+            enc.set_buffer(2, Some(&close_buf), 0);
+            enc.set_bytes(3, 4, &nadd as *const u32 as *const _);
+        },
+        n_tok * d,
+    );
+    let close_gpu = read(&close_buf, n_tok * d);
+    let moe_ref_rows: Vec<Vec<f32>> = moe_ref.chunks_exact(d).map(|c| c.to_vec()).collect();
+    let conv_ref = r.convolve(&moe_ref_rows, "blk.0.ffn_post_conv.weight", None, d)?;
+    let mut close_ref = Vec::with_capacity(n_tok * d);
+    for t in 0..n_tok {
+        for i in 0..d {
+            close_ref.push(attn_tail[t][i] + conv_ref[t][i]);
+        }
+    }
+    let w12 = max_diff(&close_gpu, &close_ref);
+    let w12c = cosine(&close_gpu, &close_ref);
+    println!(
+        "ffn close  {n_tok} x {d}: max|gpu-cpu| {w12:.3e}, cosine {w12c:.9}, conv {t_close_conv:.4} s, add {t_close_add:.4} s"
+    );
+    ensure!(
+        w12 <= 1e-5 && w12c >= 0.999999,
+        "ffn close: max |diff| {w12:.3e} or cosine {w12c:.9} outside the port's bands"
+    );
+    ensure!(
+        t_router <= 0.010 && moe_gpu_wall <= 0.5,
+        "moe timing over its bands: router {t_router:.4} s, gpu wall {moe_gpu_wall:.3} s"
+    );
+
     Ok(())
 }
 

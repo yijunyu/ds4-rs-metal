@@ -249,6 +249,23 @@ one-thread-per-query kernel summed serially in f32 and measured 3.242e-5 on the 
 layer: the MoE (router, SITU, expert matvecs - kernels exist, not yet wired), the block-stack
 bookkeeping and the stateful session - then the served graph.
 
+**The routed MoE, end to end through the FFN half (round 22)** (record: `sim.json`, prediction:
+`predictions/round22.md`): `moe_sel` is public and `router_logits` is new, so the probe can chain
+layer 0's ffn path from the round-20 GPU attention tail - ffn mix (one state, the block rule pushed
+`inp_sa` instead of adding it), ffn norm, the F32 router, top-8 with the `exp_probs_b` bias, the
+renormalised weights, eight **IQ2_XXS** gate/up experts with SITU, IQ2_XXS/IQ3_XXS downs, then the
+4-tap `ffn_post_conv` and the residual add. Against `moe_sel` + `convolve` on the CPU ffn row: input
+**1.788e-7**, routed MoE **6.676e-6** (cosine 1.000000000), FFN close **5.245e-6**, and the selected
+ids are **exactly equal on all three tokens** (32269 -> 296,132,277,316,112,31,188,18; 11 ->
+112,76,132,17,350,125,216,55; 156558 -> 121,316,112,141,254,55,17,224). The router's **1.240e-5**
+refutes its 1e-5 band; a same-input run (reference logits on the GPU row) gives **1.264e-5**, so the
+residue is the kernel's serial f32 dot against `rows_dot`'s four accumulators, and the band is
+re-registered at 2e-5 with selection equality asserted separately. Dispatch: router **3.2 ms**,
+experts **33.3 ms**, GPU segment **79 ms** (no expert cache; the CPU reference calls are excluded
+from that wall). A layer's FFN half is now one GPU chain; what remains for a whole layer is the
+attention half's *inputs* (the projections, wired from the embedding row), the block-stack
+bookkeeping and the stateful session - then the served graph.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

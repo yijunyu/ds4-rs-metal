@@ -428,11 +428,19 @@ impl<'m> InklingRef<'m> {
 
     /// `moe`, also returning the selected expert ids (ascending selection
     /// order: best first). The session records them for the cache trace.
-    fn moe_sel(&self, il: usize, x: &[f32]) -> Result<(Vec<f32>, Vec<usize>)> {
+    pub fn moe_sel(&self, il: usize, x: &[f32]) -> Result<(Vec<f32>, Vec<usize>)> {
         let ne = self.model.shape().n_expert as usize;
         let router = self.load(&format!("blk.{il}.ffn_gate_inp.weight"), ne)?;
         let bias = self.f32_tensor(&format!("blk.{il}.exp_probs_b.bias"))?;
         self.moe_sel_with(il, x, &router, &bias, None)
+    }
+
+    /// The router's logits for one row, on the reference's own path
+    /// (`rows_dot`), so a port can separate the router from the selection.
+    pub fn router_logits(&self, il: usize, x: &[f32]) -> Result<Vec<f32>> {
+        let ne = self.model.shape().n_expert as usize;
+        let router = self.load(&format!("blk.{il}.ffn_gate_inp.weight"), ne)?;
+        Ok(router.mv(x))
     }
 
     /// The selection and expert math with the router and bias supplied, so a

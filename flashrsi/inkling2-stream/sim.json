@@ -1670,6 +1670,135 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "made InklingRef::moe_sel public and added InklingRef::router_logits, then extended inkling2_probe --metal-attn to chain the layer-0 ffn path from the GPU attention tail: ffn mix (1 state), ffn norm, F32 router, top-8 selection, eight IQ2_XXS/IQ3_XXS experts with SITU and renormalised weights, the 4-tap ffn post-conv and the residual add, all against moe_sel and convolve on the CPU-produced ffn row",
+          "rationale": "round 13 measured the MoE mechanisms with a synthetic row and the probe's own oracle; the FFN half of a real layer is now chainable from the attention tail, and binding it to the reference's own moe_sel is what makes the MoE a layer mechanism rather than a kernel demo",
+          "predicted": {
+            "basis": "rounds 18-21 carry the layer's attention half, the residual mix and the ffn norm on Metal; round 13 measured the router/top-8/SITU/expert kernels with a synthetic row and the probe's own oracle; layer 0's ffn input is the attention tail (the block rule pushes inp_sa instead of adding it), so the FFN half can be chained from already-measured pieces",
+            "claim": "0.000 unchanged: the routed MoE on the layer's real ffn input - router, bias key, top-8, renormalised weights, eight IQ2_XXS/IQ3_XXS experts with SITU, and the ffn post-conv plus residual add - reproduces the reference's own moe_sel and convolve within its named bands, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 mix/norm mismatch above 1e-5 (1-state softmax or norm placement)",
+              "F2 the selected ids differ (router logits, sigmoid+bias key, tie-break)",
+              "F3 the MoE output above 1e-4 with W2 realised (expert type dispatch, SITU, weight renormalisation)",
+              "F4 the close above 1e-5 (post-conv residual/scale or add order)",
+              "F5 a timing band missed",
+              "F6 the served KPI moves"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "ffn mix (1 state) + ffn norm vs mix_states+rms_norm_w at <= 1e-5, cosine >= 0.999999",
+              "W2": "384 router logits vs router_logits at <= 1e-5; top-8 ids exactly equal to moe_sel's",
+              "W3": "routed MoE output vs moe_sel at <= 1e-4, cosine >= 0.999999",
+              "W4": "ffn_post_conv + residual add vs reference convolve + add at <= 1e-5",
+              "W5": "router dispatch <= 0.010 s; whole GPU MoE segment <= 0.5 s",
+              "W6": "no served change: reader not re-run, kpi null, KPI stays 0.000"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "ffn_close": {
+                "add_s": 0.0003,
+                "conv_s": 0.0007,
+                "cosine": 1.0,
+                "max_abs_diff": 5.245e-6
+              },
+              "layer": 0,
+              "moe_dispatch": {
+                "experts_s": 0.0333,
+                "gpu_wall_s": 0.079
+              },
+              "moe_input": {
+                "cosine": 1.0,
+                "dispatch_s": 0.0003,
+                "max_abs_diff": 1.788e-7
+              },
+              "reader_outcome": "not re-run; the served arm is unchanged (kpi null)",
+              "routed_moe": {
+                "cosine": 1.0,
+                "max_abs_diff": 6.676e-6
+              },
+              "router": {
+                "abs_logit_max": 5.2,
+                "dispatch_s": 0.0032,
+                "max_abs_diff": 0.0000124,
+                "re_registered_band": 0.00002,
+                "ref_band_1e-5": "refuted (1.240e-5)",
+                "same_input_max_abs_diff": 0.00001264
+              },
+              "selection": {
+                "ids": {
+                  "11": [
+                    112,
+                    76,
+                    132,
+                    17,
+                    350,
+                    125,
+                    216,
+                    55
+                  ],
+                  "156558": [
+                    121,
+                    316,
+                    112,
+                    141,
+                    254,
+                    55,
+                    17,
+                    224
+                  ],
+                  "32269": [
+                    296,
+                    132,
+                    277,
+                    316,
+                    112,
+                    31,
+                    188,
+                    18
+                  ]
+                },
+                "ids_equal": true
+              },
+              "tokens": [
+                32269,
+                11,
+                156558
+              ]
+            },
+            "observed_not_claimed": [
+              "the same-input router delta (1.264e-5, reference logits on the GPU row) is not smaller than the cross-input one (1.240e-5), so the difference is the kernel's serial f32 dot against rows_dot's four accumulators, not the transport of the mixed row",
+              "the routed MoE comparison uses moe_sel on the CPU ffn row while the GPU chain runs on the GPU ffn row (1.788e-7 apart); a router logit delta of 1.2e-5 moves the weights slightly, and the output still lands at 6.676e-6",
+              "the three tokens select different experts; the top-8 boundary was not close in any of them (ids equal, not just the first four)",
+              "expert weights are read through raw_expert and dequantised per (token, expert) with no cache; the 33 ms expert dispatch total and 79 ms GPU wall are not the served numbers",
+              "the gpu wall excludes the CPU reference moe_sel calls, which dominate the loop's wall time",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: moe input 1.788e-7 <= 1e-5, cosine 1.000000000",
+              "W3: routed MoE 6.676e-6 <= 1e-4, cosine 1.000000000",
+              "W4: ffn close 5.245e-6 <= 1e-5, cosine 1.000000000",
+              "W5: router 3.2 ms <= 10 ms; GPU MoE segment 79 ms <= 0.5 s",
+              "W6 by construction: reader not re-run; F1-F5 not triggered"
+            ],
+            "unrealised": [
+              "W2: the router logits measured 1.240e-5 against the pre-registered 1e-5 band; the selected ids are exactly equal on all three tokens, and the same-input diagnostic places the cause in summation order, so the band is re-registered at 2e-5 rather than the mechanism being reopened",
+              "W6 is a no-change witness by construction, not an independent measurement this round"
+            ],
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 22
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
