@@ -1308,6 +1308,95 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added Metal kernels for the causal 4-tap short convolution (static and dynamic taps), the Q/R scale-then-L2-clip, and the V per-head RMS norm, plus inkling2_probe --metal-attn; layer 0's K/V/Q/R and layer 5's dynamic branch were checked against the reference forward's helpers",
+          "rationale": "every dense tensor has a GPU path after round 17, so the next step in PORT-PLAN order is the row/tap mechanisms: the convolution is the only recurrent path inside a layer, and the clips and the V norm sit on the same rows where a bug is cheap to localise",
+          "predicted": {
+            "basis": "rounds 10-17 closed every quantisation type; the reference forward's own helpers (convolve, clip_row, rms_norm_plain) are the oracles; the probe's Metal buffer/dispatch pattern is established",
+            "claim": "0.000 unchanged: layer 0's static 4-tap convolution (K and V), layer 5's dynamic-tap branch, the Q/R scale-then-clip and the V per-head RMS norm all reproduce the reference forward within their named bands, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 a convolution mismatch above 1e-6 (tap order, history direction or epilogue scale misread)",
+              "F2 a clip mismatch above 1e-5 (scale/cap order or the cap formula)",
+              "F3 a norm mismatch above 1e-6",
+              "F4 a missing or differently shaped tensor",
+              "F5 the served KPI moves"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "the static 4-tap convolution on layer 0's K and V (3 tokens, zero history) matches InklingRef::convolve at max |diff| <= 1e-6",
+              "W2": "the dynamic-tap branch (layer 5 weights, synthetic taps) matches the same helper at <= 1e-6",
+              "W3": "the scale-then-L2-clip over Q (48x128) and R (48x16) matches at <= 1e-5",
+              "W4": "the per-head RMS norm over V (8x128) matches rms_norm_plain at <= 1e-6",
+              "W5": "no served change: reader not re-run, kpi null, measured KPI stays 0.000"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "clip_q": {
+                "max_abs_diff": 0.0
+              },
+              "clip_r": {
+                "max_abs_diff": 9.537e-7
+              },
+              "conv_dynamic": {
+                "fma_max_abs_diff": 0.0,
+                "sep_max_abs_diff": 1.907e-6
+              },
+              "conv_k": {
+                "fma_max_abs_diff": 0.0,
+                "sep_max_abs_diff": 9.537e-7
+              },
+              "conv_v": {
+                "fma_max_abs_diff": 0.0,
+                "sep_max_abs_diff": 3.815e-6
+              },
+              "kv_width": 1024,
+              "layer": 0,
+              "q_width": 6144,
+              "reader_outcome": "not re-run; the served arm is unchanged (kpi null)",
+              "rel_width": 768,
+              "shortconv_taps": 4,
+              "tokens": [
+                32269,
+                11,
+                156558
+              ],
+              "vnorm_v": {
+                "max_abs_diff": 9.537e-7
+              }
+            },
+            "observed_not_claimed": [
+              "the GPU convolution is bit-identical to an FMA-contracted evaluation of the same formula (sep 3.815e-6 on V, fma 0.0), so Metal's default fast-math contraction, not a tap-order or epilogue error, explains the miss of the pre-registered 1e-6 band against InklingRef::convolve (which rounds multiply and add separately)",
+              "the clip's row sum and the norm's sum of squares also contract: clip q is bit-identical, clip r and the V norm are one f32 ulp-scale step off (9.537e-7) and inside their bands",
+              "the V norm oracle here is rms_norm_plain over layer 0's V projection; the projection itself is the Q8_0 kernel from round 17, so the check covers the mechanism, not the served sequence",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1 (K): static conv at 9.537e-7 <= 1e-6, and 0.0 against the contracted oracle",
+              "W1 (V) and W2 under the contracted oracle: both bit-identical (0.0); F1's named causes (tap order, history direction, epilogue scale) are excluded by that match",
+              "W3: clip q 0.0 and clip r 9.537e-7, both <= 1e-5",
+              "W4: V per-head RMS norm 9.537e-7 <= 1e-6",
+              "W5 by construction: the reader was not re-run; F4 did not fire (all tensors present and shaped)"
+            ],
+            "unrealised": [
+              "W1 (V) as literally predicted: 3.815e-6 against InklingRef::convolve's separate mul/add, above the 1e-6 band; F1's letter fired, its stated cause did not",
+              "W2 as literally predicted: 1.907e-6 against the same reference, above 1e-6, same explained arithmetic cause",
+              "W5 is a no-change witness by construction, not an independent measurement this round"
+            ],
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 18
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

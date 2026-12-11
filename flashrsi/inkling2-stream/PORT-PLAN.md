@@ -192,6 +192,20 @@ the graph reads it - one 4,608-value row (token 32269, 18 blocks) - and is **bit
 dense tensor the graph reads now has a GPU path; the attention mechanisms (row-L2 clips, relative
 position bias, per-query sink), the f16 norms and the served graph are what remain.
 
+**The row/tap mechanisms (round 18)** (record: `sim.json`, prediction: `predictions/round18.md`):
+the static 4-tap convolution, the dynamic-tap branch (layer 5's weights with synthetic per-token
+taps), the Q/R scale-then-L2-clip and the V per-head RMS norm now have Metal kernels
+(`conv_taps`, `conv_taps_dynamic`, `scale_clip_rows`, `vnorm_heads`; probe `--metal-attn`). Against
+the reference forward's own helpers on layer 0's real projections for tokens 32269/11/156558: K
+**9.537e-7**, clip q **0.0**, clip r **9.537e-7**, V norm **9.537e-7**. The V convolution and the
+dynamic branch missed the pre-registered 1e-6 band against `InklingRef::convolve` (**3.815e-6** and
+**1.907e-6**) - and were **bit-identical (0.0)** to an FMA-contracted evaluation of the same formula,
+because Metal contracts `acc += w * x` by default while the Rust reference rounds multiply and add
+separately. So F1's named causes (tap order, history direction, epilogue scale) are excluded, the
+pre-registered band is recorded refuted, and the probe now checks the contracted oracle. The
+relative-position bias, the sink softmax and the value-weighted sum - the rest of the attention
+block - are next, then the served graph.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

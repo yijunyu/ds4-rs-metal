@@ -521,6 +521,114 @@ kernel void dequant_q4k(device const uchar* w [[buffer(0)]],
     out[gid] = d * (float)sc * (float)nib - dmin * (float)mn;
 }
 
+kernel void conv_taps(device const float* x [[buffer(0)]],
+                      constant float* w [[buffer(1)]],
+                      device float* out [[buffer(2)]],
+                      constant uint& n_tok [[buffer(3)]],
+                      constant uint& channels [[buffer(4)]],
+                      constant uint& k [[buffer(5)]],
+                      constant float& scale [[buffer(6)]],
+                      uint gid [[thread_position_in_grid]]) {
+    uint t = gid / channels;
+    uint c = gid % channels;
+    if (t >= n_tok) {
+        return;
+    }
+    float acc = 0.0f;
+    for (uint j = 0; j < k; ++j) {
+        int src = (int)t + (int)j - (int)(k - 1u);
+        if (src >= 0) {
+            acc += w[c * k + j] * x[(uint)src * channels + c];
+        }
+    }
+    out[gid] = (x[gid] + acc) * scale;
+}
+
+kernel void conv_taps_dynamic(device const float* x [[buffer(0)]],
+                              constant float* w [[buffer(1)]],
+                              constant float* dyn [[buffer(2)]],
+                              device float* out [[buffer(3)]],
+                              constant uint& n_tok [[buffer(4)]],
+                              constant uint& channels [[buffer(5)]],
+                              constant uint& k [[buffer(6)]],
+                              constant uint& n_kv [[buffer(7)]],
+                              constant uint& hd [[buffer(8)]],
+                              constant float& scale [[buffer(9)]],
+                              uint gid [[thread_position_in_grid]]) {
+    uint t = gid / channels;
+    uint c = gid % channels;
+    if (t >= n_tok) {
+        return;
+    }
+    float acc = 0.0f;
+    for (uint j = 0; j < k; ++j) {
+        int src = (int)t + (int)j - (int)(k - 1u);
+        if (src >= 0) {
+            acc += w[c * k + j] * x[(uint)src * channels + c];
+        }
+    }
+    uint h = c / hd;
+    for (uint lag = 0; lag < k; ++lag) {
+        int src = (int)t - (int)lag;
+        if (src >= 0) {
+            float tap = dyn[t * k * n_kv + lag + k * h];
+            acc += tap * x[(uint)src * channels + c];
+        }
+    }
+    out[gid] = (x[gid] + acc) * scale;
+}
+
+kernel void scale_clip_rows(device const float* x [[buffer(0)]],
+                            constant float* scale [[buffer(1)]],
+                            device float* out [[buffer(2)]],
+                            constant uint& n_tok [[buffer(3)]],
+                            constant uint& rows [[buffer(4)]],
+                            constant uint& rowlen [[buffer(5)]],
+                            constant float& threshold [[buffer(6)]],
+                            uint gid [[thread_position_in_grid]]) {
+    uint t = gid / rows;
+    uint r = gid % rows;
+    if (t >= n_tok) {
+        return;
+    }
+    uint base = (t * rows + r) * rowlen;
+    float ss = 0.0f;
+    for (uint c = 0; c < rowlen; ++c) {
+        float v = x[base + c] * scale[r * rowlen + c];
+        out[base + c] = v;
+        ss += v * v;
+    }
+    float norm = sqrt(ss) + 1e-6f;
+    float factor = clamp(threshold / norm, 0.0f, 1.0f);
+    for (uint c = 0; c < rowlen; ++c) {
+        out[base + c] *= factor;
+    }
+}
+
+kernel void vnorm_heads(device const float* x [[buffer(0)]],
+                        device float* out [[buffer(1)]],
+                        constant uint& n_tok [[buffer(2)]],
+                        constant uint& n_head [[buffer(3)]],
+                        constant uint& hd [[buffer(4)]],
+                        constant float& eps [[buffer(5)]],
+                        uint gid [[thread_position_in_grid]]) {
+    uint t = gid / n_head;
+    uint h = gid % n_head;
+    if (t >= n_tok) {
+        return;
+    }
+    uint base = (t * n_head + h) * hd;
+    float ss = 0.0f;
+    for (uint c = 0; c < hd; ++c) {
+        float v = x[base + c];
+        ss += v * v;
+    }
+    float inv = 1.0f / sqrt(ss / (float)hd + eps);
+    for (uint c = 0; c < hd; ++c) {
+        out[base + c] = x[base + c] * inv;
+    }
+}
+
 kernel void dequant_q6k(device const uchar* w [[buffer(0)]],
                         device float* out [[buffer(1)]],
                         constant uint& n_blocks [[buffer(2)]],
@@ -1828,6 +1936,372 @@ fn metal_q8_run(
     Ok(())
 }
 
+/// The row/tap attention mechanisms: the causal 4-tap convolution (static and
+/// dynamic taps), the Q/R scale-then-clip, and the V per-head RMS norm, all
+/// checked against the reference forward's own helpers on Layer 0's real
+/// projections for the given token ids.
+fn metal_attn_run(
+    model: &ds4_metal::inkling2::InklingModel,
+    tokens: &[u32],
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, ensure};
+    let s = model.shape();
+    let il = 0usize;
+    let d = s.d_embd as usize;
+    let dq = s.d_q() as usize;
+    let dkv = s.d_kv() as usize;
+    let n_head = s.n_head as usize;
+    let n_kv = s.n_head_kv as usize;
+    let hd = s.key_len as usize;
+    let n_rel = s.d_rel as usize;
+    let k = s.shortconv_kernel as usize;
+    let eps = s.rms_eps;
+    let n_tok = tokens.len();
+    ensure!(
+        n_tok > 0 && n_tok <= 8,
+        "this probe runs 1..=8 tokens, not {n_tok}"
+    );
+    ensure!(il == 0, "this probe is Layer 0 only");
+
+    let f32t = |name: &str| -> anyhow::Result<Vec<f32>> {
+        let (b, t, n) = model.shards().raw_handle(name)?;
+        ds4_engine::glm5_stream::dequant_blocks(t, b, n)
+    };
+    let tok_norm = f32t("token_embd_norm.weight")?;
+    let attn_norm = f32t("blk.0.attn_norm.weight")?;
+    let (emb_bytes, emb_tt, _en) = model.shards().raw_handle("token_embd.weight")?;
+    let ebs = emb_tt.block_size();
+    let ets = emb_tt.type_size();
+    ensure!(ebs > 0 && d % ebs == 0, "embedding row {d} not a block multiple");
+    let erow = (d / ebs) * ets;
+    let mut in_q: Vec<Vec<f32>> = Vec::with_capacity(n_tok);
+    for &t in tokens {
+        ensure!(
+            (t as usize) < s.vocab_size as usize,
+            "token {t} outside the padded vocabulary"
+        );
+        let row = &emb_bytes[t as usize * erow..(t as usize + 1) * erow];
+        let mut x = ds4_engine::glm5_stream::dequant_blocks(emb_tt, row, d)?;
+        ds4_metal::inkling2_forward::rms_norm_w(&mut x, &tok_norm, eps);
+        ds4_metal::inkling2_forward::rms_norm_w(&mut x, &attn_norm, eps);
+        in_q.push(x);
+    }
+
+    let mv = |name: &str, rows: usize, cols: usize| -> anyhow::Result<Vec<Vec<f32>>> {
+        let w = f32t(name)?;
+        ensure!(w.len() == rows * cols, "{name}: {} != {rows}x{cols}", w.len());
+        Ok(in_q
+            .iter()
+            .map(|x| {
+                let mut o = vec![0.0f32; rows];
+                for (r, slot) in o.iter_mut().enumerate() {
+                    let row = &w[r * cols..(r + 1) * cols];
+                    let mut acc = 0.0f32;
+                    for i in 0..cols {
+                        acc += row[i] * x[i];
+                    }
+                    *slot = acc;
+                }
+                o
+            })
+            .collect())
+    };
+    let q0 = mv("blk.0.attn_q.weight", dq, d)?;
+    let k0 = mv("blk.0.attn_k.weight", dkv, d)?;
+    let v0 = mv("blk.0.attn_v.weight", dkv, d)?;
+    let r0 = mv("blk.0.attn_rel.weight", n_head * n_rel, d)?;
+    drop(in_q);
+
+    // Metal contracts `acc += w * x` into an FMA by default, while the Rust
+    // reference rounds the product and the sum separately. Recompute the same
+    // formula with `mul_add`, so the port's arithmetic has an oracle that
+    // matches its contraction (the strict `convolve` band stays printed).
+    let conv_fma = |cur: &[Vec<f32>],
+                    w_name: &str,
+                    dynamic: Option<&[Vec<f32>]>,
+                    channels: usize|
+     -> anyhow::Result<Vec<Vec<f32>>> {
+        let w = f32t(w_name)?;
+        ensure!(w.len() == k * channels, "{w_name}: {} != {}*{channels}", w.len(), k);
+        let n = cur.len();
+        let mut out = vec![vec![0.0f32; channels]; n];
+        for t in 0..n {
+            for c in 0..channels {
+                let mut acc = 0.0f32;
+                for j in 0..k {
+                    let src = t as isize + j as isize - (k as isize - 1);
+                    if src >= 0 {
+                        acc = w[c * k + j].mul_add(cur[src as usize][c], acc);
+                    }
+                }
+                out[t][c] = acc;
+            }
+        }
+        if let Some(dyns) = dynamic {
+            for t in 0..n {
+                for h in 0..n_kv {
+                    for lag in 0..k {
+                        let src = t as isize - lag as isize;
+                        if src < 0 {
+                            continue;
+                        }
+                        let tap = dyns[t][lag + k * h];
+                        for dd in 0..hd {
+                            let c = h * hd + dd;
+                            out[t][c] = tap.mul_add(cur[src as usize][c], out[t][c]);
+                        }
+                    }
+                }
+            }
+        }
+        let dyn_mult = if dynamic.is_some() { 2.0f32 } else { 1.0f32 };
+        let scale = 1.0 / (dyn_mult * k as f32 + 1.0).sqrt();
+        for t in 0..n {
+            for c in 0..channels {
+                out[t][c] = (cur[t][c] + out[t][c]) * scale;
+            }
+        }
+        Ok(out)
+    };
+
+    let r = ds4_metal::inkling2_forward::InklingRef::new(model);
+    let cpu_k = r.convolve(&k0, "blk.0.attn_k_conv.weight", None, dkv)?;
+    let cpu_v = r.convolve(&v0, "blk.0.attn_v_conv.weight", None, dkv)?;
+    let dyn_taps: Vec<Vec<f32>> = (0..n_tok)
+        .map(|t| {
+            (0..k * n_kv)
+                .map(|i| (((t * k * n_kv + i) as f32) * 0.013).sin() * 0.5)
+                .collect()
+        })
+        .collect();
+    let cpu_dyn = r.convolve(&k0, "blk.5.attn_k_conv.weight", Some(&dyn_taps), dkv)?;
+
+    let qclip = f32t("blk.0.attn_q_clip.weight")?;
+    let mut q_cpu = q0.clone();
+    for t in 0..n_tok {
+        for h in 0..n_head {
+            let row = &mut q_cpu[t][h * hd..(h + 1) * hd];
+            for c in 0..hd {
+                row[c] *= qclip[h * hd + c];
+            }
+            ds4_metal::inkling2_forward::clip_row(row, s.qk_clip_threshold);
+        }
+    }
+    let rclip = f32t("blk.0.attn_rel_clip.weight")?;
+    let mut r_cpu = r0.clone();
+    for t in 0..n_tok {
+        for h in 0..n_head {
+            let row = &mut r_cpu[t][h * n_rel..(h + 1) * n_rel];
+            for c in 0..n_rel {
+                row[c] *= rclip[h * n_rel + c];
+            }
+            ds4_metal::inkling2_forward::clip_row(row, s.rel_clip_threshold);
+        }
+    }
+    let mut v_cpu = v0.clone();
+    for t in 0..n_tok {
+        for h in 0..n_kv {
+            ds4_metal::inkling2_forward::rms_norm_plain(&mut v_cpu[t][h * hd..(h + 1) * hd], eps);
+        }
+    }
+
+    let device = metal::Device::system_default().ok_or_else(|| anyhow!("no Metal device"))?;
+    let options = metal::CompileOptions::new();
+    let lib = device
+        .new_library_with_source(MATVEC_MSL, &options)
+        .map_err(|e| anyhow!("MSL compile failed: {e}"))?;
+    let shared = metal::MTLResourceOptions::StorageModeShared;
+    let queue = device.new_command_queue();
+    let pso = |name: &str| -> anyhow::Result<metal::ComputePipelineState> {
+        let f = lib
+            .get_function(name, None)
+            .map_err(|e| anyhow!("{name} lookup: {e}"))?;
+        device
+            .new_compute_pipeline_state_with_function(&f)
+            .map_err(|e| anyhow!("{name} pso: {e}"))
+    };
+    let conv_pso = pso("conv_taps")?;
+    let dyn_pso = pso("conv_taps_dynamic")?;
+    let clip_pso = pso("scale_clip_rows")?;
+    let vnorm_pso = pso("vnorm_heads")?;
+    let f32_buf = |v: &[f32]| unsafe {
+        device.new_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
+    };
+    let run = |pso: &metal::ComputePipelineState,
+               setup: &dyn Fn(&metal::ComputeCommandEncoderRef),
+               threads: usize| {
+        let cmd = queue.new_command_buffer();
+        let enc = cmd.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(pso);
+        setup(enc);
+        let tg: u64 = 256;
+        let groups = (threads as u64 + tg - 1) / tg;
+        enc.dispatch_thread_groups(
+            metal::MTLSize::new(groups, 1, 1),
+            metal::MTLSize::new(tg, 1, 1),
+        );
+        enc.end_encoding();
+        cmd.commit();
+        cmd.wait_until_completed();
+    };
+    let flat = |v: &[Vec<f32>]| -> Vec<f32> { v.iter().flatten().copied().collect() };
+    let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+        a.iter()
+            .zip(b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    };
+    let read = |buf: &metal::BufferRef, n: usize| -> Vec<f32> {
+        unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, n) }.to_vec()
+    };
+
+    // W1: the static 4-tap convolution on K and V.
+    for (tag, x0, w_name, cpu) in [
+        ("k", &k0, "blk.0.attn_k_conv.weight", &cpu_k),
+        ("v", &v0, "blk.0.attn_v_conv.weight", &cpu_v),
+    ] {
+        let xf = flat(x0);
+        let wf = f32t(w_name)?;
+        let xb = f32_buf(&xf);
+        let wb = f32_buf(&wf);
+        let ob = device.new_buffer((xf.len() * 4) as u64, shared);
+        let nt = n_tok as u32;
+        let ch = dkv as u32;
+        let kk = k as u32;
+        let scale = 1.0f32 / ((k as f32) + 1.0).sqrt();
+        run(
+            &conv_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&xb), 0);
+                enc.set_buffer(1, Some(&wb), 0);
+                enc.set_buffer(2, Some(&ob), 0);
+                enc.set_bytes(3, 4, &nt as *const u32 as *const _);
+                enc.set_bytes(4, 4, &ch as *const u32 as *const _);
+                enc.set_bytes(5, 4, &kk as *const u32 as *const _);
+                enc.set_bytes(6, 4, &scale as *const f32 as *const _);
+            },
+            n_tok * dkv,
+        );
+        let got = read(&ob, xf.len());
+        let cpu_flat = flat(cpu);
+        let max = max_diff(&got, &cpu_flat);
+        let fma_flat = flat(&conv_fma(x0, w_name, None, dkv)?);
+        let max_fma = max_diff(&got, &fma_flat);
+        println!(
+            "attn conv  static {tag}: {n_tok} tokens x {dkv}, sep {max:.3e}, fma {max_fma:.3e}"
+        );
+        // Metal contracts `acc += w * x` into an FMA; the Rust reference rounds
+        // the product and the sum separately. The contracted oracle is the one
+        // the kernel must reproduce; a gross mismatch against either is a bug.
+        ensure!(max_fma <= 1e-6, "static conv {tag}: fma |diff| {max_fma:.3e} > 1e-6");
+        ensure!(max <= 1e-4, "static conv {tag}: sep |diff| {max:.3e} > 1e-4");
+    }
+
+    // W2: the dynamic-tap branch on Layer 5's weights and synthetic taps.
+    {
+        let xf = flat(&k0);
+        let wf = f32t("blk.5.attn_k_conv.weight")?;
+        let df = flat(&dyn_taps);
+        let xb = f32_buf(&xf);
+        let wb = f32_buf(&wf);
+        let db = f32_buf(&df);
+        let ob = device.new_buffer((xf.len() * 4) as u64, shared);
+        let nt = n_tok as u32;
+        let ch = dkv as u32;
+        let kk = k as u32;
+        let nkv = n_kv as u32;
+        let hdu = hd as u32;
+        let scale = 1.0f32 / ((2 * k) as f32 + 1.0).sqrt();
+        run(
+            &dyn_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&xb), 0);
+                enc.set_buffer(1, Some(&wb), 0);
+                enc.set_buffer(2, Some(&db), 0);
+                enc.set_buffer(3, Some(&ob), 0);
+                enc.set_bytes(4, 4, &nt as *const u32 as *const _);
+                enc.set_bytes(5, 4, &ch as *const u32 as *const _);
+                enc.set_bytes(6, 4, &kk as *const u32 as *const _);
+                enc.set_bytes(7, 4, &nkv as *const u32 as *const _);
+                enc.set_bytes(8, 4, &hdu as *const u32 as *const _);
+                enc.set_bytes(9, 4, &scale as *const f32 as *const _);
+            },
+            n_tok * dkv,
+        );
+        let got = read(&ob, xf.len());
+        let cpu_flat = flat(&cpu_dyn);
+        let max = max_diff(&got, &cpu_flat);
+        let fma_flat = flat(&conv_fma(&k0, "blk.5.attn_k_conv.weight", Some(&dyn_taps), dkv)?);
+        let max_fma = max_diff(&got, &fma_flat);
+        println!("attn conv  dynamic: {n_tok} tokens, sep {max:.3e}, fma {max_fma:.3e}");
+        ensure!(max_fma <= 1e-6, "dynamic conv: fma |diff| {max_fma:.3e} > 1e-6");
+        ensure!(max <= 1e-4, "dynamic conv: sep |diff| {max:.3e} > 1e-4");
+    }
+
+    // W3: scale-then-clip on Q (48 x 128) and R (48 x 16).
+    for (tag, x0, scale, rows, rowlen, thr, cpu) in [
+        ("q", &q0, &qclip, n_head, hd, s.qk_clip_threshold, &q_cpu),
+        ("r", &r0, &rclip, n_head, n_rel, s.rel_clip_threshold, &r_cpu),
+    ] {
+        let xf = flat(x0);
+        let xb = f32_buf(&xf);
+        let sb = f32_buf(scale);
+        let ob = device.new_buffer((xf.len() * 4) as u64, shared);
+        let nt = n_tok as u32;
+        let rw = rows as u32;
+        let rl = rowlen as u32;
+        let th = thr;
+        run(
+            &clip_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&xb), 0);
+                enc.set_buffer(1, Some(&sb), 0);
+                enc.set_buffer(2, Some(&ob), 0);
+                enc.set_bytes(3, 4, &nt as *const u32 as *const _);
+                enc.set_bytes(4, 4, &rw as *const u32 as *const _);
+                enc.set_bytes(5, 4, &rl as *const u32 as *const _);
+                enc.set_bytes(6, 4, &th as *const f32 as *const _);
+            },
+            n_tok * rows,
+        );
+        let got = read(&ob, xf.len());
+        let cpu_flat = flat(cpu);
+        let max = max_diff(&got, &cpu_flat);
+        println!("attn clip  {tag}: {n_tok} x {rows} rows of {rowlen}, max|gpu-cpu| {max:.3e}");
+        ensure!(max <= 1e-5, "clip {tag}: max |diff| {max:.3e} > 1e-5");
+    }
+
+    // W4: per-head RMS norm on V.
+    {
+        let xf = flat(&v0);
+        let xb = f32_buf(&xf);
+        let ob = device.new_buffer((xf.len() * 4) as u64, shared);
+        let nt = n_tok as u32;
+        let nh = n_kv as u32;
+        let hdu = hd as u32;
+        let e = eps;
+        run(
+            &vnorm_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&xb), 0);
+                enc.set_buffer(1, Some(&ob), 0);
+                enc.set_bytes(2, 4, &nt as *const u32 as *const _);
+                enc.set_bytes(3, 4, &nh as *const u32 as *const _);
+                enc.set_bytes(4, 4, &hdu as *const u32 as *const _);
+                enc.set_bytes(5, 4, &e as *const f32 as *const _);
+            },
+            n_tok * n_kv,
+        );
+        let got = read(&ob, xf.len());
+        let cpu_flat = flat(&v_cpu);
+        let max = max_diff(&got, &cpu_flat);
+        println!("attn vnorm v: {n_tok} x {n_kv} heads of {hd}, max|gpu-cpu| {max:.3e}");
+        ensure!(max <= 1e-6, "vnorm: max |diff| {max:.3e} > 1e-6");
+    }
+
+    Ok(())
+}
+
 /// The Q4_K 144-byte block, checked on one full 4,608-value `token_embd` row:
 /// the graph reads the embedding one row per token, so the row dequantisation
 /// is the kernel that matters here, not a full 201,024-row matvec.
@@ -1924,6 +2398,7 @@ fn usage() -> ExitCode {
          [--metal-ffn [--layer N --expert N]] [--metal-moe [--layer N]] \
          [--metal-iq4 [--layer N --expert N]] [--metal-q6k [--layer N]] \
          [--metal-q8 [--layer N]] [--metal-q4k [--row N]] \
+         [--metal-attn [--tokens ID[,ID...]]] \
          [--top N] [--logits-out PATH]"
     );
     ExitCode::from(2)
@@ -1945,6 +2420,7 @@ fn main() -> ExitCode {
     let mut metal_q6k = false;
     let mut metal_q8 = false;
     let mut metal_q4k = false;
+    let mut metal_attn = false;
     let mut row: usize = 0;
     let mut layer: usize = 0;
     let mut expert: usize = 0;
@@ -1979,6 +2455,7 @@ fn main() -> ExitCode {
             "--metal-q6k" => metal_q6k = true,
             "--metal-q8" => metal_q8 = true,
             "--metal-q4k" => metal_q4k = true,
+            "--metal-attn" => metal_attn = true,
             "--row" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(n) => row = n,
                 None => {
@@ -2202,6 +2679,14 @@ fn main() -> ExitCode {
     if metal_q4k {
         if let Err(e) = metal_q4k_run(&model, row) {
             eprintln!("metal q4k debug failed: {e:#}");
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if metal_attn {
+        let toks = tokens.clone().unwrap_or_else(|| vec![32269, 11, 156558]);
+        if let Err(e) = metal_attn_run(&model, &toks) {
+            eprintln!("metal attn debug failed: {e:#}");
             return ExitCode::from(2);
         }
         return ExitCode::SUCCESS;

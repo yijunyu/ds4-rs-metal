@@ -199,7 +199,7 @@ impl<'m> InklingRef<'m> {
     /// `dynamic` (global layers only) holds, per token, one tap per
     /// `[lag, kv_head]` and adds `tap(lag,h) * cur[t-lag]` over that head's
     /// channels, which is the reference's input-dependent `k`/`v` taps.
-    fn convolve(
+    pub fn convolve(
         &self,
         cur: &[Vec<f32>],
         w_name: &str,
@@ -1411,7 +1411,7 @@ fn rows_dot(w: &[f32], cols: usize, x: &[f32], out: &mut [f32]) {
     });
 }
 
-fn rms_norm_plain(x: &mut [f32], eps: f32) {
+pub fn rms_norm_plain(x: &mut [f32], eps: f32) {
     let mut ss = 0.0f64;
     for v in x.iter() {
         ss += (*v as f64) * (*v as f64);
@@ -1422,7 +1422,7 @@ fn rms_norm_plain(x: &mut [f32], eps: f32) {
     }
 }
 
-fn rms_norm_w(x: &mut [f32], w: &[f32], eps: f32) {
+pub fn rms_norm_w(x: &mut [f32], w: &[f32], eps: f32) {
     let mut ss = 0.0f64;
     for v in x.iter() {
         ss += (*v as f64) * (*v as f64);
@@ -1435,7 +1435,7 @@ fn rms_norm_w(x: &mut [f32], w: &[f32], eps: f32) {
 
 /// Row L2 capped at `threshold`: the reference's `clip` without the optional
 /// per-channel scale (which the callers above apply first).
-fn clip_row(row: &mut [f32], threshold: f32) {
+pub fn clip_row(row: &mut [f32], threshold: f32) {
     let mut ss = 0.0f64;
     for v in row.iter() {
         ss += (*v as f64) * (*v as f64);
