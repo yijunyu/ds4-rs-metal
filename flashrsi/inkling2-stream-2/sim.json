@@ -1,0 +1,78 @@
+{
+  "campaign": "inkling2-stream-2",
+  "entries": [
+    {
+      "root_cause": "the streaming engine has no served decode path for Inkling-2-Small: the Metal kernels cover the routed experts and layer 0's whole layer, but no serving graph exists, so the frozen reader reads 0.000 (the engine attempted the model and produced no token). The first blocked mechanism on the way to a 48-layer Metal forward is the cross-layer attention input.",
+      "attempts": [
+        {
+          "action": "added `inkling2_probe --metal-mix --layer N --tokens ...`: layer N's attention-input mix over the real block stack from `forward_upto(tokens, N)` (states = the pushed snapshots then the current residual stream), the learned `attn_res_query`, scale 1/sqrt(d), eps 1e-6, and the `attn_norm` that follows, all on Metal; first run on layer 1 (sliding, nq=1) over 8 tokens",
+          "rationale": "the reference builds every inverted attention input with `mix`; layer 0's whole layer and the layer-1 ffn mix are already on Metal, but the attn-res mix had only been exercised on constructed state sets, never on the real block stack with the learned query. That row is layer 1's first input and the first cross-layer mechanism a 48-layer Metal forward needs",
+          "predicted": {
+            "basis": "crates/ds4_metal/src/inkling2_forward.rs: `mix` per token builds states = the pushed snapshots then `cur`, RMS-normalises each with eps 1e-6 (no weight), scores with `attn_res_query` at 1/sqrt(4608), softmaxes and sums; layer 1 is sliding (1 % 6 != 0), so nq = 1 and the mixed row takes `blk.1.attn_norm`. The mix kernels (mix_weights/mix_apply) and the norm kernel (rms_norm_w_rows) exist and were exercised in round 21's 9-state synthetic set and the layer-1 ffn mix; this round points them at the real block stack",
+            "claim": "0.000: layer 1's attn-res mix over the real states matches mix_states at max |diff| <= 2e-5 and cosine >= 0.999999, the norm chain matches rms_norm_w with blk.1.attn_norm at max |diff| <= 4e-5 and cosine >= 0.999999, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the mix max |diff| > 2e-5 or cosine < 0.999999 -> the kernel misreads the real state set, the learned query, the scale or the eps",
+              "F2 the norm max |diff| > 4e-5 or cosine < 0.999999 -> the norm chain or blk.1.attn_norm is misread",
+              "F3 the probe refuses layer 1 (not sliding, query length != 4608) -> the model-shape reading is wrong",
+              "F4 the reader exits non-zero or prints anything but 0.000 -> serving changed classification, which this round did not intend"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "layer 1 attn-res mix over 2 real states (the layer-0 snapshot then the layer-0 output), 8 tokens, nq=1: max |diff| <= 2e-5, cosine >= 0.999999",
+              "W2": "the norm chain (GPU mixed rows through the RMS kernel vs rms_norm_w on the reference's mixed rows, blk.1.attn_norm): max |diff| <= 4e-5, cosine >= 0.999999",
+              "W3": "the frozen reader prints 0.000, exits 0, and its stderr still names 'the served path has no decode graph'"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "layer": 1,
+              "layer_kind": "sliding",
+              "tokens": "100,200,300,400,500,600,700,800",
+              "token_count": 8,
+              "states": 2,
+              "nq": 1,
+              "d": 4608,
+              "scale": "1/sqrt(4608)",
+              "mix_eps": 1e-06,
+              "mix_max_abs_diff": 0.00001097,
+              "mix_cosine": 1.0,
+              "mix_dispatch_s": 0.0021,
+              "norm_tensor": "blk.1.attn_norm.weight",
+              "norm_max_abs_diff": 0.00002193,
+              "norm_cosine": 1.0,
+              "norm_dispatch_s": 0.0004,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+            },
+            "observed_not_claimed": [
+              "the mix and norm kernels were already on Metal and exercised (round 21's 9-state synthetic set; the layer-1 ffn mix with two real states); what this round adds is the attn-res path on the real block stack with the learned blk.1.attn_res_query, which no prior witness touched",
+              "the CPU oracle is the reference's own mix_states on the reference's states, not an independent implementation; the forward's agreement with llama.cpp's logits is inherited from the earlier full-pass rounds, not re-measured here",
+              "one layer (1), 8 synthetic in-vocabulary token ids (any row exercises the same code), one query. A real 7-state block-stack layer (6, 12, ...) and a global layer's nq=3 split are not exercised",
+              "the dispatch times (0.0021 s and 0.0004 s) are single-dispatch probes, not a served rate; 8 tokens x 2 states is far below the 1024-token window",
+              "no served path; the KPI stays 0.000 and this round does not move it. W3 is a no-change witness",
+              "the stopped inkling2-stream ledger (24 attempts, rounds 16-24) is untouched; this contract is its residue with a fresh ledger"
+            ],
+            "realised": [
+              "W1: max |gpu-cpu| 1.097e-5 <= 2e-5 and cosine 1.000000000",
+              "W2: max |gpu-cpu| 2.193e-5 <= 4e-5 and cosine 1.000000000",
+              "W3: reader 0.000, exit 0, same load-refusal text",
+              "F1, F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 1
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    }
+  ]
+}

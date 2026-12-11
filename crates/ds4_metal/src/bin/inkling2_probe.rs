@@ -2187,6 +2187,215 @@ fn metal_q8_run(
     Ok(())
 }
 
+/// The first cross-layer mechanism on Metal: layer N's attention-input mix over
+/// the real block stack, and the norm that follows it. States are the pushed
+/// snapshots then the current residual stream - the reference's order. The mix
+/// itself is permutation invariant, but the order keeps the oracle comparable.
+fn metal_mix_run(
+    model: &ds4_metal::inkling2::InklingModel,
+    layer: usize,
+    tokens: &[u32],
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, ensure};
+    let s = model.shape();
+    let il = layer;
+    ensure!(
+        il >= 1 && il < s.n_layer as usize,
+        "this probe runs the attn-res mix on layer 1..={}",
+        s.n_layer as usize - 1
+    );
+    let d = s.d_embd as usize;
+    let n_tok = tokens.len();
+    ensure!((1..=64).contains(&n_tok), "this probe runs 1..=64 tokens");
+    let eps = s.rms_eps;
+    let mix_eps = 1e-6f32;
+    let nq = if s.is_global(il) { 3usize } else { 1usize };
+
+    let f32t = |name: &str| -> anyhow::Result<Vec<f32>> {
+        let (b, t, n) = model.shards().raw_handle(name)?;
+        ds4_engine::glm5_stream::dequant_blocks(t, b, n)
+    };
+    let r = ds4_metal::inkling2_forward::InklingRef::new(model);
+    let (cur, blocks) = r.forward_upto(tokens, il)?;
+    ensure!(cur.len() == n_tok, "reference cur {} != {n_tok}", cur.len());
+    let qry_name = format!("blk.{il}.attn_res_query.weight");
+    let qry = f32t(&qry_name)?;
+    ensure!(qry.len() == nq * d, "{qry_name}: {} != {nq} x {d}", qry.len());
+    let norm_name = format!("blk.{il}.attn_norm.weight");
+    let attn_norm = f32t(&norm_name)?;
+    ensure!(attn_norm.len() == d, "{norm_name}: {} != {d}", attn_norm.len());
+    let ns = blocks.len() + 1;
+    ensure!(ns <= 16, "the mix kernel takes at most 16 states, got {ns}");
+
+    let device = metal::Device::system_default().ok_or_else(|| anyhow!("no Metal device"))?;
+    let options = metal::CompileOptions::new();
+    let lib = device
+        .new_library_with_source(MATVEC_MSL, &options)
+        .map_err(|e| anyhow!("MSL compile failed: {e}"))?;
+    let shared = metal::MTLResourceOptions::StorageModeShared;
+    let queue = device.new_command_queue();
+    let pso = |name: &str| -> anyhow::Result<metal::ComputePipelineState> {
+        let f = lib
+            .get_function(name, None)
+            .map_err(|e| anyhow!("{name} lookup: {e}"))?;
+        device
+            .new_compute_pipeline_state_with_function(&f)
+            .map_err(|e| anyhow!("{name} pso: {e}"))
+    };
+    let mixw_pso = pso("mix_weights")?;
+    let mixa_pso = pso("mix_apply")?;
+    let rms_pso = pso("rms_norm_w_rows")?;
+    let f32_buf = |v: &[f32]| unsafe {
+        device.new_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
+    };
+    let read = |buf: &metal::BufferRef, n: usize| -> Vec<f32> {
+        unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, n) }.to_vec()
+    };
+    let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+        a.iter()
+            .zip(b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    };
+    let cosine = |a: &[f32], b: &[f32]| -> f64 {
+        let mut dot = 0.0f64;
+        let mut na = 0.0f64;
+        let mut nb = 0.0f64;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            dot += (x as f64) * (y as f64);
+            na += (x as f64) * (x as f64);
+            nb += (y as f64) * (y as f64);
+        }
+        dot / (na.sqrt() * nb.sqrt())
+    };
+    let run_groups = |pso: &metal::ComputePipelineState,
+                      setup: &dyn Fn(&metal::ComputeCommandEncoderRef),
+                      groups: usize,
+                      tg: usize|
+     -> f64 {
+        let cmd = queue.new_command_buffer();
+        let enc = cmd.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(pso);
+        setup(enc);
+        enc.dispatch_thread_groups(
+            metal::MTLSize::new(groups as u64, 1, 1),
+            metal::MTLSize::new(tg as u64, 1, 1),
+        );
+        enc.end_encoding();
+        let t0 = std::time::Instant::now();
+        cmd.commit();
+        cmd.wait_until_completed();
+        t0.elapsed().as_secs_f64()
+    };
+    let run = |pso: &metal::ComputePipelineState,
+               setup: &dyn Fn(&metal::ComputeCommandEncoderRef),
+               threads: usize|
+     -> f64 {
+        let tg = 256usize;
+        run_groups(pso, setup, (threads + tg - 1) / tg, tg)
+    };
+
+    let scale = 1.0f32 / (d as f32).sqrt();
+    let qb = f32_buf(&qry);
+    let nb = f32_buf(&attn_norm);
+    let ns_u = ns as u32;
+    let nq_u = nq as u32;
+    let du = d as u32;
+    let mut t_mix = 0.0f64;
+    let mut t_norm = 0.0f64;
+    let mut mix_gpu: Vec<f32> = Vec::with_capacity(n_tok * nq * d);
+    let mut mix_cpu: Vec<f32> = Vec::with_capacity(n_tok * nq * d);
+    let mut norm_gpu: Vec<f32> = Vec::with_capacity(n_tok * nq * d);
+    let mut norm_cpu: Vec<f32> = Vec::with_capacity(n_tok * nq * d);
+    for t in 0..n_tok {
+        let mut states: Vec<Vec<f32>> = Vec::with_capacity(ns);
+        for bl in &blocks {
+            states.push(bl[t].clone());
+        }
+        states.push(cur[t].clone());
+        let sf: Vec<f32> = states.iter().flatten().copied().collect();
+        let sb = f32_buf(&sf);
+        let wb = device.new_buffer((nq * ns * 4) as u64, shared);
+        let ib = device.new_buffer((nq * 4) as u64, shared);
+        let ob = device.new_buffer((nq * d * 4) as u64, shared);
+        t_mix = t_mix.max(run_groups(
+            &mixw_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&sb), 0);
+                enc.set_buffer(1, Some(&qb), 0);
+                enc.set_buffer(2, Some(&wb), 0);
+                enc.set_buffer(3, Some(&ib), 0);
+                enc.set_bytes(4, 4, &ns_u as *const u32 as *const _);
+                enc.set_bytes(5, 4, &nq_u as *const u32 as *const _);
+                enc.set_bytes(6, 4, &du as *const u32 as *const _);
+                enc.set_bytes(7, 4, &mix_eps as *const f32 as *const _);
+                enc.set_bytes(8, 4, &scale as *const f32 as *const _);
+            },
+            nq,
+            256,
+        ));
+        t_mix = t_mix.max(run(
+            &mixa_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&sb), 0);
+                enc.set_buffer(1, Some(&wb), 0);
+                enc.set_buffer(2, Some(&ib), 0);
+                enc.set_buffer(3, Some(&ob), 0);
+                enc.set_bytes(4, 4, &ns_u as *const u32 as *const _);
+                enc.set_bytes(5, 4, &nq_u as *const u32 as *const _);
+                enc.set_bytes(6, 4, &du as *const u32 as *const _);
+            },
+            nq * d,
+        ));
+        let mixed_gpu = read(&ob, nq * d);
+        let mixed_cpu = r.mix_states(&states, &qry, nq);
+
+        let xb = f32_buf(&mixed_gpu);
+        let nbuf = device.new_buffer((nq * d * 4) as u64, shared);
+        t_norm = t_norm.max(run_groups(
+            &rms_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&xb), 0);
+                enc.set_buffer(1, Some(&nb), 0);
+                enc.set_buffer(2, Some(&nbuf), 0);
+                enc.set_bytes(3, 4, &du as *const u32 as *const _);
+                enc.set_bytes(4, 4, &eps as *const f32 as *const _);
+            },
+            nq,
+            256,
+        ));
+        let normed_gpu = read(&nbuf, nq * d);
+
+        mix_gpu.extend_from_slice(&mixed_gpu);
+        for row in &mixed_cpu {
+            mix_cpu.extend_from_slice(row);
+            let mut v = row.clone();
+            ds4_metal::inkling2_forward::rms_norm_w(&mut v, &attn_norm, eps);
+            norm_cpu.extend_from_slice(&v);
+        }
+        norm_gpu.extend_from_slice(&normed_gpu);
+    }
+
+    let w1 = max_diff(&mix_gpu, &mix_cpu);
+    let w1c = cosine(&mix_gpu, &mix_cpu);
+    println!(
+        "mix        layer {il} ({}, nq {nq}), {n_tok} tok x {ns} states x {d}: max|gpu-cpu| {w1:.3e}, cosine {w1c:.9}, {t_mix:.4} s",
+        if nq == 1 { "sliding" } else { "global" }
+    );
+    ensure!(
+        w1 <= 2e-5 && w1c >= 0.999999,
+        "mix: max |diff| {w1:.3e} or cosine {w1c:.9} outside the port's bands"
+    );
+    let w2 = max_diff(&norm_gpu, &norm_cpu);
+    let w2c = cosine(&norm_gpu, &norm_cpu);
+    println!("mix norm   {norm_name}: max|gpu-cpu| {w2:.3e}, cosine {w2c:.9}, {t_norm:.4} s");
+    ensure!(
+        w2 <= 4e-5 && w2c >= 0.999999,
+        "norm: max |diff| {w2:.3e} or cosine {w2c:.9} outside the port's bands"
+    );
+    Ok(())
+}
+
 /// The row/tap attention mechanisms: the causal 4-tap convolution (static and
 /// dynamic taps), the Q/R scale-then-clip, and the V per-head RMS norm, all
 /// checked against the reference forward's own helpers on Layer 0's real
@@ -4549,6 +4758,7 @@ fn usage() -> ExitCode {
          [--metal-iq4 [--layer N --expert N]] [--metal-q6k [--layer N]] \
          [--metal-q8 [--layer N]] [--metal-q4k [--row N]] \
          [--metal-attn [--tokens ID[,ID...]]] \
+        [--metal-mix [--layer N --tokens ID[,ID...]]] \
          [--top N] [--logits-out PATH]"
     );
     ExitCode::from(2)
@@ -4571,6 +4781,7 @@ fn main() -> ExitCode {
     let mut metal_q8 = false;
     let mut metal_q4k = false;
     let mut metal_attn = false;
+    let mut metal_mix = false;
     let mut row: usize = 0;
     let mut layer: usize = 0;
     let mut expert: usize = 0;
@@ -4606,6 +4817,7 @@ fn main() -> ExitCode {
             "--metal-q8" => metal_q8 = true,
             "--metal-q4k" => metal_q4k = true,
             "--metal-attn" => metal_attn = true,
+            "--metal-mix" => metal_mix = true,
             "--row" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(n) => row = n,
                 None => {
@@ -4837,6 +5049,16 @@ fn main() -> ExitCode {
         let toks = tokens.clone().unwrap_or_else(|| vec![32269, 11, 156558]);
         if let Err(e) = metal_attn_run(&model, &toks) {
             eprintln!("metal attn debug failed: {e:#}");
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if metal_mix {
+        let toks = tokens
+            .clone()
+            .unwrap_or_else(|| vec![100, 200, 300, 400, 500, 600, 700, 800]);
+        if let Err(e) = metal_mix_run(&model, layer, &toks) {
+            eprintln!("metal mix debug failed: {e:#}");
             return ExitCode::from(2);
         }
         return ExitCode::SUCCESS;
