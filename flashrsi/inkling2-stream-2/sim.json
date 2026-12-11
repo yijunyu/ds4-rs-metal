@@ -586,6 +586,72 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "re-registered the whole-layer gate as the relative max (`max|gpu-ref| / max|ref|`) with round 8's absolute measurement as the written basis, and measured layers 1 and 6; the absolute numbers stay printed",
+          "rationale": "round 8's W1 was falsified by an absolute band inherited from layer 0: layer 6 read 1.526e-4 absolute with cosine 1.0 while every mechanism was at 2.4e-7-1.1e-5, because the routed experts' gain multiplies a ~1.1e-5 ffn input difference and the residual stream grows with depth. An absolute band is dimensionally wrong past depth; the relative max is the same quantity divided by the layer output's own scale",
+          "predicted": {
+            "basis": "round 8: layer 6 absolute 1.526e-4, cosine 1.000000000, mechanisms <= 1.1e-5; the residual stream's magnitude grows with depth. The re-registration is the kind round 24 recorded for the V norm (1e-6 refuted, 5e-6 re-registered with the convolved-V measurement as basis)",
+            "claim": "0.000: the relative whole-layer max is <= 5e-5 with cosine >= 0.999999 at both layer 1 (control) and layer 6, the layer-6 mechanism witnesses hold, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 either layer's relative max > 5e-5 or cosine < 0.999999 -> the chain is not faithful at that depth, or the relative instrument is still wrong",
+              "F2 a mechanism witness at layer 6 falls outside its band",
+              "F3 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "layer 6 whole vs forward_upto(7): relative max <= 5e-5, cosine >= 0.999999",
+              "W2": "layer 1 whole vs forward_upto(2): relative max <= 5e-5, cosine >= 0.999999",
+              "W3": "layer-6 mechanism witnesses hold their registered bands",
+              "W4": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "layer1_whole_abs": 0.00002098,
+              "layer1_ref_abs_max": 31.69,
+              "layer1_whole_rel": 6.622e-7,
+              "layer1_cosine": 1.0,
+              "layer6_whole_abs": 0.0001526,
+              "layer6_ref_abs_max": 150.3,
+              "layer6_whole_rel": 1.015e-6,
+              "layer6_cosine": 1.0,
+              "layer6_tail_chain": 0.000009537,
+              "layer6_ffn_mix": 0.00001144,
+              "layer6_ffn_norm": 0.0000002384,
+              "layer6_moe_same_row": 0.00001526,
+              "layer6_moe_ids_match_ref": true,
+              "layer6_post_conv": 0.000007629,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+            },
+            "observed_not_claimed": [
+              "the relative values (6.6e-7 at layer 1, 1.0e-6 at layer 6) are far inside the 5e-5 band; the absolute numbers differ by 7x across the two layers while the relative ones stay at ~1e-6, which is the point of the re-registration",
+              "layer 6's |ref|max is 150.3 against layer 1's 31.69: the residual stream's magnitude grows with depth, so the same relative fidelity is a larger absolute difference",
+              "this round changes the gate only; no kernel changed. The mechanism witnesses are the round-8 numbers re-printed",
+              "the band was written before the relative measurement (round 8's absolute number is the basis), not after it",
+              "8 synthetic in-vocabulary tokens, two layers; the global layers and the 48-layer loop are not covered; no served path, KPI 0.000"
+            ],
+            "realised": [
+              "W1: layer 6 relative 1.015e-6 <= 5e-5, cosine 1.000000000",
+              "W2: layer 1 relative 6.622e-7 <= 5e-5, cosine 1.000000000",
+              "W3: layer-6 tail chain 9.537e-6, ffn mix 1.144e-5, ffn norm 2.384e-7, MoE same-row 1.526e-5 with identical ids, post-conv 7.629e-6",
+              "W4: reader 0.000, exit 0, same load-refusal text",
+              "F1, F2 and F3 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 9
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

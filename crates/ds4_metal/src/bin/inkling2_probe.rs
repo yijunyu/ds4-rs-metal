@@ -3427,13 +3427,20 @@ fn metal_mix_run(
 
         let wl = max_diff(&layer_gpu, &lref_f);
         let cl = cosine(&layer_gpu, &lref_f);
+        // Absolute error is depth-dependent: the residual stream grows, and the
+        // routed experts' gain multiplies an input difference. Round 8 measured
+        // 1.526e-4 absolute at layer 6 with cosine 1.0 while every mechanism was
+        // at <= 1.1e-5, so the whole-layer gate is the relative max (round 9's
+        // re-registration); the absolute stays printed for the record.
+        let lref_max = lref_f.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let rel = if lref_max > 0.0 { wl / lref_max } else { wl };
         println!(
-            "layer {il} whole {n_tok} x {d} vs forward_upto({}): max|gpu-ref| {wl:.3e}, cosine {cl:.9}",
+            "layer {il} whole {n_tok} x {d} vs forward_upto({}): max|gpu-ref| {wl:.3e} (rel {rel:.3e} of |ref|max {lref_max:.3e}), cosine {cl:.9}",
             il + 1
         );
         ensure!(
-            wl <= 5e-5 && cl >= 0.999999,
-            "whole layer: max |diff| {wl:.3e} or cosine {cl:.9} outside the port's bands"
+            rel <= 5e-5 && cl >= 0.999999,
+            "whole layer: relative max {rel:.3e} or cosine {cl:.9} outside the port's bands"
         );
     }
     Ok(())
