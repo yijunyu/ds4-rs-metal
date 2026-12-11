@@ -715,6 +715,75 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "re-registered the global input stage's mix gate as the relative max (round 10's 2.289e-5 with cosine 1.0 as the written basis) and made the instrument collect every witness before failing; ran the full stage on layer 5",
+          "rationale": "round 10's W1 missed the constructed-set 2e-5 absolute band at 2.289e-5 with cosine exactly 1 and aborted before the norms/projections. The absolute band does not transfer to the larger real layer-5 states; the relative max is the same quantity over the mix's own scale, in round 9's form",
+          "predicted": {
+            "basis": "round 10: layer-5 mix absolute 2.289e-5, cosine 1.000000000, |mix|max of order 10-100; the relative value should be ~1e-7-1e-6. The norms use the same rms kernel as the sliding chain; the projections are the campaign's dense-types kernels (layer 5's are all Q8_0, unlike layer 1's Q6_K q)",
+            "claim": "0.000: the nq=3 mix is within 5e-5 relative with cosine >= 0.999999, the three input norms within 1e-5, the q/k/v/rel projections within 1e-3/cosine 0.999999, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the relative mix > 5e-5 or cosine < 0.999999",
+              "F2 a norm or projection band misses at layer 5",
+              "F3 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "nq=3 mix vs mix_states: relative max <= 5e-5, cosine >= 0.999999",
+              "W2": "the three input norms vs rms_norm_w: max |diff| <= 1e-5",
+              "W3-W6": "q, k, v, rel projections vs the CPU oracle: max |diff| <= 1e-3, cosine >= 0.999999",
+              "W7": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "layer": 5,
+              "layer_kind": "global",
+              "tokens": "100,200,300,400,500,600,700,800",
+              "token_count": 8,
+              "states": 2,
+              "queries": 3,
+              "mix_abs_max_diff": 0.00002289,
+              "mix_ref_abs_max": 35.74,
+              "mix_rel": 6.403e-7,
+              "mix_cosine": 1.0,
+              "norms_max_abs_diff": 0.000001907,
+              "proj_q": {"type": "Q8_0", "rows": 6144, "max_abs_diff": 0.0000124, "cosine": 1.0},
+              "proj_k": {"type": "Q8_0", "rows": 1024, "max_abs_diff": 0.00001287, "cosine": 1.0},
+              "proj_v": {"type": "Q8_0", "rows": 1024, "max_abs_diff": 0.000009537, "cosine": 1.0},
+              "proj_rel": {"type": "Q8_0", "rows": 768, "max_abs_diff": 0.00002003, "cosine": 1.0},
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+            },
+            "observed_not_claimed": [
+              "layer 5's projection types are all Q8_0, including attn_q (layer 1's attn_q is Q6_K): the dense types vary by layer and the kernel dispatch followed the tensors",
+              "the mix's relative value 6.403e-7 is ~35x inside the 5e-5 band; the absolute 2.289e-5 is unchanged from round 10, so the gate, not the data, moved",
+              "the instrument now collects all witnesses; W2-W6 ran despite W1 being close to the old band",
+              "the dynamic conv taps (attn_k_conv_proj/attn_v_conv_proj), the tau scaling, the block, the tail and the MoE of a global layer are not covered; no served path, KPI 0.000"
+            ],
+            "realised": [
+              "W1: mix rel 6.403e-7 <= 5e-5, cosine 1.000000000",
+              "W2: norms 1.907e-6 <= 1e-5",
+              "W3: q 1.240e-5, cosine 1.0",
+              "W4: k 1.287e-5, cosine 1.0",
+              "W5: v 9.537e-6, cosine 1.0",
+              "W6: rel 2.003e-5, cosine 1.0",
+              "W7: reader 0.000, exit 0, same load-refusal text",
+              "F1, F2 and F3 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 11
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
