@@ -784,6 +784,70 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "extended `--global-in` with the full-attention layers' input-dependent convolution: the K/V taps projected from the normed rows (attn_k_conv_proj/attn_v_conv_proj, 32 values per token), and the dynamic K/V convolution over the projected rows with the 1/sqrt(2*4+1) scale, on layer 5",
+          "rationale": "round 11 closed the global input front end; the reference convolved K/V are produced by the static 4-tap kernel plus taps projected from the same normed rows, and every downstream score depends on the convolved K/V. The kernel is the one layer 0 registered on synthetic taps; this round points it at layer 5's real tensors and rows",
+          "predicted": {
+            "basis": "llama.cpp src/models/inkling2.cpp: Kcur = convolve(wk(inputs[1]), attn_k_conv, attn_k_conv_proj*inputs[1]); Vcur the same from inputs[2]; the dynamic branch adds tap(lag,h)*cur[t-lag] and scales by 1/sqrt(2*n_conv+1). The taps vector is lag + n_conv*h per token. Layer-0 bands: taps 1e-3/cosine, dynamic conv 1e-4. The tensors are {n_embd, n_conv*n_head_kv} F32 (32 rows x 4608)",
+            "claim": "0.000: the K and V taps match the CPU dot at <= 1e-3/cosine 0.999999, the dynamic K and V convolutions match the reference's own convolve with the GPU taps at <= 1e-4, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 a tap or convolution band miss -> the dynamic branch or a layer-5 tensor is misread",
+              "F2 the conv-proj tensors are missing or not F32",
+              "F3 the layer is not global",
+              "F4 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "K taps (attn_k_conv_proj x normed k rows, 32 per token) vs the CPU dot: max |diff| <= 1e-3, cosine >= 0.999999",
+              "W2": "V taps the same",
+              "W3": "dynamic K convolution vs convolve(..., Some(taps), ...): max |diff| <= 1e-4",
+              "W4": "dynamic V convolution the same",
+              "W5": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "layer": 5,
+              "tokens": "100,200,300,400,500,600,700,800",
+              "token_count": 8,
+              "taps_per_token": 32,
+              "k_taps_max_abs_diff": 0.000001431,
+              "v_taps_max_abs_diff": 0.000001431,
+              "taps_cosine": 1.0,
+              "k_dynconv_max_abs_diff": 0.000003815,
+              "v_dynconv_max_abs_diff": 0.000001907,
+              "dynconv_cosine": 1.0,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+            },
+            "observed_not_claimed": [
+              "the taps match at 4.8e-7-1.4e-6 and the dynamic convolutions at 1.9e-6-3.8e-6, both cosine 1.0: the dynamic branch composes the static taps and the projected taps exactly as the reference",
+              "the conv oracle consumes the GPU taps, so the convolution witness isolates the conv kernel; the taps have their own witness",
+              "the 8-token set has a zero conv past and a trivial attention mask; the tau scaling, the scores, the block, the tail and the MoE of a global layer remain round 13's subject with the whole-layer witness",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: K taps 1.431e-6 <= 1e-3, cosine 1.0",
+              "W2: V taps 1.431e-6 <= 1e-3, cosine 1.0",
+              "W3: dynamic K conv 3.815e-6 <= 1e-4, cosine 1.0",
+              "W4: dynamic V conv 1.907e-6 <= 1e-4, cosine 1.0",
+              "W5: reader 0.000, exit 0, same load-refusal text",
+              "F1, F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

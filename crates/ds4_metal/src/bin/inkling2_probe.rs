@@ -2446,6 +2446,7 @@ fn metal_global_in_run(
         fails.push(format!("norms: max |diff| {w2:.3e} > 1e-5"));
     }
 
+    let mut proj_store: Vec<(&str, Vec<f32>)> = Vec::new();
     for (suffix, rows, jrow) in [
         ("attn_q.weight", dq, 0usize),
         ("attn_k.weight", dkv, 1usize),
@@ -2514,6 +2515,131 @@ fn metal_global_in_run(
         if !(w <= 1e-3 && c >= 0.999999) {
             fails.push(format!(
                 "{name}: max |diff| {w:.3e} or cosine {c:.9} outside the port's bands"
+            ));
+        }
+        proj_store.push((suffix, gpu_all));
+    }
+
+    // ---- The input-dependent K/V convolution: the taps projected from the
+    // normed rows, and the dynamic branch over the projected K/V.
+    let kk = s.shortconv_kernel as usize;
+    let n_kv = s.n_head_kv as usize;
+    let hd = s.key_len as usize;
+    let n_tap = kk * n_kv;
+    let conv_pso = pso("conv_taps_dynamic")?;
+    let router_pso = pso("router_matvec_f32")?;
+    let scale_dyn = 1.0f32 / ((2 * kk) as f32 + 1.0).sqrt();
+    let rows_of = |suffix: &str| -> Vec<Vec<f32>> {
+        let flat = proj_store
+            .iter()
+            .find(|(name, _)| *name == suffix)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        let width = if suffix == "attn_q.weight" { dq } else { dkv };
+        flat.chunks_exact(width).map(|c| c.to_vec()).collect()
+    };
+    let normed_of = |j: usize| -> Vec<Vec<f32>> {
+        (0..n_tok)
+            .map(|t| norm_gpu[(t * nq + j) * d..(t * nq + j + 1) * d].to_vec())
+            .collect()
+    };
+    for (tag, j, proj_suffix, conv_suffix) in [
+        ("k", 1usize, "attn_k_conv_proj.weight", "attn_k_conv.weight"),
+        ("v", 2usize, "attn_v_conv_proj.weight", "attn_v_conv.weight"),
+    ] {
+        let pname = format!("blk.{il}.{proj_suffix}");
+        let (pb, pt, pn) = model.shards().raw_handle(&pname)?;
+        ensure!(pn == n_tap * d, "{pname}: {pn} != {n_tap}x{d}");
+        ensure!(
+            matches!(pt, ds4_engine::gguf::GgmlType::F32),
+            "{pname} is {pt:?}; this chain needs F32"
+        );
+        let pwv = ds4_engine::glm5_stream::dequant_blocks(pt, pb, pn)?;
+        let pwbuf = f32_buf(&pwv);
+        let nrows_u = n_tap as u32;
+        let ncols_u = d as u32;
+        let normed = normed_of(j);
+        let mut taps_gpu: Vec<Vec<f32>> = Vec::with_capacity(n_tok);
+        for t in 0..n_tok {
+            let xb = f32_buf(&normed[t]);
+            let ob = device.new_buffer((n_tap * 4) as u64, shared);
+            run(
+                &router_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&pwbuf), 0);
+                    enc.set_buffer(1, Some(&xb), 0);
+                    enc.set_buffer(2, Some(&ob), 0);
+                    enc.set_bytes(3, 4, &nrows_u as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &ncols_u as *const u32 as *const _);
+                },
+                n_tap,
+            );
+            let got = read(&ob, n_tap);
+            let mut cpu = Vec::with_capacity(n_tap);
+            for r_ in 0..n_tap {
+                let row = &pwv[r_ * d..(r_ + 1) * d];
+                let mut acc = 0.0f32;
+                for i in 0..d {
+                    acc += row[i] * normed[t][i];
+                }
+                cpu.push(acc);
+            }
+            let w = max_diff(&got, &cpu);
+            let c = cosine(&got, &cpu);
+            println!(
+                "glob taps  {tag} layer {il} tok {t}: {n_tap} taps: max|gpu-cpu| {w:.3e}, cosine {c:.9}"
+            );
+            if !(w <= 1e-3 && c >= 0.999999) {
+                fails.push(format!(
+                    "{pname} tok {t}: max |diff| {w:.3e} or cosine {c:.9} outside the port's bands"
+                ));
+            }
+            taps_gpu.push(got);
+        }
+
+        let cname = format!("blk.{il}.{conv_suffix}");
+        let cw = f32t(&cname)?;
+        ensure!(cw.len() == kk * dkv, "{cname}: {} != {kk}*{dkv}", cw.len());
+        let xrows = rows_of(if tag == "k" { "attn_k.weight" } else { "attn_v.weight" });
+        ensure!(xrows.len() == n_tok, "{cname}: {} rows != {n_tok}", xrows.len());
+        let xflat: Vec<f32> = xrows.iter().flatten().copied().collect();
+        let dflat: Vec<f32> = taps_gpu.iter().flatten().copied().collect();
+        let xb = f32_buf(&xflat);
+        let wb = f32_buf(&cw);
+        let db = f32_buf(&dflat);
+        let ob = device.new_buffer((xflat.len() * 4) as u64, shared);
+        let nt = n_tok as u32;
+        let ch = dkv as u32;
+        let ku = kk as u32;
+        let nkvu = n_kv as u32;
+        let hdu = hd as u32;
+        run(
+            &conv_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&xb), 0);
+                enc.set_buffer(1, Some(&wb), 0);
+                enc.set_buffer(2, Some(&db), 0);
+                enc.set_buffer(3, Some(&ob), 0);
+                enc.set_bytes(4, 4, &nt as *const u32 as *const _);
+                enc.set_bytes(5, 4, &ch as *const u32 as *const _);
+                enc.set_bytes(6, 4, &ku as *const u32 as *const _);
+                enc.set_bytes(7, 4, &nkvu as *const u32 as *const _);
+                enc.set_bytes(8, 4, &hdu as *const u32 as *const _);
+                enc.set_bytes(9, 4, &scale_dyn as *const f32 as *const _);
+            },
+            n_tok * dkv,
+        );
+        let got = read(&ob, xflat.len());
+        let cpu_rows = r.convolve(&xrows, &cname, Some(&taps_gpu), dkv)?;
+        let cpu_flat: Vec<f32> = cpu_rows.iter().flatten().copied().collect();
+        let w = max_diff(&got, &cpu_flat);
+        let c = cosine(&got, &cpu_flat);
+        println!(
+            "glob dynconv {tag} layer {il}: {n_tok} x {dkv}, {kk} taps + {n_tap} dynamic: max|gpu-cpu| {w:.3e}, cosine {c:.9}"
+        );
+        if !(w <= 1e-4 && c >= 0.999999) {
+            fails.push(format!(
+                "{cname}: max |diff| {w:.3e} or cosine {c:.9} outside the port's bands"
             ));
         }
     }
