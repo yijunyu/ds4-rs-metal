@@ -1412,6 +1412,7 @@ fn metal_ffn_run(
 fn metal_moe_run(
     model: &ds4_metal::inkling2::InklingModel,
     layer: usize,
+    tokens: &[u32],
 ) -> anyhow::Result<()> {
     use anyhow::{anyhow, ensure};
     let s = model.shape();
@@ -1445,7 +1446,38 @@ fn metal_moe_run(
         ),
         "{router_name} is {rt:?}; this path needs F32 or IQ2_XXS"
     );
-    let x: Vec<f32> = (0..d).map(|i| (i as f32 * 0.017).sin()).collect();
+    // Layer N's own ffn input through the reference's public helpers: states
+    // are the block stack then the current residual stream, mixed with the one
+    // learned ffn query and normed by ffn_norm. Layer 0 keeps the synthetic
+    // row; its ffn input needs the layer's attention half, which the whole-
+    // layer witness already covers.
+    let x: Vec<f32> = if layer == 0 {
+        (0..d).map(|i| (i as f32 * 0.017).sin()).collect()
+    } else {
+        ensure!(
+            !tokens.is_empty(),
+            "--metal-moe needs --tokens for a real ffn row"
+        );
+        let fw = ds4_metal::inkling2_forward::InklingRef::new(model);
+        let (cur, blocks) = fw.forward_upto(tokens, layer)?;
+        let f32t = |name: &str| -> anyhow::Result<Vec<f32>> {
+            let (b, t, n) = model.shards().raw_handle(name)?;
+            ds4_engine::glm5_stream::dequant_blocks(t, b, n)
+        };
+        let fq = f32t(&format!("blk.{layer}.ffn_res_query.weight"))?;
+        let ffn_norm = f32t(&format!("blk.{layer}.ffn_norm.weight"))?;
+        ensure!(fq.len() == d, "ffn_res_query: {} != {d}", fq.len());
+        ensure!(ffn_norm.len() == d, "ffn_norm: {} != {d}", ffn_norm.len());
+        let mut states: Vec<Vec<f32>> = Vec::with_capacity(blocks.len() + 1);
+        for b in &blocks {
+            states.push(b[0].clone());
+        }
+        states.push(cur[0].clone());
+        let mixed = fw.mix_states(&states, &fq, 1);
+        let mut x = mixed[0].clone();
+        ds4_metal::inkling2_forward::rms_norm_w(&mut x, &ffn_norm, s.rms_eps);
+        x
+    };
     let sigmoid = |v: f32| 1.0f32 / (1.0f32 + (-v).exp());
 
     let t0 = std::time::Instant::now();
@@ -5632,7 +5664,10 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if metal_moe {
-        if let Err(e) = metal_moe_run(&model, layer) {
+        let toks = tokens
+            .clone()
+            .unwrap_or_else(|| vec![100, 200, 300, 400, 500, 600, 700, 800]);
+        if let Err(e) = metal_moe_run(&model, layer, &toks) {
             eprintln!("metal moe failed: {e:#}");
             return ExitCode::from(2);
         }

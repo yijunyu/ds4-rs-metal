@@ -321,6 +321,72 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "`inkling2_probe --metal-moe --layer N --tokens ...` now feeds the routed MoE layer N's own ffn input, built through the reference's public helpers (`forward_upto(N)`, `mix_states` with the one learned `ffn_res_query`, `rms_norm_w` with `ffn_norm`), instead of the synthetic sin(0.017 i) row; first run on layer 1",
+          "rationale": "the MoE kernel and selection were verified at layer 0 on a synthetic row; the layer-1 experts are the census's IQ2_XXS/IQ3_XXS pair, and a 48-layer Metal forward routes real rows through these kernels. This is the first routed MoE on a real ffn row and on layer 1's expert tensors",
+          "predicted": {
+            "basis": "crates/ds4_metal/src/inkling2_forward.rs: the ffn mix is one query (nq=1) over states = the block stack then cur, normed at 1e-6, then ffn_norm. Layer 1 does not push a snapshot (1 % 6 != 0), so states = the layer-0 snapshot + the layer-1 residual stream. metal_moe_run's registered bands: router <= 1e-5, weighted MoE <= 1e-3/cosine 0.999999. Layer-1 types: router F32 or IQ2_XXS, gate/up IQ2_XXS, down IQ2_XXS or IQ3_XXS",
+            "claim": "0.000: on layer 1's real ffn row the router logits match at <= 1e-5, the GPU-logit top-8 equals the CPU-logit top-8, the weighted 8-expert MoE matches the CPU oracle at <= 1e-3 and cosine >= 0.999999, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the router type is neither F32 nor IQ2_XXS, or a gate/up/down type is outside the kernel's support -> the census is wrong",
+              "F2 the router band or the MoE band is missed -> the kernel misreads the real row or the layer-1 experts",
+              "F3 the selection differs between CPU and GPU logits -> the top-k/bias rule is misread",
+              "F4 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "router logits on layer 1's real ffn row (first of 8 tokens) vs the CPU dot: max |diff| <= 1e-5",
+              "W2": "GPU-logit top-8 ids (and order) equal the CPU-logit selection, including exp_probs_b",
+              "W3": "weighted 8-expert MoE (SITU, gate/up IQ2_XXS, down IQ2_XXS/IQ3_XXS) vs the CPU oracle: max |diff| <= 1e-3, cosine >= 0.999999",
+              "W4": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "layer": 1,
+              "tokens": "100,200,300,400,500,600,700,800",
+              "row": "first token's ffn input",
+              "router_type": "F32",
+              "router_rows": 384,
+              "top_k": 8,
+              "router_max_abs_diff": 0.0000009537,
+              "selection_ids": [35, 338, 298, 94, 236, 38, 72, 192],
+              "selection_equal": true,
+              "moe_max_abs_diff": 0.000003457,
+              "moe_cosine": 1.0,
+              "moe_cpu_s": 0.885,
+              "moe_gpu_s": 0.023,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+            },
+            "observed_not_claimed": [
+              "the gate/up type is ensured IQ2_XXS and the down is ensured within {IQ2_XXS, IQ3_XXS}; the exact down type was not re-printed, so the census's IQ3_XXS for layers 0-39 is inherited, not re-measured",
+              "the ffn input is built by the reference's helpers, not by the GPU chain (rounds 1-4); this isolates the MoE on a real row rather than chaining the round-4 output",
+              "one token (the first of 8) and one layer; the ffn mix/norm, the ffn post-conv and the residual are not GPU witnesses this round, and the whole layer is not compared",
+              "the router oracle is the CPU dot on the same row, so llama.cpp agreement is inherited from the forward's full-pass rounds",
+              "the CPU/gpu times (0.885 s / 0.023 s) include the CPU oracle for 8 experts on one token, not a served rate; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: router 9.537e-7 <= 1e-5",
+              "W2: ids equal, same order [35, 338, 298, 94, 236, 38, 72, 192]",
+              "W3: MoE 3.457e-6 <= 1e-3, cosine 1.000000000",
+              "W4: reader 0.000, exit 0, same load-refusal text",
+              "F1, F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 5
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
