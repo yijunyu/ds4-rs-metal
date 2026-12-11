@@ -629,6 +629,17 @@ kernel void vnorm_heads(device const float* x [[buffer(0)]],
     }
 }
 
+// The attention tail's gate: x[i] *= sigmoid(gate[i]), in place.
+kernel void sigmoid_mul(device const float* gate [[buffer(0)]],
+                        device float* x [[buffer(1)]],
+                        constant uint& n [[buffer(2)]],
+                        uint gid [[thread_position_in_grid]]) {
+    if (gid >= n) {
+        return;
+    }
+    x[gid] *= 1.0f / (1.0f + exp(-gate[gid]));
+}
+
 // Scores for the attention block: (q.k)/sqrt(hd) + dot(rel_bias[age], r).
 // Entries outside the causal range or the sliding window stay 0.
 kernel void attn_scores(device const float* q [[buffer(0)]],
@@ -2251,6 +2262,8 @@ fn metal_attn_run(
     let vnorm_pso = pso("vnorm_heads")?;
     let scores_pso = pso("attn_scores")?;
     let sink_pso = pso("attn_sink_sum")?;
+    let q6k_pso = pso("dense_matvec_q6k")?;
+    let sig_pso = pso("sigmoid_mul")?;
     let f32_buf = |v: &[f32]| unsafe {
         device.new_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
     };
@@ -2581,6 +2594,204 @@ fn metal_attn_run(
     ensure!(
         t_scores <= 0.005 && t_sink_cpu <= 0.005 && t_chain <= 0.005,
         "dispatch over 0.005 s: scores {t_scores:.4}, sink {t_sink_cpu:.4}, chain {t_chain:.4}"
+    );
+
+    // W6: the attention tail - gate (Q6_K matvec + sigmoid), output
+    // projection (Q6_K in the transposed orientation) and the 4,608-channel
+    // post-convolution - ending in the reference's `attention_tail`.
+    let gate_name = "blk.0.attn_gate.weight";
+    let (gate_bytes, gate_tt, gate_n) = model.shards().raw_handle(gate_name)?;
+    println!(
+        "tail type  {gate_name}: {gate_tt:?}, {gate_n} values, {} B",
+        gate_bytes.len()
+    );
+    ensure!(
+        matches!(gate_tt, ds4_engine::gguf::GgmlType::Q6_K),
+        "{gate_name} is {gate_tt:?}; the tail port expects Q6_K"
+    );
+    ensure!(gate_n == dq * d, "{gate_name}: {gate_n} != {dq} x {d}");
+    let gate_bpr = d / 256;
+    ensure!(
+        gate_bytes.len() == dq * gate_bpr * 210,
+        "{gate_name}: {} B is not {dq} x {gate_bpr} blocks x 210",
+        gate_bytes.len()
+    );
+    let wo_name = "blk.0.attn_output.weight";
+    let (wo_bytes, wo_tt, wo_n) = model.shards().raw_handle(wo_name)?;
+    println!(
+        "tail type  {wo_name}: {wo_tt:?}, {wo_n} values, {} B",
+        wo_bytes.len()
+    );
+    ensure!(
+        matches!(wo_tt, ds4_engine::gguf::GgmlType::Q6_K),
+        "{wo_name} is {wo_tt:?}; the tail port expects Q6_K"
+    );
+    ensure!(wo_n == d * dq, "{wo_name}: {wo_n} != {d} x {dq}");
+    ensure!(dq % 256 == 0, "d_q {dq} is not a whole number of Q6_K blocks");
+    let wo_bpr = dq / 256;
+    ensure!(
+        wo_bytes.len() == d * wo_bpr * 210,
+        "{wo_name}: {} B is not {d} x {wo_bpr} blocks x 210",
+        wo_bytes.len()
+    );
+
+    let attn_rows = read(&attn_b, attn_n);
+    let gated_buf = unsafe {
+        device.new_buffer_with_data(
+            attn_rows.as_ptr() as *const _,
+            (attn_n * 4) as u64,
+            shared,
+        )
+    };
+    let gate_buf = device.new_buffer((dq * 4) as u64, shared);
+    let gate_bytes_buf = unsafe {
+        device.new_buffer_with_data(
+            gate_bytes.as_ptr() as *const _,
+            gate_bytes.len() as u64,
+            shared,
+        )
+    };
+    let dq_u = dq as u32;
+    let gate_bpr_u = gate_bpr as u32;
+    let mut gate_max_t = 0.0f64;
+    for t in 0..n_tok {
+        let xb = f32_buf(&in_q[t]);
+        let dt = run(
+            &q6k_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&gate_bytes_buf), 0);
+                enc.set_buffer(1, Some(&xb), 0);
+                enc.set_buffer(2, Some(&gate_buf), 0);
+                enc.set_bytes(3, 4, &dq_u as *const u32 as *const _);
+                enc.set_bytes(4, 4, &gate_bpr_u as *const u32 as *const _);
+            },
+            dq,
+        );
+        gate_max_t = gate_max_t.max(dt);
+        run(
+            &sig_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&gate_buf), 0);
+                enc.set_buffer(1, Some(&gated_buf), (t * dq * 4) as u64);
+                enc.set_bytes(2, 4, &dq_u as *const u32 as *const _);
+            },
+            dq,
+        );
+    }
+    let gate_w = f32t(gate_name)?;
+    ensure!(gate_w.len() == dq * d, "{gate_name}: {} != {dq}x{d}", gate_w.len());
+    let mut gated_cpu = Vec::with_capacity(attn_n);
+    for t in 0..n_tok {
+        for r in 0..dq {
+            let row = &gate_w[r * d..(r + 1) * d];
+            let mut acc = 0.0f32;
+            for i in 0..d {
+                acc += row[i] * in_q[t][i];
+            }
+            let g = 1.0f32 / (1.0 + (-acc).exp());
+            gated_cpu.push(attn_rows[t * dq + r] * g);
+        }
+    }
+    let gated_gpu = read(&gated_buf, attn_n);
+    let w1 = max_diff(&gated_gpu, &gated_cpu);
+    println!("tail gate  {n_tok} x {dq}: max|gpu-cpu| {w1:.3e}, {gate_max_t:.4} s/dispatch");
+    ensure!(w1 <= 2e-5, "gate: max |diff| {w1:.3e} > 2e-5");
+
+    let proj_buf = device.new_buffer((n_tok * d * 4) as u64, shared);
+    let wo_bytes_buf = unsafe {
+        device.new_buffer_with_data(
+            wo_bytes.as_ptr() as *const _,
+            wo_bytes.len() as u64,
+            shared,
+        )
+    };
+    let d_u = d as u32;
+    let wo_bpr_u = wo_bpr as u32;
+    let mut proj_max_t = 0.0f64;
+    for t in 0..n_tok {
+        let dt = run(
+            &q6k_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&wo_bytes_buf), 0);
+                enc.set_buffer(1, Some(&gated_buf), (t * dq * 4) as u64);
+                enc.set_buffer(2, Some(&proj_buf), (t * d * 4) as u64);
+                enc.set_bytes(3, 4, &d_u as *const u32 as *const _);
+                enc.set_bytes(4, 4, &wo_bpr_u as *const u32 as *const _);
+            },
+            d,
+        );
+        proj_max_t = proj_max_t.max(dt);
+    }
+    let wo_w = f32t(wo_name)?;
+    ensure!(wo_w.len() == d * dq, "{wo_name}: {} != {d}x{dq}", wo_w.len());
+    let mut proj_cpu = Vec::with_capacity(n_tok * d);
+    for t in 0..n_tok {
+        for r in 0..d {
+            let row = &wo_w[r * dq..(r + 1) * dq];
+            let x = &gated_gpu[t * dq..(t + 1) * dq];
+            let mut acc = 0.0f32;
+            for i in 0..dq {
+                acc += row[i] * x[i];
+            }
+            proj_cpu.push(acc);
+        }
+    }
+    let proj_gpu = read(&proj_buf, n_tok * d);
+    let w2 = max_diff(&proj_gpu, &proj_cpu);
+    let w2c = cosine(&proj_gpu, &proj_cpu);
+    println!(
+        "tail proj  {n_tok} x {d} (cols {dq}, {wo_bpr} blocks): max|gpu-cpu| {w2:.3e}, cosine {w2c:.9}, {proj_max_t:.4} s/dispatch"
+    );
+    ensure!(
+        w2 <= 2e-5 && w2c >= 0.999999,
+        "projection: max |diff| {w2:.3e} or cosine {w2c:.9} outside the port's bands"
+    );
+
+    // W3: the 4,608-channel post-convolution, on the GPU projection output so
+    // the check isolates the convolution.
+    let proj_vec: Vec<Vec<f32>> = proj_gpu.chunks_exact(d).map(|c| c.to_vec()).collect();
+    let conv_cpu = r.convolve(&proj_vec, "blk.0.attn_post_conv.weight", None, d)?;
+    let conv_w = f32t("blk.0.attn_post_conv.weight")?;
+    ensure!(conv_w.len() == k * d, "attn_post_conv: {} != {}*{d}", conv_w.len(), k);
+    let proj_ref = f32_buf(&proj_gpu);
+    let conv_wb = f32_buf(&conv_w);
+    let conv_buf = device.new_buffer((n_tok * d * 4) as u64, shared);
+    let chd = d as u32;
+    let kk = k as u32;
+    let conv_scale = 1.0f32 / ((k as f32) + 1.0).sqrt();
+    let t_conv = run(
+        &conv_pso,
+        &|enc| {
+            enc.set_buffer(0, Some(&proj_ref), 0);
+            enc.set_buffer(1, Some(&conv_wb), 0);
+            enc.set_buffer(2, Some(&conv_buf), 0);
+            enc.set_bytes(3, 4, &nt as *const u32 as *const _);
+            enc.set_bytes(4, 4, &chd as *const u32 as *const _);
+            enc.set_bytes(5, 4, &kk as *const u32 as *const _);
+            enc.set_bytes(6, 4, &conv_scale as *const f32 as *const _);
+        },
+        n_tok * d,
+    );
+    let conv_gpu = read(&conv_buf, n_tok * d);
+    let conv_cpu_f: Vec<f32> = conv_cpu.iter().flatten().copied().collect();
+    let w3 = max_diff(&conv_gpu, &conv_cpu_f);
+    println!("tail conv  {n_tok} x {d} channels, {k} taps: max|gpu-cpu| {w3:.3e}, {t_conv:.4} s");
+    ensure!(w3 <= 1e-5, "post-conv: max |diff| {w3:.3e} > 1e-5");
+
+    // W4: the whole tail against the reference's own `attention_tail`.
+    let attn_vec: Vec<Vec<f32>> = attn_rows.chunks_exact(dq).map(|c| c.to_vec()).collect();
+    let tail_cpu = r.attention_tail(0, &attn_vec, &in_q)?;
+    let tail_cpu_f: Vec<f32> = tail_cpu.iter().flatten().copied().collect();
+    let w4 = max_diff(&conv_gpu, &tail_cpu_f);
+    let w4c = cosine(&conv_gpu, &tail_cpu_f);
+    println!("tail chain {n_tok} x {d}: max|gpu-cpu| {w4:.3e}, cosine {w4c:.9}");
+    ensure!(
+        w4 <= 1e-4 && w4c >= 0.999999,
+        "tail chain: max |diff| {w4:.3e} or cosine {w4c:.9} outside the port's bands"
+    );
+    ensure!(
+        gate_max_t <= 0.010 && proj_max_t <= 0.010,
+        "tail dispatch over 0.010 s: gate {gate_max_t:.4}, projection {proj_max_t:.4}"
     );
 
     Ok(())

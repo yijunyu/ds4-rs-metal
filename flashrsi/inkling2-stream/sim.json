@@ -1479,6 +1479,97 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "extracted the reference attention tail into InklingRef::attention_tail (forward now calls it), added the sigmoid_mul Metal kernel, and extended inkling2_probe --metal-attn to chain the gate Q6_K matvec, the transposed 4,608x6,144 output projection and the 4,608-channel post-conv from round 19's GPU attention rows",
+          "rationale": "after round 19 the attention block is on Metal; the tail is the remaining dense path of a layer before the residual, and it exercises the Q6_K matvec in the transposed orientation (24-block rows) that the LM head and attn_output share",
+          "predicted": {
+            "basis": "round 19 already carries layer 0's GPU attention rows; attn_gate and attn_output are Q6_K (round 16's type census), the Q6_K matvec kernel is round-16 validated, and the 4-tap convolution kernel is round-18 validated at 1,024 channels",
+            "claim": "0.000 unchanged: the attention tail (sigmoid output gate, Q6_K output projection in the transposed orientation, 4,608-channel post-convolution) reproduces the reference attention_tail within its named bands, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 gate mismatch above 2e-5 (sigmoid kernel or gate row orientation)",
+              "F2 projection mismatch above 2e-5 (24-block row or transposed orientation)",
+              "F3 convolution mismatch above 1e-5 (4,608-channel indexing)",
+              "F4 tail chain above 1e-4 with W1-W3 realised (layout or ordering interaction)",
+              "F5 a dispatch above 0.010 s",
+              "F6 the served KPI moves"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "gate step matches the dequantise-then-dot oracle at <= 2e-5 over 3x6,144",
+              "W2": "output projection matches at <= 2e-5, cosine >= 0.999999",
+              "W3": "4,608-channel post-conv matches InklingRef::convolve at <= 1e-5",
+              "W4": "the whole tail vs attention_tail at <= 1e-4, cosine >= 0.999999",
+              "W5": "gate and projection dispatches each <= 0.010 s",
+              "W6": "no served change: reader not re-run, kpi null, KPI stays 0.000"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "bytes_each": 23224320,
+              "gate_dispatch_s": 0.0093,
+              "gate_max_abs_diff": 1.311e-6,
+              "layer": 0,
+              "post_conv": {
+                "channels": 4608,
+                "dispatch_s": 0.0008,
+                "max_abs_diff": 4.768e-7,
+                "taps": 4
+              },
+              "projection": {
+                "blocks_per_row": 24,
+                "cols": 6144,
+                "cosine": 1.0,
+                "dispatch_s": 0.0025,
+                "max_abs_diff": 2.861e-6
+              },
+              "reader_outcome": "not re-run; the served arm is unchanged (kpi null)",
+              "tail_chain": {
+                "cosine": 1.0,
+                "max_abs_diff": 3.338e-6
+              },
+              "tokens": [
+                32269,
+                11,
+                156558
+              ],
+              "types": {
+                "attn_gate": "Q6_K",
+                "attn_output": "Q6_K"
+              },
+              "values_each": 28311552
+            },
+            "observed_not_claimed": [
+              "the gate matvec is 9.3 ms, inside the 10 ms band but slower than round 16's 7 ms on the same 6,144 x 4,608 shape (attn_q); that is dispatch-time variation, not a correctness signal",
+              "the chain starts from round 19's GPU attention rows, so it composes the two rounds' kernels rather than re-running the block",
+              "the gate oracle is a single-accumulator CPU dot while InklingRef::Dense::mv uses a 4-accumulator dot; the reference tail (W4) still lands at 3.338e-6",
+              "layer 0 is a non-global layer: the global tau scaling and the dynamic conv taps are not part of the tail check",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: gate 1.311e-6 <= 2e-5",
+              "W2: projection 2.861e-6, cosine 1.000000000",
+              "W3: post-conv 4.768e-7 <= 1e-5",
+              "W4: tail chain 3.338e-6, cosine 1.000000000",
+              "W5: gate 0.0093 s and projection 0.0025 s, both <= 0.010 s",
+              "W6 by construction: reader not re-run; F1-F5 not triggered"
+            ],
+            "unrealised": [
+              "W6 is a no-change witness by construction, not an independent measurement this round"
+            ],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 20
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

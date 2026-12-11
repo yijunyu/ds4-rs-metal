@@ -219,6 +219,18 @@ projection is still the CPU dequantise-then-dot path. What remains of a layer: t
 output projection, post-convolution, the residual/block rule, the MoE and the stateful session -
 then the served graph.
 
+**The attention tail (round 20)** (record: `sim.json`, prediction: `predictions/round20.md`): the
+reference tail is now `InklingRef::attention_tail` (gate, output projection, post-conv), called by
+`forward` and by the probe. `attn_gate` and `attn_output` are both **Q6_K** (28,311,552 values,
+23,224,320 B each), and the round chains the gate Q6_K matvec + a new `sigmoid_mul` kernel, the
+transposed `attn_output` matvec (4,608 x 6,144, 24-block rows) and the 4,608-channel 4-tap
+post-conv from round 19's **GPU** attention rows. Against the reference: gate **1.311e-6**,
+projection **2.861e-6** (cosine 1.000000000), post-conv **4.768e-7**, whole tail **3.338e-6**
+(cosine 1.000000000); dispatches **9.3 / 2.5 / 0.8 ms**. The gate's 9.3 ms sits near the 10 ms band
+and is dispatch-time variation, not a correctness signal. What remains of a layer: the block
+residual rule, the residual-mix queries, the MoE path and the stateful session - then the served
+graph.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab

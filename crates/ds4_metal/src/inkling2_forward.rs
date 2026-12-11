@@ -371,6 +371,50 @@ impl<'m> InklingRef<'m> {
         Ok((attn, sinks))
     }
 
+    /// What a layer does with its attention rows before the residual: the
+    /// sigmoid output gate (`attn_gate`, Q6_K), the output projection
+    /// (`attn_output`, Q6_K) and the 4,608-channel causal post-convolution.
+    /// `forward` calls this, and the Metal probe uses it as the tail's oracle.
+    pub fn attention_tail(
+        &self,
+        il: usize,
+        attn: &[Vec<f32>],
+        in_q: &[Vec<f32>],
+    ) -> Result<Vec<Vec<f32>>> {
+        let s = self.model.shape();
+        let d = s.d_embd as usize;
+        let dq = s.d_q() as usize;
+        let n_tok = attn.len();
+        if in_q.len() != n_tok || n_tok == 0 {
+            bail!(
+                "inkling2 tail: {} attention rows for {} inputs",
+                n_tok,
+                in_q.len()
+            );
+        }
+        let mut gated = Vec::with_capacity(n_tok);
+        let w_gate = self.load(&format!("blk.{il}.attn_gate.weight"), dq)?;
+        for t in 0..n_tok {
+            if attn[t].len() != dq {
+                bail!("inkling2 tail: row {t} is {} wide, expected {dq}", attn[t].len());
+            }
+            let g = w_gate.mv(&in_q[t]);
+            let mut row = attn[t].clone();
+            for i in 0..dq {
+                row[i] *= Self::sigmoid(g[i]);
+            }
+            gated.push(row);
+        }
+        let wo = self.load(&format!("blk.{il}.attn_output.weight"), d)?;
+        let wo_out: Vec<Vec<f32>> = gated.iter().map(|x| wo.mv(x)).collect();
+        self.convolve(
+            &wo_out,
+            &format!("blk.{il}.attn_post_conv.weight"),
+            None,
+            d,
+        )
+    }
+
     fn sigmoid(x: f32) -> f32 {
         1.0 / (1.0 + (-x).exp())
     }
@@ -709,20 +753,11 @@ impl<'m> InklingRef<'m> {
             }
 
             // ---- attention
-            let (mut attn, _sinks) =
+            let (attn, _sinks) =
                 self.attention_block(il, &q, &k, &v, &r, &in_q, None)?;
 
             // ---- output gate, projection, convolution
-            let w_gate = self.load(&nm("attn_gate.weight"), dq)?;
-            for t in 0..n_tok {
-                let g = w_gate.mv(&in_q[t]);
-                for i in 0..dq {
-                    attn[t][i] *= Self::sigmoid(g[i]);
-                }
-            }
-            let wo = self.load(&nm("attn_output.weight"), d)?;
-            let wo_out: Vec<Vec<f32>> = attn.iter().map(|x| wo.mv(x)).collect();
-            cur = self.convolve(&wo_out, &nm("attn_post_conv.weight"), None, d)?;
+            cur = self.attention_tail(il, &attn, &in_q)?;
             if trace_enabled() && trace_layers().contains(&il) {
                 trace(&format!("attn_out-{il}"), &cur[0]);
             }
