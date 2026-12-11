@@ -387,6 +387,71 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "extended `inkling2_probe --metal-mix --proj --attn`: the residual add, the ffn mix over the real block stack with the one learned `ffn_res_query` and the ffn norm now run on the GPU chain for layer 1, ending at the layer's ffn input",
+          "rationale": "rounds 1-4 closed layer 1's attention half and round 5 ran the routed MoE on the layer's real ffn row, but that row was built with the reference's helpers. This round closes the gap on the GPU chain: the residual after the tail, the one-query ffn mix over the two-state block stack, and the ffn norm",
+          "predicted": {
+            "basis": "crates/ds4_metal/src/inkling2_forward.rs: after the tail, cur = inp_sa + tail; layer 1 does not push (1 % 6 != 0), so the ffn mix states = the layer-0 snapshot + the residual stream, mixed with one learned ffn query at 1/sqrt(4608), eps 1e-6, then rms_norm_w with ffn_norm. Registered bands: residual add bit-exact, mix <= 2e-5/cosine on two real states (round 1), norm <= 1e-5",
+            "claim": "0.000: layer 1's residual add is bit-exact, the ffn mix over the real two-state stack matches mix_states at <= 2e-5/cosine 0.999999, the ffn norm matches rms_norm_w at <= 1e-5, the earlier witnesses hold, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 any W1-W3 band miss -> the mix/norm kernel or the layer-1 tensors are misread on the real chain",
+              "F2 ffn_res_query/ffn_norm is missing or not 4,608 values",
+              "F3 layer 1's block stack is not one snapshot -> the shape reading is wrong",
+              "F4 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "residual add (layer input + GPU tail) bit-exact (0.0e0)",
+              "W2": "ffn mix over the real two-state stack (blk.1.ffn_res_query, nq=1) vs mix_states: max |diff| <= 2e-5, cosine >= 0.999999",
+              "W3": "ffn norm kernel on the GPU mixed row (blk.1.ffn_norm) vs rms_norm_w: max |diff| <= 1e-5",
+              "W4": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "layer": 1,
+              "layer_kind": "sliding",
+              "tokens": "100,200,300,400,500,600,700,800",
+              "token_count": 8,
+              "states": 2,
+              "nq": 1,
+              "residual_max_abs_diff": 0.0,
+              "ffn_mix_max_abs_diff": 0.000004768,
+              "ffn_mix_cosine": 1.0,
+              "ffn_norm_max_abs_diff": 0.0000004768,
+              "residual_dispatch_s": 0.0019,
+              "ffn_mix_dispatch_s": 0.0005,
+              "ffn_norm_dispatch_s": 0.0003,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+            },
+            "observed_not_claimed": [
+              "the residual add compares the GPU output with the CPU sum of the same operands (the reference's layer input and the GPU's tail), so bit-exactness is exact, not accidental agreement of different inputs",
+              "the ffn mix and norm oracles consume the GPU's rows; the chained-input error is carried by the tail/projection witnesses",
+              "the ffn post-conv on the MoE output, the second residual and the MoE on the GPU ffn input are not in this round; the whole layer is not yet compared",
+              "one layer, 8 synthetic in-vocabulary tokens; no served path exists and the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: residual add 0.000e0 (bit-exact)",
+              "W2: ffn mix 4.768e-6 <= 2e-5, cosine 1.000000000",
+              "W3: ffn norm 4.768e-7 <= 1e-5",
+              "W4: reader 0.000, exit 0, same load-refusal text",
+              "F1, F2, F3 and F4 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 6
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

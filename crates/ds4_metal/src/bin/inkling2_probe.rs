@@ -3041,6 +3041,141 @@ fn metal_mix_run(
             t_max <= 1e-4 && t_cos >= 0.999999,
             "tail chain: max |diff| {t_max:.3e} or cosine {t_cos:.9} outside the port's bands"
         );
+
+        // ---- The pre-MoE path: the residual add, the ffn mix over the real
+        // block stack and the ffn norm, on the GPU chain. `cur` is the layer's
+        // input; `conv_gpu` is the GPU tail; the mix states are the pushed
+        // snapshots then the residual stream, with the one learned ffn query.
+        let add_pso = pso("residual_add")?;
+        let inp_sa: Vec<f32> = cur.iter().flatten().copied().collect();
+        let add_a = f32_buf(&inp_sa);
+        let add_b = f32_buf(&conv_gpu);
+        let add_buf = device.new_buffer((n_tok * d * 4) as u64, shared);
+        let nadd = (n_tok * d) as u32;
+        let t_add = run(
+            &add_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&add_a), 0);
+                enc.set_buffer(1, Some(&add_b), 0);
+                enc.set_buffer(2, Some(&add_buf), 0);
+                enc.set_bytes(3, 4, &nadd as *const u32 as *const _);
+            },
+            n_tok * d,
+        );
+        let residual_gpu = read(&add_buf, n_tok * d);
+        let mut residual_cpu = Vec::with_capacity(n_tok * d);
+        for t in 0..n_tok {
+            for i in 0..d {
+                residual_cpu.push(cur[t][i] + conv_gpu[t * d + i]);
+            }
+        }
+        let r_max = max_diff(&residual_gpu, &residual_cpu);
+        println!(
+            "ffn resid  (layer {il}) {n_tok} x {d}: max|gpu-cpu| {r_max:.3e}, {t_add:.4} s"
+        );
+        ensure!(
+            r_max == 0.0,
+            "residual add: max |diff| {r_max:.3e} is not bit-exact"
+        );
+
+        let fq_name = format!("blk.{il}.ffn_res_query.weight");
+        let fq = f32t(&fq_name)?;
+        ensure!(fq.len() == d, "{fq_name}: {} != {d}", fq.len());
+        let fn_name = format!("blk.{il}.ffn_norm.weight");
+        let ffn_norm_w = f32t(&fn_name)?;
+        ensure!(ffn_norm_w.len() == d, "{fn_name}: {} != {d}", ffn_norm_w.len());
+        let ns2 = blocks.len() + 1;
+        ensure!(ns2 <= 16, "the mix kernel takes at most 16 states, got {ns2}");
+        let fqb = f32_buf(&fq);
+        let ns2_u = ns2 as u32;
+        let nq1_u = 1u32;
+        let mut mixf_gpu = Vec::with_capacity(n_tok * d);
+        let mut mixf_cpu = Vec::with_capacity(n_tok * d);
+        let mut t_mixf = 0.0f64;
+        for t in 0..n_tok {
+            let mut states: Vec<Vec<f32>> = Vec::with_capacity(ns2);
+            for bl in &blocks {
+                states.push(bl[t].clone());
+            }
+            states.push(residual_gpu[t * d..(t + 1) * d].to_vec());
+            let sf: Vec<f32> = states.iter().flatten().copied().collect();
+            let sb = f32_buf(&sf);
+            let wb = device.new_buffer((ns2 * 4) as u64, shared);
+            let ib2 = device.new_buffer(4, shared);
+            let ob = device.new_buffer((d * 4) as u64, shared);
+            t_mixf = t_mixf.max(run_groups(
+                &mixw_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&sb), 0);
+                    enc.set_buffer(1, Some(&fqb), 0);
+                    enc.set_buffer(2, Some(&wb), 0);
+                    enc.set_buffer(3, Some(&ib2), 0);
+                    enc.set_bytes(4, 4, &ns2_u as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &nq1_u as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &du as *const u32 as *const _);
+                    enc.set_bytes(7, 4, &mix_eps as *const f32 as *const _);
+                    enc.set_bytes(8, 4, &scale as *const f32 as *const _);
+                },
+                1,
+                256,
+            ));
+            t_mixf = t_mixf.max(run(
+                &mixa_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&sb), 0);
+                    enc.set_buffer(1, Some(&wb), 0);
+                    enc.set_buffer(2, Some(&ib2), 0);
+                    enc.set_buffer(3, Some(&ob), 0);
+                    enc.set_bytes(4, 4, &ns2_u as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &nq1_u as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &du as *const u32 as *const _);
+                },
+                d,
+            ));
+            let mixed = read(&ob, d);
+            let mixed_cpu = r.mix_states(&states, &fq, 1);
+            mixf_cpu.extend_from_slice(&mixed_cpu[0]);
+            mixf_gpu.extend_from_slice(&mixed);
+        }
+        let fm_max = max_diff(&mixf_gpu, &mixf_cpu);
+        let fm_cos = cosine(&mixf_gpu, &mixf_cpu);
+        println!(
+            "ffn mix    (layer {il}) {n_tok} x {ns2} states x {d}: max|gpu-cpu| {fm_max:.3e}, cosine {fm_cos:.9}, {t_mixf:.4} s"
+        );
+        ensure!(
+            fm_max <= 2e-5 && fm_cos >= 0.999999,
+            "ffn mix: max |diff| {fm_max:.3e} or cosine {fm_cos:.9} outside the port's bands"
+        );
+
+        let fnb = f32_buf(&ffn_norm_w);
+        let mut normf_gpu = Vec::with_capacity(n_tok * d);
+        let mut normf_cpu = Vec::with_capacity(n_tok * d);
+        let mut t_normf = 0.0f64;
+        for t in 0..n_tok {
+            let xb = f32_buf(&mixf_gpu[t * d..(t + 1) * d]);
+            let ob = device.new_buffer((d * 4) as u64, shared);
+            t_normf = t_normf.max(run_groups(
+                &rms_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&xb), 0);
+                    enc.set_buffer(1, Some(&fnb), 0);
+                    enc.set_buffer(2, Some(&ob), 0);
+                    enc.set_bytes(3, 4, &du as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &eps as *const f32 as *const _);
+                },
+                1,
+                256,
+            ));
+            normf_gpu.extend_from_slice(&read(&ob, d));
+            let mut row = mixf_gpu[t * d..(t + 1) * d].to_vec();
+            ds4_metal::inkling2_forward::rms_norm_w(&mut row, &ffn_norm_w, eps);
+            normf_cpu.extend_from_slice(&row);
+        }
+        let fnn_max = max_diff(&normf_gpu, &normf_cpu);
+        println!(
+            "ffn norm   (layer {il}) {n_tok} x {d}: max|gpu-cpu| {fnn_max:.3e}, {t_normf:.4} s"
+        );
+        ensure!(fnn_max <= 1e-5, "ffn norm: max |diff| {fnn_max:.3e} > 1e-5");
     }
     Ok(())
 }
