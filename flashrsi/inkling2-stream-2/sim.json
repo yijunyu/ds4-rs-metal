@@ -452,6 +452,71 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "`--metal-mix --proj --attn --layer 1` now runs the whole layer on the GPU chain: the routed MoE inline on the GPU-built ffn row, the 4-tap ffn post-conv, and both residual adds, compared with `forward_upto(2)`'s cur. The first attempt failed at 7.158 (cosine 0.956) because the chain's second residual used the layer input instead of the post-attention residual (`ffn_inp`); the fix is in the probe's wiring, not a kernel",
+          "rationale": "rounds 1-6 put every layer-1 mechanism on Metal individually and round 5 ran the routed MoE through a standalone mode; the missing step is the same chain the layer-0 rounds close for layer 0 - the whole layer as one number against forward_upto(2)",
+          "predicted": {
+            "basis": "every layer-1 mechanism is registered at 4e-7-5e-6 (rounds 1-6); the layer-0 whole-layer witness registers 5e-5/cosine 0.999999 against forward_upto(1); the reference's layer-1 ffn mix is one query over states = the layer-0 snapshot + the post-attention residual, and the final residual is ffn_inp + conv",
+            "claim": "0.000: the ffn post-conv matches convolve on the same MoE rows at <= 1e-5, the second residual is bit-exact, the whole layer-1 output matches forward_upto(2) at <= 5e-5/cosine 0.999999, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the ffn post-conv band missed -> the convolution misreads the layer-1 tensor or the MoE rows",
+              "F2 the whole-layer band missed -> one of the chained pieces compounds beyond the registered bands",
+              "F3 the expert/router types are outside the kernel's support",
+              "F4 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "ffn post-conv (blk.1.ffn_post_conv, 4,608 channels, 4 taps) vs convolve on the same rows: max |diff| <= 1e-5",
+              "W2": "second residual (ffn_inp + GPU post-conv) bit-exact",
+              "W3": "whole layer-1 output vs forward_upto(2): max |diff| <= 5e-5, cosine >= 0.999999",
+              "W4": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "layer": 1,
+              "layer_kind": "sliding",
+              "tokens": "100,200,300,400,500,600,700,800",
+              "token_count": 8,
+              "moe_row_vs_ref_same_row_max": 0.00001335,
+              "moe_ids_match_ref": true,
+              "ffn_post_conv_max_abs_diff": 0.000001907,
+              "second_residual_max_abs_diff": 0.0,
+              "whole_layer_max_abs_diff": 0.00002098,
+              "whole_layer_cosine": 1.0,
+              "first_attempt_whole_layer_max_abs_diff": 7.158,
+              "first_attempt_cosine": 0.956248083,
+              "moe_total_s": 0.25,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+            },
+            "observed_not_claimed": [
+              "the first attempt failed at 7.158/cosine 0.956: the probe's final residual added the post-conv to the layer input instead of the post-attention residual (`ffn_inp` in the reference). The oracle's CPU side used the same wrong operand, so the residual witness was bit-exact on the wrong quantity; only the whole-layer comparison exposed it. Fixing the operand brought the whole layer to 2.098e-5",
+              "the MoE on the chain's own ffn row matches the reference's MoE on the same row at 1.335e-5 with identical ids; the router logits use the reference's `router_logits` (rows_dot's fixed 4-lane fold), the experts run on the GPU with layer-1's IQ2_XXS gate/up and the down within {IQ2_XXS, IQ3_XXS}",
+              "the chain is layer 1 only (a non-boundary layer: its block rule is the residual add, not a snapshot push); a boundary layer (6, 12, ...) needs the push branch and is not covered",
+              "8 synthetic in-vocabulary tokens; the whole-layer band is the layer-0 band, now inherited by layer 1. No second layer, no 48-layer forward, no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: ffn post-conv 1.907e-6 <= 1e-5",
+              "W2: second residual 0.000e0 (bit-exact)",
+              "W3: whole layer 2.098e-5 <= 5e-5, cosine 1.000000000",
+              "W4: reader 0.000, exit 0, same load-refusal text",
+              "F1, F3 and F4 were not triggered; F2 fired on the first attempt and the in-round wiring fix cleared it"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 7
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

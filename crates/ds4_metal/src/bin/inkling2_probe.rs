@@ -3176,6 +3176,247 @@ fn metal_mix_run(
             "ffn norm   (layer {il}) {n_tok} x {d}: max|gpu-cpu| {fnn_max:.3e}, {t_normf:.4} s"
         );
         ensure!(fnn_max <= 1e-5, "ffn norm: max |diff| {fnn_max:.3e} > 1e-5");
+
+        // ---- The routed MoE on the GPU ffn input, the ffn post-conv and the
+        // second residual, closing the layer against forward_upto(il+1). The
+        // router logits stay on the CPU (the reference's arithmetic; the GPU
+        // router was verified at 1e-5 in round 5); the experts run on the GPU.
+        let moe_mv_pso = pso("expert_matvec_iq2xxs")?;
+        let moe_situ_pso = pso("situ_pair")?;
+        let moe_iq3_pso = pso("expert_matvec_iq3xxs")?;
+        let (moe_grid, moe_ksigns) = ds4_engine::glm5_stream::iq2xxs_tables();
+        let moe_iq3_grid = ds4_engine::glm5_stream::iq3xxs_grid();
+        let moe_grid_buf = unsafe {
+            device.new_buffer_with_data(
+                moe_grid.as_ptr() as *const _,
+                (moe_grid.len() * std::mem::size_of::<u64>()) as u64,
+                shared,
+            )
+        };
+        let moe_ksigns_buf = unsafe {
+            device.new_buffer_with_data(
+                moe_ksigns.as_ptr() as *const _,
+                moe_ksigns.len() as u64,
+                shared,
+            )
+        };
+        let moe_iq3_buf = unsafe {
+            device.new_buffer_with_data(
+                moe_iq3_grid.as_ptr() as *const _,
+                (moe_iq3_grid.len() * std::mem::size_of::<u32>()) as u64,
+                shared,
+            )
+        };
+        let ne = s.n_expert as usize;
+        let top = s.n_expert_used as usize;
+        let dexp = s.d_expert_ff as usize;
+        let beta = s.situ_beta;
+        let lb = s.situ_linear_beta;
+        let router_name = format!("blk.{il}.ffn_gate_inp.weight");
+        let (rb2, rt2, rn2) = model.shards().raw_expert(&router_name, 0, 1)?;
+        let router2 = ds4_engine::glm5_stream::dequant_blocks(rt2, rb2, rn2)?;
+        ensure!(
+            router2.len() == ne * d,
+            "{router_name}: {} != {ne}x{d}",
+            router2.len()
+        );
+        let bias_name = format!("blk.{il}.exp_probs_b.bias");
+        let (bb2, bt2, bn2) = model.shards().raw_expert(&bias_name, 0, 1)?;
+        let bias2 = ds4_engine::glm5_stream::dequant_blocks(bt2, bb2, bn2)?;
+        ensure!(bias2.len() == ne, "{bias_name}: {} != {ne}", bias2.len());
+        let sigmoid = |v: f32| 1.0f32 / (1.0f32 + (-v).exp());
+        let gu_name = format!("blk.{il}.ffn_gate_up_exps.weight");
+        let dn_name = format!("blk.{il}.ffn_down_exps.weight");
+        let g_buf = device.new_buffer((2 * dexp * 4) as u64, shared);
+        let h_buf = device.new_buffer((dexp * 4) as u64, shared);
+        let y_buf = device.new_buffer((d * 4) as u64, shared);
+        let tg = 256u64;
+        let mut moe_rows: Vec<f32> = Vec::with_capacity(n_tok * d);
+        let t_moe0 = std::time::Instant::now();
+        for t in 0..n_tok {
+            let xrow = &normf_gpu[t * d..(t + 1) * d];
+            // The reference's own router path (rows_dot's fixed 4-lane fold):
+            // the selection is a CPU step in this chain, and a plain serial
+            // dot moves 384-expert keys by ~1e-6, enough to flip the 8th/9th
+            // expert on a real row.
+            let logits = r.router_logits(il, xrow)?;
+            let probs: Vec<f32> = logits.iter().map(|&v| sigmoid(v)).collect();
+            let mut s2: Vec<usize> = (0..ne).collect();
+            let keyf = |e: usize| probs[e] + bias2[e];
+            s2.sort_by(|&a, &b| {
+                keyf(b)
+                    .partial_cmp(&keyf(a))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.cmp(&b))
+            });
+            s2.truncate(top);
+            let sum: f32 = s2.iter().map(|&e| probs[e]).sum();
+            let wscale = s.expert_weights_scale / (sum + 1e-20);
+            let wts: Vec<f32> = s2.iter().map(|&e| probs[e] * wscale).collect();
+            let x_buf = f32_buf(xrow);
+            let mut y_acc = vec![0.0f32; d];
+            for (k2, &e) in s2.iter().enumerate() {
+                let (gb, gt, _gn) = model.shards().raw_expert(&gu_name, e, ne)?;
+                let (db, dt, _dn) = model.shards().raw_expert(&dn_name, e, ne)?;
+                ensure!(
+                    matches!(gt, ds4_engine::gguf::GgmlType::IQ2_XXS),
+                    "{gu_name} is {gt:?}; this chain needs the IQ2_XXS gate/up"
+                );
+                ensure!(
+                    matches!(
+                        dt,
+                        ds4_engine::gguf::GgmlType::IQ2_XXS | ds4_engine::gguf::GgmlType::IQ3_XXS
+                    ),
+                    "{dn_name} is {dt:?}; this chain needs IQ2_XXS or IQ3_XXS"
+                );
+                let gu_buf = unsafe {
+                    device.new_buffer_with_data(gb.as_ptr() as *const _, gb.len() as u64, shared)
+                };
+                let dn_buf = unsafe {
+                    device.new_buffer_with_data(db.as_ptr() as *const _, db.len() as u64, shared)
+                };
+                let dn_is_iq3 = matches!(dt, ds4_engine::gguf::GgmlType::IQ3_XXS);
+                let dn_pso = if dn_is_iq3 { &moe_iq3_pso } else { &moe_mv_pso };
+                let dn_grid_buf = if dn_is_iq3 { &moe_iq3_buf } else { &moe_grid_buf };
+                let dn_bs = dt.block_size();
+                ensure!(dexp % dn_bs == 0, "d_expert_ff {dexp} % {dn_bs}");
+                let dn_bpr = dexp / dn_bs;
+                let cmd = queue.new_command_buffer();
+                let enc = cmd.new_compute_command_encoder();
+                enc.set_compute_pipeline_state(&moe_mv_pso);
+                enc.set_buffer(0, Some(&gu_buf), 0);
+                enc.set_buffer(1, Some(&x_buf), 0);
+                enc.set_buffer(2, Some(&moe_grid_buf), 0);
+                enc.set_buffer(3, Some(&moe_ksigns_buf), 0);
+                enc.set_buffer(4, Some(&g_buf), 0);
+                let gu_rows_u32 = (2 * dexp) as u32;
+                let gu_bpr_u32 = (d / 256) as u32;
+                enc.set_bytes(5, 4, &gu_rows_u32 as *const u32 as *const _);
+                enc.set_bytes(6, 4, &gu_bpr_u32 as *const u32 as *const _);
+                let groups = ((2 * dexp) as u64 + tg - 1) / tg;
+                enc.dispatch_thread_groups(
+                    metal::MTLSize::new(groups, 1, 1),
+                    metal::MTLSize::new(tg, 1, 1),
+                );
+                enc.end_encoding();
+                let enc = cmd.new_compute_command_encoder();
+                enc.set_compute_pipeline_state(&moe_situ_pso);
+                enc.set_buffer(0, Some(&g_buf), 0);
+                enc.set_buffer(1, Some(&h_buf), 0);
+                enc.set_bytes(2, 4, &beta as *const f32 as *const _);
+                enc.set_bytes(3, 4, &lb as *const f32 as *const _);
+                let dexp_u32 = dexp as u32;
+                enc.set_bytes(4, 4, &dexp_u32 as *const u32 as *const _);
+                let groups = (dexp as u64 + tg - 1) / tg;
+                enc.dispatch_thread_groups(
+                    metal::MTLSize::new(groups, 1, 1),
+                    metal::MTLSize::new(tg, 1, 1),
+                );
+                enc.end_encoding();
+                let enc = cmd.new_compute_command_encoder();
+                enc.set_compute_pipeline_state(dn_pso);
+                enc.set_buffer(0, Some(&dn_buf), 0);
+                enc.set_buffer(1, Some(&h_buf), 0);
+                enc.set_buffer(2, Some(dn_grid_buf), 0);
+                enc.set_buffer(3, Some(&moe_ksigns_buf), 0);
+                enc.set_buffer(4, Some(&y_buf), 0);
+                let dn_rows_u32 = d as u32;
+                let dn_bpr_u32 = dn_bpr as u32;
+                enc.set_bytes(5, 4, &dn_rows_u32 as *const u32 as *const _);
+                enc.set_bytes(6, 4, &dn_bpr_u32 as *const u32 as *const _);
+                let groups = (d as u64 + tg - 1) / tg;
+                enc.dispatch_thread_groups(
+                    metal::MTLSize::new(groups, 1, 1),
+                    metal::MTLSize::new(tg, 1, 1),
+                );
+                enc.end_encoding();
+                cmd.commit();
+                cmd.wait_until_completed();
+                let y = read(&y_buf, d);
+                let w = wts[k2];
+                for i in 0..d {
+                    y_acc[i] += w * y[i];
+                }
+            }
+            if t == 0 {
+                let (mref, iref) = r.moe_sel(il, &xrow.to_vec())?;
+                let dm = max_diff(&mref, &y_acc);
+                println!("moe diag t0: ref ids {iref:?} mine {s2:?}; ref-vs-gpu max {dm:.3e}");
+            }
+            moe_rows.extend_from_slice(&y_acc);
+        }
+        let t_moe = t_moe0.elapsed().as_secs_f64();
+        println!("ffn moe    (layer {il}) {n_tok} tok, top {top} of {ne}: {t_moe:.4} s total");
+
+        let pc_name = format!("blk.{il}.ffn_post_conv.weight");
+        let moe_vec: Vec<Vec<f32>> = moe_rows.chunks_exact(d).map(|c| c.to_vec()).collect();
+        let pc_cpu = r.convolve(&moe_vec, &pc_name, None, d)?;
+        let pc_w = f32t(&pc_name)?;
+        ensure!(pc_w.len() == kk * d, "{pc_name}: {} != {kk}*{d}", pc_w.len());
+        let pc_in = f32_buf(&moe_rows);
+        let pc_wb = f32_buf(&pc_w);
+        let pc_buf = device.new_buffer((n_tok * d * 4) as u64, shared);
+        let t_pc = run(
+            &conv_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&pc_in), 0);
+                enc.set_buffer(1, Some(&pc_wb), 0);
+                enc.set_buffer(2, Some(&pc_buf), 0);
+                enc.set_bytes(3, 4, &nt as *const u32 as *const _);
+                enc.set_bytes(4, 4, &chd as *const u32 as *const _);
+                enc.set_bytes(5, 4, &ku as *const u32 as *const _);
+                enc.set_bytes(6, 4, &conv_scale as *const f32 as *const _);
+            },
+            n_tok * d,
+        );
+        let pc_gpu = read(&pc_buf, n_tok * d);
+        let pc_cpu_f: Vec<f32> = pc_cpu.iter().flatten().copied().collect();
+        let pc_max = max_diff(&pc_gpu, &pc_cpu_f);
+        println!(
+            "ffn conv   (layer {il}) {n_tok} x {d} channels, {kk} taps: max|gpu-cpu| {pc_max:.3e}, {t_pc:.4} s"
+        );
+        ensure!(pc_max <= 1e-5, "ffn post-conv: max |diff| {pc_max:.3e} > 1e-5");
+
+        let out_a = f32_buf(&residual_gpu);
+        let out_b = f32_buf(&pc_gpu);
+        let out_buf = device.new_buffer((n_tok * d * 4) as u64, shared);
+        let nadd2 = (n_tok * d) as u32;
+        run(
+            &add_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&out_a), 0);
+                enc.set_buffer(1, Some(&out_b), 0);
+                enc.set_buffer(2, Some(&out_buf), 0);
+                enc.set_bytes(3, 4, &nadd2 as *const u32 as *const _);
+            },
+            n_tok * d,
+        );
+        let layer_gpu = read(&out_buf, n_tok * d);
+        let mut layer_cpu = Vec::with_capacity(n_tok * d);
+        for t in 0..n_tok {
+            for i in 0..d {
+                layer_cpu.push(residual_gpu[t * d + i] + pc_gpu[t * d + i]);
+            }
+        }
+        let lr_max = max_diff(&layer_gpu, &layer_cpu);
+        ensure!(
+            lr_max == 0.0,
+            "second residual: max |diff| {lr_max:.3e} is not bit-exact"
+        );
+
+        let (lref, _) = r.forward_upto(tokens, il + 1)?;
+        let lref_f: Vec<f32> = lref.iter().flatten().copied().collect();
+
+        let wl = max_diff(&layer_gpu, &lref_f);
+        let cl = cosine(&layer_gpu, &lref_f);
+        println!(
+            "layer {il} whole {n_tok} x {d} vs forward_upto({}): max|gpu-ref| {wl:.3e}, cosine {cl:.9}",
+            il + 1
+        );
+        ensure!(
+            wl <= 5e-5 && cl >= 0.999999,
+            "whole layer: max |diff| {wl:.3e} or cosine {cl:.9} outside the port's bands"
+        );
     }
     Ok(())
 }
