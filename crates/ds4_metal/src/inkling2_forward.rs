@@ -595,8 +595,34 @@ impl<'m> InklingRef<'m> {
     /// vocabulary (200,058 for the subject model).
     pub fn forward(&self, tokens: &[u32]) -> Result<Vec<f32>> {
         let s = self.model.shape();
+        let eps = s.rms_eps;
+        let (cur, blocks) = self.forward_upto(tokens, s.n_layer as usize)?;
+
+        // ---- output
+        let oq = self.f32_tensor("output_res_query.weight")?;
+        let mixed = self.mix(&blocks, &cur, &oq, 1);
+        let on = self.f32_tensor("output_norm.weight")?;
+        let mut last = mixed.last().cloned().unwrap();
+        rms_norm_w(&mut last, &on, eps);
+        trace("result_norm", &last);
+        self.lm_head(&last)
+    }
+
+    /// The first `upto` layers of `forward`, returning the residual stream and
+    /// the block stack after them. `forward` is this with `upto = n_layer`
+    /// plus the output head, so a port can compare one layer at a time against
+    /// the graph `forward` itself runs.
+    pub fn forward_upto(
+        &self,
+        tokens: &[u32],
+        upto: usize,
+    ) -> Result<(Vec<Vec<f32>>, Vec<Vec<Vec<f32>>>)> {
+        let s = self.model.shape();
         if tokens.is_empty() {
             bail!("inkling2 forward: no tokens");
+        }
+        if upto == 0 || upto > s.n_layer as usize {
+            bail!("inkling2 forward_upto: {upto} layers outside 1..={}", s.n_layer);
         }
         let d = s.d_embd as usize;
         let n_head = s.n_head as usize;
@@ -640,7 +666,7 @@ impl<'m> InklingRef<'m> {
         let mut blocks: Vec<Vec<Vec<f32>>> = Vec::new();
         trace("embd", &cur[0]);
 
-        for il in 0..s.n_layer as usize {
+        for il in 0..upto {
             let global = s.is_global(il);
             let nm = |suffix: &str| format!("blk.{il}.{suffix}");
 
@@ -808,14 +834,7 @@ impl<'m> InklingRef<'m> {
             }
         }
 
-        // ---- output
-        let oq = self.f32_tensor("output_res_query.weight")?;
-        let mixed = self.mix(&blocks, &cur, &oq, 1);
-        let on = self.f32_tensor("output_norm.weight")?;
-        let mut last = mixed.last().cloned().unwrap();
-        rms_norm_w(&mut last, &on, eps);
-        trace("result_norm", &last);
-        self.lm_head(&last)
+        Ok((cur, blocks))
     }
 
     /// One-token-at-a-time decode over the same graph; the full-pass
@@ -1435,6 +1454,20 @@ fn trace_layers() -> Vec<usize> {
 fn trace(name: &str, v: &[f32]) {
     if !trace_enabled() {
         return;
+    }
+    if let Ok(path) = std::env::var("INKLING2_TRACE_DUMP") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = write!(f, "trace {name} n={}", v.len());
+            for x in v {
+                let _ = write!(f, " {x:e}");
+            }
+            let _ = writeln!(f);
+        }
     }
     let n = v.len();
     if n == 0 {

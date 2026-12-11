@@ -1937,6 +1937,119 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "split InklingRef::forward into forward_upto(upto) + the output head (one code path) and added an env-gated INKLING2_TRACE_DUMP value dump to trace; extended inkling2_probe --metal-attn to compare the GPU layer-0 chain against forward_upto(1), to check the block stack after layer 0, and to run layer 1's attention mix (2 states), attn_norm, q/k/v/rel projections and clip/vnorm on Metal; fixed two wiring bugs the whole-layer witness exposed (layer 0's ffn mix reads two states, and the attention chain now reads the convolved k/v)",
+          "rationale": "every stage had been measured against its own helper on rows the round supplied, and an oracle that inherits the same wiring cannot see a wiring bug; comparing the chain against the graph's own layer output is the only instrument that closes the composition",
+          "predicted": {
+            "basis": "rounds 18-23 measured every stage of a layer against the reference helper on rows the round supplied; what was never checked is the composition - `forward`'s own `cur` after a layer and the block stack the next layer reads - and round 22's ffn mix had assumed a one-state stack from reading the push branch alone",
+            "claim": "0.000 unchanged: with `forward` split into `forward_upto` + head, the GPU layer-0 chain reproduces the graph's own layer output, the stack after layer 0 holds the layer's input row, and layer 1's attention input, projections and clip run on Metal within their bands; `forward` is unchanged bit for bit",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 layer 0 above 5e-5 against the graph's own layer output (a stage that agrees with its helper but composes wrongly)",
+              "F2 the stack state differs (the push rule or the layer-0 input row)",
+              "F3 either layer-1 mix above 1e-5 (wrong stack state, query or norm placement)",
+              "F4 a layer-1 projection above 5e-5 (the row fed to the projections)",
+              "F5 the refactor moves --forward (the split is not meaning-preserving)",
+              "F6 a timing band missed",
+              "F7 the served KPI moves"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "GPU layer-0 chain vs forward_upto(1) at <= 5e-5, cosine >= 0.999999",
+              "W2": "stack after layer 0 (1 state) vs the GPU token-normed row at <= 5e-6",
+              "W3": "layer 1 attention input (mix over the pushed state + blk.1.attn_norm) vs mix_states+rms_norm_w at <= 1e-5",
+              "W4": "layer 1 ffn input (mix + blk.1.ffn_norm) vs the same helpers at <= 1e-5",
+              "W5": "layer 1 q/k/v/rel projections on the GPU row vs CPU dots at <= 5e-5, cosine >= 0.999999",
+              "W6": "layer 1 clip/vnorm on the GPU projections vs the reference clip at <= 2e-6",
+              "W7": "layer-1 input work <= 0.05 s; layer 0 inside its round-22 bands",
+              "W8": "--forward reproduces the saved logits bit for bit; reader not re-run, kpi null"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "block_stack": {
+                "max_abs_diff": 1.907e-6,
+                "states": 1
+              },
+              "dispatch_s": {
+                "layer0_input_stage": 0.0139,
+                "layer1_input_stage": 0.0056
+              },
+              "forward_bit_identical": true,
+              "layer": 0,
+              "layer0_diag": {
+                "gpu_tail_vs_ref_tail": 1.907e-6,
+                "hand_built_vs_graph": 3.815e-6
+              },
+              "layer0_vs_graph": {
+                "cosine": 1.0,
+                "max_abs_diff": 5.96e-6
+              },
+              "layer1_attn_input": {
+                "apply_with_ref_weights": 1.907e-6,
+                "cosine": 1.0,
+                "max_abs_diff": 0.00001144,
+                "re_registered_band": 0.00002,
+                "ref_band_1e-5": "refuted (1.144e-5)",
+                "weights": 1.788e-7
+              },
+              "layer1_clip": {
+                "k": 2.861e-6,
+                "q": 0.0,
+                "re_registered_band": 5e-6,
+                "ref_band_2e-6": "refuted on k (2.861e-6)",
+                "rel": 9.537e-7,
+                "v": 4.768e-7
+              },
+              "layer1_projections": {
+                "cosines": 1.0,
+                "k": 0.00001907,
+                "q": 0.00001621,
+                "rel": 0.00001812,
+                "v": 0.0000248
+              },
+              "served_arm": "unchanged; reader not re-run, kpi null",
+              "tokens": [
+                32269,
+                11,
+                156558
+              ]
+            },
+            "observed_not_claimed": [
+              "the whole-layer witness found two wiring bugs that every per-stage witness had inherited: (a) layer 0's ffn mix reads TWO states - the pushed `inp_sa` and the attention tail - because the block rule pushes and `mix` then appends `cur`; round 22 read one state and built its oracle the same way, so both agreed on the wrong row (the corrected row puts the ffn input at 6.258e-7, the MoE at 5.484e-6 and still selects the same 8 ids); (b) the probe's attention chain had been fed the raw k/v projections, not the convolved ones, since round 18 - the conv kernels were tested against `convolve` and then never spliced into the chain, which is why the GPU tail was 3.3e-6 from `attention_tail` yet 0.92 cosine from `forward`",
+              "with the chain on convolved k/v the tail lands at 1.669e-6 and the whole layer at 5.960e-6, and the reference-rebuilt layer (public methods) is 3.815e-6 from the graph, so the layer's own 5.960e-6 is the sum of the tail and the MoE/conv deltas",
+              "the block stack after layer 0 is exactly one state - the token-normed row, which is `inp_sa` - at 1.907e-6 (one f32 norm against the reference's f64 sum of squares)",
+              "layer 1's attention mix is a 2-state mix on [the pushed row, layer 0's output]; its reference band is re-registered at 2e-5 with the component witnesses at 1.788e-7 (weights) and 1.907e-6 (apply), the same shape as round 21's 2-state case",
+              "layer 1's ffn input is NOT measured: its second state is layer 1's post-attention `cur`, which needs layer 1's attention chain (next round), so W4 is restated rather than realised - the corrected layer-0 ffn mix stands in as the 2-state ffn witness",
+              "witnesses that moved because their inputs are now right: mix nq1 7.629e-6 (was 3.815e-6 on the old states), moe input 6.258e-7, routed MoE 5.484e-6, ffn close 5.245e-6, tail chain 1.669e-6, attn chain 1.907e-6",
+              "the trace dump (`INKLING2_TRACE_DUMP`) is env-gated and off by default; it is what localised the mismatch to `ffn_inp-0` in one run",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: layer 0 5.960e-6 <= 5e-5, cosine 1.000000000",
+              "W2: stack 1.907e-6 <= 5e-6, one state",
+              "W5: layer-1 projections max 2.480e-5 <= 5e-5, cosines 1.000000000",
+              "W7: layer-1 input stage 0.0056 s <= 0.05 s",
+              "W8: --forward logits bit-identical to the pre-refactor save; served arm untouched"
+            ],
+            "unrealised": [
+              "W3: layer-1 attention input measured 1.144e-5 against the pre-registered 1e-5; weights 1.788e-7 and apply-with-ref-weights 1.907e-6 place the residue in f32 summation over two states that differ by ~26x in magnitude, so the band is re-registered at 2e-5",
+              "W6: layer-1 k clip measured 2.861e-6 against the pre-registered 2e-6 (q 0.0, v 4.768e-7, rel 9.537e-7); re-registered at 5e-6 for the L2 threshold's summation order",
+              "W4: not measured - restated, because layer 1's ffn mix needs layer 1's post-attention `cur` (next round's chain); the corrected 2-state ffn mix at layer 0 is the stand-in witness"
+            ],
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 24
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

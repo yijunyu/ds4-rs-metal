@@ -283,6 +283,30 @@ was a per-dispatch weight buffer), k/v 0.6 ms, rel 0.7 ms, clips 1.8 ms total, s
 remains for a whole layer is the block-stack bookkeeping (the `il % 6` push rule, `l_out`, the
 global layers' tau scaling) and the stateful session - then the served graph.
 
+**One whole layer, and the block stack (round 24)** (record: `sim.json`, prediction:
+`predictions/round24.md`): `forward` is now `forward_upto(upto)` + the output head, one code path, so
+the reference can hand a port `(cur, blocks)` after any layer. Two wiring bugs fell out of the first
+comparison against the graph's **own** layer output, both invisible to every per-stage witness
+because their oracles inherited the same wiring:
+
+- layer 0's ffn mix reads **two** states, the pushed `inp_sa` and the attention tail;
+  round 22 read one (the tail) and built its oracle the same way;
+- the attention chain had been fed the raw k/v **projections** since round 18 - the conv kernels
+  were tested against `convolve` and never spliced into the chain.
+
+With both fixed: layer 0 vs `forward_upto(1)` = **5.960e-6** (cosine 1.000000000; the layer rebuilt
+from public methods is 3.815e-6 from the graph, the GPU tail 1.669e-6), the block stack after layer 0
+is exactly **one state** - the token-normed row - at **1.907e-6**, and the ffn input on the corrected
+two-state mix is **6.258e-7** with the routed MoE at **5.484e-6** and the same eight ids. Layer 1's
+attention mix (two states: the pushed row and layer 0's output) lands at **1.144e-5** - the
+pre-registered 1e-5 **refuted**, weights **1.788e-7**, apply-given-ref-weights **1.907e-6**, so the
+band is re-registered at 2e-5 as in round 21; its q/k/v/rel projections on the GPU row are
+**1.621e-5 / 1.907e-5 / 2.480e-5 / 1.812e-5**, the clip/vnorm **q 0.0, k 2.861e-6** (2e-6
+**refuted**, re-registered 5e-6), **v 4.768e-7, rel 9.537e-7**, and the layer-1 input stage takes
+**5.6 ms**. `--forward` reproduces the pre-refactor logits **bit for bit**, and `INKLING2_TRACE_DUMP`
+(env-gated) is what localised the mismatch to `ffn_inp-0` in one run. Layer 1's attention arithmetic
+and its `cur += inp_sa` are the next round; the two-state ffn mix at layer 1 needs that tail.
+
 ### M4 — toward parity (KPI 1-6.49)
 
 - The remaining levers are the ones the retired lane already measured: expert-cache sizing, slab
