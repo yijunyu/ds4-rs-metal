@@ -1920,6 +1920,68 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "served a 350-token chat frame at max_tokens 1 and read the server's own ds4-profile: prefill 1349862.6 ms (3856.8 ms/token), step(engine) 8075.79 ms, completion '<|message_model|>'; then did the frozen protocol's arithmetic with the measured rate",
+          "rationale": "round 20 left two candidate blockers - the 1024-token window and the 3600 s request budget - and the 8-token frame's 2.07 s/token prefill made the budget plausible. A mid-size prefill is the cheapest measurement that decides whether the rate holds at scale, because the decision (lift the window vs cut the prefill I/O) follows from the rate alone",
+          "predicted": {
+            "basis": "the 8-token frame prefilled at 2.07 s/token with the same 3.85 GB of expert bytes per token; if the page cache were serving the re-reads the rate would hold, if the drive were serving them it would be near 11 s/token (0.34 GB/s); a 259-token frame distinguishes the two",
+            "claim": "0.000 unchanged: the 259-token prefill lands in 1.5-3.0 s/token (390-780 s), and with that rate the protocol's 1135-token prefill plus 128 steps decides whether the window or the budget is the blocker",
+            "direction": "flat",
+            "magnitude": 0,
+            "metric": "the prefill rate at scale, and the protocol's total against 3600 s",
+            "witnesses": [
+              "ds4-profile prefill= and step(engine)= at a 259-token frame",
+              "wall time",
+              "the guard accepting a sub-1024 frame"
+            ],
+            "falsifiers": [
+              "F1 a rate above 6 s/token (the prefill alone exceeds the budget)",
+              "F2 a refusal at the mid-size frame",
+              "F3 a request that faults rather than returning"
+            ]
+          },
+          "observed": {
+            "delta": 0,
+            "measured": {
+              "prompt_tokens": 350,
+              "completion_tokens": 1,
+              "completion": "<|message_model|>",
+              "prefill_ms": 1349862.6,
+              "prefill_s_per_token": 3.85675,
+              "step_engine_ms": 8075.79,
+              "wall_s": 1358.0,
+              "protocol_arithmetic": {
+                "prefill_1135_s": 4377.9,
+                "decode_128_steps_s": 1033.7,
+                "total_s": 5411.6,
+                "budget_s": 3600.0,
+                "over_budget": true
+              },
+              "kpi": 0.0
+            },
+            "realised": [
+              "P2's decision: at the measured 3.857 s/token the protocol's 1135-token prefill is 4378 s and its 128 steps are 1034 s - 5412 s, 1.5x the 3600 s budget. The window guard is not the only blocker; a prefill I/O cut is required before a window lift could produce a KPI",
+              "the guard accepted the 350-token frame (no refusal below 1024), so the boundary is the coded 1024-token window and not something smaller"
+            ],
+            "unrealised": [
+              "P1 is falsified: the measured rate is 3856.8 ms/token, above the predicted 1.5-3.0 s/token band. The frame is 350 tokens, not the planned 259 (the 1500-byte fixture slice tokenises to 350), and the rate at that size is 1.9x the 8-token point - the page cache is not holding the expert working set, so the drive is the dominant term"
+            ],
+            "observed_not_claimed": [
+              "the 350-token frame is not the reader's protocol; it is the mid-size point that fixes the rate. The protocol's own number is arithmetic, not a run",
+              "the 2.07 s/token at 8 tokens is not contradicted: it is the warm-cache point of the same curve, and the curve is the finding",
+              "the KPI stays 0.000: no protocol run happened, and the arithmetic says it could not finish inside the budget at this rate"
+            ],
+            "verdict": "unrealised"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 21
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
