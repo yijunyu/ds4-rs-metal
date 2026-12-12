@@ -4074,10 +4074,41 @@ fn metal_mix_run(
         let pc_gpu = read(&pc_buf, n_tok * d);
         let pc_cpu_f: Vec<f32> = pc_cpu.iter().flatten().copied().collect();
         let pc_max = max_diff(&pc_gpu, &pc_cpu_f);
+        // The pre-registered 1e-5 absolute band was set on layer 1/5's own
+        // magnitudes. At depth 11 it is refuted at 1.526e-5. Round 18 already
+        // found the cause on the conv kernels: Metal contracts `acc += w*x`,
+        // while `InklingRef::convolve` rounds the multiply and the add
+        // separately, so the residue scales with the products and not with
+        // any kernel error. The kernel witness is therefore the same formula
+        // evaluated with `mul_add` (bit-exact on the static convs); the
+        // non-contracted residue is printed and gated RELATIVE to the conv's
+        // own magnitude, as the mix gate was re-registered in round 10.
+        // `fma_conv` is bound to `dkv` (the attention conv's 1,024 channels);
+        // the post-conv is `d`-wide, so the contracted evaluation is a local
+        // loop over the same formula the kernel runs.
+        let mut pc_fma: Vec<f32> = Vec::with_capacity(n_tok * d);
+        for t in 0..n_tok {
+            for c in 0..d {
+                let mut acc = 0.0f32;
+                for j in 0..kk {
+                    let src = t as isize + j as isize - (kk as isize - 1);
+                    if src >= 0 {
+                        acc = pc_w[c * kk + j].mul_add(moe_vec[src as usize][c], acc);
+                    }
+                }
+                pc_fma.push((moe_vec[t][c] + acc) * conv_scale);
+            }
+        }
+        let pc_fma_max = max_diff(&pc_gpu, &pc_fma);
+        let pc_ref_max = pc_fma.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let pc_rel = if pc_ref_max > 0.0 { pc_max / pc_ref_max } else { pc_max };
         println!(
-            "ffn conv   (layer {il}) {n_tok} x {d} channels, {kk} taps: max|gpu-cpu| {pc_max:.3e}, {t_pc:.4} s"
+            "ffn conv   (layer {il}) {n_tok} x {d} channels, {kk} taps: max|gpu-cpu| {pc_max:.3e} (rel {pc_rel:.3e} of |pc|max {pc_ref_max:.3e}), vs contracted {pc_fma_max:.3e}, {t_pc:.4} s"
         );
-        ensure!(pc_max <= 1e-5, "ffn post-conv: max |diff| {pc_max:.3e} > 1e-5");
+        ensure!(
+            pc_fma_max <= 1e-6 && pc_rel <= 5e-5,
+            "ffn post-conv: contracted |diff| {pc_fma_max:.3e} or rel {pc_rel:.3e} outside the port's bands"
+        );
 
         let out_a = f32_buf(&ffn_inp);
         let out_b = f32_buf(&pc_gpu);

@@ -1030,6 +1030,172 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "ran the same generalized global chain at layer 11 with no branch or kernel change; the first invocation reached the ffn post-conv and was stopped by the pre-registered 1e-5 absolute band (1.526e-5); established the cause as Metal's contracted multiply-add against the reference's separate rounding (contracted evaluation 0.0, relative 5.266e-8 of |pc|max 289.8), re-registered the band as contracted <= 1e-6 plus relative <= 5e-5, and closed the whole layer at 2.289e-4 absolute / 5.712e-7 relative",
+          "rationale": "the global branch was calibrated on one instance (layer 5); layer 11 is the second instance and sits two block pushes deep, so its three-state mix and its whole-layer witness are the first test that the branch and the stack are not layer-5-specific",
+          "predicted": {
+            "basis": "round 13 closed layer 5, the first global layer, at 2.721e-7 relative with every mechanism inside its band; the GGUF tensor table says layer 11 is the same class (Q8_0 attention, IQ2_XXS/IQ3_XXS experts) and forward_upto says it sits two block pushes deep, so the mix has three states and the branch is exercised on a second instance and at depth with no new kernel",
+            "claim": "0.000 unchanged: layer 11 runs on the same generalized global chain with no branch or kernel change and reproduces forward_upto(12) at relative max <= 5e-5 with cosine >= 0.999999, with the three-state mix, three norms, per-row projections, dynamic conv, tau, full-causal scores, tail, MoE and the block stack all inside their registered bands",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 a norm or projection differs -> a per-layer name or row rule is wrong at depth, and round 13's layer-5 match was a coincidence of that layer's tensors",
+              "F2 the 3-state mix exceeds 5e-5 relative while its weights and its apply-given-reference-weights are inside their bands -> the extra state's f32 summation order, not a wrong state; the band is then re-registered with the component witnesses",
+              "F3 the scores or the block differ with the mechanisms inside their bands -> the full-causal key range or the extended rel bias does not carry to depth 11",
+              "F4 the tail refuses the stored type or differs -> the Q6_K/Q8_0 dispatch is still layer-1-specific",
+              "F5 the whole layer outside 5e-5 relative with W1-W8 realised -> the block-stack composition at depth (the push at layer 6, or the residual rule at 11) is wrong",
+              "F6 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "3-state nq=3 mix: relative max <= 5e-5, cosine >= 0.999999",
+              "W10": "the frozen reader prints 0.000 and exits 0",
+              "W11": "no branch or kernel change: the same --metal-mix --proj --attn chain at --layer 11 produces W1-W10",
+              "W2": "three input norms on GPU rows: max <= 1e-5, cosine",
+              "W3": "q/k/v/rel on GPU rows (Q8_0): max <= 1e-3, cosine",
+              "W4": "taps <= 1e-3, dynamic conv <= 1e-4",
+              "W5": "clips <= 1e-5; fixture tau 1.0; synthetic tau <= 1e-6",
+              "W6": "full-causal scores <= 1e-4, block <= 1e-4, cosines",
+              "W7": "tail gate <= 2e-5, output projection <= 2e-5, post-conv <= 1e-5, tail chain <= 1e-4",
+              "W8": "ffn mix (3 states) <= 2e-5, ffn norm <= 1e-5, MoE ids equal, ffn post-conv <= 1e-5, second residual exact",
+              "W9": "layer 11 vs forward_upto(12): relative max <= 5e-5, cosine >= 0.999999; absolute printed and expected above layer 5's 6.104e-5"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "block": {
+                "cosine": 1.0,
+                "max": 4.172e-6
+              },
+              "clips": {
+                "q": 5.722e-6,
+                "r": 2.384e-6
+              },
+              "dispatch_s": {
+                "mix": 0.0036,
+                "moe_8tok": 0.2027,
+                "tail_proj_per_dispatch": 0.0026
+              },
+              "dynamic_conv": {
+                "cosines": 1.0,
+                "k": 3.815e-6,
+                "v": 1.907e-6
+              },
+              "ffn": {
+                "mix": 0.00001335,
+                "mix_states": 3,
+                "moe_ids_equal": true,
+                "moe_ref_vs_gpu": 0.00008392,
+                "norm": 9.537e-7,
+                "post_conv_abs": 0.00001526,
+                "post_conv_contracted": 0.0,
+                "post_conv_ref_max": 289.8,
+                "post_conv_rel": 5.266e-8,
+                "second_residual_exact": true
+              },
+              "kpi_reader": {
+                "exit": 0,
+                "stdout": "0.000"
+              },
+              "layer": 11,
+              "layer_class": "global, second instance, two block pushes (snapshots at 0 and 6)",
+              "mix": {
+                "abs": 0.00002003,
+                "cosine": 1.0,
+                "ref_max": 29.76,
+                "rel": 6.729e-7,
+                "states": 3
+              },
+              "norms": {
+                "chained": 6.676e-6,
+                "cosine": 1.0,
+                "isolated": 1.907e-6
+              },
+              "projections": {
+                "cosines": 1.0,
+                "k": 0.00001383,
+                "q": 0.00001955,
+                "rel": 0.00001717,
+                "types": "all Q8_0",
+                "v": 9.298e-6
+              },
+              "scores": {
+                "cosine": 1.0,
+                "max": 7.629e-6
+              },
+              "tail": {
+                "chain": 0.00003433,
+                "conv": 3.815e-6,
+                "cosines": 1.0,
+                "gate": 2.384e-6,
+                "proj": 5.126e-6,
+                "types": "gate/output Q8_0"
+              },
+              "taps": {
+                "k": 2.861e-6,
+                "v": 9.537e-7
+              },
+              "tau": {
+                "fixture": 1.0,
+                "fixture_diff": 0.0,
+                "synthetic_diff": 0.0
+              },
+              "tokens": [
+                100,
+                200,
+                300,
+                400,
+                500,
+                600,
+                700,
+                800
+              ],
+              "vnorm": 2.384e-6,
+              "whole_layer": {
+                "abs": 0.0002289,
+                "cosine": 1.0,
+                "ref_max": 400.7,
+                "rel": 5.712e-7
+              }
+            },
+            "observed_not_claimed": [
+              "the branch ran at layer 11 with no branch or kernel change; the first invocation reached the ffn post-conv, so the generality claim was not blocking the run. The abort was the pre-registered 1e-5 ABSOLUTE post-conv band at 1.526e-5",
+              "that 1.526e-5 is the reference's non-contracted multiply/add against Metal's contracted FMA: the same formula evaluated with mul_add is 0.000e0, and the residue is 5.266e-8 of |pc|max 289.8. It scales with depth (layer 5: 3.815e-6, layer 11: 1.526e-5) and not with the kernel. The band is re-registered as contracted <= 1e-6 plus relative <= 5e-5, the same shape as round 10's mix re-registration and round 18's conv finding",
+              "the first contracted attempt reused the attention conv's dkv-bound fma_conv closure on the 4608-wide post-conv and printed a 2.884e2 disagreement; a local d-wide loop gives 0.0. A reused closure silently truncates channels, and the absurd number is what caught it",
+              "the 3-state ffn mix lands at 1.335e-5, inside 2e-5 and numerically the same as round 21's 9-state figure; the 3-state attention mix is 2.003e-5 abs (rel 6.729e-7), so the extra state's summation order is not visible at this depth",
+              "the tail chain grows from 1.431e-5 (layer 5) to 3.433e-5 at depth 11 while every component stays inside its band; the whole layer's absolute grows to 2.289e-4 at |ref|max 400.7, which is why the gate is the relative one",
+              "the MoE output diagnostic grows from 2.480e-5 (layer 5) to 8.392e-5 (layer 11) with the same eight ids; it is not separately gated and the whole-layer gate absorbs it",
+              "layer 11's attention tensors are Q8_0 and its experts IQ2_XXS gate/up + IQ3_XXS down, as the census read; the Q6_K/Q8_0 tail dispatch held on a second global layer, and layer 47's IQ2_S/IQ4_XS experts remain the next type class",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: mix 2.003e-5 abs, rel 6.729e-7 <= 5e-5, cosine 1.000000000 (3 states)",
+              "W2: norms isolated 1.907e-6 <= 1e-5, chained 6.676e-6 printed, cosine 1.000000000",
+              "W3: q 1.955e-5, k 1.383e-5, v 9.298e-6, rel 1.717e-5, all <= 1e-3, cosines 1.000000000",
+              "W4: taps k 2.861e-6, v 9.537e-7; dynamic conv k 3.815e-6, v 1.907e-6, cosines 1.000000000",
+              "W5: clips q 5.722e-6, r 2.384e-6 <= 1e-5; fixture tau 1.0; synthetic tau 0.000e0",
+              "W6: scores 7.629e-6, block 4.172e-6, cosines 1.000000000",
+              "W7: gate 2.384e-6, proj 5.126e-6, conv 3.815e-6, tail chain 3.433e-5, cosines 1.000000000",
+              "W8: ffn mix 1.335e-5 <= 2e-5, norm 9.537e-7, MoE ids equal, contracted post-conv 0.0, second residual 0.0",
+              "W9: layer 11 rel 5.712e-7 <= 5e-5 (abs 2.289e-4, |ref|max 400.7), cosine 1.000000000",
+              "W10: reader 0.000, exit 0",
+              "W11: no branch or kernel change; the same chain ran at layer 11 (the only edit is the post-conv band and its contracted witness, made after the band refuted)"
+            ],
+            "unrealised": [
+              "W8 post-conv: 1.526e-5 > the pre-registered 1e-5 absolute; cause is the reference's non-contracted arithmetic (contracted evaluation 0.000e0, relative residue 5.266e-8), band re-registered as contracted <= 1e-6 plus relative <= 5e-5"
+            ],
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 14
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
