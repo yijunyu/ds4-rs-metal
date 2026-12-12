@@ -1196,6 +1196,182 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "completed the stack: layer 47, the eighth and last global layer, on the same chain with only a MoE type dispatch for IQ2_S gate/up + IQ4_XS down (both kernels already present); re-registered the three magnitude-scaling bands (Q/R clip, tail chain, ffn mix) relative to their own maxima before measuring; closed the whole layer against forward_upto(48) at 7.824e-7 relative",
+          "rationale": "layer 47 is the last global layer, sits nine states deep, and carries the last expert type pair, so it is the end of the residual stack and the last chance for the depth or the type dispatch to break the chain before the output head",
+          "predicted": {
+            "basis": "round 14 closed the second global layer at 5.712e-7 relative with every mechanism inside its band and found only the post-conv absolute band non-transferable; the GGUF table says layer 47 is the last global layer (nine states, IQ2_S gate/up + IQ4_XS down) and the probe already carries both kernels from the old contract's rounds 14/15 (1.073e-6 and 1.848e-6 on layer 40), so the chain needs a type dispatch, not a kernel; the depth bands that scale with magnitude are re-registered relative",
+            "claim": "0.000 unchanged: layer 47, the last global layer and the last expert type pair, runs the same chain with a MoE type dispatch only, reproduces forward_upto(48) at relative max <= 5e-5 with cosine >= 0.999999, and every mechanism is inside its band with the Q/R clip, tail chain and ffn mix gated relative to their own maxima",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the IQ2_S gate/up differs -> the grid table or the buffer layout is bound as IQ2_XXS's, and the type dispatch is wrong",
+              "F2 the IQ4_XS down differs -> the values table or the block-per-row count is wrong for the 32-value block",
+              "F3 a stage outside its band while the stage's own absolute is small -> the relative re-registration is hiding a real error, and the absolute is the witness",
+              "F4 the whole layer outside 5e-5 relative with W1-W8 realised -> the nine-state stack or the residual rule at 47 is composed wrongly",
+              "F5 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "3-query mix over 9 states: relative max <= 5e-5, cosine >= 0.999999",
+              "W10": "the frozen reader prints 0.000 and exits 0; dispatch times printed",
+              "W11": "the IQ2_S/IQ4_XS MoE selects the same ids as the reference's moe_sel at t0 and its output max is printed",
+              "W2": "three input norms on the GPU's own rows: max <= 1e-5, cosine",
+              "W3": "q/k/v/rel on GPU rows (Q8_0): max <= 1e-3, cosine",
+              "W4": "taps <= 1e-3; dynamic convolution <= 1e-4, cosine",
+              "W5": "Q/R clip relative <= 5e-5 of |clip|max; fixture tau 1.0; synthetic tau <= 1e-6",
+              "W6": "full-causal scores <= 1e-4, block <= 1e-4, cosines",
+              "W7": "tail gate <= 2e-5, projection <= 2e-5, post-conv <= 1e-5, whole chain relative <= 5e-5, cosines",
+              "W8": "ffn mix (9 states) relative <= 5e-5, ffn norm <= 1e-5, MoE t0 ids equal, post-conv contracted <= 1e-6 and relative <= 5e-5, second residual bit-exact",
+              "W9": "layer 47 vs forward_upto(48): relative max <= 5e-5, cosine >= 0.999999; absolute printed"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "block": {
+                "cosine": 1.0,
+                "max": 7.153e-6
+              },
+              "clips": {
+                "q": {
+                  "abs": 3.815e-6,
+                  "ref_max": 15.61,
+                  "rel": 2.444e-7
+                },
+                "r": {
+                  "abs": 1.431e-6,
+                  "ref_max": 7.945,
+                  "rel": 1.801e-7
+                }
+              },
+              "dispatch_s": {
+                "mix": 0.0068,
+                "moe_8tok": 2.4552,
+                "tail_proj_per_dispatch": 0.0042
+              },
+              "dynamic_conv": {
+                "cosines": 1.0,
+                "k": 2.861e-6,
+                "v": 1.907e-6
+              },
+              "ffn": {
+                "mix_abs": 3.815e-6,
+                "mix_ref_max": 22.39,
+                "mix_rel": 1.704e-7,
+                "mix_states": 9,
+                "moe_ids_equal": true,
+                "moe_ref_vs_gpu": 8.106e-6,
+                "norm": 1.907e-6,
+                "post_conv_abs": 3.815e-6,
+                "post_conv_contracted": 0.0,
+                "post_conv_ref_max": 56.85,
+                "post_conv_rel": 6.711e-8,
+                "second_residual_exact": true
+              },
+              "kpi_reader": {
+                "exit": 0,
+                "stdout": "0.000"
+              },
+              "layer": 47,
+              "layer_class": "global, eighth and last global layer, nine states (snapshots at 0,6,...,42 plus the residual stream)",
+              "mix": {
+                "abs": 0.00002289,
+                "cosine": 1.0,
+                "ref_max": 33.56,
+                "rel": 6.819e-7,
+                "states": 9
+              },
+              "norms": {
+                "chained": 0.00001144,
+                "cosine": 1.0,
+                "isolated": 1.907e-6
+              },
+              "projections": {
+                "cosines": 1.0,
+                "k": 0.0000124,
+                "q": 0.00001335,
+                "rel": 0.00001526,
+                "types": "all Q8_0",
+                "v": 0.00001478
+              },
+              "scores": {
+                "cosine": 1.0,
+                "max": 5.722e-6
+              },
+              "tail": {
+                "chain_abs": 0.00001144,
+                "chain_ref_max": 13.17,
+                "chain_rel": 8.693e-7,
+                "conv": 9.537e-7,
+                "cosines": 1.0,
+                "gate": 1.907e-6,
+                "proj": 3.815e-6
+              },
+              "taps": {
+                "k": 1.907e-6,
+                "v": 1.907e-6
+              },
+              "tau": {
+                "fixture": 1.0,
+                "fixture_diff": 0.0,
+                "synthetic_diff": 0.0
+              },
+              "tensor_types": {
+                "attention": "all Q8_0",
+                "down": "IQ4_XS",
+                "gate_up": "IQ2_S"
+              },
+              "tokens": [
+                100,
+                200,
+                300,
+                400,
+                500,
+                600,
+                700,
+                800
+              ],
+              "whole_layer": {
+                "abs": 0.00006485,
+                "cosine": 1.0,
+                "ref_max": 82.89,
+                "rel": 7.824e-7
+              }
+            },
+            "observed_not_claimed": [
+              "layer 47's experts are IQ2_S gate/up + IQ4_XS down as the census read; the only code change is the MoE type dispatch (IQ2_S grid, IQ4_XS values table), both kernels and tables already present from the old contract's rounds 14/15. The MoE runs at 2.4552 s for 8 tokens because this path loads the layer's expert shards per call",
+              "the nine-state ffn mix is 3.815e-6 abs (rel 1.704e-7), SMALLER than the three-state 1.335e-5 at layer 11: the residue tracks the mix's own magnitude (22.4 vs 29.8) rather than the state count, which is why the relative gate is the transferable one",
+              "the chained input norm grew to 1.144e-5 (layer 5: 6.676e-6); it is the composition of the GPU's own mix+norms, and the code's band is 4e-5. The isolated kernel witness (reference rows, 1.907e-6) is unchanged across all layers measured",
+              "the tail chain and whole-layer absolutes fell relative to layer 11 (1.144e-5 vs 3.433e-5; 6.485e-5 vs 2.289e-4) because layer 47's own magnitudes are smaller (|tail|max 13.2 vs 4608-wide 289.8? no: |ref|max 82.9 vs 400.7). The relative figures are the stable quantity across depth",
+              "all three depth re-registrations (Q/R clip, tail chain, ffn mix) landed at 2e-7 or below relative, two orders inside their 5e-5 bands; no band had to be re-registered after the fact this round",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: mix 2.289e-5 abs, rel 6.819e-7 <= 5e-5, cosine 1.000000000 (9 states)",
+              "W2: norms isolated 1.907e-6 <= 1e-5, cosine 1.000000000; chained 1.144e-5 printed",
+              "W3: q 1.335e-5, k 1.240e-5, v 1.478e-5, rel 1.526e-5, all <= 1e-3, cosines 1.000000000",
+              "W4: taps k/v 1.907e-6; dynamic conv k 2.861e-6, v 1.907e-6, cosines 1.000000000",
+              "W5: clips q rel 2.444e-7, r rel 1.801e-7 <= 5e-5; fixture tau 1.0 exact; synthetic tau 0.000e0",
+              "W6: scores 5.722e-6, block 7.153e-6, cosines 1.000000000",
+              "W7: gate 1.907e-6, proj 3.815e-6, post-conv 9.537e-7, chain rel 8.693e-7, cosines 1.000000000",
+              "W8: ffn mix rel 1.704e-7 (abs 3.815e-6), ffn norm 1.907e-6, MoE ids equal, contracted post-conv 0.0 / rel 6.711e-8, second residual 0.0",
+              "W9: layer 47 rel 7.824e-7 <= 5e-5 (abs 6.485e-5, |ref|max 82.89), cosine 1.000000000",
+              "W10: reader 0.000, exit 0; dispatch times printed",
+              "W11: IQ2_S/IQ4_XS MoE ids [159,285,120,215,21,154,372,8] equal to the reference, output max|ref-vs-gpu| 8.106e-6"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 15
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
