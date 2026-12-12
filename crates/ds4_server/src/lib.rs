@@ -343,6 +343,8 @@ pub fn run_with_shutdown(cfg: Config, handle: ServerHandle) -> anyhow::Result<()
         #[cfg(feature = "metal")]
         AnyRunner::Qwen(_) => vocab.special_tokens_qwen(),
         #[cfg(feature = "metal")]
+        AnyRunner::Inkling(_) => vocab.special_tokens_inkling2(),
+        #[cfg(feature = "metal")]
         AnyRunner::Bf16(_) => vocab.special_tokens_qwen(),
         // llama.cpp currently serves Qwen-family models here (Qwen3.6, Qwen3) → Qwen markers.
         #[cfg(feature = "llamacpp")]

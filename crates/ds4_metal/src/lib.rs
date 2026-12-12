@@ -94,6 +94,8 @@ pub mod glm5_stream_metal;
 pub mod laguna_session;
 pub mod inkling2;
 pub mod inkling2_forward;
+pub mod inkling2_msl;
+pub mod inkling2_session;
 
 /// MoE matvec codegen: composable Rust intrinsics → MSL.
 pub mod msl;

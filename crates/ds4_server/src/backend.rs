@@ -28,6 +28,9 @@ pub use ds4_metal::laguna_session::{LagunaDecodeRunner, LagunaDecodeSession};
 pub use ds4_metal::qwen_session::{QwenDecodeRunner, QwenDecodeSession};
 
 #[cfg(feature = "metal")]
+pub use ds4_metal::inkling2_session::{Inkling2DecodeRunner, Inkling2DecodeSession};
+
+#[cfg(feature = "metal")]
 pub use ds4_metal::v41_runner::{V41DecodeRunner, V41DecodeSession};
 
 #[cfg(feature = "metal")]
@@ -51,6 +54,11 @@ pub enum AnyRunner {
     /// Qwen2 **dense** engine (`qwen2` GGUFs, e.g. DeepSeek-R1-Distill-Qwen-1.5B).
     #[cfg(feature = "metal")]
     Qwen(QwenDecodeRunner),
+    /// Inkling-2-Small (`inkling2`): the one-token-at-a-time Metal session with
+    /// the per-layer K/V cache, the four convolution histories and the block
+    /// snapshots (`ds4_metal::inkling2_session`). Served since round 19.
+    #[cfg(feature = "metal")]
+    Inkling(Inkling2DecodeRunner),
     /// Hand-written **bf16 safetensors** engine (single-cb, GPU-resident) for
     /// dense Qwen2 models — the fast path when the model ships as a safetensors
     /// directory instead of a GGUF.
@@ -137,12 +145,14 @@ impl AnyRunner {
                 // layout validator, which mmaps the model DIRECTORY and reports
                 // EINVAL -- a refusal that named the wrong cause.
                 Some("inkling2") => {
-                    let m = ds4_metal::inkling2::InklingModel::open(path)?;
-                    return Err(anyhow::anyhow!(
-                        "{}; the served path has no decode graph yet (M2 added only a CPU \
-                         reference forward), so the served engine emits no token for this model",
-                        m.summary()
-                    ));
+                    let r = ds4_metal::inkling2_session::Inkling2DecodeRunner::open(path)?;
+                    eprintln!(
+                        "ds4-server: inkling2 served session — {} layers, window {}, vocab {}",
+                        r.n_layer(),
+                        r.window,
+                        r.vocab_size
+                    );
+                    return Ok(AnyRunner::Inkling(r));
                 }
                 _ => {}
             }

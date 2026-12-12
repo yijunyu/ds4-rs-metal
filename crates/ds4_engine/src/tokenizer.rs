@@ -641,6 +641,71 @@ JSON format, set `string=\"false\"`.\n\n\
         Ok(st)
     }
 
+    /// Resolve Inkling-2 (`inkling2`) special-token ids. The GGUF declares
+    /// `bos_token_id == eos_token_id == 200006` (`<|endoftext|>`) with
+    /// `add_bos_token = false`; turns open with `<|message_user|>` /
+    /// `<|message_model|>`, their payload with `<|content_text|>`, and close with
+    /// `<|end_message|>`. `think_start` is the model's own
+    /// `<|content_thinking|>` marker. Resolved by string, never by counting ids.
+    pub fn special_tokens_inkling2(&self) -> Result<SpecialTokens> {
+        let st = SpecialTokens {
+            bos: -1, // tokenizer.ggml.add_bos_token = false
+            eos: self.token_id("<|endoftext|>"),
+            user: self.token_id("<|message_user|>"),
+            assistant: self.token_id("<|message_model|>"),
+            think_start: self.token_id("<|content_thinking|>"),
+            think_end: self.token_id("<|end_message|>"),
+            dsml: -1,
+        };
+        for (name, id) in [
+            ("eos", st.eos),
+            ("user", st.user),
+            ("assistant", st.assistant),
+            ("end_message", st.think_end),
+        ] {
+            anyhow::ensure!(
+                id >= 0,
+                "Inkling-2 vocab missing required special token: {name}"
+            );
+        }
+        Ok(st)
+    }
+
+    /// Build an Inkling-2 chat prompt: for each message
+    /// `<|message_ROLE|><|content_text|>` + the BPE-encoded content +
+    /// `<|end_message|>`. The template carries **no generation prefix** (the
+    /// model opens its own turn), so the prompt ends at the last
+    /// `<|end_message|>` and the model's first generated id is expected to be
+    /// its own turn opener.
+    pub fn build_chat_prompt_inkling2(
+        &self,
+        st: &SpecialTokens,
+        messages: &[ChatMessage<'_>],
+        _tools: Option<&str>,
+    ) -> Vec<i32> {
+        let text_marker = self.token_id("<|content_text|>");
+        let system = self.token_id("<|message_system|>");
+        let mut out: Vec<i32> = Vec::new();
+        for m in messages {
+            let role = match m.role {
+                "system" | "developer" => system,
+                "assistant" => st.assistant,
+                _ => st.user,
+            };
+            if role >= 0 {
+                out.push(role);
+            }
+            if text_marker >= 0 {
+                out.push(text_marker);
+            }
+            out.extend(self.encode(m.content).into_iter().map(|t| t as i32));
+            if st.think_end >= 0 {
+                out.push(st.think_end);
+            }
+        }
+        out
+    }
+
     /// Build a Laguna chat prompt. Faithful port of antirez's
     /// `render_laguna_chat_prompt_text` (ds4_server.c:2658) + the special-token-aware
     /// `tokenize_rendered_chat_vocab` (ds4.c:36871): the text is rendered once
