@@ -8129,7 +8129,7 @@ fn metal_session_run(
 /// The library's served session (`ds4_metal::inkling2_session`) against the
 /// reference's own session, on the exact chat frame the server builds. This is
 /// the served-graph witness, not the probe's own copy of the session code.
-fn lib_session_run(model: &Path, text: &str, count_only: bool) -> anyhow::Result<()> {
+fn lib_session_run(model: &Path, text: &str, ids_in: Option<&[u32]>, count_only: bool) -> anyhow::Result<()> {
     use anyhow::{anyhow, ensure};
     let dir = if model.is_dir() {
         model.to_path_buf()
@@ -8148,11 +8148,16 @@ fn lib_session_run(model: &Path, text: &str, count_only: bool) -> anyhow::Result
     let g = ds4_engine::gguf::GgufFile::open(tok_path)?;
     let vocab = ds4_engine::tokenizer::Vocab::from_gguf(&g)?;
     let st = vocab.special_tokens_inkling2()?;
-    let msgs = [ds4_engine::tokenizer::ChatMessage {
-        role: "user",
-        content: text,
-    }];
-    let prompt = vocab.build_chat_prompt_inkling2(&st, &msgs, None);
+    let prompt: Vec<i32> = match ids_in {
+        Some(ids) => ids.iter().map(|&t| t as i32).collect(),
+        None => {
+            let msgs = [ds4_engine::tokenizer::ChatMessage {
+                role: "user",
+                content: text,
+            }];
+            vocab.build_chat_prompt_inkling2(&st, &msgs, None)
+        }
+    };
     println!("lib prompt: {} ids {:?}", prompt.len(), prompt);
     if count_only {
         return Ok(());
@@ -8160,52 +8165,59 @@ fn lib_session_run(model: &Path, text: &str, count_only: bool) -> anyhow::Result
 
     let runner = ds4_metal::inkling2_session::Inkling2DecodeRunner::open(model)?;
     let mut s = ds4_metal::inkling2_session::Inkling2DecodeSession::new(&runner);
-    s.prefill(&prompt)?;
-    ensure!(
-        s.logits().iter().all(|v| v.is_finite()),
-        "served session logits are not finite"
-    );
-    let gpu = s.logits().to_vec();
 
     let mref = ds4_metal::inkling2::InklingModel::open(model)?;
     let fw = ds4_metal::inkling2_forward::InklingRef::new(&mref);
     let mut cpu = fw.session();
     cpu.set_expert_cache(8);
-    let mut cpu_logits: Vec<f32> = Vec::new();
-    for &t in &prompt {
-        cpu_logits = cpu.decode(t as u32)?;
-    }
 
-    let m = gpu
-        .iter()
-        .zip(&cpu_logits)
-        .fold(0.0f32, |a, (g, c)| a.max((g - c).abs()));
-    let rmax = cpu_logits.iter().fold(0.0f32, |a, v| a.max(v.abs()));
-    let rel = if rmax > 0.0 { m / rmax } else { m };
-    let dot: f64 = gpu
-        .iter()
-        .zip(&cpu_logits)
-        .map(|(a, b)| (*a as f64) * (*b as f64))
-        .sum();
-    let na: f64 = gpu
-        .iter()
-        .map(|v| (*v as f64) * (*v as f64))
-        .sum::<f64>()
-        .sqrt();
-    let nb: f64 = cpu_logits
-        .iter()
-        .map(|v| (*v as f64) * (*v as f64))
-        .sum::<f64>()
-        .sqrt();
-    let cos = dot / (na * nb).max(1e-30);
-    let ag = argmax(&gpu);
-    let ac = argmax(&cpu_logits);
-    println!(
-        "lib served-session vs reference: max {m:.3e} (rel {rel:.3e} of |logit|max {rmax:.3e}), cosine {cos:.9}, argmax {ag} vs {ac}"
-    );
+    let mut worst_rel = 0.0f32;
+    let mut worst_cos = 1.0f32;
+    let mut first_bad: Option<usize> = None;
+    for (i, &t) in prompt.iter().enumerate() {
+        s.step(t)?;
+        let cpu_logits = cpu.decode(t as u32)?;
+        let gpu = s.logits().to_vec();
+        let m = gpu
+            .iter()
+            .zip(&cpu_logits)
+            .fold(0.0f32, |a, (g, c)| a.max((g - c).abs()));
+        let rmax = cpu_logits.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        let rel = if rmax > 0.0 { m / rmax } else { m };
+        let dot: f64 = gpu
+            .iter()
+            .zip(&cpu_logits)
+            .map(|(a, b)| (*a as f64) * (*b as f64))
+            .sum();
+        let na: f64 = gpu
+            .iter()
+            .map(|v| (*v as f64) * (*v as f64))
+            .sum::<f64>()
+            .sqrt();
+        let nb: f64 = cpu_logits
+            .iter()
+            .map(|v| (*v as f64) * (*v as f64))
+            .sum::<f64>()
+            .sqrt();
+        let cos = dot / (na * nb).max(1e-30);
+        let ag = argmax(&gpu);
+        let ac = argmax(&cpu_logits);
+        println!(
+            "lib pos {i}: max {m:.3e} (rel {rel:.3e} of |logit|max {rmax:.3e}), cosine {cos:.9}, argmax {ag} vs {ac}"
+        );
+        worst_rel = worst_rel.max(rel);
+        worst_cos = worst_cos.min(cos as f32);
+        if rel > 5e-5 || cos < 0.999999 || ag != ac {
+            if first_bad.is_none() {
+                first_bad = Some(i);
+            }
+        }
+    }
+    println!("lib worst: rel {worst_rel:.3e}, cosine {worst_cos:.9}, first bad {first_bad:?}");
     ensure!(
-        rel <= 5e-5 && cos >= 0.999999 && ag == ac,
-        "served session: rel {rel:.3e}, cosine {cos:.9}, argmax {ag} vs {ac}"
+        first_bad.is_none(),
+        "served session diverges first at position {:?} (worst rel {worst_rel:.3e}, cosine {worst_cos:.9})",
+        first_bad
     );
     Ok(())
 }
@@ -8250,6 +8262,7 @@ fn main() -> ExitCode {
     let mut metal_session = false;
     let mut lib_session = false;
     let mut lib_count = false;
+    let mut lib_tokens: Option<Vec<u32>> = None;
     let mut text: Option<String> = None;
     let mut metal_proj = false;
     let mut metal_mech = false;
@@ -8296,6 +8309,17 @@ fn main() -> ExitCode {
             "--metal-session" => metal_session = true,
             "--lib-session" => lib_session = true,
             "--lib-count" => lib_count = true,
+            "--lib-tokens" => match args.next() {
+                Some(list) => match list
+                    .split(',')
+                    .map(|x| x.trim().parse::<u32>())
+                    .collect::<Result<Vec<u32>, _>>()
+                {
+                    Ok(v) => lib_tokens = Some(v),
+                    Err(_) => return usage(),
+                },
+                None => return usage(),
+            },
             "--text" => match args.next() {
                 Some(t) => text = Some(t),
                 None => return usage(),
@@ -8581,7 +8605,7 @@ fn main() -> ExitCode {
             eprintln!("--lib-session needs --text");
             return usage();
         };
-        if let Err(e) = lib_session_run(&path, t, lib_count) {
+        if let Err(e) = lib_session_run(&path, t, lib_tokens.as_deref(), lib_count) {
             eprintln!("lib session failed: {e:#}");
             return ExitCode::from(2);
         }
@@ -8712,6 +8736,7 @@ fn main() -> ExitCode {
     println!("ok");
     ExitCode::SUCCESS
 }
+
 
 fn argmax(v: &[f32]) -> usize {
     let mut best = 0usize;

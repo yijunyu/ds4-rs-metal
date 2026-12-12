@@ -1828,6 +1828,98 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "localised the served graph's divergence to one allocation and fixed it: the library bound the IQ2_S expert grid ([u64; 1024]) with size_of::<u32>() bytes, so the IQ2_S expert matvec at layers 40-47 read past the buffer; changed it to size_of::<u64>(), added a per-position served-session witness, and re-ran the frame and the served request",
+          "rationale": "round 19 falsified P3 at rel 9.609e-1 and left the cause open. Round 20's instrument walked positions: a one-token input already misses at rel 2.755e-1 (single pass, not carry-over); per-layer residual dumps matched bit-exactly through layer 40's attention and first diverged in layer 40's FFN (y_acc rel 4.61e-1) with identical ffn_row, router logits, sigmoid probs and expert selection; layers 40-47 are the IQ2_S/Q4_XS expert census and the library's iq2s grid buffer was allocated len*4 B where the probe uses len*8 B",
+          "predicted": {
+            "basis": "the probe's session (round 18) matches the reference at 2.5e-6 with the same mechanism list, so a moved module that diverges on its first token has a changed mechanism; the per-layer dump bisects to the layer, the router comparison separates selection from the expert math, and the census (40-47 = IQ2_S + IQ4_XS) names the only type not exercised by layers 0-39",
+            "claim": "0.000 unchanged: the divergence appears in the single forward pass at position 0; the per-layer walk bounds it to one layer; the fix restores the 8-token frame to rel <= 5e-5, cosine >= 0.999999 and equal argmax at every position, and the served request reproduces the profile; the reader keeps 0.000",
+            "direction": "flat",
+            "magnitude": 0,
+            "metric": "the served graph is the verified graph",
+            "witnesses": [
+              "per-position logits at 1 token",
+              "per-layer residual dumps vs the probe's session",
+              "layer-40 ffn_row/router/probs/selection equality",
+              "post-fix 8/8 positions",
+              "served ds4-profile"
+            ],
+            "falsifiers": [
+              "a 1-token comparison that already matches (divergence is carry-over)",
+              "a per-layer walk that matches everywhere (the round-19 gap was an API artifact)",
+              "a layer boundary that moves with the token (a numerical race, not a mechanism)",
+              "a fix that leaves the 8-token frame outside the bands"
+            ]
+          },
+          "observed": {
+            "delta": 0,
+            "measured": {
+              "one_token": {
+                "rel": 0.2755,
+                "cosine": 0.99286637,
+                "argmax_equal": true
+              },
+              "layers": {
+                "identical_through": 40,
+                "first_divergent_layer": 40,
+                "l40_attention_rel": 0.0,
+                "cur41_rel": 0.06067
+              },
+              "layer40": {
+                "ffn_row": "identical",
+                "router": "identical",
+                "probs": "identical",
+                "selection": "identical",
+                "y_acc_rel": 0.461
+              },
+              "cause": "iq2s grid buffer allocated len*size_of::<u32>() B for a [u64; 1024] grid (probe: len*size_of::<u64>())",
+              "after_fix": {
+                "positions": 8,
+                "rel_min": 8.398e-07,
+                "rel_max": 3.132e-06,
+                "cosine_min": 1.0,
+                "argmax_all_equal": true
+              },
+              "served": {
+                "prompt_tokens": 8,
+                "completion_tokens": 4,
+                "content": "<|message_model|><|content_thinking|>The user",
+                "prefill_ms": 16544.2,
+                "step_engine_ms": 8939.86
+              },
+              "kpi_reader": {
+                "exit": 3,
+                "outcome": "instrument failed, not a load refusal",
+                "detail": "the served path answered the 1135-token protocol prompt with \"prompt is 1135 tokens and the request asks for 1 more, beyond this engine's 1024-token decode window\"",
+                "last_measured": 0.0
+              }
+            },
+            "realised": [
+              "P1: the one-token comparison misses at rel 2.755e-1, cosine 0.992866370 - the divergence is in the single forward pass, not the carry-over",
+              "P2: residuals are bit-identical through layer 40's attention (0.0) and the first divergence is layer 40's expert output (y_acc rel 4.61e-1) with identical ffn_row, router, probs and selection",
+              "P3: after fixing the IQ2_S grid allocation, all 8 positions of the same frame pass (rel 8.398e-7..3.132e-6, cosine 1.000000000, argmax equal) and the served request returns 4 greedy tokens with step(engine) 8939.86 ms",
+              "P1-P3: the served graph is the verified graph (8/8 positions, rel <= 3.132e-6) and the served request reproduces the profile"
+            ],
+            "unrealised": [
+              "P4 is falsified in its stated form: the reader no longer reads 0.000 - it reaches the served path and exits 3 (instrument failed), the served session's window guard refusing the 1135-token protocol prompt against 1024. The last measured 0.000 stands as the last number, but the instrument's classification changed from a load refusal to the prefill boundary"
+            ],
+            "observed_not_claimed": [
+              "the served tokens are the same 4 as round 19: the defect was in the probabilities, not the greedy argmax, so token identity was never the witness",
+              "the fix is in ds4_metal::inkling2_session (the library), not in the MSL: the kernels were exact; the binding was half-sized",
+              "the round-19 record's 0.96 did not reproduce as a fixed number - the per-position magnitudes differ with the token (0.2755 at one token, 9.609e-1 at eight) because the error compounds through the expert path",
+              "the KPI stays 0.000 for the prefill reason, not a fidelity reason"
+            ],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 20
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

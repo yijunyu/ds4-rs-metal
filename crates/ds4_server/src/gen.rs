@@ -12,7 +12,7 @@ use crate::backend::{GlmDecodeRunner, GlmDecodeSession};
 #[cfg(feature = "metal")]
 use crate::backend::{LagunaDecodeRunner, LagunaDecodeSession};
 #[cfg(feature = "metal")]
-use crate::backend::{QwenDecodeRunner, QwenDecodeSession};#[cfg(feature = "metal")]
+use crate::backend::{QwenDecodeRunner, QwenDecodeSession};
 #[cfg(feature = "metal")]
 use crate::backend::{Inkling2DecodeRunner, Inkling2DecodeSession};
 use crate::backend::{V41DecodeRunner, V41DecodeSession};
@@ -1632,6 +1632,10 @@ where
         completion_tokens,
     })
 }
+
+/// Inkling-2 generation loop: one token at a time on the Metal session
+/// (`Inkling2DecodeSession`). The prompt is the model's own frame (round 19,
+/// `build_chat_prompt_inkling2`: no BOS, `<|message_user|><|content_text|>` +
 
 /// Same generation loop as [`generate_qwen`], backed by the in-process llama.cpp engine
 /// ([`LlamaSession`]). The models routed here are Qwen-family (Qwen3.6-35B-A3B, Qwen3), so

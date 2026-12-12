@@ -122,6 +122,7 @@ pub struct Inkling2DecodeSession<'r> {
     last_logits: Vec<f32>,
 }
 
+
 fn f32_buf(device: &Device, v: &[f32]) -> Buffer {
     unsafe {
         device.new_buffer_with_data(
@@ -214,7 +215,7 @@ impl Inkling2DecodeRunner {
         let g2s_buf = unsafe {
             device.new_buffer_with_data(
                 g2s.as_ptr() as *const _,
-                (g2s.len() * std::mem::size_of::<u32>()) as u64,
+                (g2s.len() * std::mem::size_of::<u64>()) as u64,
                 shared,
             )
         };
