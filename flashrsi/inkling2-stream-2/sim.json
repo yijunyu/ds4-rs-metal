@@ -1497,6 +1497,96 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added a whole-stack Metal path that chains all 48 layers on the GPU's own state: embedding row, per-layer attention mix over the pushed snapshots plus cur, projections, convs, attention, tail, FFN mix over snapshots plus cur, routed experts, post-conv and residual, then the head; compared the residual to forward_upto(48) and the logits to forward(tokens)",
+          "rationale": "every layer-side mechanism is witnessed but never chained; the first full-model GPU forward on our own inter-layer state is the prerequisite for the stateful session and the served graph, and it is where the block-stack/mix bookkeeping can still be wrong",
+          "predicted": {
+            "basis": "rounds 15 and 16 closed every layer-side mechanism with the reference feeding each layer's inputs; the reference's mix(blocks, cur, ...) reads the pushed snapshots PLUS the current residual row (nine states at full depth), and InklingRef::forward is forward_upto(48) plus the head, so a three-token prompt over 48 layers on the GPU's own state is the first end-to-end check of the block-stack bookkeeping. Layer census: 0-39 IQ2_XXS/IQ3_XXS + IQ3_XXS down, 40-47 IQ2_S + IQ4_XS down; the dispatch errors on any other type. Predicted residual 1e-6..2e-5 relative because 48 serial layers are not a contraction",
+            "claim": "0.000 unchanged: the full 48-layer stack runs on the GPU's own inter-layer state (no reference value entering between layers) and lands at relative max <= 5e-5 with cosine >= 0.999999 against forward_upto(48); the head on that stream then reproduces forward(tokens) at relative <= 5e-5, cosine >= 0.999999 and the same argmax",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the embedding row differs -> the Q4_K row feed or token_embd_norm is wrong before the stack starts",
+              "F2 the residual diverges at layer 0/1 -> the mix state list (missing cur) or the block-push rule, not the layer kernels",
+              "F3 the residual holds to ~layer 40 and then diverges -> the IQ2_S gate/up or IQ4_XS down dispatch, not the early layers",
+              "F4 the residual holds and the logits do not -> the head's nine states or the final row",
+              "F5 the chain exceeds 900 s -> the per-token per-expert host orchestration is the cost",
+              "F6 the reader prints anything but 0.000 or exits non-zero -> the KPI freeze is broken"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "embedding on the GPU: Q4_K row dequant bit-identical (max 0.0) and token_embd_norm <= 5e-6, cosine >= 0.999999",
+              "W2": "48-layer residual on our own state vs forward_upto(48): relative <= 5e-5, cosine >= 0.999999, predicted 1e-6..2e-5",
+              "W3": "head on that stream vs forward(tokens): relative <= 5e-5, cosine >= 0.999999, argmax equal, predicted <= 3e-5",
+              "W4": "layers 0-39 run IQ2_XXS/IQ3_XXS + IQ3_XXS down and 40-47 run IQ2_S + IQ4_XS down with no unexpected-type exit",
+              "W5": "the three-token 48-layer chain plus the 760 MB head finishes in under 900 s",
+              "W6": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "embedding": {
+                "q4k_dequant_max": 0.0,
+                "token_embd_norm": 1.907e-6
+              },
+              "expert_arms": {
+                "layers_0_39": "IQ2_XXS/IQ3_XXS gate/up + IQ3_XXS down",
+                "layers_40_47": "IQ2_S gate/up + IQ4_XS down"
+              },
+              "kpi": {
+                "exit": 0,
+                "value": 0.0
+              },
+              "logits": {
+                "abs": 0.00002861,
+                "argmax_gpu": 13,
+                "argmax_ref": 13,
+                "cap": 30.0,
+                "cosine": 1.0,
+                "ref_max": 29.43,
+                "rel": 9.722e-7,
+                "values": 200058
+              },
+              "stack": {
+                "gpu_chain_s": 18.8,
+                "layers": 48,
+                "residual": {
+                  "abs": 0.00006104,
+                  "cosine": 1.0,
+                  "ref_max": 58.24,
+                  "rel": 1.048e-6
+                },
+                "tokens": 3
+              }
+            },
+            "observed_not_claimed": [
+              "the FIRST 48-layer run failed at the IQ4_XS down matvec: the stack hardcoded a 32-value block (72 blocks/row) where the type's block_size is 256 (9 blocks/row), so layers 40-47 read 8x the row bytes and produced NaN; layer 41-47 routers printed ids [0..7], the final max|gpu-ref| printed 0.000e0 because f32::max skips NaN, and the cosine was NaN (61.7 s). The fix is block_size() plus a per-layer finite check; the fixed run is 18.8 s",
+              "the poison localised exactly at layer 40's IQ4_XS output as falsifier F3 named: layers 0-39's t0 expert ids are byte-identical between the failed and fixed runs, and layer 40's ids are identical too, with layer 41 the first [0..7] router - layer 40's attention and router were already right, its down matvec was not",
+              "the full stack on our own state is 1.048e-6 relative, only 1.34x round 15's 7.824e-7 whole-layer witness: 48 serial layers do not compound the per-layer residue into the band",
+              "the head absorbs the stream at 9.722e-7, i.e. it does not amplify the stack; argmax is 13 for this three-token prompt (round 16's single fixture prompt gave 21385, so the head is prompt-dependent as expected)",
+              "this is still a fresh three-token prompt, not the 1024-token stateful session: no KV or convolution carry-over is exercised, and the KPI stays 0.000 because the served graph still does not exist"
+            ],
+            "realised": [
+              "W1: Q4_K row dequant max 0.000e0 (bit-identical), token_embd_norm 1.907e-6 <= 5e-6, cosine 1.000000000",
+              "W2: 48-layer residual rel 1.048e-6 <= 5e-5 (abs 6.104e-5 of |ref|max 58.24), cosine 1.000000000, inside the predicted 1e-6..2e-5",
+              "W3: head on our stream rel 9.722e-7 <= 5e-5 (abs 2.861e-5 of |logit|max 29.43), cosine 1.000000000, argmax 13 vs 13",
+              "W4: all 48 layers ran their registered arm, no unexpected-type exit; layers 0-39 and 40-47 both present",
+              "W5: 48 layers x 3 tokens on the GPU's own state in 18.8 s, whole command exit 0, far inside 900 s",
+              "W6: reader 0.000, exit 0"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 17
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

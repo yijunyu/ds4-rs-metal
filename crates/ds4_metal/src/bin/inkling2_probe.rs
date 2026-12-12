@@ -6858,6 +6858,961 @@ fn metal_q4k_run(
     Ok(())
 }
 
+
+/// The whole stack on the GPU's own state: embedding row -> `upto` layers ->
+/// (at full depth) the output head, with no reference value entering between
+/// layers. The residual stream after `upto` layers is compared to
+/// `forward_upto(upto)`; at full depth the head's logits are compared to
+/// `forward`. This is the first path where a layer's inputs are the previous
+/// layer's GPU output rather than the reference's.
+fn metal_stack_run(
+    model: &ds4_metal::inkling2::InklingModel,
+    tokens: &[u32],
+    upto: usize,
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, ensure};
+    let s = model.shape();
+    let d = s.d_embd as usize;
+    let n_layer = s.n_layer as usize;
+    let n_head = s.n_head as usize;
+    let n_kv = s.n_head_kv as usize;
+    let hd = s.key_len as usize;
+    let dq = s.d_q() as usize;
+    let dkv = s.d_kv() as usize;
+    let n_rel = s.d_rel as usize;
+    let extent = s.rel_extent as usize;
+    let window = s.sliding_window as usize;
+    let block_size = s.attn_res_block_size as usize;
+    let eps = s.rms_eps;
+    let kk = s.shortconv_kernel as usize;
+    let ne = s.n_expert as usize;
+    let top = s.n_expert_used as usize;
+    let dexp = s.d_expert_ff as usize;
+    let beta = s.situ_beta;
+    let lb = s.situ_linear_beta;
+    let n_tok = tokens.len();
+    ensure!((1..=8).contains(&n_tok), "the stack probe runs 1..=8 tokens");
+    ensure!(upto >= 1 && upto <= n_layer, "--upto {upto} outside 1..={n_layer}");
+    ensure!(
+        n_tok <= window,
+        "a {n_tok}-token prompt exceeds the {window}-token window"
+    );
+    let inv_sqrt_hd = 1.0f32 / (hd as f32).sqrt();
+    let mix_scale = 1.0f32 / (d as f32).sqrt();
+    let conv_static = 1.0f32 / ((kk as f32) + 1.0).sqrt();
+    let conv_dynamic = 1.0f32 / ((2 * kk) as f32 + 1.0).sqrt();
+
+    let device = metal::Device::system_default().ok_or_else(|| anyhow!("no Metal device"))?;
+    let options = metal::CompileOptions::new();
+    let lib = device
+        .new_library_with_source(MATVEC_MSL, &options)
+        .map_err(|e| anyhow!("MSL compile failed: {e}"))?;
+    let pso = |name: &str| -> anyhow::Result<metal::ComputePipelineState> {
+        let f = lib
+            .get_function(name, None)
+            .map_err(|e| anyhow!("{name} lookup: {e}"))?;
+        device
+            .new_compute_pipeline_state_with_function(&f)
+            .map_err(|e| anyhow!("{name} pso: {e}"))
+    };
+    let shared = metal::MTLResourceOptions::StorageModeShared;
+    let queue = device.new_command_queue();
+    let f32_buf = |v: &[f32]| unsafe {
+        device.new_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
+    };
+    let read = |buf: &metal::BufferRef, n: usize| -> Vec<f32> {
+        unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, n) }.to_vec()
+    };
+    let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+        a.iter()
+            .zip(b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    };
+    let cosine = |a: &[f32], b: &[f32]| -> f64 {
+        let mut dot = 0.0f64;
+        let mut na = 0.0f64;
+        let mut nb = 0.0f64;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            dot += (x as f64) * (y as f64);
+            na += (x as f64) * (x as f64);
+            nb += (y as f64) * (y as f64);
+        }
+        dot / (na.sqrt() * nb.sqrt())
+    };
+    let run_groups = |pso: &metal::ComputePipelineState,
+                      setup: &dyn Fn(&metal::ComputeCommandEncoderRef),
+                      groups: usize,
+                      tg: usize|
+     -> f64 {
+        let cmd = queue.new_command_buffer();
+        let enc = cmd.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(pso);
+        setup(enc);
+        enc.dispatch_thread_groups(
+            metal::MTLSize::new(groups as u64, 1, 1),
+            metal::MTLSize::new(tg as u64, 1, 1),
+        );
+        enc.end_encoding();
+        let t0 = std::time::Instant::now();
+        cmd.commit();
+        cmd.wait_until_completed();
+        t0.elapsed().as_secs_f64()
+    };
+    let run = |pso: &metal::ComputePipelineState,
+               setup: &dyn Fn(&metal::ComputeCommandEncoderRef),
+               threads: usize|
+     -> f64 {
+        run_groups(pso, setup, (threads + 255) / 256, 256)
+    };
+    let f32t = |name: &str| -> anyhow::Result<Vec<f32>> {
+        let (b, t, n) = model.shards().raw_handle(name)?;
+        ds4_engine::glm5_stream::dequant_blocks(t, b, n)
+    };
+
+    let (g2, s2) = ds4_engine::glm5_stream::iq2xxs_tables();
+    let g2_buf = unsafe {
+        device.new_buffer_with_data(
+            g2.as_ptr() as *const _,
+            (g2.len() * std::mem::size_of::<u64>()) as u64,
+            shared,
+        )
+    };
+    let s2_buf = unsafe {
+        device.new_buffer_with_data(s2.as_ptr() as *const _, s2.len() as u64, shared)
+    };
+    let g3 = ds4_engine::glm5_stream::iq3xxs_grid();
+    let g3_buf = unsafe {
+        device.new_buffer_with_data(
+            g3.as_ptr() as *const _,
+            (g3.len() * std::mem::size_of::<u32>()) as u64,
+            shared,
+        )
+    };
+    let g2s = ds4_engine::glm5_stream::iq2s_grid();
+    let g2s_buf = unsafe {
+        device.new_buffer_with_data(
+            g2s.as_ptr() as *const _,
+            (g2s.len() * std::mem::size_of::<u64>()) as u64,
+            shared,
+        )
+    };
+    let iq4v: Vec<f32> = ds4_engine::glm5_stream::iq4nl_values()
+        .iter()
+        .map(|&v| v as f32)
+        .collect();
+    let iq4v_buf = f32_buf(&iq4v);
+
+    let mixw_pso = pso("mix_weights")?;
+    let mixa_pso = pso("mix_apply")?;
+    let rms_pso = pso("rms_norm_w_rows")?;
+    let q6_pso = pso("dense_matvec_q6k")?;
+    let q8_pso = pso("dense_matvec_q8_0")?;
+    let q4k_pso = pso("dequant_q4k")?;
+    let conv_pso = pso("conv_taps")?;
+    let convd_pso = pso("conv_taps_dynamic")?;
+    let tap_pso = pso("router_matvec_f32")?;
+    let clip_pso = pso("scale_clip_rows")?;
+    let vnorm_pso = pso("vnorm_heads")?;
+    let score_pso = pso("attn_scores")?;
+    let sink_pso = pso("attn_sink_sum")?;
+    let sig_pso = pso("sigmoid_mul")?;
+    let scaler_pso = pso("scale_rows")?;
+    let add_pso = pso("residual_add")?;
+    let mv2_pso = pso("expert_matvec_iq2xxs")?;
+    let mv2s_pso = pso("expert_matvec_iq2s")?;
+    let mv3_pso = pso("expert_matvec_iq3xxs")?;
+    let mv4_pso = pso("expert_matvec_iq4xs")?;
+    let situ_pso = pso("situ_pair")?;
+
+    // ---- The embedding row on the GPU: Q4_K row -> f32 -> token_embd_norm.
+    let (eb, ett, en) = model.shards().raw_handle("token_embd.weight")?;
+    ensure!(
+        ett == ds4_engine::gguf::GgmlType::Q4_K,
+        "token_embd.weight is {ett:?}; the stack probe starts from Q4_K"
+    );
+    let ebs = ett.block_size() as usize;
+    let ets = ett.type_size() as usize;
+    ensure!(ebs == 256 && ets == 144, "Q4_K is {ebs}/{ets}, but the kernel is 256/144");
+    ensure!(d % ebs == 0, "d {d} is not a Q4_K block multiple");
+    let ebpr = d / ebs;
+    ensure!(en == s.vocab_size as usize * d, "token_embd: {en} elems");
+    let mut emb_small: Vec<u8> = Vec::with_capacity(n_tok * ebpr * ets);
+    for &t in tokens {
+        let off = t as usize * ebpr * ets;
+        emb_small.extend_from_slice(&eb[off..off + ebpr * ets]);
+    }
+    let emb_buf = unsafe {
+        device.new_buffer_with_data(emb_small.as_ptr() as *const _, emb_small.len() as u64, shared)
+    };
+    let emb_f = device.new_buffer((n_tok * d * 4) as u64, shared);
+    let emb_blocks = (n_tok * ebpr) as u32;
+    run(
+        &q4k_pso,
+        &|enc| {
+            enc.set_buffer(0, Some(&emb_buf), 0);
+            enc.set_buffer(1, Some(&emb_f), 0);
+            enc.set_bytes(2, 4, &emb_blocks as *const u32 as *const _);
+        },
+        n_tok * ebpr * ebs,
+    );
+    let emb_deq = read(&emb_f, n_tok * d);
+    // W: the row dequant is bit-exact against the CPU's own block dequant.
+    let mut emb_q_max = 0.0f32;
+    for (t, &tok) in tokens.iter().enumerate() {
+        let off = tok as usize * ebpr * ets;
+        let row = ds4_engine::glm5_stream::dequant_blocks(
+            ett,
+            &eb[off..off + ebpr * ets],
+            d,
+        )?;
+        emb_q_max = emb_q_max.max(max_diff(&emb_deq[t * d..(t + 1) * d], &row));
+    }
+    let tok_norm = f32t("token_embd_norm.weight")?;
+    ensure!(tok_norm.len() == d, "token_embd_norm: {} != {d}", tok_norm.len());
+    let norm_tok = |w: &[f32], x: &[f32], nrow: usize| -> Vec<f32> {
+        let wb = f32_buf(w);
+        let xb = f32_buf(x);
+        let ob = device.new_buffer((nrow * d * 4) as u64, shared);
+        run_groups(
+            &rms_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&xb), 0);
+                enc.set_buffer(1, Some(&wb), 0);
+                enc.set_buffer(2, Some(&ob), 0);
+                enc.set_bytes(3, 4, &(d as u32) as *const u32 as *const _);
+                enc.set_bytes(4, 4, &eps as *const f32 as *const _);
+            },
+            nrow,
+            256,
+        );
+        read(&ob, nrow * d)
+    };
+    let mut cur = norm_tok(&tok_norm, &emb_deq, n_tok);
+    let mut emb_norm_max = 0.0f32;
+    for (t, &tok) in tokens.iter().enumerate() {
+        let off = tok as usize * ebpr * ets;
+        let mut row = ds4_engine::glm5_stream::dequant_blocks(
+            ett,
+            &eb[off..off + ebpr * ets],
+            d,
+        )?;
+        ds4_metal::inkling2_forward::rms_norm_w(&mut row, &tok_norm, eps);
+        emb_norm_max = emb_norm_max.max(max_diff(&cur[t * d..(t + 1) * d], &row));
+    }
+    println!(
+        "stack embd  {n_tok} rows: Q4_K dequant max|gpu-cpu| {emb_q_max:.3e}, token_embd_norm max {emb_norm_max:.3e}"
+    );
+    ensure!(
+        emb_q_max == 0.0 && emb_norm_max <= 5e-6,
+        "embedding: dequant {emb_q_max:.3e} (needs 0) or norm {emb_norm_max:.3e} > 5e-6"
+    );
+
+    // `mix` reads the pushed snapshots PLUS the current residual row as the
+    // last state (reference `mix(blocks, cur, ...)`); omitting `cur` at layer
+    // `il` would drop the layer's own input from the softmax.
+    let mix_rows = |states: &[Vec<f32>], cur: &[f32], query: &[f32], nq: usize| -> Vec<f32> {
+        let qb = f32_buf(query);
+        let ns = states.len() + 1;
+        let mut out: Vec<f32> = Vec::with_capacity(n_tok * nq * d);
+        for t in 0..n_tok {
+            let mut sf: Vec<f32> = states
+                .iter()
+                .flat_map(|st| st[t * d..(t + 1) * d].iter().copied())
+                .collect();
+            sf.extend_from_slice(&cur[t * d..(t + 1) * d]);
+            let sb = f32_buf(&sf);
+            let wb = device.new_buffer((nq * ns * 4) as u64, shared);
+            let ib = device.new_buffer((nq * 4) as u64, shared);
+            let ob = device.new_buffer((nq * d * 4) as u64, shared);
+            let ns_u = ns as u32;
+            let nq_u = nq as u32;
+            run_groups(
+                &mixw_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&sb), 0);
+                    enc.set_buffer(1, Some(&qb), 0);
+                    enc.set_buffer(2, Some(&wb), 0);
+                    enc.set_buffer(3, Some(&ib), 0);
+                    enc.set_bytes(4, 4, &ns_u as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &nq_u as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &(d as u32) as *const u32 as *const _);
+                    enc.set_bytes(7, 4, &1e-6f32 as *const f32 as *const _);
+                    enc.set_bytes(8, 4, &mix_scale as *const f32 as *const _);
+                },
+                nq,
+                256,
+            );
+            run(
+                &mixa_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&sb), 0);
+                    enc.set_buffer(1, Some(&wb), 0);
+                    enc.set_buffer(2, Some(&ib), 0);
+                    enc.set_buffer(3, Some(&ob), 0);
+                    enc.set_bytes(4, 4, &ns_u as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &nq_u as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &(d as u32) as *const u32 as *const _);
+                },
+                nq * d,
+            );
+            out.extend_from_slice(&read(&ob, nq * d));
+        }
+        out
+    };
+
+    let project = |name: &str,
+                   rows: usize,
+                   cols: usize,
+                   xs: &[f32],
+                   nrow: usize|
+     -> anyhow::Result<Vec<f32>> {
+        let (bytes, tt, n) = model.shards().raw_handle(name)?;
+        ensure!(n == rows * cols, "{name}: {n} values != {rows} x {cols}");
+        let (bb, vpb, kernel) = match tt {
+            ds4_engine::gguf::GgmlType::Q6_K => (210usize, 256usize, "dense_matvec_q6k"),
+            ds4_engine::gguf::GgmlType::Q8_0 => (34usize, 32usize, "dense_matvec_q8_0"),
+            other => {
+                return Err(anyhow!("{name} is {other:?}; the stack ports Q6_K and Q8_0"));
+            }
+        };
+        ensure!(
+            cols % vpb == 0,
+            "{name}: {cols} columns is not a {vpb}-value block multiple"
+        );
+        let bpr = cols / vpb;
+        ensure!(
+            bytes.len() == rows * bpr * bb,
+            "{name}: {} B is not {rows} x {bpr} x {bb}",
+            bytes.len()
+        );
+        let p = pso(kernel)?;
+        let wb = unsafe {
+            device.new_buffer_with_data(bytes.as_ptr() as *const _, bytes.len() as u64, shared)
+        };
+        let xb = f32_buf(xs);
+        let ob = device.new_buffer((nrow * rows * 4) as u64, shared);
+        let rows_u = rows as u32;
+        let bpr_u = bpr as u32;
+        for t in 0..nrow {
+            run(
+                &p,
+                &|enc| {
+                    enc.set_buffer(0, Some(&wb), 0);
+                    enc.set_buffer(1, Some(&xb), (t * cols * 4) as u64);
+                    enc.set_buffer(2, Some(&ob), (t * rows * 4) as u64);
+                    enc.set_bytes(3, 4, &rows_u as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &bpr_u as *const u32 as *const _);
+                },
+                rows,
+            );
+        }
+        Ok(read(&ob, nrow * rows))
+    };
+
+    // A dense F32 matvec for the small routers/taps (32-384 rows).
+    let dense_f32_rows = |w: &[f32],
+                         rows: usize,
+                         cols: usize,
+                         xs: &[f32],
+                         nrow: usize|
+     -> Vec<f32> {
+        assert_eq!(w.len(), rows * cols);
+        let wb = f32_buf(w);
+        let xb = f32_buf(xs);
+        let ob = device.new_buffer((nrow * rows * 4) as u64, shared);
+        let rows_u = rows as u32;
+        let cols_u = cols as u32;
+        for t in 0..nrow {
+            run(
+                &tap_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&wb), 0);
+                    enc.set_buffer(1, Some(&xb), (t * cols * 4) as u64);
+                    enc.set_buffer(2, Some(&ob), (t * rows * 4) as u64);
+                    enc.set_bytes(3, 4, &rows_u as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &cols_u as *const u32 as *const _);
+                },
+                rows,
+            );
+        }
+        read(&ob, nrow * rows)
+    };
+
+    let conv_taps_gpu = |x: &[f32], w: &[f32], channels: usize, dyn_taps: Option<&[f32]>| -> Vec<f32> {
+        let xb = f32_buf(x);
+        let wb = f32_buf(w);
+        let ob = device.new_buffer((n_tok * channels * 4) as u64, shared);
+        let nt = n_tok as u32;
+        let ch = channels as u32;
+        let ku = kk as u32;
+        if let Some(dtaps) = dyn_taps {
+            let db = f32_buf(dtaps);
+            let nkv = n_kv as u32;
+            let hdu = hd as u32;
+            run(
+                &convd_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&xb), 0);
+                    enc.set_buffer(1, Some(&wb), 0);
+                    enc.set_buffer(2, Some(&db), 0);
+                    enc.set_buffer(3, Some(&ob), 0);
+                    enc.set_bytes(4, 4, &nt as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &ch as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &ku as *const u32 as *const _);
+                    enc.set_bytes(7, 4, &nkv as *const u32 as *const _);
+                    enc.set_bytes(8, 4, &hdu as *const u32 as *const _);
+                    enc.set_bytes(9, 4, &conv_dynamic as *const f32 as *const _);
+                },
+                n_tok * channels,
+            );
+        } else {
+            run(
+                &conv_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&xb), 0);
+                    enc.set_buffer(1, Some(&wb), 0);
+                    enc.set_buffer(2, Some(&ob), 0);
+                    enc.set_bytes(3, 4, &nt as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &ch as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &ku as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &conv_static as *const f32 as *const _);
+                },
+                n_tok * channels,
+            );
+        }
+        read(&ob, n_tok * channels)
+    };
+
+    let tau: Vec<f32> = (0..n_tok)
+        .map(|p| {
+            1.0 + s.log_scaling_alpha
+                * (((p as f32 + 1.0) / s.log_scaling_n_floor as f32).max(1.0)).ln()
+        })
+        .collect();
+
+    let mut blocks: Vec<Vec<f32>> = Vec::new();
+    let t_stack = std::time::Instant::now();
+    for il in 0..upto {
+        let t_layer = std::time::Instant::now();
+        let global = s.is_global(il);
+        let nm = |suffix: &str| format!("blk.{il}.{suffix}");
+        let inp_sa = cur.clone();
+        let (in_q, in_k, in_v) = if il == 0 {
+            (cur.clone(), cur.clone(), cur.clone())
+        } else {
+            let qry = f32t(&nm("attn_res_query.weight"))?;
+            let nq = if global { 3usize } else { 1usize };
+            ensure!(qry.len() == nq * d, "attn_res_query: {} != {nq} x {d}", qry.len());
+            let mixed = mix_rows(&blocks, &cur, &qry, nq);
+            if global {
+                let mut q = Vec::with_capacity(n_tok * d);
+                let mut k = Vec::with_capacity(n_tok * d);
+                let mut v = Vec::with_capacity(n_tok * d);
+                for t in 0..n_tok {
+                    let b = t * 3 * d;
+                    q.extend_from_slice(&mixed[b..b + d]);
+                    k.extend_from_slice(&mixed[b + d..b + 2 * d]);
+                    v.extend_from_slice(&mixed[b + 2 * d..b + 3 * d]);
+                }
+                (q, k, v)
+            } else {
+                (mixed.clone(), mixed.clone(), mixed)
+            }
+        };
+        let (normed_q, normed_k, normed_v) = if global {
+            let gq = f32t(&nm("attn_q_inp_norm.weight"))?;
+            let gk = f32t(&nm("attn_k_inp_norm.weight"))?;
+            let gv = f32t(&nm("attn_v_inp_norm.weight"))?;
+            (
+                norm_tok(&gq, &in_q, n_tok),
+                norm_tok(&gk, &in_k, n_tok),
+                norm_tok(&gv, &in_v, n_tok),
+            )
+        } else {
+            let an = f32t(&nm("attn_norm.weight"))?;
+            let q = norm_tok(&an, &in_q, n_tok);
+            (q.clone(), q.clone(), q)
+        };
+
+        let q0 = project(&nm("attn_q.weight"), dq, d, &normed_q, n_tok)?;
+        let k0 = project(&nm("attn_k.weight"), dkv, d, &normed_k, n_tok)?;
+        let v0 = project(&nm("attn_v.weight"), dkv, d, &normed_v, n_tok)?;
+        let r0 = project(&nm("attn_rel.weight"), n_head * n_rel, d, &normed_q, n_tok)?;
+
+        let (kd, vd) = if global {
+            let kp = f32t(&nm("attn_k_conv_proj.weight"))?;
+            let vp = f32t(&nm("attn_v_conv_proj.weight"))?;
+            ensure!(kp.len() == kk * n_kv * d, "attn_k_conv_proj shape");
+            ensure!(vp.len() == kk * n_kv * d, "attn_v_conv_proj shape");
+            (
+                Some(dense_f32_rows(&kp, kk * n_kv, d, &normed_k, n_tok)),
+                Some(dense_f32_rows(&vp, kk * n_kv, d, &normed_v, n_tok)),
+            )
+        } else {
+            (None, None)
+        };
+        let kw = f32t(&nm("attn_k_conv.weight"))?;
+        let vw = f32t(&nm("attn_v_conv.weight"))?;
+        ensure!(kw.len() == kk * dkv, "attn_k_conv shape");
+        ensure!(vw.len() == kk * dkv, "attn_v_conv shape");
+        let kconv = conv_taps_gpu(&k0, &kw, dkv, kd.as_deref());
+        let vconv = conv_taps_gpu(&v0, &vw, dkv, vd.as_deref());
+
+        // Clip q/r, clip k (scale of ones), normalise v per head.
+        let qclip = f32t(&nm("attn_q_clip.weight"))?;
+        let rclip = f32t(&nm("attn_rel_clip.weight"))?;
+        ensure!(qclip.len() == n_head * hd, "attn_q_clip shape");
+        ensure!(rclip.len() == n_head * n_rel, "attn_rel_clip shape");
+        let clip_rows = |x: &[f32], scale_w: &[f32], rows: usize, rowlen: usize, thr: f32| -> Vec<f32> {
+            let xb = f32_buf(x);
+            let sb = f32_buf(scale_w);
+            let ob = device.new_buffer((n_tok * rows * rowlen * 4) as u64, shared);
+            run(
+                &clip_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&xb), 0);
+                    enc.set_buffer(1, Some(&sb), 0);
+                    enc.set_buffer(2, Some(&ob), 0);
+                    enc.set_bytes(3, 4, &(n_tok as u32) as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &(rows as u32) as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &(rowlen as u32) as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &thr as *const f32 as *const _);
+                },
+                n_tok * rows,
+            );
+            read(&ob, n_tok * rows * rowlen)
+        };
+        let qclipped = clip_rows(&q0, &qclip, n_head, hd, s.qk_clip_threshold);
+        let rclipped = clip_rows(&r0, &rclip, n_head, n_rel, s.rel_clip_threshold);
+        let ones_k = vec![1.0f32; n_kv * hd];
+        let kclipped = clip_rows(&kconv, &ones_k, n_kv, hd, s.qk_clip_threshold);
+        let vb = f32_buf(&vconv);
+        let vob = device.new_buffer((n_tok * dkv * 4) as u64, shared);
+        run(
+            &vnorm_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&vb), 0);
+                enc.set_buffer(1, Some(&vob), 0);
+                enc.set_bytes(2, 4, &(n_tok as u32) as *const u32 as *const _);
+                enc.set_bytes(3, 4, &(n_kv as u32) as *const u32 as *const _);
+                enc.set_bytes(4, 4, &(hd as u32) as *const u32 as *const _);
+                enc.set_bytes(5, 4, &eps as *const f32 as *const _);
+            },
+            n_tok * n_kv,
+        );
+        let vnormed = read(&vob, n_tok * dkv);
+
+        let (qtau, rtau) = if global {
+            let tb = f32_buf(&tau);
+            let scale_tok = |x: &[f32], rows: usize, rowlen: usize| -> Vec<f32> {
+                let xb = f32_buf(x);
+                let ob = device.new_buffer((n_tok * rows * rowlen * 4) as u64, shared);
+                run(
+                    &scaler_pso,
+                    &|enc| {
+                        enc.set_buffer(0, Some(&xb), 0);
+                        enc.set_buffer(1, Some(&tb), 0);
+                        enc.set_buffer(2, Some(&ob), 0);
+                        enc.set_bytes(3, 4, &(rows as u32) as *const u32 as *const _);
+                        enc.set_bytes(4, 4, &(rowlen as u32) as *const u32 as *const _);
+                        enc.set_bytes(5, 4, &((n_tok * rows * rowlen) as u32) as *const u32 as *const _);
+                    },
+                    n_tok * rows * rowlen,
+                );
+                read(&ob, n_tok * rows * rowlen)
+            };
+            (
+                scale_tok(&qclipped, n_head, hd),
+                scale_tok(&rclipped, n_head, n_rel),
+            )
+        } else {
+            (qclipped, rclipped)
+        };
+
+        // ---- Attention block.
+        let rel_bias = f32t(&nm("attn_rel_bias.weight"))?;
+        ensure!(rel_bias.len() == extent * n_rel, "attn_rel_bias shape");
+        let qb = f32_buf(&qtau);
+        let kb = f32_buf(&kclipped);
+        let rb = f32_buf(&rtau);
+        let rbb = f32_buf(&rel_bias);
+        let n_scores = n_tok * n_head * n_tok;
+        let score_buf = device.new_buffer((n_scores * 4) as u64, shared);
+        let swa = s.sliding_window_pattern[il];
+        let sw = if swa { 1u32 } else { 0u32 };
+        run(
+            &score_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&qb), 0);
+                enc.set_buffer(1, Some(&kb), 0);
+                enc.set_buffer(2, Some(&rb), 0);
+                enc.set_buffer(3, Some(&rbb), 0);
+                enc.set_buffer(4, Some(&score_buf), 0);
+                enc.set_bytes(5, 4, &(n_tok as u32) as *const u32 as *const _);
+                enc.set_bytes(6, 4, &(n_head as u32) as *const u32 as *const _);
+                enc.set_bytes(7, 4, &(n_kv as u32) as *const u32 as *const _);
+                enc.set_bytes(8, 4, &(hd as u32) as *const u32 as *const _);
+                enc.set_bytes(9, 4, &(n_rel as u32) as *const u32 as *const _);
+                enc.set_bytes(10, 4, &(extent as u32) as *const u32 as *const _);
+                enc.set_bytes(11, 4, &inv_sqrt_hd as *const f32 as *const _);
+                enc.set_bytes(12, 4, &(window as u32) as *const u32 as *const _);
+                enc.set_bytes(13, 4, &sw as *const u32 as *const _);
+            },
+            n_scores,
+        );
+        let sink_w = f32t(&nm("attn_sink_proj.weight"))?;
+        ensure!(sink_w.len() == n_head * d, "attn_sink_proj shape");
+        let sink_logits = dense_f32_rows(&sink_w, n_head, d, &normed_q, n_tok);
+        let sib = f32_buf(&sink_logits);
+        let vb2 = f32_buf(&vnormed);
+        let attn_n = n_tok * n_head * hd;
+        let attn_buf = device.new_buffer((attn_n * 4) as u64, shared);
+        run_groups(
+            &sink_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&score_buf), 0);
+                enc.set_buffer(1, Some(&vb2), 0);
+                enc.set_buffer(2, Some(&sib), 0);
+                enc.set_buffer(3, Some(&attn_buf), 0);
+                enc.set_bytes(4, 4, &(n_tok as u32) as *const u32 as *const _);
+                enc.set_bytes(5, 4, &(n_head as u32) as *const u32 as *const _);
+                enc.set_bytes(6, 4, &(n_kv as u32) as *const u32 as *const _);
+                enc.set_bytes(7, 4, &(hd as u32) as *const u32 as *const _);
+                enc.set_bytes(8, 4, &(window as u32) as *const u32 as *const _);
+                enc.set_bytes(9, 4, &sw as *const u32 as *const _);
+            },
+            n_tok * n_head,
+            hd,
+        );
+        let attn = read(&attn_buf, attn_n);
+
+        // ---- Tail.
+        let gate_w = f32t(&nm("attn_gate.weight"))?;
+        let gate_bpr = d / 256;
+        ensure!(
+            gate_w.len() == dq * d,
+            "attn_gate: {} != {dq} x {d}",
+            gate_w.len()
+        );
+        let gate_logits = dense_f32_rows(&gate_w, dq, d, &normed_q, n_tok);
+        let gb = f32_buf(&gate_logits);
+        let gated_buf = f32_buf(&attn);
+        for t in 0..n_tok {
+            run(
+                &sig_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&gb), (t * dq * 4) as u64);
+                    enc.set_buffer(1, Some(&gated_buf), (t * dq * 4) as u64);
+                    enc.set_bytes(2, 4, &(dq as u32) as *const u32 as *const _);
+                },
+                dq,
+            );
+        }
+        let gated = read(&gated_buf, attn_n);
+        let wo_out = project(&nm("attn_output.weight"), d, dq, &gated, n_tok)?;
+        let pcw = f32t(&nm("attn_post_conv.weight"))?;
+        ensure!(pcw.len() == kk * d, "attn_post_conv shape");
+        let tail = conv_taps_gpu(&wo_out, &pcw, d, None);
+
+        if il % block_size == 0 {
+            blocks.push(inp_sa);
+            cur = tail;
+        } else {
+            let a = f32_buf(&tail);
+            let b = f32_buf(&inp_sa);
+            let ob = device.new_buffer((n_tok * d * 4) as u64, shared);
+            run(
+                &add_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&a), 0);
+                    enc.set_buffer(1, Some(&b), 0);
+                    enc.set_buffer(2, Some(&ob), 0);
+                    enc.set_bytes(3, 4, &((n_tok * d) as u32) as *const u32 as *const _);
+                },
+                n_tok * d,
+            );
+            cur = read(&ob, n_tok * d);
+        }
+        let ffn_inp = cur.clone();
+
+        // ---- FFN: mix, norm, router, experts, post-conv, residual.
+        let fq = f32t(&nm("ffn_res_query.weight"))?;
+        ensure!(fq.len() == d, "ffn_res_query: {} != {d}", fq.len());
+        let mixed_f = mix_rows(&blocks, &cur, &fq, 1);
+        let ffn_norm = f32t(&nm("ffn_norm.weight"))?;
+        let ffn_rows = norm_tok(&ffn_norm, &mixed_f, n_tok);
+
+        let router_w = f32t(&nm("ffn_gate_inp.weight"))?;
+        ensure!(router_w.len() == ne * d, "ffn_gate_inp: {} != {ne}x{d}", router_w.len());
+        let bias = f32t(&nm("exp_probs_b.bias"))?;
+        ensure!(bias.len() == ne, "exp_probs_b: {} != {ne}", bias.len());
+        let router_logits = dense_f32_rows(&router_w, ne, d, &ffn_rows, n_tok);
+        let mut sel_all: Vec<Vec<usize>> = Vec::with_capacity(n_tok);
+        let mut w_all: Vec<Vec<f32>> = Vec::with_capacity(n_tok);
+        for t in 0..n_tok {
+            let logits = &router_logits[t * ne..(t + 1) * ne];
+            let probs: Vec<f32> = logits.iter().map(|v| 1.0 / (1.0 + (-v).exp())).collect();
+            let mut sel: Vec<usize> = (0..ne).collect();
+            sel.sort_by(|&a, &b| {
+                (probs[b] + bias[b])
+                    .partial_cmp(&(probs[a] + bias[a]))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.cmp(&b))
+            });
+            sel.truncate(top);
+            let sum: f32 = sel.iter().map(|&e| probs[e]).sum();
+            let wscale = s.expert_weights_scale / (sum + 1e-20);
+            w_all.push(sel.iter().map(|&e| probs[e] * wscale).collect());
+            sel_all.push(sel);
+        }
+
+        let gu_name = nm("ffn_gate_up_exps.weight");
+        let dn_name = nm("ffn_down_exps.weight");
+        let gu_bpr = d / 256;
+        let dn_tt = model.shards().raw_expert(&dn_name, 0, ne)?.1;
+        let dn_bs = dn_tt.block_size() as usize;
+        match dn_tt {
+            ds4_engine::gguf::GgmlType::IQ3_XXS | ds4_engine::gguf::GgmlType::IQ4_XS => {}
+            other => {
+                return Err(anyhow!("{dn_name}: unexpected down type {other:?}"));
+            }
+        }
+        ensure!(dexp % dn_bs == 0, "d_expert_ff {dexp} % {dn_bs}");
+        let dn_bpr = dexp / dn_bs;
+        let mut moe_rows: Vec<f32> = Vec::with_capacity(n_tok * d);
+        for t in 0..n_tok {
+            let xb = f32_buf(&ffn_rows[t * d..(t + 1) * d]);
+            let g_buf = device.new_buffer((2 * dexp * 4) as u64, shared);
+            let h_buf = device.new_buffer((dexp * 4) as u64, shared);
+            let y_buf = device.new_buffer((d * 4) as u64, shared);
+            let mut y_acc = vec![0.0f32; d];
+            for (ei, &e) in sel_all[t].iter().enumerate() {
+                let (gb, gt, _) = model.shards().raw_expert(&gu_name, e, ne)?;
+                let (db, dt, _) = model.shards().raw_expert(&dn_name, e, ne)?;
+                let gub = unsafe {
+                    device.new_buffer_with_data(gb.as_ptr() as *const _, gb.len() as u64, shared)
+                };
+                let dnb = unsafe {
+                    device.new_buffer_with_data(db.as_ptr() as *const _, db.len() as u64, shared)
+                };
+                let gu_rows = (2 * dexp) as u32;
+                let gu_bpr_u = gu_bpr as u32;
+                match gt {
+                    ds4_engine::gguf::GgmlType::IQ2_XXS => run(
+                        &mv2_pso,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&gub), 0);
+                            enc.set_buffer(1, Some(&xb), 0);
+                            enc.set_buffer(2, Some(&g2_buf), 0);
+                            enc.set_buffer(3, Some(&s2_buf), 0);
+                            enc.set_buffer(4, Some(&g_buf), 0);
+                            enc.set_bytes(5, 4, &gu_rows as *const u32 as *const _);
+                            enc.set_bytes(6, 4, &gu_bpr_u as *const u32 as *const _);
+                        },
+                        2 * dexp,
+                    ),
+                    ds4_engine::gguf::GgmlType::IQ2_S => run(
+                        &mv2s_pso,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&gub), 0);
+                            enc.set_buffer(1, Some(&xb), 0);
+                            enc.set_buffer(2, Some(&g2s_buf), 0);
+                            enc.set_buffer(3, Some(&g_buf), 0);
+                            enc.set_bytes(4, 4, &gu_rows as *const u32 as *const _);
+                            enc.set_bytes(5, 4, &gu_bpr_u as *const u32 as *const _);
+                        },
+                        2 * dexp,
+                    ),
+                    other => return Err(anyhow!("{gu_name}: unexpected gate/up type {other:?}")),
+                };
+                run(
+                    &situ_pso,
+                    &|enc| {
+                        enc.set_buffer(0, Some(&g_buf), 0);
+                        enc.set_buffer(1, Some(&h_buf), 0);
+                        enc.set_bytes(2, 4, &beta as *const f32 as *const _);
+                        enc.set_bytes(3, 4, &lb as *const f32 as *const _);
+                        enc.set_bytes(4, 4, &(dexp as u32) as *const u32 as *const _);
+                    },
+                    dexp,
+                );
+                let dn_rows = d as u32;
+                let dn_bpr_u = dn_bpr as u32;
+                match dt {
+                    ds4_engine::gguf::GgmlType::IQ3_XXS => run(
+                        &mv3_pso,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&dnb), 0);
+                            enc.set_buffer(1, Some(&h_buf), 0);
+                            enc.set_buffer(2, Some(&g3_buf), 0);
+                            enc.set_buffer(3, Some(&s2_buf), 0);
+                            enc.set_buffer(4, Some(&y_buf), 0);
+                            enc.set_bytes(5, 4, &dn_rows as *const u32 as *const _);
+                            enc.set_bytes(6, 4, &dn_bpr_u as *const u32 as *const _);
+                        },
+                        d,
+                    ),
+                    ds4_engine::gguf::GgmlType::IQ4_XS => run(
+                        &mv4_pso,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&dnb), 0);
+                            enc.set_buffer(1, Some(&h_buf), 0);
+                            enc.set_buffer(2, Some(&iq4v_buf), 0);
+                            enc.set_buffer(3, Some(&y_buf), 0);
+                            enc.set_bytes(4, 4, &dn_rows as *const u32 as *const _);
+                            enc.set_bytes(5, 4, &dn_bpr_u as *const u32 as *const _);
+                        },
+                        d,
+                    ),
+                    other => return Err(anyhow!("{dn_name}: unexpected down type {other:?}")),
+                };
+                let y = read(&y_buf, d);
+                let w = w_all[t][ei];
+                for i in 0..d {
+                    y_acc[i] += w * y[i];
+                }
+            }
+            moe_rows.extend_from_slice(&y_acc);
+        }
+        let fpcw = f32t(&nm("ffn_post_conv.weight"))?;
+        ensure!(fpcw.len() == kk * d, "ffn_post_conv shape");
+        let ffn_conv = conv_taps_gpu(&moe_rows, &fpcw, d, None);
+        let a = f32_buf(&ffn_inp);
+        let b = f32_buf(&ffn_conv);
+        let ob = device.new_buffer((n_tok * d * 4) as u64, shared);
+        run(
+            &add_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&a), 0);
+                enc.set_buffer(1, Some(&b), 0);
+                enc.set_buffer(2, Some(&ob), 0);
+                enc.set_bytes(3, 4, &((n_tok * d) as u32) as *const u32 as *const _);
+            },
+            n_tok * d,
+        );
+        cur = read(&ob, n_tok * d);
+        ensure!(
+            cur.iter().all(|v| v.is_finite()),
+            "stack layer {il}: the layer output is non-finite (the first poisoned layer)"
+        );
+        println!(
+            "stack layer {il:2} ({}): {:?} ids t0, {:.3} s",
+            if global { "global" } else { "sliding" },
+            sel_all[0],
+            t_layer.elapsed().as_secs_f64()
+        );
+    }
+
+    let (lref, _) = r_forward_upto(model, tokens, upto)?;
+    let lref_f: Vec<f32> = lref.iter().flatten().copied().collect();
+    let wl = max_diff(&cur, &lref_f);
+    let lref_max = lref_f.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let rel = if lref_max > 0.0 { wl / lref_max } else { wl };
+    let cl = cosine(&cur, &lref_f);
+    println!(
+        "stack {upto} layers {n_tok} x {d} vs forward_upto({upto}): max|gpu-ref| {wl:.3e} (rel {rel:.3e} of |ref|max {lref_max:.3e}), cosine {cl:.9}, {:.1} s",
+        t_stack.elapsed().as_secs_f64()
+    );
+    ensure!(
+        rel <= 5e-5 && cl >= 0.999999,
+        "stack {upto}: relative max {rel:.3e} or cosine {cl:.9} outside the port's bands"
+    );
+
+    if upto == n_layer {
+        let oq = f32t("output_res_query.weight")?;
+        ensure!(oq.len() == d, "output_res_query: {} != {d}", oq.len());
+        let mixed = mix_rows(&blocks, &cur, &oq, 1);
+        let on = f32t("output_norm.weight")?;
+        let head_row = norm_tok(&on, &mixed, n_tok);
+        let (ob_bytes, ott, ow_n) = model.shards().raw_handle("output.weight")?;
+        ensure!(
+            ott == ds4_engine::gguf::GgmlType::Q6_K,
+            "output.weight is {ott:?}; the stack head ports Q6_K"
+        );
+        let q6_bpr = d / 256;
+        let vocab_rows = ow_n / d;
+        ensure!(vocab_rows == s.vocab_size as usize, "output.weight rows");
+        ensure!(
+            ob_bytes.len() == vocab_rows * q6_bpr * 210,
+            "output.weight bytes"
+        );
+        let wb = unsafe {
+            device.new_buffer_with_data(
+                ob_bytes.as_ptr() as *const _,
+                ob_bytes.len() as u64,
+                shared,
+            )
+        };
+        let t_last = (n_tok - 1) * d;
+        let xb = f32_buf(&head_row[t_last..t_last + d]);
+        let lbuf = device.new_buffer((vocab_rows * 4) as u64, shared);
+        let vocab_u = vocab_rows as u32;
+        let bpr_u = q6_bpr as u32;
+        run(
+            &q6_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&wb), 0);
+                enc.set_buffer(1, Some(&xb), 0);
+                enc.set_buffer(2, Some(&lbuf), 0);
+                enc.set_bytes(3, 4, &vocab_u as *const u32 as *const _);
+                enc.set_bytes(4, 4, &bpr_u as *const u32 as *const _);
+            },
+            vocab_rows,
+        );
+        let unpad = s.unpadded_vocab_size as usize;
+        let cap = s.final_logit_softcapping;
+        let mut logits = read(&lbuf, vocab_rows);
+        logits.truncate(unpad);
+        if cap != 0.0 {
+            for x in logits.iter_mut() {
+                *x = cap * (*x / cap).tanh();
+            }
+        }
+        let ref_logits = r_forward(model, tokens)?;
+        let lmax = max_diff(&logits, &ref_logits);
+        let lrefm = ref_logits.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let lrel = if lrefm > 0.0 { lmax / lrefm } else { lmax };
+        let lcos = cosine(&logits, &ref_logits);
+        let argmax = |v: &[f32]| -> usize {
+            let mut b = 0usize;
+            for i in 1..v.len() {
+                if v[i] > v[b] {
+                    b = i;
+                }
+            }
+            b
+        };
+        let am = argmax(&logits);
+        let ar = argmax(&ref_logits);
+        println!(
+            "stack logits {} values: max|gpu-ref| {lmax:.3e} (rel {lrel:.3e} of |logit|max {lrefm:.3e}), cosine {lcos:.9}, argmax {am} vs {ar}, |logit|max {:.3e} cap {cap}",
+            logits.len(),
+            logits.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+        );
+        ensure!(
+            lrel <= 5e-5 && lcos >= 0.999999 && am == ar,
+            "stack logits: rel {lrel:.3e}, cosine {lcos:.9}, argmax {am} vs {ar}"
+        );
+    }
+    Ok(())
+}
+
+fn r_forward(
+    model: &ds4_metal::inkling2::InklingModel,
+    tokens: &[u32],
+) -> anyhow::Result<Vec<f32>> {
+    ds4_metal::inkling2_forward::InklingRef::new(model).forward(tokens)
+}
+
+fn r_forward_upto(
+    model: &ds4_metal::inkling2::InklingModel,
+    tokens: &[u32],
+    upto: usize,
+) -> anyhow::Result<(Vec<Vec<f32>>, Vec<Vec<Vec<f32>>>)> {
+    ds4_metal::inkling2_forward::InklingRef::new(model).forward_upto(tokens, upto)
+}
+
 fn usage() -> ExitCode {
     eprintln!(
         "usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N] [--meta PREFIX] \
@@ -6868,6 +7823,7 @@ fn usage() -> ExitCode {
          [--metal-q8 [--layer N]] [--metal-q4k [--row N]] \
          [--metal-attn [--tokens ID[,ID...]]] \
          [--metal-mix [--layer N --tokens ID[,ID...]] [--proj] [--attn] [--head]] \
+         [--metal-stack [--upto N] [--tokens ID[,ID...]]] \
          [--global-in [--layer N --tokens ID[,ID...]]] \
          [--top N] [--logits-out PATH]"
     );
@@ -6892,12 +7848,14 @@ fn main() -> ExitCode {
     let mut metal_q4k = false;
     let mut metal_attn = false;
     let mut metal_mix = false;
+    let mut metal_stack = false;
     let mut metal_proj = false;
     let mut metal_mech = false;
     let mut metal_glob = false;
     let mut metal_head = false;
     let mut row: usize = 0;
     let mut layer: usize = 0;
+    let mut upto: usize = 0;
     let mut expert: usize = 0;
     let mut tokens: Option<Vec<u32>> = None;
     let mut top: usize = 5;
@@ -6932,6 +7890,7 @@ fn main() -> ExitCode {
             "--metal-q4k" => metal_q4k = true,
             "--metal-attn" => metal_attn = true,
             "--metal-mix" => metal_mix = true,
+            "--metal-stack" => metal_stack = true,
             "--proj" => metal_proj = true,
             "--attn" => metal_mech = true,
             "--global-in" => metal_glob = true,
@@ -6947,6 +7906,13 @@ fn main() -> ExitCode {
                 Some(n) => layer = n,
                 None => {
                     eprintln!("--layer needs a number");
+                    return usage();
+                }
+            },
+            "--upto" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(n) => upto = n,
+                None => {
+                    eprintln!("--upto needs a layer count");
                     return usage();
                 }
             },
@@ -7197,6 +8163,17 @@ fn main() -> ExitCode {
             metal_head,
         ) {
             eprintln!("metal mix debug failed: {e:#}");
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if metal_stack {
+        let toks = tokens
+            .clone()
+            .unwrap_or_else(|| vec![32269, 11, 156558]);
+        let up = if upto == 0 { s.n_layer as usize } else { upto };
+        if let Err(e) = metal_stack_run(&model, &toks, up) {
+            eprintln!("metal stack failed: {e:#}");
             return ExitCode::from(2);
         }
         return ExitCode::SUCCESS;
