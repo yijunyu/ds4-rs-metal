@@ -2210,6 +2210,87 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "encoded every selected expert's gu -> situ -> down into one command buffer per token-layer (one commit + one wait instead of 24), with per-expert result buffers read once after the commit; measured the 350-token and 8-token frames",
+          "rationale": "round 24 measured 845,656 commits at 0.56 ms of wait and 0.62 ms of CPU each; the MoE loop owned 24 of the ~50 commits per token-layer because every run() committed and waited separately. Collapsing the MoE's three dispatches per expert into one ordered encoder per token tests whether the commit count, not the dispatch count, is the lever",
+          "predicted": {
+            "basis": "8 experts x 3 commits = 24 commits per token-layer become 1; over 350 x 48 token-layers the commit count falls from 845,656 to ~459k, and the MoE's share of the 476.3 s wait (23 commits x 16,800 x 0.56 ms ~ 216 s) should disappear",
+            "claim": "0.000 unchanged: the commit count falls to ~459k, the wait falls to 260-300 s, the prefill lands in 750-850 s, the 8-token frame is unchanged, and the KPI stays 0.000",
+            "direction": "flat",
+            "magnitude": 0,
+            "metric": "commit count, wait seconds and the 350-token prefill wall",
+            "witnesses": [
+              "the dispatch stats line at both frames",
+              "the 8-token completion",
+              "the prefill= line"
+            ],
+            "falsifiers": [
+              "F1 the commit count does not fall to ~459k",
+              "F2 the wait does not fall by 100 s",
+              "F3 the 8-token completion changes"
+            ]
+          },
+          "observed": {
+            "delta": 0,
+            "measured": {
+              "frame_350tok": {
+                "prompt_tokens": 350,
+                "prefill_ms": 937578.3,
+                "prefill_s_per_token": 2.679,
+                "dispatches": 450424,
+                "dispatch_wait_s": 383.5,
+                "wait_pct_of_prefill": 40.9,
+                "ms_wait_per_commit": 0.851,
+                "ms_cpu_per_commit": 1.23,
+                "step_engine_ms": 6996.04,
+                "reads": 10680
+              },
+              "frame_8tok": {
+                "prefill_ms": 121892.2,
+                "dispatches": 9860,
+                "dispatch_wait_s": 8.5,
+                "completion": "<|message_model|><|content_thinking|>The user"
+              },
+              "previous_350tok": {
+                "prefill_ms": 1003140.1,
+                "dispatches": 845656,
+                "dispatch_wait_s": 476.3
+              },
+              "commit_reduction_pct": 46.7,
+              "wait_reduction_pct": 19.48,
+              "wall_reduction_pct": 6.54,
+              "protocol_arithmetic": {
+                "prefill_1135_s": 3040.4,
+                "decode_128_steps_s": 895.5,
+                "total_s": 3935.9,
+                "budget_s": 3600.0,
+                "over_budget": true
+              }
+            },
+            "realised": [
+              "P1: the commit count fell from 845,656 to 450,424 (-46.7%), essentially the predicted ~459k - the MoE batch is taking",
+              "P3: the 8-token frame returned the identical 4 tokens with the batched encoder (9,860 commits, 8.5 s of wait in a 121.9 s prefill)"
+            ],
+            "unrealised": [
+              "P2 is falsified: the wait fell to 383.5 s (predicted 260-300) and the prefill to 937.6 s (predicted 750-850). The commit count halved but the wall gained 6.5%: per-commit wait rose to 0.851 ms because each commit now carries 24 dispatches of GPU work, so a large part of the wait was execution, not barrier - and the CPU side stayed ~554 s because 24 dispatches per token-layer still have to be encoded"
+            ],
+            "observed_not_claimed": [
+              "the prefill's split is now 383.5 s of commit-wait (execution included) and 554.1 s of CPU-side encoding: the requests are now dispatch-count-bound, not commit-bound",
+              "the protocol with the measured rate is 3040 s prefill + 896 s decode = 3936 s - 9% over the 3600 s budget, the closest so far",
+              "the 8-token frame's prefill moved 125.4 -> 121.9 s with the batching, so the win is real but small at short prompts",
+              "the KPI stays 0.000: no protocol run and the window guard still refuses 1135 > 1024"
+            ],
+            "verdict": "unrealised"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 25
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
