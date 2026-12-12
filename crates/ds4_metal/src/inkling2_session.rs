@@ -85,6 +85,11 @@ struct Pipeline {
     mv3: ComputePipelineState,
     mv4: ComputePipelineState,
     situ: ComputePipelineState,
+    mv2t: ComputePipelineState,
+    mv2st: ComputePipelineState,
+    mv3t: ComputePipelineState,
+    mv4t: ComputePipelineState,
+    situ_t: ComputePipelineState,
     attn: ComputePipelineState,
 }
 
@@ -196,6 +201,11 @@ impl Inkling2DecodeRunner {
             mv3: pso("expert_matvec_iq3xxs")?,
             mv4: pso("expert_matvec_iq4xs")?,
             situ: pso("situ_pair")?,
+            mv2t: pso("expert_matvec_iq2xxs_t")?,
+            mv2st: pso("expert_matvec_iq2s_t")?,
+            mv3t: pso("expert_matvec_iq3xxs_t")?,
+            mv4t: pso("expert_matvec_iq4xs_t")?,
+            situ_t: pso("situ_pair_t")?,
             attn: pso("attn_decode")?,
         };
         let shared = metal::MTLResourceOptions::StorageModeShared;
@@ -1028,7 +1038,10 @@ impl<'r> Inkling2DecodeSession<'r> {
                 let mixed_f = r.mix(&blocks, &cur, &w.ffn_query, 1);
                 ffn_rows.push(r.norm(&w.ffn_norm, &mixed_f));
             }
-            // ---- FFN, layer-major: one read per selected expert.
+            // ---- FFN, layer-major with per-expert batching: for each expert in
+            // the union, every token that selected it is one dispatch (gid decodes
+            // to token,row), so the MoE's 24 dispatches per token-layer become
+            // 3 x |union| per layer, on one command buffer.
             let mut probs_all: Vec<Vec<f32>> = Vec::with_capacity(t_len);
             let mut sels: Vec<Vec<usize>> = Vec::with_capacity(t_len);
             for t in 0..t_len {
@@ -1045,13 +1058,17 @@ impl<'r> Inkling2DecodeSession<'r> {
                 probs_all.push(probs);
                 sels.push(sel);
             }
-            let mut union: Vec<usize> = sels.iter().flatten().cloned().collect();
-            union.sort_unstable();
-            union.dedup();
+            let mut by_expert: Vec<Vec<usize>> = vec![Vec::new(); ne];
+            for t in 0..t_len {
+                for &e in &sels[t] {
+                    by_expert[e].push(t);
+                }
+            }
+            let union: Vec<usize> = (0..ne).filter(|&e| !by_expert[e].is_empty()).collect();
+            self.prefill_reads += union.len();
             let gu_name = format!("blk.{il}.ffn_gate_up_exps.weight");
             let dn_name = format!("blk.{il}.ffn_down_exps.weight");
             let shared = metal::MTLResourceOptions::StorageModeShared;
-            self.prefill_reads += union.len();
             let mut loaded: Vec<(usize, Buffer, Buffer, GgmlType, GgmlType)> = Vec::with_capacity(union.len());
             for &e in &union {
                 let (gb, gt, _) = r.model.shards().raw_expert(&gu_name, e, ne)?;
@@ -1064,127 +1081,141 @@ impl<'r> Inkling2DecodeSession<'r> {
                 };
                 loaded.push((e, gub, dnb, gt, dt));
             }
-            for t in 0..t_len {
-                let xb = f32_buf(&r.device, &ffn_rows[t]);
+            let wscales: Vec<f32> = (0..t_len)
+                .map(|t| {
+                    s.expert_weights_scale
+                        / (sels[t].iter().map(|&e| probs_all[t][e]).sum::<f32>() + 1e-20)
+                })
+                .collect();
+            let cmd = r.queue.new_command_buffer();
+            let enc = cmd.new_compute_command_encoder();
+            let mut outs: Vec<(usize, Buffer, usize)> = Vec::with_capacity(union.len());
+            let mut keep: Vec<Buffer> = Vec::new();
+            for &e in &union {
+                let ts = &by_expert[e];
+                let k = ts.len();
+                let mut xcat = Vec::with_capacity(k * d);
+                for &t in ts {
+                    xcat.extend_from_slice(&ffn_rows[t]);
+                }
+                let x_buf = f32_buf(&r.device, &xcat);
+                let g_buf = r.new_f32(k * 2 * dexp);
+                let h_buf = r.new_f32(k * dexp);
+                let y_buf = r.new_f32(k * d);
                 let gu_rows = (2 * dexp) as u32;
                 let gu_bpr = (d / 256) as u32;
-                let probs = &probs_all[t];
-                let sum: f32 = sels[t].iter().map(|&e| probs[e]).sum();
-                let wscale = s.expert_weights_scale / (sum + 1e-20);
-                // One command buffer for every selected expert's gu -> situ ->
-                // down: the dispatches stay ordered inside the encoder, so the
-                // 24 commits per token-layer become one.
-                let mut g_bufs: Vec<Buffer> = Vec::with_capacity(sels[t].len());
-                let mut h_bufs: Vec<Buffer> = Vec::with_capacity(sels[t].len());
-                let mut y_bufs: Vec<Buffer> = Vec::with_capacity(sels[t].len());
-                for _ in 0..sels[t].len() {
-                    g_bufs.push(r.new_f32(2 * dexp));
-                    h_bufs.push(r.new_f32(dexp));
-                    y_bufs.push(r.new_f32(d));
-                }
-                let cmd = r.queue.new_command_buffer();
-                let enc = cmd.new_compute_command_encoder();
-                for (idx, &e) in sels[t].iter().enumerate() {
-                    let (_, gub, dnb, gt, dt) = loaded
-                        .iter()
-                        .find(|(x, _, _, _, _)| *x == e)
-                        .expect("selected expert was loaded");
-                    let g_buf = &g_bufs[idx];
-                    let h_buf = &h_bufs[idx];
-                    let y_buf = &y_bufs[idx];
-                    match gt {
-                        GgmlType::IQ2_XXS => r.encode(
-                            &r.pso.mv2,
-                            &|enc| {
-                                enc.set_buffer(0, Some(gub), 0);
-                                enc.set_buffer(1, Some(&xb), 0);
-                                enc.set_buffer(2, Some(&r.g2_buf), 0);
-                                enc.set_buffer(3, Some(&r.s2_buf), 0);
-                                enc.set_buffer(4, Some(g_buf), 0);
-                                enc.set_bytes(5, 4, &gu_rows as *const u32 as *const _);
-                                enc.set_bytes(6, 4, &gu_bpr as *const u32 as *const _);
-                            },
-                            2 * dexp,
-                            enc,
-                        ),
-                        GgmlType::IQ2_S => r.encode(
-                            &r.pso.mv2s,
-                            &|enc| {
-                                enc.set_buffer(0, Some(gub), 0);
-                                enc.set_buffer(1, Some(&xb), 0);
-                                enc.set_buffer(2, Some(&r.g2s_buf), 0);
-                                enc.set_buffer(3, Some(g_buf), 0);
-                                enc.set_bytes(4, 4, &gu_rows as *const u32 as *const _);
-                                enc.set_bytes(5, 4, &gu_bpr as *const u32 as *const _);
-                            },
-                            2 * dexp,
-                            enc,
-                        ),
-                        other => bail!("{gu_name}: expert {e} is {other:?}"),
-                    };
-                    r.encode(
-                        &r.pso.situ,
+                let ktok = k as u32;
+                let (_, gub, dnb, gt, dt) = loaded
+                    .iter()
+                    .find(|(x, _, _, _, _)| *x == e)
+                    .expect("selected expert was loaded");
+                match gt {
+                    GgmlType::IQ2_XXS => r.encode(
+                        &r.pso.mv2t,
                         &|enc| {
-                            enc.set_buffer(0, Some(g_buf), 0);
-                            enc.set_buffer(1, Some(h_buf), 0);
-                            enc.set_bytes(2, 4, &beta as *const f32 as *const _);
-                            enc.set_bytes(3, 4, &lb as *const f32 as *const _);
-                            enc.set_bytes(4, 4, &(dexp as u32) as *const u32 as *const _);
+                            enc.set_buffer(0, Some(gub), 0);
+                            enc.set_buffer(1, Some(&x_buf), 0);
+                            enc.set_buffer(2, Some(&r.g2_buf), 0);
+                            enc.set_buffer(3, Some(&r.s2_buf), 0);
+                            enc.set_buffer(4, Some(&g_buf), 0);
+                            enc.set_bytes(5, 4, &gu_rows as *const u32 as *const _);
+                            enc.set_bytes(6, 4, &gu_bpr as *const u32 as *const _);
+                            enc.set_bytes(7, 4, &ktok as *const u32 as *const _);
                         },
-                        dexp,
+                        k * 2 * dexp,
                         enc,
-                    );
-                    let dn_bs = dt.block_size() as usize;
-                    ensure!(dexp % dn_bs == 0, "down block {dn_bs}");
-                    let dn_bpr = (dexp / dn_bs) as u32;
-                    let dn_rows = d as u32;
-                    match dt {
-                        GgmlType::IQ3_XXS => r.encode(
-                            &r.pso.mv3,
-                            &|enc| {
-                                enc.set_buffer(0, Some(dnb), 0);
-                                enc.set_buffer(1, Some(h_buf), 0);
-                                enc.set_buffer(2, Some(&r.g3_buf), 0);
-                                enc.set_buffer(3, Some(&r.s2_buf), 0);
-                                enc.set_buffer(4, Some(y_buf), 0);
-                                enc.set_bytes(5, 4, &dn_rows as *const u32 as *const _);
-                                enc.set_bytes(6, 4, &dn_bpr as *const u32 as *const _);
-                            },
-                            d,
-                            enc,
-                        ),
-                        GgmlType::IQ4_XS => r.encode(
-                            &r.pso.mv4,
-                            &|enc| {
-                                enc.set_buffer(0, Some(dnb), 0);
-                                enc.set_buffer(1, Some(h_buf), 0);
-                                enc.set_buffer(2, Some(&r.iq4v_buf), 0);
-                                enc.set_buffer(3, Some(y_buf), 0);
-                                enc.set_bytes(4, 4, &dn_rows as *const u32 as *const _);
-                                enc.set_bytes(5, 4, &dn_bpr as *const u32 as *const _);
-                            },
-                            d,
-                            enc,
-                        ),
-                        other => bail!("{dn_name}: expert {e} is {other:?}"),
-                    };
+                    ),
+                    GgmlType::IQ2_S => r.encode(
+                        &r.pso.mv2st,
+                        &|enc| {
+                            enc.set_buffer(0, Some(gub), 0);
+                            enc.set_buffer(1, Some(&x_buf), 0);
+                            enc.set_buffer(2, Some(&r.g2s_buf), 0);
+                            enc.set_buffer(3, Some(&g_buf), 0);
+                            enc.set_bytes(4, 4, &gu_rows as *const u32 as *const _);
+                            enc.set_bytes(5, 4, &gu_bpr as *const u32 as *const _);
+                            enc.set_bytes(6, 4, &ktok as *const u32 as *const _);
+                        },
+                        k * 2 * dexp,
+                        enc,
+                    ),
+                    other => bail!("{gu_name}: expert {e} is {other:?}"),
                 }
-                enc.end_encoding();
-                let tw = std::time::Instant::now();
-                cmd.commit();
-                cmd.wait_until_completed();
-                r.record_dispatch(tw.elapsed().as_secs_f64());
-                let mut y_acc = vec![0.0f32; d];
-                for (idx, &e) in sels[t].iter().enumerate() {
-                    let y = r.read(&y_bufs[idx], d);
-                    let wgt = probs[e] * wscale;
-                    for i in 0..d {
-                        y_acc[i] += wgt * y[i];
+                r.encode(
+                    &r.pso.situ_t,
+                    &|enc| {
+                        enc.set_buffer(0, Some(&g_buf), 0);
+                        enc.set_buffer(1, Some(&h_buf), 0);
+                        enc.set_bytes(2, 4, &beta as *const f32 as *const _);
+                        enc.set_bytes(3, 4, &lb as *const f32 as *const _);
+                        enc.set_bytes(4, 4, &(dexp as u32) as *const u32 as *const _);
+                        enc.set_bytes(5, 4, &ktok as *const u32 as *const _);
+                    },
+                    k * dexp,
+                    enc,
+                );
+                let dn_bs = dt.block_size() as usize;
+                ensure!(dexp % dn_bs == 0, "down block {dn_bs}");
+                let dn_bpr = (dexp / dn_bs) as u32;
+                let dn_rows = d as u32;
+                match dt {
+                    GgmlType::IQ3_XXS => r.encode(
+                        &r.pso.mv3t,
+                        &|enc| {
+                            enc.set_buffer(0, Some(dnb), 0);
+                            enc.set_buffer(1, Some(&h_buf), 0);
+                            enc.set_buffer(2, Some(&r.g3_buf), 0);
+                            enc.set_buffer(3, Some(&r.s2_buf), 0);
+                            enc.set_buffer(4, Some(&y_buf), 0);
+                            enc.set_bytes(5, 4, &dn_rows as *const u32 as *const _);
+                            enc.set_bytes(6, 4, &dn_bpr as *const u32 as *const _);
+                            enc.set_bytes(7, 4, &ktok as *const u32 as *const _);
+                        },
+                        k * d,
+                        enc,
+                    ),
+                    GgmlType::IQ4_XS => r.encode(
+                        &r.pso.mv4t,
+                        &|enc| {
+                            enc.set_buffer(0, Some(dnb), 0);
+                            enc.set_buffer(1, Some(&h_buf), 0);
+                            enc.set_buffer(2, Some(&r.iq4v_buf), 0);
+                            enc.set_buffer(3, Some(&y_buf), 0);
+                            enc.set_bytes(4, 4, &dn_rows as *const u32 as *const _);
+                            enc.set_bytes(5, 4, &dn_bpr as *const u32 as *const _);
+                            enc.set_bytes(6, 4, &ktok as *const u32 as *const _);
+                        },
+                        k * d,
+                        enc,
+                    ),
+                    other => bail!("{dn_name}: expert {e} is {other:?}"),
+                }
+                keep.push(x_buf);
+                keep.push(g_buf);
+                keep.push(h_buf);
+                outs.push((e, y_buf, k));
+            }
+            enc.end_encoding();
+            let tw = std::time::Instant::now();
+            cmd.commit();
+            cmd.wait_until_completed();
+            r.record_dispatch(tw.elapsed().as_secs_f64());
+            let mut y_acc: Vec<Vec<f32>> = vec![vec![0.0f32; d]; t_len];
+            for (e, y_buf, k) in &outs {
+                let y = r.read(y_buf, *k * d);
+                for (idx, &t) in by_expert[*e].iter().enumerate() {
+                    let wgt = probs_all[t][*e] * wscales[t];
+                    for j in 0..d {
+                        y_acc[t][j] += wgt * y[idx * d + j];
                     }
                 }
+            }
+            drop(keep);
+            for t in 0..t_len {
                 let st = &mut self.states[il];
-                let ffn_conv = r.conv_step(&y_acc, &w.ffn_post, d, None, &st.f_hist);
-                st.f_hist.push(y_acc);
+                let ffn_conv = r.conv_step(&y_acc[t], &w.ffn_post, d, None, &st.f_hist);
+                let acc_t = y_acc[t].clone();
+                st.f_hist.push(acc_t);
                 if st.f_hist.len() > kk - 1 {
                     st.f_hist.remove(0);
                 }

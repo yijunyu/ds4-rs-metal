@@ -2291,6 +2291,86 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added batched expert kernels (gu/situ/down for IQ2_XXS, IQ2_S, IQ3_XXS, IQ4_XS decode gid into token,row) and rewrote the layer-major MoE to group tokens by expert: every token that selected an expert is one dispatch, all experts of a layer on one command buffer; measured the 350-token and 8-token frames",
+          "rationale": "round 25 left 383.5 s of execution-in-wait and 554.1 s of CPU encoding over ~52 dispatches per token-layer; the MoE owned 24 of them because each expert matvec was written for one token. Batching across the tokens that share an expert removes the MoE's dispatch count without changing its arithmetic",
+          "predicted": {
+            "basis": "the MoE's 24 dispatches per token-layer (8 experts x 3) become 3 x |union| per layer; at 350 tokens the union is ~222, so ~666 per layer against 8,400. If the dispatch count is the binding term the CPU half should fall by the MoE's share and the wall by 150-250 s",
+            "claim": "0.000 unchanged: the MoE's dispatch count falls ~12.6x per layer, the wall falls to 700-800 s, the protocol then fits 3600 s (2383 + 896 = 3279 s), the 8-token frame is unchanged, and the KPI stays 0.000",
+            "direction": "flat",
+            "magnitude": 0,
+            "metric": "the 350-token prefill wall, the wait/CPU split, and the protocol arithmetic",
+            "witnesses": [
+              "the dispatch stats line at both frames",
+              "the 8-token completion",
+              "the prefill= line",
+              "the protocol arithmetic"
+            ],
+            "falsifiers": [
+              "F1 the 8-token completion changes",
+              "F2 the prefill improves by under 10%",
+              "F3 a fault under the per-expert buffers"
+            ]
+          },
+          "observed": {
+            "delta": 0,
+            "measured": {
+              "frame_350tok": {
+                "prompt_tokens": 350,
+                "prefill_ms": 579818.0,
+                "prefill_s_per_token": 1.657,
+                "dispatches": 433336,
+                "dispatch_wait_s": 287.7,
+                "cpu_side_s": 292.1,
+                "step_engine_ms": 6797.63,
+                "reads": 10680
+              },
+              "frame_8tok": {
+                "prefill_ms": 24411.0,
+                "dispatches": 9524,
+                "dispatch_wait_s": 7.2,
+                "step_engine_ms": 2632.09,
+                "completion": "<|message_model|><|content_thinking|>The user"
+              },
+              "previous_350tok": {
+                "prefill_ms": 937578.3,
+                "dispatches": 450424,
+                "dispatch_wait_s": 383.5,
+                "cpu_side_s": 554.1
+              },
+              "wall_improvement_pct": 38.16,
+              "protocol_arithmetic": {
+                "prefill_1135_s": 1880.3,
+                "decode_128_steps_s": 870.1,
+                "total_s": 2750.4,
+                "budget_s": 3600.0,
+                "fits": true
+              }
+            },
+            "realised": [
+              "P1: the wait fell 383.5 -> 287.7 s and the CPU side 554.1 -> 292.1 s, the MoE's encoding share exactly as the grouping predicts",
+              "P2: the prefill is 579,818.0 ms (1656.6 ms/token) - 38.2% faster than round 25's 937,578.3 ms; it beat the predicted 700-800 s band rather than missing it",
+              "P3: the protocol now fits - 1880.2 s prefill + 870.1 s of 128 decode steps = 2750.3 s against the 3600 s budget",
+              "P4: the 8-token frame returned the identical 4 tokens with the batched kernels; its prefill fell 121.9 -> 24.4 s"
+            ],
+            "unrealised": [],
+            "observed_not_claimed": [
+              "the step path's 6.80 s/token (8-token frame 2.63 s) still runs the token-major feed with the round-22 expert cache; only the prefill was batched",
+              "the prefill is now 49.6% wait (287.7 s, execution inside the batched commits) and 50.4% CPU encoding at 433,336 commits; the attention half's per-token dispatches are now the largest remaining block",
+              "the 8-token frame's step 2.63 s is much lower than the 350-token frame's 6.80 s - the drive state and the expert cache differ, so the two frames are not comparable on the step",
+              "the KPI stays 0.000: no protocol run, and the window guard still refuses 1135 > 1024 - the only remaining blocker for the reader"
+            ],
+            "verdict": "realised"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 26
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

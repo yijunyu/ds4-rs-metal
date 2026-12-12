@@ -217,6 +217,203 @@ kernel void expert_matvec_iq4xs(device const uchar* w [[buffer(0)]],
     out[gid] = acc;
 }
 
+
+// Batched variants: one dispatch for K tokens that share an expert. gid decodes
+// to (token, row); the weight rows are the same for all tokens.
+kernel void expert_matvec_iq2xxs_t(device const uchar* w [[buffer(0)]],
+                                   device const float* x [[buffer(1)]],
+                                   constant ulong* grid [[buffer(2)]],
+                                   constant uchar* ksigns [[buffer(3)]],
+                                   device float* out [[buffer(4)]],
+                                   constant uint& rows [[buffer(5)]],
+                                   constant uint& blocks_per_row [[buffer(6)]],
+                                   constant uint& ntok [[buffer(7)]],
+                                   uint gid [[thread_position_in_grid]]) {
+    uint t = gid / rows;
+    uint g = gid % rows;
+    if (t >= ntok) {
+        return;
+    }
+    uint d = blocks_per_row * 256u;
+    device const float* xt = x + (ulong)t * d;
+    device const uchar* rw = w + (ulong)g * (ulong)blocks_per_row * 66ul;
+    float acc = 0.0f;
+    for (uint b = 0; b < blocks_per_row; ++b) {
+        device const uchar* blk = rw + (ulong)b * 66ul;
+        ushort h = (ushort)blk[0] | ((ushort)blk[1] << 8);
+        float dd = f16_to_f32(h);
+        for (uint ib32 = 0; ib32 < 8; ++ib32) {
+            uint base = 2u + 8u * ib32;
+            uint aux_g = (uint)blk[base] | ((uint)blk[base + 1] << 8) | ((uint)blk[base + 2] << 16) | ((uint)blk[base + 3] << 24);
+            uint aux_s = (uint)blk[base + 4] | ((uint)blk[base + 5] << 8) | ((uint)blk[base + 6] << 16) | ((uint)blk[base + 7] << 24);
+            float dl = dd * (0.5f + float(aux_s >> 28)) * 0.25f;
+            for (uint k = 0; k < 4; ++k) {
+                uint idx = (aux_g >> (8u * k)) & 255u;
+                ulong gg = grid[idx];
+                uchar signs = ksigns[(aux_s >> (7u * k)) & 127u];
+                uint vbase = b * 256u + ib32 * 32u + k * 8u;
+                for (uint ii = 0; ii < 8; ++ii) {
+                    uchar gb = (uchar)((gg >> (8u * ii)) & 255u);
+                    float sg = (signs & (1u << ii)) ? -1.0f : 1.0f;
+                    acc += dl * float((int8_t)gb) * sg * xt[vbase + ii];
+                }
+            }
+        }
+    }
+    out[(ulong)t * rows + g] = acc;
+}
+
+kernel void expert_matvec_iq2s_t(device const uchar* w [[buffer(0)]],
+                                 device const float* x [[buffer(1)]],
+                                 constant ulong* grid [[buffer(2)]],
+                                 device float* out [[buffer(3)]],
+                                 constant uint& rows [[buffer(4)]],
+                                 constant uint& blocks_per_row [[buffer(5)]],
+                                 constant uint& ntok [[buffer(6)]],
+                                 uint gid [[thread_position_in_grid]]) {
+    uint t = gid / rows;
+    uint g = gid % rows;
+    if (t >= ntok) {
+        return;
+    }
+    uint d = blocks_per_row * 256u;
+    device const float* xt = x + (ulong)t * d;
+    device const uchar* rw = w + (ulong)g * (ulong)blocks_per_row * 82ul;
+    float acc = 0.0f;
+    for (uint b = 0; b < blocks_per_row; ++b) {
+        device const uchar* blk = rw + (ulong)b * 82ul;
+        ushort h = (ushort)blk[0] | ((ushort)blk[1] << 8);
+        float dd = f16_to_f32(h);
+        for (uint ib32 = 0; ib32 < 8; ++ib32) {
+            uchar sc = blk[74u + ib32];
+            float db0 = dd * (0.5f + float(sc & 0x0fu)) * 0.25f;
+            float db1 = dd * (0.5f + float(sc >> 4)) * 0.25f;
+            uchar qhb = blk[66u + ib32];
+            for (uint l = 0; l < 4; ++l) {
+                uint idx = (uint)blk[2u + 4u * ib32 + l] | ((((uint)qhb << (8u - 2u * l)) & 0x300u));
+                ulong gg = grid[idx];
+                uchar signs = blk[34u + 4u * ib32 + l];
+                float db = (l < 2u) ? db0 : db1;
+                uint vb = b * 256u + ib32 * 32u + l * 8u;
+                for (uint j = 0; j < 8; ++j) {
+                    float sg = (signs & (1u << j)) ? -1.0f : 1.0f;
+                    float gv = float((uchar)((gg >> (8u * j)) & 255u));
+                    acc += db * gv * sg * xt[vb + j];
+                }
+            }
+        }
+    }
+    out[(ulong)t * rows + g] = acc;
+}
+
+kernel void expert_matvec_iq3xxs_t(device const uchar* w [[buffer(0)]],
+                                   device const float* x [[buffer(1)]],
+                                   constant uint* grid [[buffer(2)]],
+                                   constant uchar* ksigns [[buffer(3)]],
+                                   device float* out [[buffer(4)]],
+                                   constant uint& rows [[buffer(5)]],
+                                   constant uint& blocks_per_row [[buffer(6)]],
+                                   constant uint& ntok [[buffer(7)]],
+                                   uint gid [[thread_position_in_grid]]) {
+    uint t = gid / rows;
+    uint g = gid % rows;
+    if (t >= ntok) {
+        return;
+    }
+    uint d = blocks_per_row * 256u;
+    device const float* xt = x + (ulong)t * d;
+    device const uchar* rw = w + (ulong)g * (ulong)blocks_per_row * 98ul;
+    float acc = 0.0f;
+    for (uint b = 0; b < blocks_per_row; ++b) {
+        device const uchar* blk = rw + (ulong)b * 98ul;
+        ushort h = (ushort)blk[0] | ((ushort)blk[1] << 8);
+        float dd = f16_to_f32(h);
+        for (uint ib32 = 0; ib32 < 8; ++ib32) {
+            uint sa = 66u + 4u * ib32;
+            uint aux = (uint)blk[sa] | ((uint)blk[sa + 1] << 8) | ((uint)blk[sa + 2] << 16) | ((uint)blk[sa + 3] << 24);
+            float db = dd * (0.5f + float(aux >> 28)) * 0.5f;
+            for (uint l = 0; l < 4; ++l) {
+                uchar signs = ksigns[(aux >> (7u * l)) & 127u];
+                uint qbase = 2u + 8u * ib32 + 2u * l;
+                uint g1 = grid[(uint)blk[qbase]];
+                uint g2 = grid[(uint)blk[qbase + 1]];
+                uint vb = b * 256u + ib32 * 32u + l * 8u;
+                for (uint j = 0; j < 4; ++j) {
+                    float s1 = (signs & (1u << j)) ? -1.0f : 1.0f;
+                    float s2 = (signs & (1u << (j + 4u))) ? -1.0f : 1.0f;
+                    float v1 = db * float((uchar)((g1 >> (8u * j)) & 255u)) * s1;
+                    float v2 = db * float((uchar)((g2 >> (8u * j)) & 255u)) * s2;
+                    acc += v1 * xt[vb + j];
+                    acc += v2 * xt[vb + 4u + j];
+                }
+            }
+        }
+    }
+    out[(ulong)t * rows + g] = acc;
+}
+
+kernel void expert_matvec_iq4xs_t(device const uchar* w [[buffer(0)]],
+                                  device const float* x [[buffer(1)]],
+                                  constant float* kv [[buffer(2)]],
+                                  device float* out [[buffer(3)]],
+                                  constant uint& rows [[buffer(4)]],
+                                  constant uint& blocks_per_row [[buffer(5)]],
+                                  constant uint& ntok [[buffer(6)]],
+                                  uint gid [[thread_position_in_grid]]) {
+    uint t = gid / rows;
+    uint g = gid % rows;
+    if (t >= ntok) {
+        return;
+    }
+    uint d = blocks_per_row * 256u;
+    device const float* xt = x + (ulong)t * d;
+    device const uchar* rw = w + (ulong)g * (ulong)blocks_per_row * 136ul;
+    float acc = 0.0f;
+    for (uint b = 0; b < blocks_per_row; ++b) {
+        device const uchar* blk = rw + (ulong)b * 136ul;
+        ushort h = (ushort)blk[0] | ((ushort)blk[1] << 8);
+        float dd = f16_to_f32(h);
+        ushort sh = (ushort)blk[2] | ((ushort)blk[3] << 8);
+        for (uint ib = 0; ib < 8; ++ib) {
+            uint sl = blk[4u + ib / 2u];
+            uint ls = (uint)((sl >> (4u * (ib % 2u))) & 0x0fu) | ((((uint)sh >> (2u * ib)) & 3u) << 4);
+            float dl = dd * float((int)ls - 32);
+            uint qbase = 8u + ib * 16u;
+            uint vb = b * 256u + ib * 32u;
+            for (uint j = 0; j < 16; ++j) {
+                uchar q = blk[qbase + j];
+                float v_lo = dl * kv[q & 0x0fu];
+                float v_hi = dl * kv[q >> 4];
+                acc += v_lo * xt[vb + j];
+                acc += v_hi * xt[vb + 16u + j];
+            }
+        }
+    }
+    out[(ulong)t * rows + g] = acc;
+}
+
+kernel void situ_pair_t(device const float* g [[buffer(0)]],
+                        device float* h [[buffer(1)]],
+                        constant float& beta [[buffer(2)]],
+                        constant float& lb [[buffer(3)]],
+                        constant uint& dexp [[buffer(4)]],
+                        constant uint& ntok [[buffer(5)]],
+                        uint gid [[thread_position_in_grid]]) {
+    uint t = gid / dexp;
+    uint i = gid % dexp;
+    if (t >= ntok) {
+        return;
+    }
+    device const float* gt = g + (ulong)t * 2u * dexp;
+    device float* ht = h + (ulong)t * dexp;
+    float gate = gt[i];
+    float up = gt[dexp + i];
+    float sig = 1.0f / (1.0f + exp(-gate));
+    float act = beta * tanh(gate / beta) * sig;
+    float uu = (lb > 0.0f) ? (lb * tanh(up / lb)) : up;
+    ht[i] = act * uu;
+}
+
 kernel void dense_matvec_q6k(device const uchar* w [[buffer(0)]],
                              constant float* x [[buffer(1)]],
                              device float* out [[buffer(2)]],
