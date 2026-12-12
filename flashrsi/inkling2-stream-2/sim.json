@@ -28,23 +28,23 @@
           "observed": {
             "delta": 0.0,
             "measured": {
+              "d": 4608,
               "layer": 1,
               "layer_kind": "sliding",
-              "tokens": "100,200,300,400,500,600,700,800",
-              "token_count": 8,
-              "states": 2,
-              "nq": 1,
-              "d": 4608,
-              "scale": "1/sqrt(4608)",
-              "mix_eps": 1e-06,
-              "mix_max_abs_diff": 0.00001097,
               "mix_cosine": 1.0,
               "mix_dispatch_s": 0.0021,
-              "norm_tensor": "blk.1.attn_norm.weight",
-              "norm_max_abs_diff": 0.00002193,
+              "mix_eps": 1e-6,
+              "mix_max_abs_diff": 0.00001097,
               "norm_cosine": 1.0,
               "norm_dispatch_s": 0.0004,
-              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+              "norm_max_abs_diff": 0.00002193,
+              "norm_tensor": "blk.1.attn_norm.weight",
+              "nq": 1,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
+              "scale": "1/sqrt(4608)",
+              "states": 2,
+              "token_count": 8,
+              "tokens": "100,200,300,400,500,600,700,800"
             },
             "observed_not_claimed": [
               "the mix and norm kernels were already on Metal and exercised (round 21's 9-state synthetic set; the layer-1 ffn mix with two real states); what this round adds is the attn-res path on the real block stack with the learned blk.1.attn_res_query, which no prior witness touched",
@@ -99,44 +99,44 @@
           "observed": {
             "delta": 0.0,
             "measured": {
+              "k": {
+                "cosine": 1.0,
+                "max_abs_diff": 0.00001621,
+                "rows": 1024,
+                "tensor": "blk.1.attn_k.weight",
+                "type": "Q8_0"
+              },
               "layer": 1,
               "layer_kind": "sliding",
-              "tokens": "100,200,300,400,500,600,700,800",
-              "token_count": 8,
-              "states": 2,
-              "nq": 1,
-              "q": {
-                "tensor": "blk.1.attn_q.weight",
-                "type": "Q6_K",
-                "rows": 6144,
-                "max_abs_diff": 0.00002098,
-                "cosine": 1.0
-              },
-              "k": {
-                "tensor": "blk.1.attn_k.weight",
-                "type": "Q8_0",
-                "rows": 1024,
-                "max_abs_diff": 0.00001621,
-                "cosine": 1.0
-              },
-              "v": {
-                "tensor": "blk.1.attn_v.weight",
-                "type": "Q8_0",
-                "rows": 1024,
-                "max_abs_diff": 0.0000267,
-                "cosine": 1.0
-              },
-              "rel": {
-                "tensor": "blk.1.attn_rel.weight",
-                "type": "Q8_0",
-                "rows": 768,
-                "max_abs_diff": 0.00004673,
-                "cosine": 1.0
-              },
+              "max_dispatch_s": 0.0062,
               "mix_max_abs_diff": 0.00001097,
               "norm_max_abs_diff": 0.00002193,
-              "max_dispatch_s": 0.0062,
-              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+              "nq": 1,
+              "q": {
+                "cosine": 1.0,
+                "max_abs_diff": 0.00002098,
+                "rows": 6144,
+                "tensor": "blk.1.attn_q.weight",
+                "type": "Q6_K"
+              },
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
+              "rel": {
+                "cosine": 1.0,
+                "max_abs_diff": 0.00004673,
+                "rows": 768,
+                "tensor": "blk.1.attn_rel.weight",
+                "type": "Q8_0"
+              },
+              "states": 2,
+              "token_count": 8,
+              "tokens": "100,200,300,400,500,600,700,800",
+              "v": {
+                "cosine": 1.0,
+                "max_abs_diff": 0.0000267,
+                "rows": 1024,
+                "tensor": "blk.1.attn_v.weight",
+                "type": "Q8_0"
+              }
             },
             "observed_not_claimed": [
               "the projection kernels themselves were already layer-parameterised and verified on layer 1 with a synthetic vector (8.106e-6 q, ~7e-6 k/v, 5.007e-6 rel); this round's new element is the real chained row, and the numbers rise to 1.6e-5-4.7e-5 as the propagated 2.2e-5 input difference predicts",
@@ -194,29 +194,29 @@
           "observed": {
             "delta": 0.0,
             "measured": {
+              "conv_k_dispatch_s": 0.002,
+              "conv_k_max_abs_diff": 0.0,
+              "conv_v_dispatch_s": 0.0004,
+              "conv_v_max_abs_diff": 0.0,
               "layer": 1,
               "layer_kind": "sliding",
-              "tokens": "100,200,300,400,500,600,700,800",
-              "token_count": 8,
-              "conv_k_max_abs_diff": 0.0,
-              "conv_v_max_abs_diff": 0.0,
-              "q_clip_max_abs_diff": 0.000002861,
-              "r_clip_max_abs_diff": 0.000001431,
-              "vnorm_max_abs_diff": 0.0000009537,
-              "conv_k_dispatch_s": 0.002,
-              "conv_v_dispatch_s": 0.0004,
-              "q_clip_dispatch_s": 0.0006,
-              "r_clip_dispatch_s": 0.0003,
-              "vnorm_dispatch_s": 0.0004,
               "mix_max_abs_diff": 0.00001097,
               "norm_max_abs_diff": 0.00002193,
               "proj_max_abs_diffs": {
-                "q": 0.00002098,
                 "k": 0.00001621,
-                "v": 0.0000267,
-                "rel": 0.00004673
+                "q": 0.00002098,
+                "rel": 0.00004673,
+                "v": 0.0000267
               },
-              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+              "q_clip_dispatch_s": 0.0006,
+              "q_clip_max_abs_diff": 2.861e-6,
+              "r_clip_dispatch_s": 0.0003,
+              "r_clip_max_abs_diff": 1.431e-6,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
+              "token_count": 8,
+              "tokens": "100,200,300,400,500,600,700,800",
+              "vnorm_dispatch_s": 0.0004,
+              "vnorm_max_abs_diff": 9.537e-7
             },
             "observed_not_claimed": [
               "the convolution is bit-exact (0.000e0) against an FMA oracle that consumes the GPU's own K/V rows; the separate-rounding reference differs by up to ~1e-6, which the layer-0 rounds documented as the contraction",
@@ -275,23 +275,23 @@
           "observed": {
             "delta": 0.0,
             "measured": {
+              "block_dispatch_s": 0.0003,
+              "block_max_abs_diff": 4.053e-6,
+              "cosines": "1.000000000 for scores, block, projection and tail chain",
+              "gate_dispatch_s": 0.0032,
+              "gate_max_abs_diff": 2.146e-6,
               "layer": 1,
               "layer_kind": "sliding",
-              "tokens": "100,200,300,400,500,600,700,800",
-              "token_count": 8,
-              "scores_max_abs_diff": 0.000005841,
-              "block_max_abs_diff": 0.000004053,
-              "gate_max_abs_diff": 0.000002146,
-              "proj_max_abs_diff": 0.000002503,
-              "post_conv_max_abs_diff": 0.0000004768,
-              "tail_chain_max_abs_diff": 0.000003815,
-              "scores_dispatch_s": 0.0007,
-              "block_dispatch_s": 0.0003,
-              "gate_dispatch_s": 0.0032,
-              "proj_dispatch_s": 0.0035,
               "post_conv_dispatch_s": 0.0018,
-              "cosines": "1.000000000 for scores, block, projection and tail chain",
-              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+              "post_conv_max_abs_diff": 4.768e-7,
+              "proj_dispatch_s": 0.0035,
+              "proj_max_abs_diff": 2.503e-6,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
+              "scores_dispatch_s": 0.0007,
+              "scores_max_abs_diff": 5.841e-6,
+              "tail_chain_max_abs_diff": 3.815e-6,
+              "token_count": 8,
+              "tokens": "100,200,300,400,500,600,700,800"
             },
             "observed_not_claimed": [
               "K is clipped per KV head on the CPU (no K-clip kernel exists; the layer-0 probe does the same), and the sink projection stays the reference's; neither is a GPU witness this round",
@@ -348,19 +348,28 @@
             "delta": 0.0,
             "measured": {
               "layer": 1,
-              "tokens": "100,200,300,400,500,600,700,800",
-              "row": "first token's ffn input",
-              "router_type": "F32",
-              "router_rows": 384,
-              "top_k": 8,
-              "router_max_abs_diff": 0.0000009537,
-              "selection_ids": [35, 338, 298, 94, 236, 38, 72, 192],
-              "selection_equal": true,
-              "moe_max_abs_diff": 0.000003457,
               "moe_cosine": 1.0,
               "moe_cpu_s": 0.885,
               "moe_gpu_s": 0.023,
-              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+              "moe_max_abs_diff": 3.457e-6,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
+              "router_max_abs_diff": 9.537e-7,
+              "router_rows": 384,
+              "router_type": "F32",
+              "row": "first token's ffn input",
+              "selection_equal": true,
+              "selection_ids": [
+                35,
+                338,
+                298,
+                94,
+                236,
+                38,
+                72,
+                192
+              ],
+              "tokens": "100,200,300,400,500,600,700,800",
+              "top_k": 8
             },
             "observed_not_claimed": [
               "the gate/up type is ensured IQ2_XXS and the down is ensured within {IQ2_XXS, IQ3_XXS}; the exact down type was not re-printed, so the census's IQ3_XXS for layers 0-39 is inherited, not re-measured",
@@ -413,20 +422,20 @@
           "observed": {
             "delta": 0.0,
             "measured": {
+              "ffn_mix_cosine": 1.0,
+              "ffn_mix_dispatch_s": 0.0005,
+              "ffn_mix_max_abs_diff": 4.768e-6,
+              "ffn_norm_dispatch_s": 0.0003,
+              "ffn_norm_max_abs_diff": 4.768e-7,
               "layer": 1,
               "layer_kind": "sliding",
-              "tokens": "100,200,300,400,500,600,700,800",
-              "token_count": 8,
-              "states": 2,
               "nq": 1,
-              "residual_max_abs_diff": 0.0,
-              "ffn_mix_max_abs_diff": 0.000004768,
-              "ffn_mix_cosine": 1.0,
-              "ffn_norm_max_abs_diff": 0.0000004768,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
               "residual_dispatch_s": 0.0019,
-              "ffn_mix_dispatch_s": 0.0005,
-              "ffn_norm_dispatch_s": 0.0003,
-              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+              "residual_max_abs_diff": 0.0,
+              "states": 2,
+              "token_count": 8,
+              "tokens": "100,200,300,400,500,600,700,800"
             },
             "observed_not_claimed": [
               "the residual add compares the GPU output with the CPU sum of the same operands (the reference's layer input and the GPU's tail), so bit-exactness is exact, not accidental agreement of different inputs",
@@ -478,20 +487,20 @@
           "observed": {
             "delta": 0.0,
             "measured": {
+              "ffn_post_conv_max_abs_diff": 1.907e-6,
+              "first_attempt_cosine": 0.956248083,
+              "first_attempt_whole_layer_max_abs_diff": 7.158,
               "layer": 1,
               "layer_kind": "sliding",
-              "tokens": "100,200,300,400,500,600,700,800",
-              "token_count": 8,
-              "moe_row_vs_ref_same_row_max": 0.00001335,
               "moe_ids_match_ref": true,
-              "ffn_post_conv_max_abs_diff": 0.000001907,
-              "second_residual_max_abs_diff": 0.0,
-              "whole_layer_max_abs_diff": 0.00002098,
-              "whole_layer_cosine": 1.0,
-              "first_attempt_whole_layer_max_abs_diff": 7.158,
-              "first_attempt_cosine": 0.956248083,
+              "moe_row_vs_ref_same_row_max": 0.00001335,
               "moe_total_s": 0.25,
-              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
+              "second_residual_max_abs_diff": 0.0,
+              "token_count": 8,
+              "tokens": "100,200,300,400,500,600,700,800",
+              "whole_layer_cosine": 1.0,
+              "whole_layer_max_abs_diff": 0.00002098
             },
             "observed_not_claimed": [
               "the first attempt failed at 7.158/cosine 0.956: the probe's final residual added the post-conv to the layer input instead of the post-attention residual (`ffn_inp` in the reference). The oracle's CPU side used the same wrong operand, so the residual witness was bit-exact on the wrong quantity; only the whole-layer comparison exposed it. Fixing the operand brought the whole layer to 2.098e-5",
@@ -543,22 +552,22 @@
           "observed": {
             "delta": 0.0,
             "measured": {
+              "boundary_rule": "push inp_sa, ffn_inp = tail, no residual add",
+              "ffn_mix_cosine": 1.0,
+              "ffn_mix_max_abs_diff": 0.00001144,
+              "ffn_mix_states": 3,
+              "ffn_norm_max_abs_diff": 2.384e-7,
+              "ffn_post_conv_max_abs_diff": 7.629e-6,
               "layer": 6,
               "layer_kind": "sliding, block boundary",
-              "tokens": "100,200,300,400,500,600,700,800",
-              "token_count": 8,
-              "boundary_rule": "push inp_sa, ffn_inp = tail, no residual add",
-              "ffn_mix_states": 3,
-              "tail_chain_max_abs_diff": 0.000009537,
-              "ffn_mix_max_abs_diff": 0.00001144,
-              "ffn_mix_cosine": 1.0,
-              "ffn_norm_max_abs_diff": 0.0000002384,
-              "moe_same_row_max": 0.00001526,
               "moe_ids_match_ref": true,
-              "ffn_post_conv_max_abs_diff": 0.000007629,
-              "whole_layer_max_abs_diff": 0.0001526,
+              "moe_same_row_max": 0.00001526,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
+              "tail_chain_max_abs_diff": 9.537e-6,
+              "token_count": 8,
+              "tokens": "100,200,300,400,500,600,700,800",
               "whole_layer_cosine": 1.0,
-              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+              "whole_layer_max_abs_diff": 0.0001526
             },
             "observed_not_claimed": [
               "the boundary rule is right by construction of the chain (push, 3 ffn states, ffn_inp = tail) and the whole-layer cosine is 1.000000000; the registered absolute band of 5e-5 is what failed",
@@ -611,20 +620,20 @@
           "observed": {
             "delta": 0.0,
             "measured": {
-              "layer1_whole_abs": 0.00002098,
-              "layer1_ref_abs_max": 31.69,
-              "layer1_whole_rel": 6.622e-7,
               "layer1_cosine": 1.0,
-              "layer6_whole_abs": 0.0001526,
-              "layer6_ref_abs_max": 150.3,
-              "layer6_whole_rel": 1.015e-6,
+              "layer1_ref_abs_max": 31.69,
+              "layer1_whole_abs": 0.00002098,
+              "layer1_whole_rel": 6.622e-7,
               "layer6_cosine": 1.0,
-              "layer6_tail_chain": 0.000009537,
               "layer6_ffn_mix": 0.00001144,
-              "layer6_ffn_norm": 0.0000002384,
-              "layer6_moe_same_row": 0.00001526,
+              "layer6_ffn_norm": 2.384e-7,
               "layer6_moe_ids_match_ref": true,
-              "layer6_post_conv": 0.000007629,
+              "layer6_moe_same_row": 0.00001526,
+              "layer6_post_conv": 7.629e-6,
+              "layer6_ref_abs_max": 150.3,
+              "layer6_tail_chain": 9.537e-6,
+              "layer6_whole_abs": 0.0001526,
+              "layer6_whole_rel": 1.015e-6,
               "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
             },
             "observed_not_claimed": [
@@ -678,18 +687,18 @@
           "observed": {
             "delta": 0.0,
             "measured": {
-              "layer": 5,
-              "layer_kind": "global",
-              "tokens": "100,200,300,400,500,600,700,800",
-              "token_count": 8,
-              "states": 2,
-              "queries": 3,
-              "glob_mix_max_abs_diff": 0.00002289,
               "glob_mix_cosine": 1.0,
               "glob_mix_dispatch_s": 0.0038,
+              "glob_mix_max_abs_diff": 0.00002289,
+              "layer": 5,
+              "layer_kind": "global",
               "norms_measured": false,
               "projections_measured": false,
-              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+              "queries": 3,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
+              "states": 2,
+              "token_count": 8,
+              "tokens": "100,200,300,400,500,600,700,800"
             },
             "observed_not_claimed": [
               "W1 missed the registered 2e-5 band at 2.289e-5 with cosine exactly 1.000000000: the band came from round 21's re-registration on a constructed 9-state set, and the layer-5 real states are larger; the same absolute-band-does-not-transfer finding as round 8, now at a mechanism gate",
@@ -742,20 +751,40 @@
             "measured": {
               "layer": 5,
               "layer_kind": "global",
-              "tokens": "100,200,300,400,500,600,700,800",
-              "token_count": 8,
-              "states": 2,
-              "queries": 3,
               "mix_abs_max_diff": 0.00002289,
+              "mix_cosine": 1.0,
               "mix_ref_abs_max": 35.74,
               "mix_rel": 6.403e-7,
-              "mix_cosine": 1.0,
-              "norms_max_abs_diff": 0.000001907,
-              "proj_q": {"type": "Q8_0", "rows": 6144, "max_abs_diff": 0.0000124, "cosine": 1.0},
-              "proj_k": {"type": "Q8_0", "rows": 1024, "max_abs_diff": 0.00001287, "cosine": 1.0},
-              "proj_v": {"type": "Q8_0", "rows": 1024, "max_abs_diff": 0.000009537, "cosine": 1.0},
-              "proj_rel": {"type": "Q8_0", "rows": 768, "max_abs_diff": 0.00002003, "cosine": 1.0},
-              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+              "norms_max_abs_diff": 1.907e-6,
+              "proj_k": {
+                "cosine": 1.0,
+                "max_abs_diff": 0.00001287,
+                "rows": 1024,
+                "type": "Q8_0"
+              },
+              "proj_q": {
+                "cosine": 1.0,
+                "max_abs_diff": 0.0000124,
+                "rows": 6144,
+                "type": "Q8_0"
+              },
+              "proj_rel": {
+                "cosine": 1.0,
+                "max_abs_diff": 0.00002003,
+                "rows": 768,
+                "type": "Q8_0"
+              },
+              "proj_v": {
+                "cosine": 1.0,
+                "max_abs_diff": 9.537e-6,
+                "rows": 1024,
+                "type": "Q8_0"
+              },
+              "queries": 3,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
+              "states": 2,
+              "token_count": 8,
+              "tokens": "100,200,300,400,500,600,700,800"
             },
             "observed_not_claimed": [
               "layer 5's projection types are all Q8_0, including attn_q (layer 1's attn_q is Q6_K): the dense types vary by layer and the kernel dispatch followed the tensors",
@@ -811,17 +840,17 @@
           "observed": {
             "delta": 0.0,
             "measured": {
-              "layer": 5,
-              "tokens": "100,200,300,400,500,600,700,800",
-              "token_count": 8,
-              "taps_per_token": 32,
-              "k_taps_max_abs_diff": 0.000001431,
-              "v_taps_max_abs_diff": 0.000001431,
-              "taps_cosine": 1.0,
-              "k_dynconv_max_abs_diff": 0.000003815,
-              "v_dynconv_max_abs_diff": 0.000001907,
               "dynconv_cosine": 1.0,
-              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
+              "k_dynconv_max_abs_diff": 3.815e-6,
+              "k_taps_max_abs_diff": 1.431e-6,
+              "layer": 5,
+              "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
+              "taps_cosine": 1.0,
+              "taps_per_token": 32,
+              "token_count": 8,
+              "tokens": "100,200,300,400,500,600,700,800",
+              "v_dynconv_max_abs_diff": 1.907e-6,
+              "v_taps_max_abs_diff": 1.431e-6
             },
             "observed_not_claimed": [
               "the taps match at 4.8e-7-1.4e-6 and the dynamic convolutions at 1.9e-6-3.8e-6, both cosine 1.0: the dynamic branch composes the static taps and the projected taps exactly as the reference",
@@ -845,6 +874,159 @@
             "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
             "policy": "deepseek/deepseek-v4.1-flash-free",
             "round": 12
+          },
+          "source": "prospective",
+          "scope": "domain"
+        },
+        {
+          "action": "extended inkling2_probe --metal-mix --proj --attn to a global layer: three input norms with one dispatch per query row, each projection reading its own normed row (q/rel row 0, k row 1, v row 2), the input-dependent K/V taps and dynamic convolution, a new scale_rows kernel for tau after the clips (witnessed on synthetic positions because the fixture's tau is exactly 1), the Q6_K-or-Q8_0 tail dispatch, and the whole-layer close against forward_upto(6)",
+          "rationale": "the global layers are the only layer class never composed on Metal, and their three norms, per-projection input rows, dynamic conv and tau are exactly the mechanisms a sliding layer cannot exercise; comparing the whole layer against the graph's own forward_upto(6) is the only witness that sees a composition error in them",
+          "predicted": {
+            "basis": "rounds 10-12 put layer 5's global input front end on Metal (mix rel 6.403e-7, norms 1.907e-6 isolated, projections 9.5e-6-2.0e-5, dynamic taps/convs <= 1e-4), and rounds 5-9 closed the residual rule, the ffn mix and the MoE on layers 1 and 6; the one class never composed is a global layer, whose three input norms, per-projection input rows, dynamic conv and tau do not appear on a sliding layer",
+            "claim": "0.000 unchanged: layer 5's whole global layer on the Metal chain reproduces forward_upto(6) at relative max <= 5e-5 with cosine >= 0.999999, every global-only mechanism (three norms, per-row projections, dynamic K/V conv, tau) inside its registered band, and the served arm keeps refusing",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 a projection differs -> a global row was fed to the wrong norm or the wrong projection input",
+              "F2 taps or dynamic conv over band -> the tap order, the scale 1/sqrt(2k+1) or the layer-5 tensors are misread",
+              "F3 the synthetic tau differs -> the kernel's position indexing is wrong",
+              "F4 the scores differ with the mechanisms inside their bands -> the full-causal key range or the extended rel bias is misread",
+              "F5 the whole layer outside 5e-5 relative with W1-W9 realised -> the residual rule or the ffn stack at layer 5 is composed wrongly",
+              "F6 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "nq=3 mix over layer 5's real stack: relative max <= 5e-5, cosine >= 0.999999",
+              "W10": "layer 5 vs forward_upto(6): relative max <= 5e-5, cosine >= 0.999999",
+              "W11": "the frozen reader prints 0.000 and exits 0",
+              "W2": "the three input norms on the GPU's own rows, each with its own tensor: max <= 1e-5, cosine >= 0.999999",
+              "W3": "q/k/v/rel on the GPU's own normed rows (q,rel row 0; k row 1; v row 2): max <= 1e-3, cosine >= 0.999999",
+              "W4": "taps <= 1e-3 and cosine, dynamic conv <= 1e-4 (round 12)",
+              "W5": "Q/R clip <= 1e-5; the fixture's tau is exactly 1.0",
+              "W6": "the tau kernel on synthetic positions 1.28e6+: max <= 1e-6",
+              "W7": "full-causal scores <= 1e-4 and cosine; sink/value block <= 1e-4 and cosine",
+              "W8": "tail gate <= 2e-5, output projection <= 2e-5 and cosine, post-conv <= 1e-5, tail chain <= 1e-4 and cosine",
+              "W9": "ffn mix <= 2e-5, ffn norm <= 1e-5, MoE ids unchanged, ffn post-conv <= 1e-5, second residual bit-exact"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "block": {
+                "cosine": 1.0,
+                "max": 4.768e-6
+              },
+              "clips": {
+                "q": 9.537e-7,
+                "r": 1.431e-6
+              },
+              "dispatch_s": {
+                "mix": 0.0032,
+                "moe_8tok": 0.2124,
+                "tail_proj_per_dispatch": 0.0026
+              },
+              "dynamic_conv": {
+                "cosines": 1.0,
+                "k": 3.815e-6,
+                "v": 1.907e-6
+              },
+              "ffn": {
+                "mix": 0.00001717,
+                "moe_ids_equal": true,
+                "norm": 9.537e-7,
+                "post_conv": 3.815e-6,
+                "second_residual_exact": true
+              },
+              "kpi_reader": {
+                "exit": 0,
+                "refusal": "the served path has no decode graph yet (M2 added only a CPU reference forward)",
+                "stdout": "0.000"
+              },
+              "layer": 5,
+              "layer_class": "global",
+              "mix": {
+                "abs": 0.00002289,
+                "cosine": 1.0,
+                "rel": 6.403e-7
+              },
+              "norms_chained": 0.00001049,
+              "norms_isolated": 1.907e-6,
+              "projections": {
+                "cosines": 1.0,
+                "k": 0.00001001,
+                "q": 0.00001121,
+                "rel": 0.00001764,
+                "types": "all Q8_0",
+                "v": 0.00001001
+              },
+              "scores": {
+                "cosine": 1.0,
+                "max": 9.537e-6
+              },
+              "tail": {
+                "chain": 0.00001431,
+                "conv": 3.815e-6,
+                "cosines": 1.0,
+                "gate": 3.815e-6,
+                "proj": 3.934e-6
+              },
+              "taps": {
+                "k": 1.907e-6,
+                "v": 1.431e-6
+              },
+              "tau": {
+                "fixture": 1.0,
+                "fixture_diff": 0.0,
+                "synthetic_diff": 0.0
+              },
+              "tokens": [
+                100,
+                200,
+                300,
+                400,
+                500,
+                600,
+                700,
+                800
+              ],
+              "vnorm": 1.431e-6,
+              "whole_layer": {
+                "abs": 0.00006104,
+                "cosine": 1.0,
+                "ref_max": 224.3,
+                "rel": 2.721e-7
+              }
+            },
+            "observed_not_claimed": [
+              "layer 5's attn_gate and attn_output are Q8_0, not Q6_K as on layer 1; the tail port now dispatches on the stored type (Q6_K 210 B/256, Q8_0 34 B/32) instead of assuming Q6_K. Tensor types vary by layer, so every hard-coded type in the port is a latent layer-1 assumption",
+              "tau is exactly 1.0 for every prompt the reference accepts: forward bails above the 1024-token window and log_scaling_n_floor is 128000, so (pos+1)/floor < 1 and log(max(1,.)) = 0. The formula only becomes non-identity during decode past position 128k, which the reference cannot reach; the kernel is therefore witnessed on synthetic positions and the chain asserts the identity rather than silently claiming the multiply was exercised",
+              "the chained norm witness (1.049e-5) is the mix's 2.289e-5 passed through rms_norm_w; the same kernel on the GPU's own mixed row is 1.907e-6, exactly round 11's isolated figure. Both are printed now, so a composition error cannot be misread as a norm error",
+              "the whole layer's absolute 6.104e-5 is small relative to the depth-5 residual stream (|ref|max 224), so the relative gate lands at 2.721e-7, two orders inside 5e-5; the absolute number alone would look like a depth regression against layer 1's 2.1e-5",
+              "layer 5's routed MoE takes 0.212 s for 8 tokens on the GPU (26 ms/token) while every attention mechanism is 0.3-3.2 ms; the MoE is already the dominant per-token cost visible in this chain",
+              "the instrument is --metal-mix --proj --attn --layer 5; the global path is the sliding path with three norms, per-row projection inputs, dynamic conv and tau, so layers 11/17/... need no new code, only the block rule at 11 and the boundary at 6",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: mix rel 6.403e-7 <= 5e-5, cosine 1.000000000",
+              "W2: isolated norms 1.907e-6 <= 1e-5, cosine 1.000000000 (chained 1.049e-5 printed separately)",
+              "W3: q 1.121e-5, k 1.001e-5, v 1.001e-5, rel 1.764e-5, all <= 1e-3 and cosine 1.000000000",
+              "W4: taps k 1.907e-6, v 1.431e-6 <= 1e-3; dynamic conv k 3.815e-6, v 1.907e-6 <= 1e-4, cosines 1.000000000",
+              "W5: clips q 9.537e-7, r 1.431e-6 <= 1e-5; fixture tau exactly 1.0",
+              "W6: synthetic tau (positions 1.28e6+) max 0.000e0 <= 1e-6",
+              "W7: scores 9.537e-6 <= 1e-4, block 4.768e-6 <= 1e-4, cosines 1.000000000",
+              "W8: gate 3.815e-6, proj 3.934e-6, conv 3.815e-6, tail chain 1.431e-5 <= 1e-4, cosines 1.000000000",
+              "W9: ffn mix 1.717e-5 <= 2e-5, norm 9.537e-7, post-conv 3.815e-6, second residual 0.0, MoE ids equal",
+              "W10: layer 5 rel 2.721e-7 <= 5e-5 (abs 6.104e-5), cosine 1.000000000",
+              "W11: reader 0.000, exit 0"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 13
           },
           "source": "prospective",
           "scope": "domain"
