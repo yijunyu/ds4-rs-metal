@@ -128,6 +128,7 @@ pub struct Inkling2DecodeSession<'r> {
     expert_cap: usize,
     expert_hits: usize,
     expert_misses: usize,
+    prefill_reads: usize,
 }
 
 
@@ -804,6 +805,7 @@ impl<'r> Inkling2DecodeSession<'r> {
             expert_cap: expert_cap.max(1),
             expert_hits: 0,
             expert_misses: 0,
+            prefill_reads: 0,
         }
     }
 
@@ -816,13 +818,30 @@ impl<'r> Inkling2DecodeSession<'r> {
         (self.expert_hits, self.expert_misses)
     }
 
+    /// Expert-slice reads the layer-major prefill performed (one per selected
+    /// union member per layer).
+    pub fn prefill_reads(&self) -> usize {
+        self.prefill_reads
+    }
+
     pub fn logits(&self) -> &[f32] {
         &self.last_logits
     }
 
-    /// Prefill the prompt token by token; after this, [`Self::logits`] holds the
-    /// distribution for the next token.
+    /// Prefill the prompt layer-major; after this, [`Self::logits`] holds the
+    /// distribution for the next token. The single-token `step` keeps the
+    /// token-major path.
     pub fn prefill(&mut self, tokens: &[i32]) -> Result<()> {
+        self.prefill_batched(tokens)
+    }
+
+    /// Layer-major prefill: for each layer the attention half runs token by
+    /// token (ascending, so the KV caches, the four convolution histories and
+    /// the block snapshots keep their sequential meaning), then the FFN half
+    /// runs for every token with the layer's **union of selected experts**
+    /// loaded once. The token-major order draws each (layer, expert) pair ~7x
+    /// at 350 tokens; this schedule reads each once per layer.
+    pub fn prefill_batched(&mut self, tokens: &[i32]) -> Result<()> {
         ensure!(!tokens.is_empty(), "prefill: empty prompt");
         ensure!(
             tokens.len() <= self.runner.window,
@@ -830,11 +849,299 @@ impl<'r> Inkling2DecodeSession<'r> {
             tokens.len(),
             self.runner.window
         );
+        let r = self.runner;
+        let s = r.shape();
+        let d = s.d_embd as usize;
+        let n_layer = s.n_layer as usize;
+        let n_head = s.n_head as usize;
+        let n_kv = s.n_head_kv as usize;
+        let hd = s.key_len as usize;
+        let dq = s.d_q() as usize;
+        let dkv = s.d_kv() as usize;
+        let n_rel = s.d_rel as usize;
+        let extent = s.rel_extent as usize;
+        let window = s.sliding_window as usize;
+        let block_size = s.attn_res_block_size as usize;
+        let ne = s.n_expert as usize;
+        let top = s.n_expert_used as usize;
+        let dexp = s.d_expert_ff as usize;
+        let beta = s.situ_beta;
+        let lb = s.situ_linear_beta;
+        let kk = s.shortconv_kernel as usize;
+        let t_len = tokens.len();
+        let mut x: Vec<Vec<f32>> = Vec::with_capacity(t_len);
         for &t in tokens {
-            self.feed(t)?;
+            x.push(r.embed_norm(t as u32)?);
         }
+        let mut snaps: Vec<Vec<Vec<f32>>> = (0..n_layer).map(|_| Vec::new()).collect();
+        for il in 0..n_layer {
+            let global = s.is_global(il);
+            let w = r.layer_weights(il);
+            let mut ffn_inp: Vec<Vec<f32>> = Vec::with_capacity(t_len);
+            let mut ffn_rows: Vec<Vec<f32>> = Vec::with_capacity(t_len);
+            for t in 0..t_len {
+                let pos = t;
+                let st = &mut self.states[il];
+                let mut cur = x[t].clone();
+                let inp_sa = cur.clone();
+                let mut blocks: Vec<Vec<f32>> = (0..il)
+                    .step_by(block_size)
+                    .map(|b| snaps[b][t].clone())
+                    .collect();
+                let (mut in_q, mut in_k, mut in_v) = if il == 0 {
+                    (cur.clone(), cur.clone(), cur.clone())
+                } else {
+                    let nq = if global { 3usize } else { 1usize };
+                    let mixed = r.mix(&blocks, &cur, &w.attn_query, nq);
+                    if global {
+                        (
+                            mixed[0..d].to_vec(),
+                            mixed[d..2 * d].to_vec(),
+                            mixed[2 * d..3 * d].to_vec(),
+                        )
+                    } else {
+                        (mixed.clone(), mixed.clone(), mixed)
+                    }
+                };
+                if global {
+                    in_q = r.norm(w.q_inp.as_ref().unwrap(), &in_q);
+                    in_k = r.norm(w.k_inp.as_ref().unwrap(), &in_k);
+                    in_v = r.norm(w.v_inp.as_ref().unwrap(), &in_v);
+                } else {
+                    in_q = r.norm(w.attn_norm.as_ref().unwrap(), &in_q);
+                    in_k = in_q.clone();
+                    in_v = in_q.clone();
+                }
+                let q0 = r.project(&w.q, &in_q);
+                let k0 = r.project(&w.k, &in_k);
+                let v0 = r.project(&w.v, &in_v);
+                let rel0 = r.project(&w.rel, &in_q);
+                let (kdyn, vdyn) = if global {
+                    (
+                        Some(r.densify(w.kproj.as_ref().unwrap(), kk * n_kv, d, &in_k)),
+                        Some(r.densify(w.vproj.as_ref().unwrap(), kk * n_kv, d, &in_v)),
+                    )
+                } else {
+                    (None, None)
+                };
+                let k = r.conv_step(&k0, &w.kconv, dkv, kdyn.as_deref(), &st.k_hist);
+                let v = r.conv_step(&v0, &w.vconv, dkv, vdyn.as_deref(), &st.v_hist);
+                st.k_hist.push(k0);
+                if st.k_hist.len() > kk - 1 {
+                    st.k_hist.remove(0);
+                }
+                st.v_hist.push(v0);
+                if st.v_hist.len() > kk - 1 {
+                    st.v_hist.remove(0);
+                }
+                let qcl = r.clip(&q0, &w.q_clip, n_head, hd, s.qk_clip_threshold);
+                let ones = vec![1.0f32; dkv];
+                let kcl = r.clip(&k, &ones, n_kv, hd, s.qk_clip_threshold);
+                let vn = r.vnorm(&v);
+                let rcl = r.clip(&rel0, &w.rel_clip, n_head, n_rel, s.rel_clip_threshold);
+                let mut q = qcl;
+                let mut rel = rcl;
+                if global {
+                    let tau = 1.0
+                        + s.log_scaling_alpha
+                            * (((pos as f32 + 1.0) / s.log_scaling_n_floor as f32).max(1.0)).ln();
+                    for xx in q.iter_mut() {
+                        *xx *= tau;
+                    }
+                    for xx in rel.iter_mut() {
+                        *xx *= tau;
+                    }
+                }
+                st.k.push(kcl);
+                st.v.push(vn);
+                ensure!(st.k.len() == pos + 1, "layer {il} cache {} != pos+1 {}", st.k.len(), pos + 1);
+                let kmin = if s.sliding_window_pattern[il] {
+                    pos.saturating_sub(window - 1)
+                } else {
+                    0
+                };
+                let n_vis = pos - kmin + 1;
+                ensure!(n_vis <= 2048, "layer {il} visible rows {n_vis} > 2048");
+                let kc: Vec<f32> = st.k[kmin..=pos].concat();
+                let vc: Vec<f32> = st.v[kmin..=pos].concat();
+                let sink = r.densify(&w.sink, n_head, d, &in_q);
+                let attn = r.attn_decode(&q, &rel, &kc, &vc, &w.rel_bias, &sink, n_vis);
+                let gate = r.project(&w.gate, &in_q);
+                let gated = r.sigmul(&attn, &gate);
+                let wo = r.project(&w.out, &gated);
+                let a = r.conv_step(&wo, &w.attn_post, d, None, &st.a_hist);
+                st.a_hist.push(wo);
+                if st.a_hist.len() > kk - 1 {
+                    st.a_hist.remove(0);
+                }
+                cur = a;
+                if il % block_size == 0 {
+                    blocks.push(inp_sa.clone());
+                    snaps[il].push(inp_sa);
+                } else {
+                    for i in 0..d {
+                        cur[i] += inp_sa[i];
+                    }
+                }
+                ffn_inp.push(cur.clone());
+                let mixed_f = r.mix(&blocks, &cur, &w.ffn_query, 1);
+                ffn_rows.push(r.norm(&w.ffn_norm, &mixed_f));
+            }
+            // ---- FFN, layer-major: one read per selected expert.
+            let mut probs_all: Vec<Vec<f32>> = Vec::with_capacity(t_len);
+            let mut sels: Vec<Vec<usize>> = Vec::with_capacity(t_len);
+            for t in 0..t_len {
+                let logits = r.densify(&w.router, ne, d, &ffn_rows[t]);
+                let probs: Vec<f32> = logits.iter().map(|v| 1.0 / (1.0 + (-v).exp())).collect();
+                let mut sel: Vec<usize> = (0..ne).collect();
+                sel.sort_by(|&a, &b| {
+                    (probs[b] + w.bias[b])
+                        .partial_cmp(&(probs[a] + w.bias[a]))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then(a.cmp(&b))
+                });
+                sel.truncate(top);
+                probs_all.push(probs);
+                sels.push(sel);
+            }
+            let mut union: Vec<usize> = sels.iter().flatten().cloned().collect();
+            union.sort_unstable();
+            union.dedup();
+            let gu_name = format!("blk.{il}.ffn_gate_up_exps.weight");
+            let dn_name = format!("blk.{il}.ffn_down_exps.weight");
+            let shared = metal::MTLResourceOptions::StorageModeShared;
+            self.prefill_reads += union.len();
+            let mut loaded: Vec<(usize, Buffer, Buffer, GgmlType, GgmlType)> = Vec::with_capacity(union.len());
+            for &e in &union {
+                let (gb, gt, _) = r.model.shards().raw_expert(&gu_name, e, ne)?;
+                let (db, dt, _) = r.model.shards().raw_expert(&dn_name, e, ne)?;
+                let gub = unsafe {
+                    r.device.new_buffer_with_data(gb.as_ptr() as *const _, gb.len() as u64, shared)
+                };
+                let dnb = unsafe {
+                    r.device.new_buffer_with_data(db.as_ptr() as *const _, db.len() as u64, shared)
+                };
+                loaded.push((e, gub, dnb, gt, dt));
+            }
+            for t in 0..t_len {
+                let xb = f32_buf(&r.device, &ffn_rows[t]);
+                let g_buf = r.new_f32(2 * dexp);
+                let h_buf = r.new_f32(dexp);
+                let y_buf = r.new_f32(d);
+                let gu_rows = (2 * dexp) as u32;
+                let gu_bpr = (d / 256) as u32;
+                let probs = &probs_all[t];
+                let sum: f32 = sels[t].iter().map(|&e| probs[e]).sum();
+                let wscale = s.expert_weights_scale / (sum + 1e-20);
+                let mut y_acc = vec![0.0f32; d];
+                for &e in &sels[t] {
+                    let (_, gub, dnb, gt, dt) = loaded
+                        .iter()
+                        .find(|(x, _, _, _, _)| *x == e)
+                        .expect("selected expert was loaded");
+                    match gt {
+                        GgmlType::IQ2_XXS => r.run(
+                            &r.pso.mv2,
+                            &|enc| {
+                                enc.set_buffer(0, Some(gub), 0);
+                                enc.set_buffer(1, Some(&xb), 0);
+                                enc.set_buffer(2, Some(&r.g2_buf), 0);
+                                enc.set_buffer(3, Some(&r.s2_buf), 0);
+                                enc.set_buffer(4, Some(&g_buf), 0);
+                                enc.set_bytes(5, 4, &gu_rows as *const u32 as *const _);
+                                enc.set_bytes(6, 4, &gu_bpr as *const u32 as *const _);
+                            },
+                            2 * dexp,
+                        ),
+                        GgmlType::IQ2_S => r.run(
+                            &r.pso.mv2s,
+                            &|enc| {
+                                enc.set_buffer(0, Some(gub), 0);
+                                enc.set_buffer(1, Some(&xb), 0);
+                                enc.set_buffer(2, Some(&r.g2s_buf), 0);
+                                enc.set_buffer(3, Some(&g_buf), 0);
+                                enc.set_bytes(4, 4, &gu_rows as *const u32 as *const _);
+                                enc.set_bytes(5, 4, &gu_bpr as *const u32 as *const _);
+                            },
+                            2 * dexp,
+                        ),
+                        other => bail!("{gu_name}: expert {e} is {other:?}"),
+                    };
+                    r.run(
+                        &r.pso.situ,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&g_buf), 0);
+                            enc.set_buffer(1, Some(&h_buf), 0);
+                            enc.set_bytes(2, 4, &beta as *const f32 as *const _);
+                            enc.set_bytes(3, 4, &lb as *const f32 as *const _);
+                            enc.set_bytes(4, 4, &(dexp as u32) as *const u32 as *const _);
+                        },
+                        dexp,
+                    );
+                    let dn_bs = dt.block_size() as usize;
+                    ensure!(dexp % dn_bs == 0, "down block {dn_bs}");
+                    let dn_bpr = (dexp / dn_bs) as u32;
+                    let dn_rows = d as u32;
+                    match dt {
+                        GgmlType::IQ3_XXS => r.run(
+                            &r.pso.mv3,
+                            &|enc| {
+                                enc.set_buffer(0, Some(dnb), 0);
+                                enc.set_buffer(1, Some(&h_buf), 0);
+                                enc.set_buffer(2, Some(&r.g3_buf), 0);
+                                enc.set_buffer(3, Some(&r.s2_buf), 0);
+                                enc.set_buffer(4, Some(&y_buf), 0);
+                                enc.set_bytes(5, 4, &dn_rows as *const u32 as *const _);
+                                enc.set_bytes(6, 4, &dn_bpr as *const u32 as *const _);
+                            },
+                            d,
+                        ),
+                        GgmlType::IQ4_XS => r.run(
+                            &r.pso.mv4,
+                            &|enc| {
+                                enc.set_buffer(0, Some(dnb), 0);
+                                enc.set_buffer(1, Some(&h_buf), 0);
+                                enc.set_buffer(2, Some(&r.iq4v_buf), 0);
+                                enc.set_buffer(3, Some(&y_buf), 0);
+                                enc.set_bytes(4, 4, &dn_rows as *const u32 as *const _);
+                                enc.set_bytes(5, 4, &dn_bpr as *const u32 as *const _);
+                            },
+                            d,
+                        ),
+                        other => bail!("{dn_name}: expert {e} is {other:?}"),
+                    };
+                    let y = r.read(&y_buf, d);
+                    let wgt = probs[e] * wscale;
+                    for i in 0..d {
+                        y_acc[i] += wgt * y[i];
+                    }
+                }
+                let st = &mut self.states[il];
+                let ffn_conv = r.conv_step(&y_acc, &w.ffn_post, d, None, &st.f_hist);
+                st.f_hist.push(y_acc);
+                if st.f_hist.len() > kk - 1 {
+                    st.f_hist.remove(0);
+                }
+                for i in 0..d {
+                    x[t][i] = ffn_inp[t][i] + ffn_conv[i];
+                }
+            }
+        }
+        // ---- head on the last prompt token.
+        let last = t_len - 1;
+        let blocks: Vec<Vec<f32>> = (0..n_layer)
+            .step_by(block_size)
+            .filter(|&b| b < snaps.len() && !snaps[b].is_empty())
+            .map(|b| snaps[b][last].clone())
+            .collect();
+        let head_row = r.norm(&r.head_norm, &r.mix(&blocks, &x[last], &r.head_query, 1));
+        let logits = r.head_logits(&head_row);
+        ensure!(logits.iter().all(|v| v.is_finite()), "prefill: non-finite logits");
+        self.last_logits = logits;
+        self.pos += t_len;
         Ok(())
     }
+
 
     pub fn step(&mut self, tok: i32) -> Result<()> {
         ensure!(

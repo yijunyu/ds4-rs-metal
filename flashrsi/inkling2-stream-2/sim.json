@@ -2061,6 +2061,82 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added Inkling2DecodeSession::prefill_batched - the layer-major prefill: per layer, the attention half runs token by token (KV caches, convolution histories, block snapshots sequential), then the FFN half runs for all tokens with the layer's union of selected experts loaded once - and measured the 350-token frame and the 8-token frame",
+          "rationale": "round 22 showed the token-major order draws each (layer, expert) pair ~7.3 times and a one-token-deep cache captures only 22.4% of them. Round 19's prediction named the fix: layers outside, tokens inside. The read count is the mechanism; the wall time decides whether the read count was the bottleneck",
+          "predicted": {
+            "basis": "the token-major 350-token prefill performs 134,400 expert-slice draws; the union per layer cannot exceed 384, so a layer-major prefill makes at most 48 x 384 = 18,432 reads and the read volume falls to ~228 GB. If the drive is the bottleneck the prefill should land near 240-600 s; if the GPU per-token work is, it will not",
+            "claim": "0.000 unchanged: the prefill performs <= 18,432 expert reads (12.6x fewer than 134,400), the 350-token prefill lands in 240-600 s, the 8-token frame returns the same tokens, and the protocol arithmetic with the new rate decides the budget",
+            "direction": "flat",
+            "magnitude": 0,
+            "metric": "expert reads per prefill and the 350-token prefill wall time",
+            "witnesses": [
+              "the layer-major read counter",
+              "350-token prefill= and step(engine)=",
+              "the 8-token frame completion"
+            ],
+            "falsifiers": [
+              "F1 reads above 18,432",
+              "F2 no prefill improvement or a changed completion",
+              "F3 the 8-token frame changes"
+            ]
+          },
+          "observed": {
+            "delta": 0,
+            "measured": {
+              "frame_8tok": {
+                "completion": "<|message_model|><|content_thinking|>The user",
+                "reads": 1913,
+                "prefill_ms": 125860.0,
+                "step_engine_ms": 9271.85
+              },
+              "frame_350tok": {
+                "prompt_tokens": 350,
+                "completion": "<|message_model|>",
+                "reads": 10673,
+                "prefill_ms": 1032561.5,
+                "prefill_s_per_token": 2.95,
+                "step_engine_ms": 6651.67
+              },
+              "token_major_350tok": {
+                "reads": 134400,
+                "prefill_ms": 1349862.6,
+                "prefill_s_per_token": 3.85675
+              },
+              "read_reduction": 12.59,
+              "time_improvement_pct": 23.51,
+              "protocol_arithmetic": {
+                "prefill_1135_s": 3348.4,
+                "decode_128_steps_s": 851.4,
+                "total_s": 4199.9,
+                "budget_s": 3600.0,
+                "over_budget": true
+              }
+            },
+            "realised": [
+              "P1: the layer-major prefill performed 10,673 expert slices for the 350-token frame - below the 18,432 bound and 12.6x fewer than the 134,400 token-major draws",
+              "P3: the 8-token frame returned the identical 4 tokens (<|message_model|><|content_thinking|>The user); the decode path (step/feed) was not touched"
+            ],
+            "unrealised": [
+              "P2 is falsified: the 350-token prefill took 1,032,561.5 ms (2950.2 ms/token), not the predicted 240-600 s. Cutting the reads 12.6x bought only 1.31x in time, so the reads are no longer the bottleneck - the per-token GPU work and per-slice launch/allocation overhead are. The protocol with this rate is 3348 s of prefill plus 851 s of decode = 4199 s, still 17% over the 3600 s budget"
+            ],
+            "observed_not_claimed": [
+              "the 350-token frame's step(engine) fell to 6651.67 ms from 8075-10280 ms; the step path is unchanged, so that is the drive state, not the round's edit",
+              "the union per layer for 350 tokens is ~222 experts on average (10,673/48), not the saturated 384 - the read count is a union measurement, and the bound 18,432 was never close",
+              "the remaining bottleneck is named by the numbers: 1032 s for 350 tokens is 2.95 s/token of compute+launch over 48 layers with ~64 launches per layer (attention, norms, projections, MoE) - the next cut is launch count and per-token work, not I/O",
+              "the KPI stays 0.000: no protocol run, and the window guard still refuses 1135 > 1024"
+            ],
+            "verdict": "unrealised"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 23
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

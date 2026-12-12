@@ -1573,9 +1573,10 @@ where
     if std::env::var("INKLING_EXPERT_STATS").is_ok() {
         let (h, m) = session.expert_stats();
         eprintln!(
-            "ds4-server: inkling2 expert cache: {h} hits, {m} misses ({:.1}% hit) over {} draws",
+            "ds4-server: inkling2 expert cache: {h} hits, {m} misses ({:.1}% hit) over {} draws; layer-major prefill reads {} expert slices",
             if h + m > 0 { 100.0 * h as f64 / (h + m) as f64 } else { 0.0 },
-            h + m
+            h + m,
+            session.prefill_reads()
         );
     }
     emit(GenEvent::Prefilled { prompt_tokens })?;
