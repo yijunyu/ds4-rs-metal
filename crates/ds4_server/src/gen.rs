@@ -1578,6 +1578,11 @@ where
             h + m,
             session.prefill_reads()
         );
+        let (n, secs) = session.runner_dispatch_stats();
+        eprintln!(
+            "ds4-server: inkling2 prefill dispatch: {n} dispatches, {secs:.1} s of command-buffer wait (prefill was {:.1} s)",
+            prefill_us as f64 / 1e6
+        );
     }
     emit(GenEvent::Prefilled { prompt_tokens })?;
 

@@ -112,6 +112,10 @@ pub struct Inkling2DecodeRunner {
     emb_bytes_per_token: usize,
     pub vocab_size: usize,
     pub window: usize,
+    /// Sum of command-buffer waits (seconds) over this runner's life. Each
+    /// `run` commits and waits, so this is the synchronisation cost.
+    dispatch_s: std::cell::Cell<f64>,
+    dispatches: std::cell::Cell<usize>,
 }
 
 /// A fresh decode state: empty caches, position 0.
@@ -372,7 +376,14 @@ impl Inkling2DecodeRunner {
             head_query,
             emb_off_per_token: ebpr * ets,
             emb_bytes_per_token: ebpr * ets,
+            dispatch_s: std::cell::Cell::new(0.0),
+            dispatches: std::cell::Cell::new(0),
         })
+    }
+
+    /// (waits, seconds) accumulated over every dispatched command buffer.
+    pub fn dispatch_stats(&self) -> (usize, f64) {
+        (self.dispatches.get(), self.dispatch_s.get())
     }
 
     pub fn shape(&self) -> &InklingShape {
@@ -402,7 +413,10 @@ impl Inkling2DecodeRunner {
         let t0 = std::time::Instant::now();
         cmd.commit();
         cmd.wait_until_completed();
-        t0.elapsed().as_secs_f64()
+        let dt = t0.elapsed().as_secs_f64();
+        self.dispatch_s.set(self.dispatch_s.get() + dt);
+        self.dispatches.set(self.dispatches.get() + 1);
+        dt
     }
 
     fn run(&self, pso: &ComputePipelineState, setup: &dyn Fn(&metal::ComputeCommandEncoderRef), threads: usize) -> f64 {
@@ -822,6 +836,11 @@ impl<'r> Inkling2DecodeSession<'r> {
     /// union member per layer).
     pub fn prefill_reads(&self) -> usize {
         self.prefill_reads
+    }
+
+    /// (waits, seconds) of command-buffer synchronisation on the runner.
+    pub fn runner_dispatch_stats(&self) -> (usize, f64) {
+        self.runner.dispatch_stats()
     }
 
     pub fn logits(&self) -> &[f32] {

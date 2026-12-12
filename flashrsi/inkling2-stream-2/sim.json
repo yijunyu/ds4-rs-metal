@@ -2137,6 +2137,79 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "instrumented the runner's command-buffer waits (count + seconds) and printed them against the prefill wall under INKLING_EXPERT_STATS=1; measured the 350-token and 8-token frames",
+          "rationale": "round 23 cut the prefill's expert reads 12.6x and the wall time only 1.31x, so the reads were not binding. The session's run helper commits and waits once per dispatch, so the remaining 2.87-2.95 s/token had two candidate components: GPU work+barriers, and the CPU-side encoding/allocation per dispatch. The accounting separates them",
+          "predicted": {
+            "basis": "each run() call creates a command buffer, commits it and waits; the batched prefill issues ~50 dispatches per token per layer; at ~1.2 ms per barrier the waits would be ~1000 s and the wall would be dispatch-bound",
+            "claim": "0.000 unchanged: the accumulated command-buffer wait is at least 80% of the prefill wall, the dispatch count is 500k-1.2M, the 8-token frame is unchanged, and the KPI stays 0.000",
+            "direction": "flat",
+            "magnitude": 0,
+            "metric": "wait seconds as a fraction of prefill, and the dispatch count",
+            "witnesses": [
+              "the dispatch stats line at both frames",
+              "the 8-token completion",
+              "the prefill= line"
+            ],
+            "falsifiers": [
+              "F1 wait below 80% of the wall (GPU/CPU work dominates)",
+              "F2 the 8-token completion changes",
+              "F3 no stats line"
+            ]
+          },
+          "observed": {
+            "delta": 0,
+            "measured": {
+              "frame_350tok": {
+                "prompt_tokens": 350,
+                "prefill_ms": 1003140.1,
+                "prefill_s_per_token": 2.866,
+                "dispatches": 845656,
+                "dispatch_wait_s": 476.3,
+                "wait_pct_of_prefill": 47.5,
+                "ms_wait_per_dispatch": 0.563,
+                "ms_other_per_dispatch": 0.623,
+                "step_engine_ms": 6445.12,
+                "reads": 10680
+              },
+              "frame_8tok": {
+                "prefill_ms": 125365.1,
+                "dispatches": 18692,
+                "dispatch_wait_s": 11.1,
+                "wait_pct_of_prefill": 8.9,
+                "completion": "<|message_model|><|content_thinking|>The user"
+              },
+              "protocol_arithmetic": {
+                "prefill_1135_s": 3253.0,
+                "decode_128_steps_s": 825.0,
+                "total_s": 4078.0,
+                "budget_s": 3600.0,
+                "over_budget": true
+              }
+            },
+            "realised": [
+              "P2: the 350-token prefill dispatched 845,656 command buffers, inside the predicted 500k-1.2M band",
+              "P3: the 8-token frame returned the identical 4 tokens with the accounting on (18,692 dispatches, 11.1 s of wait in a 125.4 s prefill)"
+            ],
+            "unrealised": [
+              "P1 is falsified: the command-buffer wait is 476.3 s of the 1003.1 s prefill - 47.5%, not the predicted >=80%. The other 526.8 s is CPU-side work per dispatch (encode, buffer creation, copies) at ~0.62 ms per dispatch, so the prefill is roughly half barrier time and half dispatch overhead. The dispatch count is the shared lever: batching a layer into one command buffer cuts both"
+            ],
+            "observed_not_claimed": [
+              "the 350-token prefill moved 1032.6 -> 1003.1 s between rounds with no change to the prefill code; only the drive state moved, so the round's fraction (47.5%) is the stable number, not the wall",
+              "the step path also pays one wait per dispatch; its 6.45 s/token is the same two components over fewer dispatches",
+              "the KPI stays 0.000: no protocol run and the window guard still refuses 1135 > 1024"
+            ],
+            "verdict": "unrealised"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 24
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
