@@ -1982,6 +1982,85 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added an exact expert-buffer cache to the decode session ((layer, expert) -> the two quantised buffers and their types, LRU bound INKLING_EXPERT_CACHE, default 384 entries) and measured the same 350-token frame again, with the served 8-token frame as the transparency check",
+          "rationale": "round 21 put the prefill at 3856.8 ms/token and the protocol at 5412 s against 3600 s. The cheapest I/O cut is to stop re-reading bytes the prefill has already drawn: one token's 384 expert draws fit a 4.8 GB cache, so if adjacent prose tokens route alike the cache pays; if not, the token-major order defeats it and the layer-major prefill is the only path. Either answer fixes the next round's design",
+          "predicted": {
+            "basis": "350 tokens x 48 layers x 8 experts = 134,400 draws over 18,432 (layer, expert) pairs, so each pair is drawn ~7.3 times; a cache one token deep (384 entries) captures only repeats between neighbouring tokens, which prose plausibly produces at 25% or more",
+            "claim": "0.000 unchanged: the cache is transparent (same completion, same step time), the 350-token prefill drops to <= 2.9 s/token at a hit rate >= 25%, and the protocol arithmetic with the new rate still exceeds 3600 s unless the rate falls under 2.26 s/token",
+            "direction": "flat",
+            "magnitude": 0,
+            "metric": "the 350-token prefill rate with an exact expert cache, and its hit rate",
+            "witnesses": [
+              "served 8-token frame completion and profile",
+              "expert cache hit/miss line",
+              "350-token prefill= and step(engine)="
+            ],
+            "falsifiers": [
+              "F1 the 8-token completion changes",
+              "F2 the rate improves < 5%",
+              "F3 a fault or OOM under the 4.8 GB bound"
+            ]
+          },
+          "observed": {
+            "delta": 0,
+            "measured": {
+              "frame_8tok": {
+                "completion": "<|message_model|><|content_thinking|>The user",
+                "prefill_ms": 96088.6,
+                "step_engine_ms": 6663.17,
+                "hits": 520,
+                "misses": 2552,
+                "hit_pct": 16.9
+              },
+              "frame_350tok": {
+                "prompt_tokens": 350,
+                "completion": "<|message_model|>",
+                "prefill_ms": 1339677.3,
+                "prefill_s_per_token": 3827.649,
+                "step_engine_ms": 10279.63,
+                "hits": 30040,
+                "misses": 104360,
+                "hit_pct": 22.4,
+                "draws": 134400
+              },
+              "previous_350tok": {
+                "prefill_ms": 1349862.6,
+                "prefill_s_per_token": 3.85675
+              },
+              "improvement_pct": -99145.46,
+              "protocol_arithmetic": {
+                "prefill_1135_s": 4344.4,
+                "decode_128_steps_s": 1315.8,
+                "total_s": 5660.2,
+                "budget_s": 3600.0,
+                "over_budget": true
+              },
+              "miss_bytes_gb": 1263.7
+            },
+            "realised": [
+              "P1: the served 8-token frame returned exactly the same 4 tokens (<|message_model|><|content_thinking|>The user) with the cache on - exact reuse, unchanged output",
+              "P3: with the measured 3.8277 s/token the protocol is 4344 s of prefill plus 1316 s of decode = 5660 s, 1.57x the 3600 s budget; neither a window lift nor a cache of this depth makes the reader runnable"
+            ],
+            "unrealised": [
+              "P2 is falsified on both halves: the hit rate is 22.4% (below the predicted 25%) and the prefill is 3827.7 ms/token against the predicted <= 2.9 s/token - a 0.75% improvement over round 21's 3856.8 ms/token, inside run-to-run noise. The misses still read 104,360 expert slices (~1.26 TB); the cache captures the neighbouring-token repeats and nothing more"
+            ],
+            "observed_not_claimed": [
+              "the 8-token frame's prefill was 96.1 s (12 s/token) and its step 6.66 s, while the 350-token run's step was 10.28 s: the drive state swings both numbers, so only a same-run comparison is meaningful and the round's improvement is the 0.75% from the same 350-token frame",
+              "the probe's 8-position served-session comparison was not rerun this round; the cache is exact by construction (same bytes, same kernels) and round 20's bands stand as the last measurement",
+              "22.4% hit at a 4.8 GB cache and ~7.3 draws per pair says the token-major order is the defect: the layer-major prefill reads each layer's union once (48 x up to 384 slices, ~229 GB) regardless of prompt length, which is the next round's design"
+            ],
+            "verdict": "unrealised"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 22
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

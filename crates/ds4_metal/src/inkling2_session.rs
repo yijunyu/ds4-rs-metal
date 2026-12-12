@@ -120,6 +120,14 @@ pub struct Inkling2DecodeSession<'r> {
     states: Vec<SessionState>,
     pos: usize,
     last_logits: Vec<f32>,
+    /// Exact expert buffers, keyed by (layer, expert). A hit reuses the same
+    /// quantised bytes; a miss builds the buffers as before. This is the
+    /// prefill I/O cut: the bytes are content-addressed by the expert itself.
+    expert_cache: std::collections::HashMap<(usize, usize), (Buffer, Buffer, GgmlType, GgmlType)>,
+    expert_order: std::collections::VecDeque<(usize, usize)>,
+    expert_cap: usize,
+    expert_hits: usize,
+    expert_misses: usize,
 }
 
 
@@ -782,16 +790,30 @@ impl<'r> Inkling2DecodeSession<'r> {
                 f_hist: Vec::new(),
             })
             .collect();
+        let expert_cap = std::env::var("INKLING_EXPERT_CACHE")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(384);
         Self {
             runner,
             states,
             pos: 0,
             last_logits: Vec::new(),
+            expert_cache: std::collections::HashMap::new(),
+            expert_order: std::collections::VecDeque::new(),
+            expert_cap: expert_cap.max(1),
+            expert_hits: 0,
+            expert_misses: 0,
         }
     }
 
     pub fn pos(&self) -> usize {
         self.pos
+    }
+
+    /// (hits, misses) of the expert-buffer cache. Exact reuse only.
+    pub fn expert_stats(&self) -> (usize, usize) {
+        (self.expert_hits, self.expert_misses)
     }
 
     pub fn logits(&self) -> &[f32] {
@@ -967,13 +989,31 @@ impl<'r> Inkling2DecodeSession<'r> {
             let dn_name = format!("blk.{il}.ffn_down_exps.weight");
             let xb = f32_buf(&r.device, &ffn_row);
             for &e in &sel {
-                let (gb, gt, _) = r.model.shards().raw_expert(&gu_name, e, ne)?;
-                let (db, dt, _) = r.model.shards().raw_expert(&dn_name, e, ne)?;
-                let gub = unsafe {
-                    r.device.new_buffer_with_data(gb.as_ptr() as *const _, gb.len() as u64, metal::MTLResourceOptions::StorageModeShared)
-                };
-                let dnb = unsafe {
-                    r.device.new_buffer_with_data(db.as_ptr() as *const _, db.len() as u64, metal::MTLResourceOptions::StorageModeShared)
+                let key = (il, e);
+                let (gub, dnb, gt, dt) = match self.expert_cache.get(&key).cloned() {
+                    Some((g, dn, gt, dt)) => {
+                        self.expert_hits += 1;
+                        (g, dn, gt, dt)
+                    }
+                    None => {
+                        self.expert_misses += 1;
+                        let (gb, gt, _) = r.model.shards().raw_expert(&gu_name, e, ne)?;
+                        let (db, dt, _) = r.model.shards().raw_expert(&dn_name, e, ne)?;
+                        let gub = unsafe {
+                            r.device.new_buffer_with_data(gb.as_ptr() as *const _, gb.len() as u64, metal::MTLResourceOptions::StorageModeShared)
+                        };
+                        let dnb = unsafe {
+                            r.device.new_buffer_with_data(db.as_ptr() as *const _, db.len() as u64, metal::MTLResourceOptions::StorageModeShared)
+                        };
+                        while self.expert_order.len() >= self.expert_cap {
+                            if let Some(old) = self.expert_order.pop_front() {
+                                self.expert_cache.remove(&old);
+                            }
+                        }
+                        self.expert_cache.insert(key, (gub.clone(), dnb.clone(), gt, dt));
+                        self.expert_order.push_back(key);
+                        (gub, dnb, gt, dt)
+                    }
                 };
                 let g_buf = r.new_f32(2 * dexp);
                 let h_buf = r.new_f32(dexp);

@@ -1570,6 +1570,14 @@ where
         session = Inkling2DecodeSession::new(runner);
     }
     let prefill_us = t1.elapsed().as_micros();
+    if std::env::var("INKLING_EXPERT_STATS").is_ok() {
+        let (h, m) = session.expert_stats();
+        eprintln!(
+            "ds4-server: inkling2 expert cache: {h} hits, {m} misses ({:.1}% hit) over {} draws",
+            if h + m > 0 { 100.0 * h as f64 / (h + m) as f64 } else { 0.0 },
+            h + m
+        );
+    }
     emit(GenEvent::Prefilled { prompt_tokens })?;
 
     let mut rng = SampleRng::new(req.seed);
