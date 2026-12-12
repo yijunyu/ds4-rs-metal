@@ -2679,6 +2679,7 @@ fn metal_mix_run(
     tokens: &[u32],
     with_proj: bool,
     with_attn: bool,
+    with_head: bool,
 ) -> anyhow::Result<()> {
     use anyhow::{anyhow, bail, ensure};
     let s = model.shape();
@@ -4227,6 +4228,279 @@ fn metal_mix_run(
             rel <= 5e-5 && cl >= 0.999999,
             "whole layer: relative max {rel:.3e} or cosine {cl:.9} outside the port's bands"
         );
+
+        // ---- The output head: mix over the final stack (one query),
+        // output_norm, and the 201,024-row Q6_K. `forward` is `forward_upto(48)`
+        // plus exactly this head, so its logits are the oracle. The head's
+        // witness runs on the reference's own stack first (isolating the three
+        // stages) and then with our layer-47 output as the final row.
+        if with_head {
+            let n_layers = s.n_layer as usize;
+            ensure!(
+                il + 1 == n_layers,
+                "--head runs after the last layer; --layer {} got {il}",
+                n_layers - 1
+            );
+            let (cur_fin, blocks_fin) = r.forward_upto(tokens, n_layers)?;
+            let ref_logits = r.forward(tokens)?;
+            let unpad = s.unpadded_vocab_size as usize;
+            let cap = s.final_logit_softcapping;
+            ensure!(
+                ref_logits.len() == unpad,
+                "reference logits {} != unpadded vocabulary {unpad}",
+                ref_logits.len()
+            );
+            ensure!(
+                blocks_fin.len() == blocks.len(),
+                "final block stack {} != the layer's {}",
+                blocks_fin.len(),
+                blocks.len()
+            );
+            let oq = f32t("output_res_query.weight")?;
+            ensure!(oq.len() == d, "output_res_query.weight: {} != {d}", oq.len());
+            let on = f32t("output_norm.weight")?;
+            ensure!(on.len() == d, "output_norm.weight: {} != {d}", on.len());
+            let oq_b = f32_buf(&oq);
+            let on_b = f32_buf(&on);
+            let hns = blocks_fin.len() + 1;
+            ensure!(hns == ns, "head states {hns} != the layer mix's {ns}");
+
+            let last_rows: [(&str, Vec<f32>); 2] = [
+                ("ref", cur_fin.iter().flatten().copied().collect()),
+                ("gpu", layer_gpu.clone()),
+            ];
+            let mut head_mix_gpu: Vec<Vec<f32>> = Vec::new();
+            let mut head_mix_cpu: Vec<Vec<f32>> = Vec::new();
+            let mut t_head = 0.0f64;
+            for (_tag, last) in &last_rows {
+                let mut mg: Vec<f32> = Vec::with_capacity(n_tok * d);
+                let mut mc: Vec<f32> = Vec::with_capacity(n_tok * d);
+                for t in 0..n_tok {
+                    let mut states: Vec<Vec<f32>> = Vec::with_capacity(hns);
+                    for bl in &blocks_fin {
+                        states.push(bl[t].clone());
+                    }
+                    states.push(last[t * d..(t + 1) * d].to_vec());
+                    let sf: Vec<f32> = states.iter().flatten().copied().collect();
+                    let sb = f32_buf(&sf);
+                    let wb = device.new_buffer((hns * 4) as u64, shared);
+                    let ib = device.new_buffer(4, shared);
+                    let ob = device.new_buffer((d * 4) as u64, shared);
+                    let hns_u = hns as u32;
+                    let nq1_u = 1u32;
+                    t_head = t_head.max(run_groups(
+                        &mixw_pso,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&sb), 0);
+                            enc.set_buffer(1, Some(&oq_b), 0);
+                            enc.set_buffer(2, Some(&wb), 0);
+                            enc.set_buffer(3, Some(&ib), 0);
+                            enc.set_bytes(4, 4, &hns_u as *const u32 as *const _);
+                            enc.set_bytes(5, 4, &nq1_u as *const u32 as *const _);
+                            enc.set_bytes(6, 4, &du as *const u32 as *const _);
+                            enc.set_bytes(7, 4, &mix_eps as *const f32 as *const _);
+                            enc.set_bytes(8, 4, &scale as *const f32 as *const _);
+                        },
+                        1,
+                        256,
+                    ));
+                    t_head = t_head.max(run(
+                        &mixa_pso,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&sb), 0);
+                            enc.set_buffer(1, Some(&wb), 0);
+                            enc.set_buffer(2, Some(&ib), 0);
+                            enc.set_buffer(3, Some(&ob), 0);
+                            enc.set_bytes(4, 4, &hns_u as *const u32 as *const _);
+                            enc.set_bytes(5, 4, &nq1_u as *const u32 as *const _);
+                            enc.set_bytes(6, 4, &du as *const u32 as *const _);
+                        },
+                        d,
+                    ));
+                    mg.extend_from_slice(&read(&ob, d));
+                    mc.extend_from_slice(&r.mix_states(&states, &oq, 1)[0]);
+                }
+                head_mix_gpu.push(mg);
+                head_mix_cpu.push(mc);
+            }
+            let hw = max_diff(&head_mix_gpu[0], &head_mix_cpu[0]);
+            let hc = cosine(&head_mix_gpu[0], &head_mix_cpu[0]);
+            let href = head_mix_cpu[0].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            let hrel = if href > 0.0 { hw / href } else { hw };
+            println!(
+                "head mix   (layer {il}) nq 1, {n_tok} x {hns} states x {d}: max|gpu-cpu| {hw:.3e} (rel {hrel:.3e} of |mix|max {href:.3e}), cosine {hc:.9}, {t_head:.4} s"
+            );
+            ensure!(
+                hrel <= 5e-5 && hc >= 0.999999,
+                "head mix: rel {hrel:.3e} or cosine {hc:.9} outside the port's bands (abs {hw:.3e})"
+            );
+
+            let mut head_norm_gpu: Vec<Vec<f32>> = Vec::new();
+            let mut head_norm_cpu: Vec<Vec<f32>> = Vec::new();
+            let mut iso_h = 0.0f32;
+            let mut t_hn = 0.0f64;
+            for (vi, mg) in head_mix_gpu.iter().enumerate() {
+                let mut ng: Vec<f32> = Vec::with_capacity(n_tok * d);
+                let mut nc: Vec<f32> = Vec::with_capacity(n_tok * d);
+                for t in 0..n_tok {
+                    let x = &mg[t * d..(t + 1) * d];
+                    let xb = f32_buf(x);
+                    let ob = device.new_buffer((d * 4) as u64, shared);
+                    t_hn = t_hn.max(run_groups(
+                        &rms_pso,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&xb), 0);
+                            enc.set_buffer(1, Some(&on_b), 0);
+                            enc.set_buffer(2, Some(&ob), 0);
+                            enc.set_bytes(3, 4, &du as *const u32 as *const _);
+                            enc.set_bytes(4, 4, &eps as *const f32 as *const _);
+                        },
+                        1,
+                        256,
+                    ));
+                    let got = read(&ob, d);
+                    let mut iso_row = x.to_vec();
+                    ds4_metal::inkling2_forward::rms_norm_w(&mut iso_row, &on, eps);
+                    iso_h = iso_h.max(max_diff(&got, &iso_row));
+                    ng.extend_from_slice(&got);
+                    let mut chained = head_mix_cpu[vi][t * d..(t + 1) * d].to_vec();
+                    ds4_metal::inkling2_forward::rms_norm_w(&mut chained, &on, eps);
+                    nc.extend_from_slice(&chained);
+                }
+                head_norm_gpu.push(ng);
+                head_norm_cpu.push(nc);
+            }
+            let hchain = max_diff(&head_norm_gpu[0], &head_norm_cpu[0]);
+            let hcc = cosine(&head_norm_gpu[0], &head_norm_cpu[0]);
+            println!(
+                "head norm  (layer {il}) {n_tok} x {d}: isolated max|gpu-cpu| {iso_h:.3e}, chained {hchain:.3e}, cosine {hcc:.9}, {t_hn:.4} s"
+            );
+            ensure!(
+                iso_h <= 1e-5 && hcc >= 0.999999,
+                "head norm: isolated {iso_h:.3e} or cosine {hcc:.9} outside the port's bands"
+            );
+
+            let (ob_bytes, ott, ow_n) = model.shards().raw_handle("output.weight")?;
+            ensure!(
+                ott == ds4_engine::gguf::GgmlType::Q6_K,
+                "output.weight is {ott:?}; the head ports Q6_K"
+            );
+            let q6_bs = 210usize;
+            let q6_vals = 256usize;
+            ensure!(d % q6_vals == 0, "d {d} is not a Q6_K block multiple");
+            let q6_bpr = d / q6_vals;
+            let vocab_rows = ow_n / d;
+            ensure!(
+                vocab_rows == s.vocab_size as usize,
+                "output.weight: {vocab_rows} rows != padded vocabulary {}",
+                s.vocab_size
+            );
+            ensure!(
+                ob_bytes.len() == vocab_rows * q6_bpr * q6_bs,
+                "output.weight: {} B is not {vocab_rows} x {q6_bpr} x {q6_bs}",
+                ob_bytes.len()
+            );
+            let q6_pso = pso("dense_matvec_q6k")?;
+            let head_wbuf = unsafe {
+                device.new_buffer_with_data(
+                    ob_bytes.as_ptr() as *const _,
+                    ob_bytes.len() as u64,
+                    shared,
+                )
+            };
+            let vocab_u = vocab_rows as u32;
+            let q6_bpr_u = q6_bpr as u32;
+            let run_head = |x: &[f32]| -> Vec<f32> {
+                let xb = f32_buf(x);
+                let ob = device.new_buffer((vocab_rows * 4) as u64, shared);
+                run(
+                    &q6_pso,
+                    &|enc| {
+                        enc.set_buffer(0, Some(&head_wbuf), 0);
+                        enc.set_buffer(1, Some(&xb), 0);
+                        enc.set_buffer(2, Some(&ob), 0);
+                        enc.set_bytes(3, 4, &vocab_u as *const u32 as *const _);
+                        enc.set_bytes(4, 4, &q6_bpr_u as *const u32 as *const _);
+                    },
+                    vocab_rows,
+                );
+                let mut v = read(&ob, vocab_rows);
+                v.truncate(unpad);
+                if cap != 0.0 {
+                    for x in v.iter_mut() {
+                        *x = cap * (*x / cap).tanh();
+                    }
+                }
+                v
+            };
+            let argmax = |v: &[f32]| -> usize {
+                let mut b = 0usize;
+                for i in 1..v.len() {
+                    if v[i] > v[b] {
+                        b = i;
+                    }
+                }
+                b
+            };
+            let top5 = |v: &[f32]| -> Vec<usize> {
+                let mut idx: Vec<usize> = (0..v.len()).collect();
+                idx.sort_by(|&a, &b| v[b].partial_cmp(&v[a]).unwrap());
+                idx.truncate(5);
+                idx.sort_unstable();
+                idx
+            };
+            let t_last = (n_tok - 1) * d;
+            let inputs: [(&str, &[f32]); 3] = [
+                ("ref row", &head_norm_cpu[0][t_last..t_last + d]),
+                ("gpu kernel chain", &head_norm_gpu[0][t_last..t_last + d]),
+                ("gpu chain on our layer 47", &head_norm_gpu[1][t_last..t_last + d]),
+            ];
+            for (tag, x) in inputs {
+                let got = run_head(x);
+                ensure!(
+                    got.len() == unpad,
+                    "head q6k ({tag}): {} logits != unpadded vocabulary {unpad}",
+                    got.len()
+                );
+                let dmax = max_diff(&got, &ref_logits);
+                let dcos = cosine(&got, &ref_logits);
+                let lref = ref_logits.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                let drel = if lref > 0.0 { dmax / lref } else { dmax };
+                let am_g = argmax(&got);
+                let am_r = argmax(&ref_logits);
+                let t5_g = top5(&got);
+                let t5_r = top5(&ref_logits);
+                println!(
+                    "head q6k   ({tag}): {} logits, max|gpu-ref| {dmax:.3e} (rel {drel:.3e} of |logit|max {lref:.3e}), cosine {dcos:.9}, argmax {am_g} vs {am_r}, top5 {:?} vs {:?}"
+                    , got.len(), t5_g, t5_r
+                );
+                ensure!(
+                    am_g == am_r && t5_g == t5_r,
+                    "head q6k ({tag}): argmax/top5 differ ({am_g} vs {am_r})"
+                );
+                if tag == "ref row" {
+                    ensure!(
+                        dmax <= 1e-3 && dcos >= 0.999999,
+                        "head q6k (ref row): max |diff| {dmax:.3e} or cosine {dcos:.9} outside the port's bands"
+                    );
+                } else {
+                    ensure!(
+                        drel <= 5e-5 && dcos >= 0.999999,
+                        "head q6k ({tag}): rel {drel:.3e} or cosine {dcos:.9} outside the port's bands (abs {dmax:.3e})"
+                    );
+                }
+            }
+            let lmax = ref_logits.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            if cap != 0.0 {
+                ensure!(
+                    lmax <= cap + 1e-6,
+                    "logit max {lmax:.6} exceeds the softcap {cap}"
+                );
+            }
+            println!(
+                "head logits {unpad} values, |logit|max {lmax:.3e}, softcap {cap}, q6k {vocab_rows} x {d} rows, {q6_bpr} blocks/row"
+            );
+        }
     }
     Ok(())
 }
@@ -6593,7 +6867,7 @@ fn usage() -> ExitCode {
          [--metal-iq4 [--layer N --expert N]] [--metal-q6k [--layer N]] \
          [--metal-q8 [--layer N]] [--metal-q4k [--row N]] \
          [--metal-attn [--tokens ID[,ID...]]] \
-         [--metal-mix [--layer N --tokens ID[,ID...]] [--proj] [--attn]] \
+         [--metal-mix [--layer N --tokens ID[,ID...]] [--proj] [--attn] [--head]] \
          [--global-in [--layer N --tokens ID[,ID...]]] \
          [--top N] [--logits-out PATH]"
     );
@@ -6621,6 +6895,7 @@ fn main() -> ExitCode {
     let mut metal_proj = false;
     let mut metal_mech = false;
     let mut metal_glob = false;
+    let mut metal_head = false;
     let mut row: usize = 0;
     let mut layer: usize = 0;
     let mut expert: usize = 0;
@@ -6660,6 +6935,7 @@ fn main() -> ExitCode {
             "--proj" => metal_proj = true,
             "--attn" => metal_mech = true,
             "--global-in" => metal_glob = true,
+            "--head" => metal_head = true,
             "--row" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(n) => row = n,
                 None => {
@@ -6912,7 +7188,14 @@ fn main() -> ExitCode {
         let toks = tokens
             .clone()
             .unwrap_or_else(|| vec![100, 200, 300, 400, 500, 600, 700, 800]);
-        if let Err(e) = metal_mix_run(&model, layer, &toks, metal_proj || metal_mech, metal_mech) {
+        if let Err(e) = metal_mix_run(
+            &model,
+            layer,
+            &toks,
+            metal_proj || metal_mech,
+            metal_mech,
+            metal_head,
+        ) {
             eprintln!("metal mix debug failed: {e:#}");
             return ExitCode::from(2);
         }

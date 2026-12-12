@@ -1372,6 +1372,131 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "added the output head to the Metal chain: mix over the final nine-state stack with one query, output_norm, and the whole 201,024-row Q6_K lm_head with the softcap and the 200,058-token slice; witnessed each stage on the reference's own rows and the full head chain on our layer-47 output against InklingRef::forward",
+          "rationale": "the head is the last layer-side mechanism before the stateful session and the served graph; InklingRef::forward is forward_upto(48) plus exactly this head, so the head closes the layer stack end-to-end at the logits and is the last place a type or shape rule could still be wrong",
+          "predicted": {
+            "basis": "round 15 closed layer 47 at 7.824e-7 relative and every layer-side mechanism is now witnessed; the reference's build_output is mix over the final nine-state stack with one query, output_norm, and the Q6_K 201,024-row lm_head, softcap and unpadded slice, and InklingRef::forward is exactly forward_upto(48) plus that head, so the head is the last unported mechanism before the session. All three kernels exist: mix_weights/mix_apply, rms_norm_w_rows, dense_matvec_q6k (registered at 1e-3 absolute on a synthetic row)",
+            "claim": "0.000 unchanged: the output head runs on the Metal chain with no new kernel and produces the reference's 200,058 logits at relative max <= 5e-5 with cosine >= 0.999999 and the same argmax, both on the reference's final row (isolating the three stages) and on our layer-47 output",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the head mix differs while the layer-47 mix held -> the one-query path or output_res_query's row is bound wrongly",
+              "F2 output_norm differs -> the epsilon or the weight is wrong at the head",
+              "F3 the Q6_K head differs on the reference row while mix and norm hold -> the 210/256-byte block layout or the 18-block row stride is wrong at 201,024 rows",
+              "F4 the kernel chain is outside its band while W1-W3 hold -> the head's states are not the reference's stack",
+              "F5 the chain on our layer-47 output is outside while W4 holds -> the head amplifies the layer's residue beyond the registered bound",
+              "F6 the logits length is not 200,058 or a |logit| exceeds the cap -> the pad slice or the softcap is wrong",
+              "F7 the reader exits non-zero or prints anything but 0.000"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "head mix (9 states, 1 query) on the reference stack: relative max <= 5e-5, cosine >= 0.999999",
+              "W2": "output_norm on the GPU's own mix rows, isolated: max <= 1e-5, cosine >= 0.999999; chained printed",
+              "W3": "Q6_K head on the reference post-norm row: max <= 1e-3, cosine >= 0.999999, relative printed, argmax and top-5 equal",
+              "W4": "GPU mix + GPU norm + GPU Q6_K on the reference stack: relative <= 5e-5 of |logit|max, cosine >= 0.999999, argmax equal",
+              "W5": "the same chain with our layer-47 output as the final row: relative <= 5e-5, cosine >= 0.999999, argmax equal",
+              "W6": "logits carry exactly 200,058 values and no |logit| exceeds the softcap; dispatch times printed",
+              "W7": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "dispatch_s": {
+                "head_mix": 0.0023,
+                "head_norm": 0.0004
+              },
+              "head_class": "mix (1 query over 8 snapshots + final row), output_norm, Q6_K 201024x4608 (18 blocks/row), softcap 30, unpadded 200058",
+              "head_mix": {
+                "abs": 6.676e-6,
+                "cosine": 1.0,
+                "ref_max": 20.74,
+                "rel": 3.218e-7,
+                "states": 9
+              },
+              "head_norm": {
+                "chained": 0.00001049,
+                "cosine": 1.0,
+                "isolated": 3.815e-6
+              },
+              "head_q6k": {
+                "blocks_per_row": 18,
+                "gpu_chain_on_layer47": {
+                  "abs": 0.00002384,
+                  "argmax": 21385,
+                  "cosine": 1.0,
+                  "rel": 9.488e-7
+                },
+                "gpu_kernel_chain": {
+                  "abs": 0.00002193,
+                  "argmax": 21385,
+                  "cosine": 1.0,
+                  "rel": 8.729e-7
+                },
+                "ref_row": {
+                  "abs": 0.00001907,
+                  "argmax": 21385,
+                  "cosine": 1.0,
+                  "logit_max": 25.13,
+                  "rel": 7.59e-7
+                },
+                "top5": [
+                  158,
+                  170,
+                  220,
+                  16027,
+                  21385
+                ],
+                "unpadded": 200058,
+                "vocab_rows": 201024
+              },
+              "kpi_reader": {
+                "exit": 0,
+                "stdout": "0.000"
+              },
+              "layer": 47,
+              "logit_max": 25.13,
+              "softcap": 30.0,
+              "tokens": [
+                100,
+                200,
+                300,
+                400,
+                500,
+                600,
+                700,
+                800
+              ]
+            },
+            "observed_not_claimed": [
+              "the head's three stages all land inside their bands on the first run: mix 6.676e-6 abs / 3.218e-7 rel over nine states with one query, isolated norm 3.815e-6, and the Q6_K head at 7.590e-7 relative on the reference's post-norm row - the 201,024-row tensor's block layout and 18-block row stride are right at full width, not just on the synthetic row the old contract registered",
+              "the head chain on the reference stack is 8.729e-7 relative and on OUR layer-47 output 9.488e-7, only 9% larger: the head adds almost nothing to the layer's own 7.824e-7 residue and does not amplify it into a different argmax (21385 in all three cases, top-5 identical)",
+              "|logit|max is 25.13 with the softcap at 30, so the cap is in force but not active on this fixture; the padded rows 200,058..201,024 are computed by the kernel and dropped, and the length check passes at 200,058",
+              "the 760 MB Q6_K weight binds whole (one buffer, three matvec runs); the head norm's chained figure 1.049e-5 is the composition of the head mix and norm on the CPU's own rows and is printed, not gated",
+              "no served path; the KPI stays 0.000"
+            ],
+            "realised": [
+              "W1: head mix abs 6.676e-6, rel 3.218e-7 <= 5e-5, cosine 1.000000000",
+              "W2: output_norm isolated 3.815e-6 <= 1e-5, cosine 1.000000000; chained 1.049e-5 printed",
+              "W3: Q6_K on the reference row max 1.907e-5 <= 1e-3, rel 7.590e-7, cosine 1.000000000, argmax 21385, top5 [158,170,220,16027,21385] equal",
+              "W4: GPU kernel chain rel 8.729e-7 <= 5e-5, cosine 1.000000000, argmax equal",
+              "W5: GPU chain on our layer-47 output rel 9.488e-7 <= 5e-5, cosine 1.000000000, argmax equal",
+              "W6: 200,058 logits, |logit|max 25.13 <= softcap 30, 201,024 x 4608 rows at 18 blocks/row; dispatch times printed",
+              "W7: reader 0.000, exit 0"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 16
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }
