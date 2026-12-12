@@ -1,7 +1,7 @@
 {
   "campaign": "inkling2-stream-2",
   "source_policy": "deepseek/deepseek-v4.1-flash-free",
-  "created": "2026-12-11T14:24:58Z",
+  "created": "2026-12-12T17:59:23Z",
   "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
   "harness": [
     "crates/ds4_metal/src/",
