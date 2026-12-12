@@ -12,8 +12,9 @@ use crate::backend::{GlmDecodeRunner, GlmDecodeSession};
 #[cfg(feature = "metal")]
 use crate::backend::{LagunaDecodeRunner, LagunaDecodeSession};
 #[cfg(feature = "metal")]
-use crate::backend::{QwenDecodeRunner, QwenDecodeSession};
+use crate::backend::{QwenDecodeRunner, QwenDecodeSession};#[cfg(feature = "metal")]
 #[cfg(feature = "metal")]
+use crate::backend::{Inkling2DecodeRunner, Inkling2DecodeSession};
 use crate::backend::{V41DecodeRunner, V41DecodeSession};
 use ds4_metal::v41_runner::V41PrefillSnapshot;
 #[cfg(feature = "llamacpp")]
@@ -230,6 +231,8 @@ where
         AnyRunner::Laguna(r) => generate_laguna(r, vocab, st, req, emit),
         #[cfg(feature = "metal")]
         AnyRunner::Qwen(r) => generate_qwen(r, vocab, st, req, emit),
+        #[cfg(feature = "metal")]
+        AnyRunner::Inkling(r) => generate_inkling2(r, vocab, st, req, emit),
         #[cfg(feature = "metal")]
         AnyRunner::Ds41(r) => generate_ds41(r, vocab, st, req, emit),
         #[cfg(feature = "metal")]
@@ -1486,6 +1489,143 @@ where
     sink.resolve_tools()?;
     let finish_reason = sink.finish.clone();
     let completion_tokens = sink.completion_tokens;
+    (sink.emit)(GenEvent::Done {
+        finish_reason,
+        prompt_tokens,
+        completion_tokens,
+    })
+}
+
+
+/// Inkling-2 (`inkling2`) through the one-token-at-a-time Metal session.
+///
+/// The prompt is the model's own frame (`<|message_ROLE|><|content_text|>` +
+/// text + `<|end_message|>`, no BOS, no generation prefix - the model opens its
+/// own turn), so the loop is the Qwen loop with that prompt builder and the
+/// model's turn markers as stops. The session's decode kernel is written for a
+/// bounded window; a prompt that leaves no room for the request is diagnosed
+/// here with both numbers rather than discovered as an opaque step failure.
+#[cfg(feature = "metal")]
+fn generate_inkling2<F>(
+    runner: &Inkling2DecodeRunner,
+    vocab: &Vocab,
+    st: &SpecialTokens,
+    req: &GenReq,
+    emit: &mut F,
+) -> std::io::Result<()>
+where
+    F: FnMut(GenEvent) -> std::io::Result<()>,
+{
+    let msgs: Vec<ChatMessage> = req
+        .messages
+        .iter()
+        .map(|(r, c)| ChatMessage {
+            role: r,
+            content: c,
+        })
+        .collect();
+    let t0 = Instant::now();
+    let prompt = vocab.build_chat_prompt_inkling2(st, &msgs, req.tools.as_deref());
+    observe_prompt_prefix(&prompt);
+    let prompt_tokens = prompt.len();
+    let tokenize_us = t0.elapsed().as_micros();
+    let profile = std::env::var("DS4_SERVER_PROFILE").ok().as_deref() == Some("1");
+    let (mut t_step, mut t_sample, mut t_emit) = (0u128, 0u128, 0u128);
+
+    let window = runner.window;
+    let need = prompt_tokens.saturating_add(req.max_tokens as usize);
+    if need > window {
+        return emit(GenEvent::Error(format!(
+            "prompt is {prompt_tokens} tokens and the request asks for {} more, beyond this \
+             engine's {window}-token decode window",
+            req.max_tokens
+        )));
+    }
+
+    let t1 = Instant::now();
+    let mut session = Inkling2DecodeSession::new(runner);
+    let max_retries: u32 = 4;
+    let mut attempt = 0u32;
+    loop {
+        let err = session.prefill(&prompt).err();
+        let logit_fault = err
+            .is_none()
+            .then(|| logits_fault(session.logits()))
+            .flatten();
+        if err.is_none() && logit_fault.is_none() {
+            break;
+        }
+        let why = err
+            .as_ref()
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "all-zero first-token logits (silent GPU cb fault)".to_string());
+        if attempt >= max_retries {
+            emit_profile(profile, "prefill_failed", prompt_tokens, 0, tokenize_us, t1.elapsed().as_micros(), 0, 0, 0);
+            return emit(GenEvent::Error(format!(
+                "prefill failed after {attempt} recovery attempts: {why}"
+            )));
+        }
+        attempt += 1;
+        eprintln!("ds4-server: inkling2 prefill fault ({why}) - retry {attempt}/{max_retries}");
+        session = Inkling2DecodeSession::new(runner);
+    }
+    let prefill_us = t1.elapsed().as_micros();
+    emit(GenEvent::Prefilled { prompt_tokens })?;
+
+    let mut rng = SampleRng::new(req.seed);
+    let max_tokens = req.max_tokens as usize;
+    let mut sink = TokenSink {
+        detok: StreamingDecoder::new(vocab),
+        splitter: ThinkSplitter::new(req.think.enabled()),
+        scanner: ToolScanner::new(req.tools.is_some()),
+        content_acc: String::new(),
+        completion_tokens: 0,
+        finish: "length".to_string(),
+        eos: st.eos,
+        turn_end: st.think_end,
+        stop: &req.stop,
+        emit,
+    };
+
+    let inkling_stops: Vec<i32> = [st.eos, st.think_end]
+        .into_iter()
+        .filter(|&id| id >= 0)
+        .collect();
+
+    while sink.completion_tokens < max_tokens {
+        if let Some(why) = logits_fault(session.logits()) {
+            emit_profile(profile, "decode_fault", prompt_tokens, sink.completion_tokens, tokenize_us, prefill_us, t_step, t_sample, t_emit);
+            return (sink.emit)(GenEvent::Error(format!(
+                "decode fault after {} tokens: {why}",
+                sink.completion_tokens
+            )));
+        }
+        let ts = Instant::now();
+        let tok = sample(session.logits(), &req.params, &mut rng);
+        t_sample += ts.elapsed().as_micros();
+        if inkling_stops.contains(&tok) {
+            sink.finish = "stop".to_string();
+            break;
+        }
+        let te = Instant::now();
+        let done = sink.handle_token(tok)?;
+        t_emit += te.elapsed().as_micros();
+        if done {
+            break;
+        }
+        let td = Instant::now();
+        if let Err(e) = session.step(tok) {
+            emit_profile(profile, "decode_fault", prompt_tokens, sink.completion_tokens, tokenize_us, prefill_us, t_step, t_sample, t_emit);
+            return (sink.emit)(GenEvent::Error(format!("decode step: {e}")));
+        }
+        t_step += td.elapsed().as_micros();
+    }
+
+    sink.flush_tail()?;
+    sink.resolve_tools()?;
+    let finish_reason = sink.finish.clone();
+    let completion_tokens = sink.completion_tokens;
+    emit_profile(profile, "ok", prompt_tokens, completion_tokens, tokenize_us, prefill_us, t_step, t_sample, t_emit);
     (sink.emit)(GenEvent::Done {
         finish_reason,
         prompt_tokens,

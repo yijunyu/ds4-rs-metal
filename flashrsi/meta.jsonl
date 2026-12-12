@@ -150,3 +150,4 @@
 {"ts":"2026-12-11T14:34:41Z","campaign":"inkling2-stream-2","kind":"idle_ready","detail":"go reported READY 3 times with no round recorded: READY by contract is not READY in fact"}
 {"ts":"2026-12-12T01:15:18Z","campaign":"inkling2-stream-2","kind":"idle_ready","detail":"go reported READY 3 times with no round recorded: READY by contract is not READY in fact"}
 {"ts":"2026-12-12T01:20:19Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"1 of 12 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-12T10:08:53Z","campaign":"inkling2-stream-2","kind":"idle_ready","detail":"go reported READY 3 times with no round recorded: READY by contract is not READY in fact"}

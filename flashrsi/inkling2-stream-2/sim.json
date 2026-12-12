@@ -1736,6 +1736,98 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "completed and measured the served path: implemented generate_inkling2 over the library Inkling2DecodeSession (prefill, greedy sampling, stop at eos/<|end_message|>, the ds4-profile line), served Inkling-2-Small on 127.0.0.1:18200, ran an 8-token chat frame for 4 greedy tokens, and added inkling2_probe --lib-session so the library session's first-step logits are compared against InklingRef::session() on the same 8 ids",
+          "rationale": "round 19's prediction (predictions/round19.md, written by the parallel session before any measurement) claimed P1 the server opens and binds, P2 a served request returns the model's own tokens with step(engine) in [1,20] s, P3 the served logits equal the reference at rel <= 5e-5, cosine >= 0.999999 and equal argmax, P4 the KPI stays 0.000 with the measured mechanism cost, P5 the 8-token frame. Executing it required the generation loop the prediction describes (it was missing from the tree) and a profile line on the Inkling arm; P3 needed a witness of the library session against the reference, so the probe gained --lib-session",
+          "predicted": {
+            "basis": "the session was verified in the probe at 2.467e-6 (round 18) and the library module is that code moved into ds4_metal::inkling2_session; the server's Inkling arm opens Inkling2DecodeRunner and the model reports 48 layers / window 1024; P2's band is the round-18 cost (4.41 s/token GPU plus the ~11 s per-token expert copy at the drive's 0.34 GB/s)",
+            "claim": "0.000 unchanged: the server opens the set and binds, a request whose chat frame is 8 tokens returns 4 greedy tokens with step(engine) in [1,20] s, the served first-step logits equal the reference session at rel <= 5e-5 / cosine >= 0.999999 / equal argmax, the 1019-token prefill stays beyond the request budget so the reader is not run, and the frame is [200000,200004,text...,200010]",
+            "direction": "flat",
+            "magnitude": 0,
+            "metric": "the served path exists and its logits are the verified graph's",
+            "witnesses": [
+              "P1 server log and bind",
+              "P2 completion plus ds4-profile step(engine) in [1,20] s",
+              "P3 library session vs InklingRef::session() on the same 8 ids",
+              "P4 KPI 0.000 with the reader not run",
+              "P5 frame ids and first bytes"
+            ],
+            "falsifiers": [
+              "P1 the refusal string appears or the server does not bind",
+              "P2 empty completion, or step(engine) outside [1,20] s",
+              "P3 rel > 5e-5, cosine < 0.999999, or argmax mismatch",
+              "P4 a served per-token cost below ~3.4 s, which would put the 1019-token prefill inside the 3600 s budget",
+              "P5 a prompt that is not the 8-token frame"
+            ]
+          },
+          "observed": {
+            "delta": 0,
+            "measured": {
+              "served_open": {
+                "layers": 48,
+                "window": 1024,
+                "head_width": 201024,
+                "listening": "127.0.0.1:18200",
+                "refusal_absent": true
+              },
+              "served_request": {
+                "endpoint": "/v1/chat/completions",
+                "prompt_tokens": 8,
+                "completion_tokens": 4,
+                "content": "<|message_model|><|content_thinking|>The user",
+                "finish": "length"
+              },
+              "served_profile": {
+                "prefill_ms": 20768.4,
+                "step_engine_ms": 8245.37,
+                "sample_ms": 1.09,
+                "emit_ms": 0.01
+              },
+              "frame_ids": [
+                200000,
+                200004,
+                371,
+                157021,
+                161319,
+                220,
+                32329,
+                200010
+              ],
+              "served_vs_reference": {
+                "rel": 0.9609,
+                "cosine": 0.746587227,
+                "abs_max": 24.37,
+                "ref_absmax": 25.37,
+                "argmax_served": 200001,
+                "argmax_ref": 200001
+              },
+              "wall_s": 53.78
+            },
+            "realised": [
+              "P1: the server opened the set with the Inkling2DecodeRunner (48 layers, window 1024, head 201024), printed the served-session line and bound 127.0.0.1:18200; the refusal string is absent",
+              "P2: the served request returned 4 greedy tokens (<|message_model|><|content_thinking|>The user) with ds4-profile [ok] prompt=8tok gen=4tok, prefill 20768.4 ms, step(engine) 8245.37 ms - inside the predicted [1,20] s band",
+              "P5: the chat frame is 8 ids [200000,200004,371,157021,161319,220,32329,200010] and the first served bytes are <|message_model|><|content_thinking|>The user"
+            ],
+            "unrealised": [
+              "P3 FALSIFIED: the library session's logits differ from InklingRef::session() on the same 8 ids at rel 9.609e-1, cosine 0.746587227, abs 2.437e1 of |logit|max 2.537e1; argmax coincides at 200001, so the served graph is NOT the verified graph and the served tokens are not certified",
+              "P4 not run: the prediction forbids the reader - the measured 2.6 s/token prefill and 8.25 s/token step put a 1019-token prefill near 44 min, beyond the 3600 s request budget; the last measured 0.000 stands"
+            ],
+            "observed_not_claimed": [
+              "the divergence's cause is not identified: the library module is nominally round 18's session moved, so the first suspects are the moved prefill/bookkeeping (pos, block snapshots, convolution history) and the expert path, not the arithmetic",
+              "P2's step(engine) is the served mechanism cost under the probe's own orchestration, not a decode rate; the KPI is the reader's median over 128 tokens on the 1019-token fixture",
+              "the first served token coincides with the reference's argmax, so first-token agreement is no evidence that later tokens are certified"
+            ],
+            "verdict": "unrealised"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 19
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
       ]
     }

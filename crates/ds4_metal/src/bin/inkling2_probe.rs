@@ -8997,6 +8997,9 @@ fn main() -> ExitCode {
     let mut metal_mix = false;
     let mut metal_stack = false;
     let mut metal_session = false;
+    let mut lib_session = false;
+    let mut lib_count = false;
+    let mut text: Option<String> = None;
     let mut metal_proj = false;
     let mut metal_mech = false;
     let mut metal_glob = false;
@@ -9040,6 +9043,12 @@ fn main() -> ExitCode {
             "--metal-mix" => metal_mix = true,
             "--metal-stack" => metal_stack = true,
             "--metal-session" => metal_session = true,
+            "--lib-session" => lib_session = true,
+            "--lib-count" => lib_count = true,
+            "--text" => match args.next() {
+                Some(t) => text = Some(t),
+                None => return usage(),
+            },
             "--proj" => metal_proj = true,
             "--attn" => metal_mech = true,
             "--global-in" => metal_glob = true,
