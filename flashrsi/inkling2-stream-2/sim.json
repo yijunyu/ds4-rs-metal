@@ -1589,6 +1589,155 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the stream engine has no served decode graph; the reference's incremental form (K/V cache, four pre-convolution histories, block snapshots, absolute position) had no Metal witness, so the next blocked mechanism was one-token-at-a-time decode",
+      "attempts": [
+        {
+          "action": "added inkling2_probe --metal-session --tokens ...: a one-token-at-a-time Metal decode over all 48 layers carrying the reference session's state (per-layer K/V cache, k-1 pre-convolution histories for K/V/attn-post/ffn-post, the current token's block snapshots, pos for tau and the window cut) and a single-query attn_decode kernel over the visible K/V slice; compared at every position with InklingSession::decode, at three anchors with the full-pass forward(prefix), and the kernel alone at the 1024-row window boundary",
+          "rationale": "round 17 chained all 48 layers but only as a fresh full pass; the served graph needs the incremental form, whose state ordering (current K/V joining the cache before the query reads it, the cache holding clipped K and normed V, the histories holding pre-convolution rows) is exactly where a one-token implementation can be wrong while every isolated kernel still matches",
+          "predicted": {
+            "basis": "rounds 15-17 closed every layer-side mechanism and the whole 48-layer stack on the GPU's own state, but always as a fresh full pass: every prompt token re-enters from the embedding row, no K/V cache, no convolution history, no absolute position. InklingRef::session()/InklingSession::decode is the reference's incremental form and was read to fix the order: per-layer K/V cache, the pre-convolution histories (k-1 rows) for K, V, the attention post-conv and the ffn post-conv, the current token's block snapshots, and pos driving tau and the sliding-window cut. The probe already had every per-layer kernel at n_tok=1; what is new is the single-query decode attention over a visible K/V slice plus host-side state",
+            "claim": "0.000 unchanged: a 12-token sequence decoded one token at a time on Metal with the reference session's state reproduces InklingSession::decode at every position at relative max <= 5e-5 of |logit|max, cosine >= 0.999999 and equal argmax, predicted relative 1e-6..2e-5; three positions also match the independent full-pass forward(prefix); the decode-attention kernel holds at the 1024-row window boundary; the reader keeps its 0.000",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 position 0 differs -> the one-token embedding/head/layer-0 wiring, not the cache (nothing is cached yet)",
+              "F2 the divergence starts at a block boundary (layer 6, 12, ...) -> the snapshot push or the mix's cur state, not the K/V cache",
+              "F3 the divergence grows with the position -> the K/V cache rows, the convolution histories, or their ordering",
+              "F4 only the global-layer positions differ -> tau, the dynamic convolution taps, or the per-layer input norms",
+              "F5 the attention kernel test fails while the 12-token positions hold -> the 1024-row view/padding, not the model state",
+              "F6 the reader prints anything but 0.000 or exits non-zero -> the KPI freeze is broken and that is the finding"
+            ],
+            "magnitude": 0,
+            "metric": "served_decode_tok_s",
+            "witnesses": {
+              "W1": "all 12 positions: gpu session vs InklingSession::decode, relative <= 5e-5, cosine >= 0.999999, argmax equal, finite logits; predicted relative 1e-6..2e-5",
+              "W2": "positions 0, 5 and 11 vs the independent full-pass forward(tokens[..=i]): relative <= 5e-5, cosine >= 0.999999, argmax equal",
+              "W3": "decode attention at the window boundary: 1030 rows, global view (all 1030, ages to 1029) and sliding view (last 1024, kmin 6, age 1023) both match a CPU loop, relative <= 5e-5, cosine >= 0.999999",
+              "W4": "all 12 steps finite, pos advances to 12, per-step wall time printed, one layer pass per token rather than a prefix replay; no time bound claimed",
+              "W5": "the frozen reader prints 0.000 and exits 0"
+            }
+          },
+          "observed": {
+            "delta": 0.0,
+            "measured": {
+              "abs_max": 0.0000639,
+              "anchors": {
+                "0": {
+                  "abs": 0.00002384,
+                  "argmax_equal": true,
+                  "ref_max": 29.7,
+                  "rel": 8.028e-7
+                },
+                "11": {
+                  "abs": 0.00003719,
+                  "argmax_equal": true,
+                  "ref_max": 25.88,
+                  "rel": 1.437e-6
+                },
+                "5": {
+                  "abs": 0.00002575,
+                  "argmax_equal": true,
+                  "ref_max": 24.47,
+                  "rel": 1.052e-6
+                }
+              },
+              "argmax_all_equal": true,
+              "argmax_per_step": [
+                11,
+                68014,
+                13,
+                149904,
+                198,
+                13,
+                111,
+                232,
+                95,
+                111,
+                68014,
+                68014
+              ],
+              "cosine_min": 1.0,
+              "gpu_step_mean_s": 4.408,
+              "gpu_step_total_s": 52.902,
+              "pos_after": 12,
+              "positions": 12,
+              "reader_outcome": "0.000, exit 0; the stderr still names 'the served path has no decode graph yet'",
+              "ref_max_worst": 28.04,
+              "rel_max": 2.467e-6,
+              "rel_min": 8.028e-7,
+              "step_seconds": [
+                1.735,
+                1.737,
+                2.001,
+                8.983,
+                6.088,
+                6.386,
+                4.363,
+                3.412,
+                3.475,
+                3.637,
+                3.966,
+                7.121
+              ],
+              "tokens": [
+                32269,
+                11,
+                156558,
+                100,
+                200,
+                300,
+                400,
+                500,
+                600,
+                700,
+                800,
+                900
+              ],
+              "wall_s": 189.32,
+              "window_global": {
+                "abs": 2.027e-6,
+                "cosine": 1.0,
+                "kmin": 0,
+                "rel": 1.516e-6,
+                "rows": 1030
+              },
+              "window_swa": {
+                "abs": 1.907e-6,
+                "cosine": 1.0,
+                "kmin": 6,
+                "rel": 1.427e-6,
+                "rows": 1024
+              }
+            },
+            "observed_not_claimed": [
+              "the oracle is InklingSession::decode itself: this round witnesses the GPU's agreement with the reference session, not the session against llama.cpp; the reference session's own correctness is inherited from the full-pass rounds",
+              "the 12-token prompt stays inside the 1024-token window, so the sliding-window cut is exercised only by the synthetic 1030-row attention-kernel test (W3), not by a >1024-token model session",
+              "tau is identically 1.0 below 128,000 positions, so the global layers' log-scaling plumbing runs but no tau change is measured",
+              "the whole session path binds each layer's quantized projections once but reads and copies the eight selected experts per layer per token; the step times (1.7-9.0 s) are host-orchestrated probe times well above a served rate, and no time bound was claimed",
+              "the KPI stays 0.000: the served engine still has no decode graph, and this round does not add one"
+            ],
+            "realised": [
+              "W1: 12/12 positions, rel max 2.467e-6 <= 5e-5 (abs 6.390e-5 of |logit|max 28.04), cosine 1.000000000, argmax equal everywhere, inside the predicted 1e-6..2e-5 on the worst position",
+              "W2: anchors 0/5/11 rel 8.028e-7 / 1.052e-6 / 1.437e-6, cosines 1.000000000, argmax equal",
+              "W3: global 1030 rows rel 1.516e-6, sliding 1024 rows (kmin 6) rel 1.427e-6, cosines 1.000000000, band 5e-5",
+              "W4: all steps finite, pos 12, 52.902 s GPU (4.408 s/token), 189.32 s wall, one pass per token",
+              "W5: reader 0.000, exit 0, same load-refusal text",
+              "F1-F6 were not triggered"
+            ],
+            "unrealised": [],
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 18
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

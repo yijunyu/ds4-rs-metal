@@ -947,6 +947,95 @@ kernel void dequant_iq4xs(device const uchar* w [[buffer(0)]],
     float v = (j < 16u) ? kv[q & 0x0fu] : kv[q >> 4];
     out[gid] = dl * v;
 }
+
+// One query token against a cached K/V set. The cache passed here is already
+// the visible view (rows kmin..=pos of the absolute cache), last row = the
+// current token, so the age of row i is (n-1-i) and `pos` below is n-1.
+// Scores: (q.k)/sqrt(hd) + dot(rel_bias[age], r); the sink logit joins the
+// softmax but contributes no value. One threadgroup per head, `hd` lanes.
+// Threadgroup memory bounds n at 2048 rows.
+kernel void attn_decode(device const float* q [[buffer(0)]],
+                        device const float* rel [[buffer(1)]],
+                        device const float* kcache [[buffer(2)]],
+                        device const float* vcache [[buffer(3)]],
+                        device const float* rel_bias [[buffer(4)]],
+                        device const float* sink [[buffer(5)]],
+                        device float* out [[buffer(6)]],
+                        constant uint& n_head [[buffer(7)]],
+                        constant uint& n_kv [[buffer(8)]],
+                        constant uint& hd [[buffer(9)]],
+                        constant uint& n_rel [[buffer(10)]],
+                        constant uint& extent [[buffer(11)]],
+                        constant uint& pos [[buffer(12)]],
+                        constant uint& kmin [[buffer(13)]],
+                        constant float& inv_sqrt_hd [[buffer(14)]],
+                        uint h [[threadgroup_position_in_grid]],
+                        uint lane [[thread_index_in_threadgroup]],
+                        uint tg [[threads_per_threadgroup]]) {
+    threadgroup float w[2048];
+    threadgroup float red[128];
+    if (h >= n_head || tg > 128u) {
+        return;
+    }
+    uint n = pos - kmin + 1u;
+    uint kvh = h / (n_head / n_kv);
+    device const float* qv = q + (ulong)h * hd;
+    device const float* rv = rel + (ulong)h * n_rel;
+    float mx = -1e30f;
+    for (uint i = lane; i < n; i += tg) {
+        uint age = pos - (kmin + i);
+        float b = 0.0f;
+        if (age < extent) {
+            float sb = 0.0f;
+            for (uint c = 0; c < n_rel; ++c) {
+                sb += rel_bias[(ulong)age * n_rel + c] * rv[c];
+            }
+            b = sb;
+        }
+        float acc = 0.0f;
+        device const float* kv = kcache + (ulong)(kmin + i) * (n_kv * hd) + (ulong)kvh * hd;
+        for (uint c = 0; c < hd; ++c) {
+            acc += qv[c] * kv[c];
+        }
+        float sc = acc * inv_sqrt_hd + b;
+        w[i] = sc;
+        mx = max(mx, sc);
+    }
+    red[lane] = mx;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint off = tg / 2u; off > 0u; off >>= 1) {
+        if (lane < off) {
+            red[lane] = max(red[lane], red[lane + off]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float m = max(red[0], sink[h]);
+    float sm = 0.0f;
+    for (uint i = lane; i < n; i += tg) {
+        w[i] = exp(w[i] - m);
+        sm += w[i];
+    }
+    red[lane] = sm;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint off = tg / 2u; off > 0u; off >>= 1) {
+        if (lane < off) {
+            red[lane] += red[lane + off];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float inv = 1.0f / (red[0] + exp(sink[h] - m));
+    for (uint i = lane; i < n; i += tg) {
+        w[i] *= inv;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint c = lane; c < hd; c += tg) {
+        float acc = 0.0f;
+        for (uint i = 0; i < n; ++i) {
+            acc += w[i] * vcache[(ulong)(kmin + i) * (n_kv * hd) + (ulong)kvh * hd + c];
+        }
+        out[(ulong)h * hd + c] = acc;
+    }
+}
 "#;
 
 fn metal_matvec_run(
@@ -6870,7 +6959,7 @@ fn metal_stack_run(
     tokens: &[u32],
     upto: usize,
 ) -> anyhow::Result<()> {
-    use anyhow::{anyhow, ensure};
+    use anyhow::{anyhow, bail, ensure};
     let s = model.shape();
     let d = s.d_embd as usize;
     let n_layer = s.n_layer as usize;
@@ -7813,6 +7902,1063 @@ fn r_forward_upto(
     ds4_metal::inkling2_forward::InklingRef::new(model).forward_upto(tokens, upto)
 }
 
+
+struct SessionProj {
+    buf: metal::Buffer,
+    rows: usize,
+    cols: usize,
+    bpr: u32,
+    q6: bool,
+}
+
+struct SessionLayer {
+    q: SessionProj,
+    k: SessionProj,
+    v: SessionProj,
+    rel: SessionProj,
+    out: SessionProj,
+    gate: SessionProj,
+    attn_norm: Option<Vec<f32>>,
+    q_inp: Option<Vec<f32>>,
+    k_inp: Option<Vec<f32>>,
+    v_inp: Option<Vec<f32>>,
+    q_clip: Vec<f32>,
+    rel_clip: Vec<f32>,
+    rel_bias: Vec<f32>,
+    sink: Vec<f32>,
+    kconv: Vec<f32>,
+    vconv: Vec<f32>,
+    kproj: Option<Vec<f32>>,
+    vproj: Option<Vec<f32>>,
+    attn_post: Vec<f32>,
+    attn_query: Vec<f32>,
+    ffn_query: Vec<f32>,
+    ffn_norm: Vec<f32>,
+    router: Vec<f32>,
+    bias: Vec<f32>,
+    ffn_post: Vec<f32>,
+}
+
+struct SessionState {
+    k: Vec<Vec<f32>>,
+    v: Vec<Vec<f32>>,
+    k_hist: Vec<Vec<f32>>,
+    v_hist: Vec<Vec<f32>>,
+    a_hist: Vec<Vec<f32>>,
+    f_hist: Vec<Vec<f32>>,
+}
+
+/// The CPU side of the decode-attention kernel: the same visible slice, the
+/// same age bias, sink, softmax and V-weighted sum.
+fn cpu_attn_decode(
+    q: &[f32],
+    rel: &[f32],
+    kc: &[f32],
+    vc: &[f32],
+    rel_bias: &[f32],
+    sink: &[f32],
+    n_head: usize,
+    n_kv: usize,
+    hd: usize,
+    n_rel: usize,
+    extent: usize,
+    n_vis: usize,
+) -> Vec<f32> {
+    let dkv = n_kv * hd;
+    let inv_sqrt_hd = 1.0f32 / (hd as f32).sqrt();
+    let group = n_head / n_kv;
+    let mut out = vec![0.0f32; n_head * hd];
+    for h in 0..n_head {
+        let kvh = h / group;
+        let mut sc = Vec::with_capacity(n_vis + 1);
+        for i in 0..n_vis {
+            let age = n_vis - 1 - i;
+            let mut b = 0.0f32;
+            if age < extent {
+                let mut acc = 0.0f32;
+                for c in 0..n_rel {
+                    acc += rel_bias[age * n_rel + c] * rel[h * n_rel + c];
+                }
+                b = acc;
+            }
+            let mut acc = 0.0f32;
+            for c in 0..hd {
+                acc += q[h * hd + c] * kc[i * dkv + kvh * hd + c];
+            }
+            sc.push(acc * inv_sqrt_hd + b);
+        }
+        sc.push(sink[h]);
+        let mx = sc.iter().fold(f32::NEG_INFINITY, |m, v| m.max(*v));
+        let mut sum = 0.0f32;
+        for v in sc.iter_mut() {
+            *v = (*v - mx).exp();
+            sum += *v;
+        }
+        for v in sc.iter_mut() {
+            *v /= sum;
+        }
+        for i in 0..n_vis {
+            let p = sc[i];
+            if p == 0.0 {
+                continue;
+            }
+            for c in 0..hd {
+                out[h * hd + c] += p * vc[i * dkv + kvh * hd + c];
+            }
+        }
+    }
+    out
+}
+
+/// One token at a time over all 48 layers with the reference session's state:
+/// per-layer K/V cache, the four pre-convolution histories, the current
+/// token's block snapshots and the absolute position. Every position is
+/// compared with `InklingSession::decode`, and three anchors with the
+/// independent full-pass `forward(prefix)`.
+fn metal_session_run(
+    model: &ds4_metal::inkling2::InklingModel,
+    tokens: &[u32],
+) -> anyhow::Result<()> {
+    use anyhow::{anyhow, bail, ensure};
+    let s = model.shape();
+    let d = s.d_embd as usize;
+    let n_layer = s.n_layer as usize;
+    let n_head = s.n_head as usize;
+    let n_kv = s.n_head_kv as usize;
+    let hd = s.key_len as usize;
+    let dq = s.d_q() as usize;
+    let dkv = s.d_kv() as usize;
+    let n_rel = s.d_rel as usize;
+    let extent = s.rel_extent as usize;
+    let window = s.sliding_window as usize;
+    let block_size = s.attn_res_block_size as usize;
+    let eps = s.rms_eps;
+    let kk = s.shortconv_kernel as usize;
+    let ne = s.n_expert as usize;
+    let top = s.n_expert_used as usize;
+    let dexp = s.d_expert_ff as usize;
+    let beta = s.situ_beta;
+    let lb = s.situ_linear_beta;
+    let inv_sqrt_hd = 1.0f32 / (hd as f32).sqrt();
+    let mix_scale = 1.0f32 / (d as f32).sqrt();
+    let conv_static = 1.0f32 / ((kk as f32) + 1.0).sqrt();
+    let conv_dynamic = 1.0f32 / ((2 * kk) as f32 + 1.0).sqrt();
+    ensure!(hd == 128, "the decode-attention kernel is written for hd 128, got {hd}");
+    ensure!(
+        tokens.len() <= window,
+        "this session witness runs inside the {window}-token window"
+    );
+
+    let device = metal::Device::system_default().ok_or_else(|| anyhow!("no Metal device"))?;
+    let options = metal::CompileOptions::new();
+    let lib = device
+        .new_library_with_source(MATVEC_MSL, &options)
+        .map_err(|e| anyhow!("MSL compile failed: {e}"))?;
+    let pso = |name: &str| -> anyhow::Result<metal::ComputePipelineState> {
+        let f = lib
+            .get_function(name, None)
+            .map_err(|e| anyhow!("{name} lookup: {e}"))?;
+        device
+            .new_compute_pipeline_state_with_function(&f)
+            .map_err(|e| anyhow!("{name} pso: {e}"))
+    };
+    let shared = metal::MTLResourceOptions::StorageModeShared;
+    let queue = device.new_command_queue();
+    let f32_buf = |v: &[f32]| unsafe {
+        device.new_buffer_with_data(v.as_ptr() as *const _, (v.len() * 4) as u64, shared)
+    };
+    let read = |buf: &metal::BufferRef, n: usize| -> Vec<f32> {
+        unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, n) }.to_vec()
+    };
+    let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+        a.iter()
+            .zip(b.iter())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    };
+    let cosine = |a: &[f32], b: &[f32]| -> f64 {
+        let mut dot = 0.0f64;
+        let mut na = 0.0f64;
+        let mut nb = 0.0f64;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            dot += (x as f64) * (y as f64);
+            na += (x as f64) * (x as f64);
+            nb += (y as f64) * (y as f64);
+        }
+        dot / (na.sqrt() * nb.sqrt())
+    };
+    let run_groups = |pso: &metal::ComputePipelineState,
+                      setup: &dyn Fn(&metal::ComputeCommandEncoderRef),
+                      groups: usize,
+                      tg: usize|
+     -> f64 {
+        let cmd = queue.new_command_buffer();
+        let enc = cmd.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(pso);
+        setup(enc);
+        enc.dispatch_thread_groups(
+            metal::MTLSize::new(groups as u64, 1, 1),
+            metal::MTLSize::new(tg as u64, 1, 1),
+        );
+        enc.end_encoding();
+        let t0 = std::time::Instant::now();
+        cmd.commit();
+        cmd.wait_until_completed();
+        t0.elapsed().as_secs_f64()
+    };
+    let run = |pso: &metal::ComputePipelineState,
+               setup: &dyn Fn(&metal::ComputeCommandEncoderRef),
+               threads: usize|
+     -> f64 {
+        run_groups(pso, setup, (threads + 255) / 256, 256)
+    };
+    let f32t = |name: &str| -> anyhow::Result<Vec<f32>> {
+        let (b, t, n) = model.shards().raw_handle(name)?;
+        ds4_engine::glm5_stream::dequant_blocks(t, b, n)
+    };
+
+    let mixw_pso = pso("mix_weights")?;
+    let mixa_pso = pso("mix_apply")?;
+    let rms_pso = pso("rms_norm_w_rows")?;
+    let q6_pso = pso("dense_matvec_q6k")?;
+    let q8_pso = pso("dense_matvec_q8_0")?;
+    let q4k_pso = pso("dequant_q4k")?;
+    let conv_pso = pso("conv_taps")?;
+    let convd_pso = pso("conv_taps_dynamic")?;
+    let tap_pso = pso("router_matvec_f32")?;
+    let clip_pso = pso("scale_clip_rows")?;
+    let vnorm_pso = pso("vnorm_heads")?;
+    let sig_pso = pso("sigmoid_mul")?;
+    let mv2_pso = pso("expert_matvec_iq2xxs")?;
+    let mv2s_pso = pso("expert_matvec_iq2s")?;
+    let mv3_pso = pso("expert_matvec_iq3xxs")?;
+    let mv4_pso = pso("expert_matvec_iq4xs")?;
+    let situ_pso = pso("situ_pair")?;
+    let attn_pso = pso("attn_decode")?;
+
+    let (g2, s2) = ds4_engine::glm5_stream::iq2xxs_tables();
+    let g2_buf = unsafe {
+        device.new_buffer_with_data(
+            g2.as_ptr() as *const _,
+            (g2.len() * std::mem::size_of::<u64>()) as u64,
+            shared,
+        )
+    };
+    let s2_buf = unsafe {
+        device.new_buffer_with_data(s2.as_ptr() as *const _, s2.len() as u64, shared)
+    };
+    let g3 = ds4_engine::glm5_stream::iq3xxs_grid();
+    let g3_buf = unsafe {
+        device.new_buffer_with_data(
+            g3.as_ptr() as *const _,
+            (g3.len() * std::mem::size_of::<u32>()) as u64,
+            shared,
+        )
+    };
+    let g2s = ds4_engine::glm5_stream::iq2s_grid();
+    let g2s_buf = unsafe {
+        device.new_buffer_with_data(
+            g2s.as_ptr() as *const _,
+            (g2s.len() * std::mem::size_of::<u64>()) as u64,
+            shared,
+        )
+    };
+    let iq4v: Vec<f32> = ds4_engine::glm5_stream::iq4nl_values()
+        .iter()
+        .map(|&v| v as f32)
+        .collect();
+    let iq4v_buf = f32_buf(&iq4v);
+
+    // ---- The head's resident weights, bound once.
+    let (ob, ott, on) = model.shards().raw_handle("output.weight")?;
+    ensure!(
+        ott == ds4_engine::gguf::GgmlType::Q6_K,
+        "output.weight is {ott:?}; the head expects Q6_K"
+    );
+    let head_rows = on / d;
+    ensure!(head_rows == s.vocab_size as usize, "output.weight rows");
+    let head_bpr = d / 256;
+    ensure!(on == head_rows * d && ob.len() == head_rows * head_bpr * 210, "output.weight bytes");
+    let head_buf = unsafe {
+        device.new_buffer_with_data(ob.as_ptr() as *const _, ob.len() as u64, shared)
+    };
+    let head_norm = f32t("output_norm.weight")?;
+    ensure!(head_norm.len() == d, "output_norm");
+    let head_query = f32t("output_res_query.weight")?;
+    ensure!(head_query.len() == d, "output_res_query");
+    let unpad = s.unpadded_vocab_size as usize;
+    let cap = s.final_logit_softcapping;
+
+    // ---- Per-layer weights: quantized projections bound once, the small F32
+    // tensors dequantized once, so a step never re-reads a layer's weights.
+    let mut layers: Vec<SessionLayer> = Vec::with_capacity(n_layer);
+    for il in 0..n_layer {
+        let global = s.is_global(il);
+        let nm = |suffix: &str| format!("blk.{il}.{suffix}");
+        let mk = |name: &str, rows: usize, cols: usize| -> anyhow::Result<SessionProj> {
+            let (bytes, tt, n) = model.shards().raw_handle(name)?;
+            ensure!(n == rows * cols, "{name}: {n} values != {rows} x {cols}");
+            let (blk, vpb, q6) = match tt {
+                ds4_engine::gguf::GgmlType::Q6_K => (210usize, 256usize, true),
+                ds4_engine::gguf::GgmlType::Q8_0 => (34usize, 32usize, false),
+                other => bail!("{name} is {other:?}; the session ports Q6_K and Q8_0"),
+            };
+            ensure!(cols % vpb == 0, "{name}: {cols} columns is not a {vpb}-value block multiple");
+            let bpr = cols / vpb;
+            ensure!(
+                bytes.len() == rows * bpr * blk,
+                "{name}: {} B is not {rows} x {bpr} x {blk}",
+                bytes.len()
+            );
+            let buf = unsafe {
+                device.new_buffer_with_data(bytes.as_ptr() as *const _, bytes.len() as u64, shared)
+            };
+            Ok(SessionProj { buf, rows, cols, bpr: bpr as u32, q6 })
+        };
+        let attn_query = if il == 0 {
+            Vec::new()
+        } else {
+            let q = f32t(&nm("attn_res_query.weight"))?;
+            let nq = if global { 3 } else { 1 };
+            ensure!(q.len() == nq * d, "{}: {} != {nq} x {d}", nm("attn_res_query.weight"), q.len());
+            q
+        };
+        let (attn_norm, q_inp, k_inp, v_inp) = if global {
+            (
+                None,
+                Some(f32t(&nm("attn_q_inp_norm.weight"))?),
+                Some(f32t(&nm("attn_k_inp_norm.weight"))?),
+                Some(f32t(&nm("attn_v_inp_norm.weight"))?),
+            )
+        } else {
+            (Some(f32t(&nm("attn_norm.weight"))?), None, None, None)
+        };
+        let (kproj, vproj) = if global {
+            let kp = f32t(&nm("attn_k_conv_proj.weight"))?;
+            let vp = f32t(&nm("attn_v_conv_proj.weight"))?;
+            ensure!(kp.len() == kk * n_kv * d, "attn_k_conv_proj");
+            ensure!(vp.len() == kk * n_kv * d, "attn_v_conv_proj");
+            (Some(kp), Some(vp))
+        } else {
+            (None, None)
+        };
+        let rel_bias = f32t(&nm("attn_rel_bias.weight"))?;
+        ensure!(rel_bias.len() == extent * n_rel, "attn_rel_bias");
+        let kconv = f32t(&nm("attn_k_conv.weight"))?;
+        let vconv = f32t(&nm("attn_v_conv.weight"))?;
+        ensure!(kconv.len() == kk * dkv, "attn_k_conv");
+        ensure!(vconv.len() == kk * dkv, "attn_v_conv");
+        let attn_post = f32t(&nm("attn_post_conv.weight"))?;
+        let ffn_post = f32t(&nm("ffn_post_conv.weight"))?;
+        ensure!(attn_post.len() == kk * d, "attn_post_conv");
+        ensure!(ffn_post.len() == kk * d, "ffn_post_conv");
+        let router = f32t(&nm("ffn_gate_inp.weight"))?;
+        ensure!(router.len() == ne * d, "ffn_gate_inp");
+        let bias = f32t(&nm("exp_probs_b.bias"))?;
+        ensure!(bias.len() == ne, "exp_probs_b");
+        layers.push(SessionLayer {
+            q: mk(&nm("attn_q.weight"), dq, d)?,
+            k: mk(&nm("attn_k.weight"), dkv, d)?,
+            v: mk(&nm("attn_v.weight"), dkv, d)?,
+            rel: mk(&nm("attn_rel.weight"), n_head * n_rel, d)?,
+            out: mk(&nm("attn_output.weight"), d, dq)?,
+            gate: mk(&nm("attn_gate.weight"), dq, d)?,
+            attn_norm,
+            q_inp,
+            k_inp,
+            v_inp,
+            q_clip: f32t(&nm("attn_q_clip.weight"))?,
+            rel_clip: f32t(&nm("attn_rel_clip.weight"))?,
+            rel_bias,
+            sink: f32t(&nm("attn_sink_proj.weight"))?,
+            kconv,
+            vconv,
+            kproj,
+            vproj,
+            attn_post,
+            attn_query,
+            ffn_query: f32t(&nm("ffn_res_query.weight"))?,
+            ffn_norm: f32t(&nm("ffn_norm.weight"))?,
+            router,
+            bias,
+            ffn_post,
+        });
+    }
+
+    let densify = |w: &[f32], rows: usize, cols: usize, x: &[f32]| -> Vec<f32> {
+        assert_eq!(w.len(), rows * cols);
+        assert_eq!(x.len(), cols);
+        let wb = f32_buf(w);
+        let xb = f32_buf(x);
+        let ob = device.new_buffer((rows * 4) as u64, shared);
+        run(
+            &tap_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&wb), 0);
+                enc.set_buffer(1, Some(&xb), 0);
+                enc.set_buffer(2, Some(&ob), 0);
+                enc.set_bytes(3, 4, &(rows as u32) as *const u32 as *const _);
+                enc.set_bytes(4, 4, &(cols as u32) as *const u32 as *const _);
+            },
+            rows,
+        );
+        read(&ob, rows)
+    };
+    let project = |w: &SessionProj, x: &[f32]| -> Vec<f32> {
+        assert_eq!(x.len(), w.cols);
+        let xb = f32_buf(x);
+        let ob = device.new_buffer((w.rows * 4) as u64, shared);
+        let p = if w.q6 { &q6_pso } else { &q8_pso };
+        run(
+            p,
+            &|enc| {
+                enc.set_buffer(0, Some(&w.buf), 0);
+                enc.set_buffer(1, Some(&xb), 0);
+                enc.set_buffer(2, Some(&ob), 0);
+                enc.set_bytes(3, 4, &(w.rows as u32) as *const u32 as *const _);
+                enc.set_bytes(4, 4, &w.bpr as *const u32 as *const _);
+            },
+            w.rows,
+        );
+        read(&ob, w.rows)
+    };
+    let norm = |w: &[f32], x: &[f32]| -> Vec<f32> {
+        assert_eq!(w.len(), d);
+        assert_eq!(x.len(), d);
+        let wb = f32_buf(w);
+        let xb = f32_buf(x);
+        let ob = device.new_buffer((d * 4) as u64, shared);
+        run_groups(
+            &rms_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&xb), 0);
+                enc.set_buffer(1, Some(&wb), 0);
+                enc.set_buffer(2, Some(&ob), 0);
+                enc.set_bytes(3, 4, &(d as u32) as *const u32 as *const _);
+                enc.set_bytes(4, 4, &eps as *const f32 as *const _);
+            },
+            1,
+            256,
+        );
+        read(&ob, d)
+    };
+    let mix = |states: &[Vec<f32>], cur: &[f32], query: &[f32], nq: usize| -> Vec<f32> {
+        let ns = states.len() + 1;
+        let mut sf: Vec<f32> = Vec::with_capacity(ns * d);
+        for st in states {
+            sf.extend_from_slice(st);
+        }
+        sf.extend_from_slice(cur);
+        let sb = f32_buf(&sf);
+        let qb = f32_buf(query);
+        let wb = device.new_buffer((nq * ns * 4) as u64, shared);
+        let ib = device.new_buffer((nq * 4) as u64, shared);
+        let ob = device.new_buffer((nq * d * 4) as u64, shared);
+        run_groups(
+            &mixw_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&sb), 0);
+                enc.set_buffer(1, Some(&qb), 0);
+                enc.set_buffer(2, Some(&wb), 0);
+                enc.set_buffer(3, Some(&ib), 0);
+                enc.set_bytes(4, 4, &(ns as u32) as *const u32 as *const _);
+                enc.set_bytes(5, 4, &(nq as u32) as *const u32 as *const _);
+                enc.set_bytes(6, 4, &(d as u32) as *const u32 as *const _);
+                enc.set_bytes(7, 4, &1e-6f32 as *const f32 as *const _);
+                enc.set_bytes(8, 4, &mix_scale as *const f32 as *const _);
+            },
+            nq,
+            256,
+        );
+        run(
+            &mixa_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&sb), 0);
+                enc.set_buffer(1, Some(&wb), 0);
+                enc.set_buffer(2, Some(&ib), 0);
+                enc.set_buffer(3, Some(&ob), 0);
+                enc.set_bytes(4, 4, &(ns as u32) as *const u32 as *const _);
+                enc.set_bytes(5, 4, &(nq as u32) as *const u32 as *const _);
+                enc.set_bytes(6, 4, &(d as u32) as *const u32 as *const _);
+            },
+            nq * d,
+        );
+        read(&ob, nq * d)
+    };
+    let conv_step = |x: &[f32],
+                     w: &[f32],
+                     channels: usize,
+                     dynv: Option<&[f32]>,
+                     hist: &[Vec<f32>]|
+     -> Vec<f32> {
+        assert_eq!(x.len(), channels);
+        assert_eq!(w.len(), kk * channels);
+        let mut all: Vec<f32> = Vec::new();
+        let pad = (kk - 1).saturating_sub(hist.len());
+        all.resize(pad * channels, 0.0);
+        for h in hist {
+            assert_eq!(h.len(), channels);
+            all.extend_from_slice(h);
+        }
+        all.extend_from_slice(x);
+        assert_eq!(all.len(), kk * channels);
+        let xb = f32_buf(&all);
+        let wb = f32_buf(w);
+        let ob = device.new_buffer((kk * channels * 4) as u64, shared);
+        if let Some(dt) = dynv {
+            assert_eq!(dt.len(), kk * n_kv);
+            let mut db = vec![0.0f32; kk * kk * n_kv];
+            db[(kk - 1) * kk * n_kv..].copy_from_slice(dt);
+            let dbb = f32_buf(&db);
+            run(
+                &convd_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&xb), 0);
+                    enc.set_buffer(1, Some(&wb), 0);
+                    enc.set_buffer(2, Some(&dbb), 0);
+                    enc.set_buffer(3, Some(&ob), 0);
+                    enc.set_bytes(4, 4, &(kk as u32) as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &(channels as u32) as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &(kk as u32) as *const u32 as *const _);
+                    enc.set_bytes(7, 4, &(n_kv as u32) as *const u32 as *const _);
+                    enc.set_bytes(8, 4, &(hd as u32) as *const u32 as *const _);
+                    enc.set_bytes(9, 4, &conv_dynamic as *const f32 as *const _);
+                },
+                kk * channels,
+            );
+        } else {
+            run(
+                &conv_pso,
+                &|enc| {
+                    enc.set_buffer(0, Some(&xb), 0);
+                    enc.set_buffer(1, Some(&wb), 0);
+                    enc.set_buffer(2, Some(&ob), 0);
+                    enc.set_bytes(3, 4, &(kk as u32) as *const u32 as *const _);
+                    enc.set_bytes(4, 4, &(channels as u32) as *const u32 as *const _);
+                    enc.set_bytes(5, 4, &(kk as u32) as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &conv_static as *const f32 as *const _);
+                },
+                kk * channels,
+            );
+        }
+        let out = read(&ob, kk * channels);
+        out[(kk - 1) * channels..].to_vec()
+    };
+    let clip = |x: &[f32], sw: &[f32], rows: usize, rowlen: usize, thr: f32| -> Vec<f32> {
+        assert_eq!(x.len(), rows * rowlen);
+        assert_eq!(sw.len(), rows * rowlen);
+        let xb = f32_buf(x);
+        let sb = f32_buf(sw);
+        let ob = device.new_buffer((rows * rowlen * 4) as u64, shared);
+        run(
+            &clip_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&xb), 0);
+                enc.set_buffer(1, Some(&sb), 0);
+                enc.set_buffer(2, Some(&ob), 0);
+                enc.set_bytes(3, 4, &1u32 as *const u32 as *const _);
+                enc.set_bytes(4, 4, &(rows as u32) as *const u32 as *const _);
+                enc.set_bytes(5, 4, &(rowlen as u32) as *const u32 as *const _);
+                enc.set_bytes(6, 4, &thr as *const f32 as *const _);
+            },
+            rows,
+        );
+        read(&ob, rows * rowlen)
+    };
+    let vnorm = |x: &[f32]| -> Vec<f32> {
+        assert_eq!(x.len(), dkv);
+        let xb = f32_buf(x);
+        let ob = device.new_buffer((dkv * 4) as u64, shared);
+        run(
+            &vnorm_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&xb), 0);
+                enc.set_buffer(1, Some(&ob), 0);
+                enc.set_bytes(2, 4, &1u32 as *const u32 as *const _);
+                enc.set_bytes(3, 4, &(n_kv as u32) as *const u32 as *const _);
+                enc.set_bytes(4, 4, &(hd as u32) as *const u32 as *const _);
+                enc.set_bytes(5, 4, &eps as *const f32 as *const _);
+            },
+            n_kv,
+        );
+        read(&ob, dkv)
+    };
+    let sigmul = |attn: &[f32], gate: &[f32]| -> Vec<f32> {
+        assert_eq!(attn.len(), dq);
+        assert_eq!(gate.len(), dq);
+        let gb = f32_buf(gate);
+        let xb = device.new_buffer_with_data(
+            attn.as_ptr() as *const _,
+            (dq * 4) as u64,
+            metal::MTLResourceOptions::StorageModeShared,
+        );
+        run(
+            &sig_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&gb), 0);
+                enc.set_buffer(1, Some(&xb), 0);
+                enc.set_bytes(2, 4, &(dq as u32) as *const u32 as *const _);
+            },
+            dq,
+        );
+        read(&xb, dq)
+    };
+    let attn_decode = |q: &[f32],
+                       rel: &[f32],
+                       kc: &[f32],
+                       vc: &[f32],
+                       rel_bias: &[f32],
+                       sink: &[f32],
+                       n_vis: usize|
+     -> Vec<f32> {
+        assert_eq!(q.len(), dq);
+        assert_eq!(rel.len(), n_head * n_rel);
+        assert_eq!(kc.len(), n_vis * dkv);
+        assert_eq!(vc.len(), n_vis * dkv);
+        assert_eq!(rel_bias.len(), extent * n_rel);
+        assert_eq!(sink.len(), n_head);
+        assert!(n_vis <= 2048, "decode attention n_vis {n_vis} > 2048");
+        let qb = f32_buf(q);
+        let rb = f32_buf(rel);
+        let kb = f32_buf(kc);
+        let vb = f32_buf(vc);
+        let bb = f32_buf(rel_bias);
+        let sb = f32_buf(sink);
+        let ob = device.new_buffer((dq * 4) as u64, shared);
+        run_groups(
+            &attn_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&qb), 0);
+                enc.set_buffer(1, Some(&rb), 0);
+                enc.set_buffer(2, Some(&kb), 0);
+                enc.set_buffer(3, Some(&vb), 0);
+                enc.set_buffer(4, Some(&bb), 0);
+                enc.set_buffer(5, Some(&sb), 0);
+                enc.set_buffer(6, Some(&ob), 0);
+                enc.set_bytes(7, 4, &(n_head as u32) as *const u32 as *const _);
+                enc.set_bytes(8, 4, &(n_kv as u32) as *const u32 as *const _);
+                enc.set_bytes(9, 4, &(hd as u32) as *const u32 as *const _);
+                enc.set_bytes(10, 4, &(n_rel as u32) as *const u32 as *const _);
+                enc.set_bytes(11, 4, &(extent as u32) as *const u32 as *const _);
+                enc.set_bytes(12, 4, &((n_vis - 1) as u32) as *const u32 as *const _);
+                enc.set_bytes(13, 4, &0u32 as *const u32 as *const _);
+                enc.set_bytes(14, 4, &inv_sqrt_hd as *const f32 as *const _);
+            },
+            n_head,
+            hd,
+        );
+        read(&ob, dq)
+    };
+    let head_logits = |x: &[f32]| -> Vec<f32> {
+        assert_eq!(x.len(), d);
+        let xb = f32_buf(x);
+        let ob = device.new_buffer((head_rows * 4) as u64, shared);
+        run(
+            &q6_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&head_buf), 0);
+                enc.set_buffer(1, Some(&xb), 0);
+                enc.set_buffer(2, Some(&ob), 0);
+                enc.set_bytes(3, 4, &(head_rows as u32) as *const u32 as *const _);
+                enc.set_bytes(4, 4, &(head_bpr as u32) as *const u32 as *const _);
+            },
+            head_rows,
+        );
+        let mut logits = read(&ob, head_rows);
+        logits.truncate(unpad);
+        if cap != 0.0 {
+            for v in logits.iter_mut() {
+                *v = cap * (*v / cap).tanh();
+            }
+        }
+        logits
+    };
+
+    let (eb, ett, en) = model.shards().raw_handle("token_embd.weight")?;
+    ensure!(
+        ett == ds4_engine::gguf::GgmlType::Q4_K,
+        "token_embd.weight is {ett:?}; the session starts from Q4_K"
+    );
+    let ebs = ett.block_size() as usize;
+    let ets = ett.type_size() as usize;
+    ensure!(ebs == 256 && ets == 144, "Q4_K is {ebs}/{ets}");
+    ensure!(d % ebs == 0, "d {d} is not a Q4_K block multiple");
+    let ebpr = d / ebs;
+    ensure!(en == s.vocab_size as usize * d, "token_embd: {en} elems");
+    let tok_norm = f32t("token_embd_norm.weight")?;
+    ensure!(tok_norm.len() == d, "token_embd_norm");
+
+    let mut states: Vec<SessionState> = (0..n_layer)
+        .map(|_| SessionState {
+            k: Vec::new(),
+            v: Vec::new(),
+            k_hist: Vec::new(),
+            v_hist: Vec::new(),
+            a_hist: Vec::new(),
+            f_hist: Vec::new(),
+        })
+        .collect();
+
+    let fw = ds4_metal::inkling2_forward::InklingRef::new(model);
+    let mut gpu_logits: Vec<Vec<f32>> = Vec::with_capacity(tokens.len());
+    let mut step_s: Vec<f64> = Vec::with_capacity(tokens.len());
+    let mut pos = 0usize;
+
+    for (ti, &tok) in tokens.iter().enumerate() {
+        ensure!(tok as usize <= s.vocab_size as usize, "token {tok} outside the vocabulary");
+        let t_step = std::time::Instant::now();
+        let off = tok as usize * ebpr * ets;
+        let ebuf = unsafe {
+            device.new_buffer_with_data(eb[off..off + ebpr * ets].as_ptr() as *const _, (ebpr * ets) as u64, shared)
+        };
+        let ef = device.new_buffer((d * 4) as u64, shared);
+        run(
+            &q4k_pso,
+            &|enc| {
+                enc.set_buffer(0, Some(&ebuf), 0);
+                enc.set_buffer(1, Some(&ef), 0);
+                enc.set_bytes(2, 4, &(ebpr as u32) as *const u32 as *const _);
+            },
+            ebpr * ebs,
+        );
+        let mut cur = norm(&tok_norm, &read(&ef, d));
+        let mut blocks: Vec<Vec<f32>> = Vec::new();
+        let mut sel_trace: Vec<Vec<usize>> = Vec::with_capacity(n_layer);
+
+        for il in 0..n_layer {
+            let global = s.is_global(il);
+            let w = &layers[il];
+            let st = &mut states[il];
+            let inp_sa = cur.clone();
+            let (mut in_q, mut in_k, mut in_v) = if il == 0 {
+                (cur.clone(), cur.clone(), cur.clone())
+            } else {
+                let nq = if global { 3usize } else { 1usize };
+                let mixed = mix(&blocks, &cur, &w.attn_query, nq);
+                if global {
+                    (
+                        mixed[0..d].to_vec(),
+                        mixed[d..2 * d].to_vec(),
+                        mixed[2 * d..3 * d].to_vec(),
+                    )
+                } else {
+                    (mixed.clone(), mixed.clone(), mixed)
+                }
+            };
+            if global {
+                in_q = norm(w.q_inp.as_ref().unwrap(), &in_q);
+                in_k = norm(w.k_inp.as_ref().unwrap(), &in_k);
+                in_v = norm(w.v_inp.as_ref().unwrap(), &in_v);
+            } else {
+                in_q = norm(w.attn_norm.as_ref().unwrap(), &in_q);
+                in_k = in_q.clone();
+                in_v = in_q.clone();
+            }
+            let q0 = project(&w.q, &in_q);
+            let k0 = project(&w.k, &in_k);
+            let v0 = project(&w.v, &in_v);
+            let rel0 = project(&w.rel, &in_q);
+            let (kdyn, vdyn) = if global {
+                (
+                    Some(densify(w.kproj.as_ref().unwrap(), kk * n_kv, d, &in_k)),
+                    Some(densify(w.vproj.as_ref().unwrap(), kk * n_kv, d, &in_v)),
+                )
+            } else {
+                (None, None)
+            };
+            let mut k = conv_step(&k0, &w.kconv, dkv, kdyn.as_deref(), &st.k_hist);
+            let mut v = conv_step(&v0, &w.vconv, dkv, vdyn.as_deref(), &st.v_hist);
+            st.k_hist.push(k0);
+            if st.k_hist.len() > kk - 1 {
+                st.k_hist.remove(0);
+            }
+            st.v_hist.push(v0);
+            if st.v_hist.len() > kk - 1 {
+                st.v_hist.remove(0);
+            }
+            let qcl = clip(&q0, &w.q_clip, n_head, hd, s.qk_clip_threshold);
+            let ones = vec![1.0f32; dkv];
+            let kcl = clip(&k, &ones, n_kv, hd, s.qk_clip_threshold);
+            let vn = vnorm(&v);
+            let rcl = clip(&rel0, &w.rel_clip, n_head, n_rel, s.rel_clip_threshold);
+            let mut q = qcl;
+            let mut rel = rcl;
+            if global {
+                let tau = 1.0
+                    + s.log_scaling_alpha
+                        * (((pos as f32 + 1.0) / s.log_scaling_n_floor as f32).max(1.0)).ln();
+                for x in q.iter_mut() {
+                    *x *= tau;
+                }
+                for x in rel.iter_mut() {
+                    *x *= tau;
+                }
+            }
+            // The current K/V join the cache before the query reads it.
+            st.k.push(kcl);
+            st.v.push(vn);
+            ensure!(st.k.len() == pos + 1, "layer {il} cache {} != pos+1 {}", st.k.len(), pos + 1);
+            let kmin = if s.sliding_window_pattern[il] {
+                pos.saturating_sub(window - 1)
+            } else {
+                0
+            };
+            let n_vis = pos - kmin + 1;
+            ensure!(n_vis <= 2048, "layer {il} visible rows {n_vis} > 2048");
+            let kc: Vec<f32> = st.k[kmin..=pos].concat();
+            let vc: Vec<f32> = st.v[kmin..=pos].concat();
+            let sink = densify(&w.sink, n_head, d, &in_q);
+            let attn = attn_decode(&q, &rel, &kc, &vc, &w.rel_bias, &sink, n_vis);
+            let gate = project(&w.gate, &in_q);
+            let gated = sigmul(&attn, &gate);
+            let wo = project(&w.out, &gated);
+            let a = conv_step(&wo, &w.attn_post, d, None, &st.a_hist);
+            st.a_hist.push(wo);
+            if st.a_hist.len() > kk - 1 {
+                st.a_hist.remove(0);
+            }
+            cur = a;
+            if il % block_size == 0 {
+                blocks.push(inp_sa);
+            } else {
+                for i in 0..d {
+                    cur[i] += inp_sa[i];
+                }
+            }
+            let ffn_inp = cur.clone();
+            let mixed_f = mix(&blocks, &cur, &w.ffn_query, 1);
+            let ffn_row = norm(&w.ffn_norm, &mixed_f);
+            let router_logits = densify(&w.router, ne, d, &ffn_row);
+            let probs: Vec<f32> = router_logits.iter().map(|v| 1.0 / (1.0 + (-v).exp())).collect();
+            let mut sel: Vec<usize> = (0..ne).collect();
+            sel.sort_by(|&a, &b| {
+                (probs[b] + w.bias[b])
+                    .partial_cmp(&(probs[a] + w.bias[a]))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.cmp(&b))
+            });
+            sel.truncate(top);
+            let sum: f32 = sel.iter().map(|&e| probs[e]).sum();
+            let wscale = s.expert_weights_scale / (sum + 1e-20);
+            let mut y_acc = vec![0.0f32; d];
+            let gu_name = format!("blk.{il}.ffn_gate_up_exps.weight");
+            let dn_name = format!("blk.{il}.ffn_down_exps.weight");
+            let xb = f32_buf(&ffn_row);
+            for &e in &sel {
+                let (gb, gt, _) = model.shards().raw_expert(&gu_name, e, ne)?;
+                let (db, dt, _) = model.shards().raw_expert(&dn_name, e, ne)?;
+                let gub = unsafe {
+                    device.new_buffer_with_data(gb.as_ptr() as *const _, gb.len() as u64, shared)
+                };
+                let dnb = unsafe {
+                    device.new_buffer_with_data(db.as_ptr() as *const _, db.len() as u64, shared)
+                };
+                let g_buf = device.new_buffer((2 * dexp * 4) as u64, shared);
+                let h_buf = device.new_buffer((dexp * 4) as u64, shared);
+                let y_buf = device.new_buffer((d * 4) as u64, shared);
+                let gu_rows = (2 * dexp) as u32;
+                let gu_bpr = (d / 256) as u32;
+                match gt {
+                    ds4_engine::gguf::GgmlType::IQ2_XXS => run(
+                        &mv2_pso,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&gub), 0);
+                            enc.set_buffer(1, Some(&xb), 0);
+                            enc.set_buffer(2, Some(&g2_buf), 0);
+                            enc.set_buffer(3, Some(&s2_buf), 0);
+                            enc.set_buffer(4, Some(&g_buf), 0);
+                            enc.set_bytes(5, 4, &gu_rows as *const u32 as *const _);
+                            enc.set_bytes(6, 4, &gu_bpr as *const u32 as *const _);
+                        },
+                        2 * dexp,
+                    ),
+                    ds4_engine::gguf::GgmlType::IQ2_S => run(
+                        &mv2s_pso,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&gub), 0);
+                            enc.set_buffer(1, Some(&xb), 0);
+                            enc.set_buffer(2, Some(&g2s_buf), 0);
+                            enc.set_buffer(3, Some(&g_buf), 0);
+                            enc.set_bytes(4, 4, &gu_rows as *const u32 as *const _);
+                            enc.set_bytes(5, 4, &gu_bpr as *const u32 as *const _);
+                        },
+                        2 * dexp,
+                    ),
+                    other => return Err(anyhow!("{gu_name}: expert {e} is {other:?}")),
+                };
+                run(
+                    &situ_pso,
+                    &|enc| {
+                        enc.set_buffer(0, Some(&g_buf), 0);
+                        enc.set_buffer(1, Some(&h_buf), 0);
+                        enc.set_bytes(2, 4, &beta as *const f32 as *const _);
+                        enc.set_bytes(3, 4, &lb as *const f32 as *const _);
+                        enc.set_bytes(4, 4, &(dexp as u32) as *const u32 as *const _);
+                    },
+                    dexp,
+                );
+                let dn_bs = dt.block_size() as usize;
+                ensure!(dexp % dn_bs == 0, "down block {dn_bs}");
+                let dn_bpr = (dexp / dn_bs) as u32;
+                let dn_rows = d as u32;
+                match dt {
+                    ds4_engine::gguf::GgmlType::IQ3_XXS => run(
+                        &mv3_pso,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&dnb), 0);
+                            enc.set_buffer(1, Some(&h_buf), 0);
+                            enc.set_buffer(2, Some(&g3_buf), 0);
+                            enc.set_buffer(3, Some(&s2_buf), 0);
+                            enc.set_buffer(4, Some(&y_buf), 0);
+                            enc.set_bytes(5, 4, &dn_rows as *const u32 as *const _);
+                            enc.set_bytes(6, 4, &dn_bpr as *const u32 as *const _);
+                        },
+                        d,
+                    ),
+                    ds4_engine::gguf::GgmlType::IQ4_XS => run(
+                        &mv4_pso,
+                        &|enc| {
+                            enc.set_buffer(0, Some(&dnb), 0);
+                            enc.set_buffer(1, Some(&h_buf), 0);
+                            enc.set_buffer(2, Some(&iq4v_buf), 0);
+                            enc.set_buffer(3, Some(&y_buf), 0);
+                            enc.set_bytes(4, 4, &dn_rows as *const u32 as *const _);
+                            enc.set_bytes(5, 4, &dn_bpr as *const u32 as *const _);
+                        },
+                        d,
+                    ),
+                    other => return Err(anyhow!("{dn_name}: expert {e} is {other:?}")),
+                };
+                let y = read(&y_buf, d);
+                let wgt = probs[e] * wscale;
+                for i in 0..d {
+                    y_acc[i] += wgt * y[i];
+                }
+            }
+            sel_trace.push(sel);
+            let ffn_conv = conv_step(&y_acc, &w.ffn_post, d, None, &st.f_hist);
+            st.f_hist.push(y_acc);
+            if st.f_hist.len() > kk - 1 {
+                st.f_hist.remove(0);
+            }
+            for i in 0..d {
+                cur[i] = ffn_inp[i] + ffn_conv[i];
+            }
+        }
+        let head_row = norm(&head_norm, &mix(&blocks, &cur, &head_query, 1));
+        let logits = head_logits(&head_row);
+        ensure!(
+            logits.iter().all(|v| v.is_finite()),
+            "session token {ti}: non-finite logits"
+        );
+        gpu_logits.push(logits);
+        step_s.push(t_step.elapsed().as_secs_f64());
+        pos += 1;
+        println!(
+            "session step {ti}: token {tok}, pos {pos}, argmax {}, {:.3} s, layer-0 ids {:?}",
+            argmax(gpu_logits.last().unwrap()),
+            step_s.last().unwrap(),
+            sel_trace[0]
+        );
+    }
+
+    // ---- the CPU session oracle, position by position.
+    let mut cpu = fw.session();
+    cpu.set_expert_cache(8);
+    let mut cpu_logits: Vec<Vec<f32>> = Vec::with_capacity(tokens.len());
+    for &tok in tokens {
+        cpu_logits.push(cpu.decode(tok)?);
+    }
+    for i in 0..tokens.len() {
+        let g = &gpu_logits[i];
+        let c = &cpu_logits[i];
+        let m = max_diff(g, c);
+        let rmax = c.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        let rel = if rmax > 0.0 { m / rmax } else { m };
+        let cos = cosine(g, c);
+        let (ag, ac) = (argmax(g), argmax(c));
+        println!(
+            "session pos {i:2}: gpu-cpu max {m:.3e} (rel {rel:.3e} of |logit|max {rmax:.3e}), cosine {cos:.9}, argmax {ag} vs {ac}, {:.3} s",
+            step_s[i]
+        );
+        ensure!(
+            rel <= 5e-5 && cos >= 0.999999 && ag == ac,
+            "session pos {i}: rel {rel:.3e}, cosine {cos:.9}, argmax {ag} vs {ac}"
+        );
+    }
+
+    // ---- independent full-pass anchors.
+    for &i in &[0usize, 5, 11] {
+        if i >= tokens.len() {
+            continue;
+        }
+        let r = fw.forward(&tokens[..=i])?;
+        let g = &gpu_logits[i];
+        let m = max_diff(g, &r);
+        let rmax = r.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        let rel = if rmax > 0.0 { m / rmax } else { m };
+        let cos = cosine(g, &r);
+        let (ag, ar) = (argmax(g), argmax(&r));
+        println!(
+            "session anchor {i:2}: gpu-forward max {m:.3e} (rel {rel:.3e} of |logit|max {rmax:.3e}), cosine {cos:.9}, argmax {ag} vs {ar}"
+        );
+        ensure!(
+            rel <= 5e-5 && cos >= 0.999999 && ag == ar,
+            "session anchor {i}: rel {rel:.3e}, cosine {cos:.9}, argmax {ag} vs {ar}"
+        );
+    }
+    println!(
+        "session total: {} tokens, pos {}, {:.3} s ({:.3} s/token)",
+        tokens.len(),
+        pos,
+        step_s.iter().sum::<f64>(),
+        step_s.iter().sum::<f64>() / step_s.len() as f64
+    );
+
+    // ---- the decode-attention kernel at the 1024-row window boundary.
+    let rows = 1030usize;
+    let n_vis_swa = 1024usize;
+    let kmin = rows - n_vis_swa;
+    ensure!(kmin == 6, "window test kmin {kmin} != 6");
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| {
+                let v = ((i * 37 + salt * 13 + (i / 7) * 11) % 2003) as f32;
+                (v - 1001.0) / 700.0
+            })
+            .collect()
+    };
+    let q_s = synth(dq, 1);
+    let rel_s = synth(n_head * n_rel, 2);
+    let sink_s = synth(n_head, 3);
+    let rb_s = synth(extent * n_rel, 4);
+    let kc_all = synth(rows * dkv, 5);
+    let vc_all = synth(rows * dkv, 6);
+    for (label, off, n_vis) in [
+        ("global", 0usize, rows),
+        ("swa", kmin, n_vis_swa),
+    ] {
+        let kc = kc_all[off * dkv..(off + n_vis) * dkv].to_vec();
+        let vc = vc_all[off * dkv..(off + n_vis) * dkv].to_vec();
+        let gpu = attn_decode(&q_s, &rel_s, &kc, &vc, &rb_s, &sink_s, n_vis);
+        let cpu_a = cpu_attn_decode(
+            &q_s, &rel_s, &kc, &vc, &rb_s, &sink_s, n_head, n_kv, hd, n_rel, extent, n_vis,
+        );
+        let m = max_diff(&gpu, &cpu_a);
+        let rmax = cpu_a.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        let rel = if rmax > 0.0 { m / rmax } else { m };
+        let cos = cosine(&gpu, &cpu_a);
+        println!(
+            "session window {label}: {n_vis} visible rows (kmin {off}), gpu-cpu max {m:.3e} (rel {rel:.3e}), cosine {cos:.9}"
+        );
+        ensure!(
+            rel <= 5e-5 && cos >= 0.999999,
+            "session window {label}: rel {rel:.3e}, cosine {cos:.9}"
+        );
+    }
+    Ok(())
+}
+
 fn usage() -> ExitCode {
     eprintln!(
         "usage: inkling2_probe <model-dir | shard.gguf> [--expect-bytes N] [--meta PREFIX] \
@@ -7824,6 +8970,7 @@ fn usage() -> ExitCode {
          [--metal-attn [--tokens ID[,ID...]]] \
          [--metal-mix [--layer N --tokens ID[,ID...]] [--proj] [--attn] [--head]] \
          [--metal-stack [--upto N] [--tokens ID[,ID...]]] \
+         [--metal-session --tokens ID[,ID...]] \
          [--global-in [--layer N --tokens ID[,ID...]]] \
          [--top N] [--logits-out PATH]"
     );
@@ -7849,6 +8996,7 @@ fn main() -> ExitCode {
     let mut metal_attn = false;
     let mut metal_mix = false;
     let mut metal_stack = false;
+    let mut metal_session = false;
     let mut metal_proj = false;
     let mut metal_mech = false;
     let mut metal_glob = false;
@@ -7891,6 +9039,7 @@ fn main() -> ExitCode {
             "--metal-attn" => metal_attn = true,
             "--metal-mix" => metal_mix = true,
             "--metal-stack" => metal_stack = true,
+            "--metal-session" => metal_session = true,
             "--proj" => metal_proj = true,
             "--attn" => metal_mech = true,
             "--global-in" => metal_glob = true,
@@ -8163,6 +9312,17 @@ fn main() -> ExitCode {
             metal_head,
         ) {
             eprintln!("metal mix debug failed: {e:#}");
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if metal_session {
+        let Some(ids) = tokens.as_ref() else {
+            eprintln!("--metal-session needs --tokens");
+            return usage();
+        };
+        if let Err(e) = metal_session_run(&model, ids) {
+            eprintln!("metal session failed: {e:#}");
             return ExitCode::from(2);
         }
         return ExitCode::SUCCESS;
