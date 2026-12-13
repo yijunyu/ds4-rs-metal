@@ -3429,6 +3429,121 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "rounds 31-33 showed the wait is invariant to hit rate, miss bytes and bind policy while every sub-2 s step in the campaign ran on a 10-token prompt and every 4 s step on the 1,135-token protocol, so the remaining variable was thought to be the context length and the step was predicted affine in it",
+      "attempts": [
+        {
+          "action": "measured the curve in one process at fixed configuration (no-copy bind, 4,096 slots, 24 tokens): 14, then 1,135, then 281 prompt tokens, with a repeat of the short prompt planned as the drift control",
+          "rationale": "if step is affine in the context with a ~2 ms/token slope, the 1,135-token protocol's 4 s decomposes into 1.3-1.6 s of context-free compute plus 2.2-2.5 s of attention, and the next lever is the attention path rather than the experts",
+          "predicted": {
+            "basis": "rounds 31-33 changed the expert path five ways and the wait stayed 3.1-4.1 s/token, while every sub-2 s step in the campaign ran on a 10-token prompt and every ~4 s step ran on the 1,135-token protocol; the only variable that separated them was the context length, so step should be affine in the prompt length with the slope being attention over more positions",
+            "claim": "step(10) = 1.6-1.8 s, step(300) = 2.2-2.7 s, step(1,135) = 3.7-4.1 s, slope 1.8-2.2 ms per prompt token, intercept 1.3-1.6 s, with the repeat of the short prompt inside 10% of the first; hit rate 55-75% at every length and host side 0.2-0.3 s/token",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 slope < 0.5 ms/token: the context is not the term",
+              "F2 step(1,135) <= 2.5 s: machine state, not context, is what the reader measures",
+              "F3 step(10) >= 2.5 s: the 1.25 s floor was never a floor",
+              "F4 the curve is not monotone: the instrument is confounded by drift and the round is inconclusive"
+            ],
+            "magnitude": 0.0,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the four profile lines with their prompt=...tok counts",
+              "the four decode stats lines"
+            ]
+          },
+          "observed": {
+            "delta": "0.000",
+            "measured": {
+              "carried_kpi": {
+                "round": 32,
+                "tok_s": 0.245
+              },
+              "curve": [
+                {
+                  "cached_gb": 37.0,
+                  "evictions": 0,
+                  "generated_tokens": 24,
+                  "hit_pct": 59.8,
+                  "host_per_token_s": 0.136,
+                  "point": "short_a",
+                  "prefill_ms": 178765.4,
+                  "prompt_tokens": 14,
+                  "residency_pct": 71.9,
+                  "step_ms": 5440.09,
+                  "wait_per_token_s": 5.304,
+                  "wait_s": 127.3
+                },
+                {
+                  "cached_gb": 38.0,
+                  "evictions": 0,
+                  "generated_tokens": 24,
+                  "hit_pct": 58.7,
+                  "host_per_token_s": 0.225,
+                  "point": "proto",
+                  "prefill_ms": 1690869.6,
+                  "prompt_tokens": 1135,
+                  "residency_pct": 81.0,
+                  "step_ms": 5087.18,
+                  "wait_per_token_s": 4.862,
+                  "wait_s": 116.7
+                },
+                {
+                  "cached_gb": 35.6,
+                  "evictions": 0,
+                  "generated_tokens": 24,
+                  "hit_pct": 61.3,
+                  "host_per_token_s": 0.194,
+                  "point": "mid",
+                  "prefill_ms": 1019412.3,
+                  "prompt_tokens": 281,
+                  "residency_pct": 83.9,
+                  "step_ms": 14877.44,
+                  "wait_per_token_s": 14.683,
+                  "wait_s": 352.4
+                },
+                {
+                  "note": "not reached: the driver was terminated at the 3,600 s harness limit after the mid point",
+                  "point": "short_b",
+                  "prompt_tokens": null,
+                  "step_ms": null
+                }
+              ],
+              "drift_control": "unavailable (the repeat was the fourth point)",
+              "kpi_reader_runs": 0,
+              "why_no_reader": "the round is an instrument, not an action: no code change and no KPI claim, so the KPI carries at round 32's 0.245"
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the three points are consecutive requests in ONE process with identical configuration (no-copy bind, 4,096 slots, 24 tokens), and their steps are 5.44, 5.09 and 14.88 s: the spread inside one process exceeds every effect rounds 28-33 claimed to measure",
+              "the wait tracks the step minus a constant 0.14-0.23 s host term, so the variation is entirely in the command-buffer wait, i.e. in what the GPU waited on",
+              "the mid point's prefill (1,019 s) read more of the model than the proto point's (1,691 s) did not, yet its decode waited 3x as long, so the antecedent state is not a simple function of the bytes read before it",
+              "residency rose monotonically across the three points (71.9 -> 81.0 -> 83.9%) while the step rose and fell, so the 8-probe-per-slice sampler does not track the term that decides the step",
+              "the campaign's KPI is a median of three runs in one session; this round measured a 3x swing between consecutive requests at fixed configuration, which is the first direct evidence of how large that median's own uncertainty is"
+            ],
+            "realised": [
+              "P2's host side: 0.136-0.225 s/token at every prompt length, i.e. the bind stays cheap once the copy is not used",
+              "P2's hit rate: 58.7-61.3% at 14, 281 and 1,135 prompt tokens, so the expert working set does not change with context length"
+            ],
+            "unrealised": [
+              "P1's whole shape: step(14) = 5,440.09 ms against a 1.6-1.8 s prediction and step(281) = 14,877.44 ms against 2.2-2.7 s, while step(1,135) = 5,087.18 ms sits BELOW both - the curve is not monotone (falsifier F4) and the slope between the two 5 s points is ~0",
+              "F3 fired: step at a 14-token prompt is 5.44 s, so the 1.25 s 'compute floor' measured on 4-token frames is not a floor for a 24-token request",
+              "F2 fired: step(1,135) is 5.09 s here and 4.08 s in round 32, so the same protocol measures 4-5 s with a 25% swing between sessions"
+            ],
+            "value": 0.245,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 34
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
