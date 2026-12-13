@@ -158,3 +158,5 @@
 {"ts":"2026-12-13T06:33:33Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
 {"ts":"2026-12-13T10:26:51Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"3 of 7 named claim(s) refuted by the measurement"}
 {"ts":"2026-12-13T10:26:51Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-13T14:06:55Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"2 of 5 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-13T14:06:55Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict regressed recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
