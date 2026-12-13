@@ -2733,71 +2733,77 @@
             "basis": "mincore already samples every 8th draw; if the host term is the madvise, issuing it only for non-resident slices (~12% of draws) should cut ~2.07 s to <=0.5 s per token and the median step to 2.5-3.2 s",
             "claim": "0.000 unchanged: correctness unchanged; host term <=0.5 s/token; median step 2.5-3.2 s (0.31-0.40 tok/s); every request <3600 s; residency >=85% with the gate on",
             "direction": "up",
+            "falsifiers": [
+              "P1 probe or frame changes",
+              "host term >0.5 s or median outside 2.5-3.2 s",
+              "residency <85%"
+            ],
             "magnitude": 0.31,
             "metric": "the reader's three-run median step and the decode stats' host term",
             "witnesses": [
               "reader 3 x 128 median",
               "decode stats (wait, wall, slice reads asked, residency)",
               "4-token frame"
-            ],
-            "falsifiers": [
-              "P1 probe or frame changes",
-              "host term >0.5 s or median outside 2.5-3.2 s",
-              "residency <85%"
             ]
           },
           "observed": {
             "delta": -0.039,
             "measured": {
+              "asks_pct_of_draws": [
+                10.2,
+                7.9,
+                9.1
+              ],
+              "decode_per_run": [
+                {
+                  "host_per_token_s": 3.7,
+                  "residency_pct": 88.8,
+                  "slice_reads_asked": 5016,
+                  "wait_s": 325.2,
+                  "wall_s": 798.98
+                },
+                {
+                  "host_per_token_s": 2.29,
+                  "residency_pct": 90.6,
+                  "slice_reads_asked": 3869,
+                  "wait_s": 293.0,
+                  "wall_s": 586.78
+                },
+                {
+                  "host_per_token_s": 1.99,
+                  "residency_pct": 90.0,
+                  "slice_reads_asked": 4451,
+                  "wait_s": 381.1,
+                  "wall_s": 635.3
+                }
+              ],
+              "draws": 49152,
+              "expert_cache": {
+                "cached_gb": 3.9,
+                "hit_pct": 23.8,
+                "hits": 11714,
+                "misses": 37438
+              },
+              "kpi": 0.201,
+              "prefill_s": 1850.394,
+              "previous_round29_median_ms": 4167.92,
               "reader": {
+                "median_ms": 4963.31,
                 "runs": 3,
                 "steps_ms": [
                   6242.03,
                   4584.25,
                   4963.31
                 ],
-                "median_ms": 4963.31,
                 "tok_per_s": 0.201
-              },
-              "previous_round29_median_ms": 4167.92,
-              "decode_per_run": [
-                {
-                  "wait_s": 325.2,
-                  "wall_s": 798.98,
-                  "host_per_token_s": 3.7,
-                  "slice_reads_asked": 5016,
-                  "residency_pct": 88.8
-                },
-                {
-                  "wait_s": 293.0,
-                  "wall_s": 586.78,
-                  "host_per_token_s": 2.29,
-                  "slice_reads_asked": 3869,
-                  "residency_pct": 90.6
-                },
-                {
-                  "wait_s": 381.1,
-                  "wall_s": 635.3,
-                  "host_per_token_s": 1.99,
-                  "slice_reads_asked": 4451,
-                  "residency_pct": 90.0
-                }
-              ],
-              "draws": 49152,
-              "asks_pct_of_draws": [
-                10.2,
-                7.9,
-                9.1
-              ],
-              "expert_cache": {
-                "hits": 11714,
-                "misses": 37438,
-                "hit_pct": 23.8,
-                "cached_gb": 3.9
-              },
-              "prefill_s": 1850.394,
-              "kpi": 0.201
+              }
             },
+            "observed_not_claimed": [
+              "the three measured runs' host terms vary 1.99-3.70 s/token, as wide as the difference the round tried to remove; the drive/host state swings more than the gate's effect",
+              "the cache still reports 3.9 GB live, 23.8% hits, over 49,152 draws - unchanged by the prefetch gate",
+              "the reader still re-prefilled 1850.4 s for the measured runs despite reusable=100% kvstats lines",
+              "P1's probe walk and 4-token frame were not rerun in this measurement"
+            ],
             "realised": [
               "the gate works: only 3,869-5,016 MADV_WILLNEED asks over 49,152 draws (7.9-10.2%) against round 29's unconditional 49,152",
               "P4: residency stays at 88.8-90.6%, above the 85% floor",
@@ -2806,12 +2812,6 @@
             "unrealised": [
               "P2 is falsified: the host term is 1.99-3.70 s per token, not <=0.5 s, and the median step is 4963.31 ms, outside 2.5-3.2 s; the KPI fell to 0.201 tok/s from round 29's 0.240. Removing 90% of the madvise calls did not remove the host cost, so the host term is not (only) the prefetch - it is the per-dispatch CPU work the round-24 accounting named, or the mincore sampling itself",
               "the round is a regression on the KPI: 0.240 -> 0.201 tok/s, so whatever the gate saved was smaller than the run-to-run spread (round 29's steps were 4.09-4.30 s; these are 4.58-6.24 s)"
-            ],
-            "observed_not_claimed": [
-              "the three measured runs' host terms vary 1.99-3.70 s/token, as wide as the difference the round tried to remove; the drive/host state swings more than the gate's effect",
-              "the cache still reports 3.9 GB live, 23.8% hits, over 49,152 draws - unchanged by the prefetch gate",
-              "the reader still re-prefilled 1850.4 s for the measured runs despite reusable=100% kvstats lines",
-              "P1's probe walk and 4-token frame were not rerun in this measurement"
             ],
             "verdict": "unrealised"
           },
@@ -2824,7 +2824,135 @@
           "source": "prospective",
           "scope": "domain"
         }
-
+      ]
+    },
+    {
+      "root_cause": "round 29's decomposition put 2.08 s/token of the median step on the host side, and the only new host work was the unconditional MADV_WILLNEED on every cache miss (585 calls/token, ~3.5 ms each) for slices that were 88.6% resident already, so the calls looked like the term to remove",
+      "attempts": [
+        {
+          "action": "gated the prefetch on a residency check: mincore each missing slice's 640 pages and issue MADV_WILLNEED only below 90% resident (INKLING_EXPERT_PREFETCH=0|resident|always), leaving the no-copy binding, the 384-slot cache and the per-layer command buffer untouched",
+          "rationale": "7 of every 8 prefetches asked the kernel to read pages it already held, so inspecting first should have kept the residency the reads were buying while removing ~1.8 s/token of call time",
+          "predicted": {
+            "basis": "round 29 decomposed the step for the first time: 2.08 s/token of command-buffer wait plus 2.08 s/token of host time, with 88.6% page-cache residency. The host half is the unconditional MADV_WILLNEED on every cache miss (585 calls/token at ~3.5 ms), and 7 of every 8 of those calls are issued for slices the kernel already holds, so gating them on a mincore residency check should leave just the ~12% that need a read",
+            "claim": "checking residency before the prefetch moves the host side from 2.07 s to <=0.5 s per token and the median step to 2.5-3.2 s, i.e. 0.31-0.40 tok/s; residency stays >=85%; the probe, the 1,150-row window comparison and the 4-token frame are unchanged; every request stays under 3,600 s",
+            "direction": "up",
+            "falsifiers": [
+              "F1 median step >= 3.9 s: the gate saved less than half the host term, so the cost is the madvise dispatch rather than the call",
+              "F2 the probe, the window comparison or the frame changes",
+              "F3 reader exit 3: the protocol did not finish",
+              "F4 median step <= 2.4 s: the band is refuted low",
+              "F5 residency below 70%: the gate is too aggressive and the page cache decays"
+            ],
+            "magnitude": 0.35,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the decode stats line: wait, wall, cached GB, OS-resident fraction, slice reads asked for",
+              "the reader's three step(engine) values and its last line",
+              "the probe's 12-position comparison and the 1,150-row window comparison",
+              "the 4-token frame's completion text"
+            ]
+          },
+          "observed": {
+            "delta": "-0.039",
+            "measured": {
+              "decode_counters_per_run": {
+                "advises": 5016,
+                "cmd_buffers": 158208,
+                "hit_pct": 23.8,
+                "hits": 11714,
+                "host_s": [
+                  473.8,
+                  293.8,
+                  308.0
+                ],
+                "kernels": 299520,
+                "mincore_calls_per_request": 74876,
+                "mincore_ms_each": [
+                  6.3,
+                  3.9
+                ],
+                "misses": 37438,
+                "os_resident_pct": [
+                  88.8,
+                  90.6,
+                  90.0
+                ],
+                "tokens": 128,
+                "wait_s": [
+                  325.2,
+                  293.0,
+                  302.0
+                ],
+                "wall_s": [
+                  798.98,
+                  586.78,
+                  610.0
+                ]
+              },
+              "frame_4tok": {
+                "completion": "<|message_model|><|content_thinking|>The user",
+                "step_engine_ms": 7064.33
+              },
+              "gap_x": 32.3,
+              "generated_tokens": 128,
+              "median_step_ms": 4963.31,
+              "prefill_ms": [
+                1939935.6,
+                1850393.7,
+                1970669.6
+              ],
+              "probe_12_positions": {
+                "argmax": "equal",
+                "cosine": 1.0,
+                "rel_max": 1.437e-6
+              },
+              "prompt_tokens": 1135,
+              "reader_exit": 0,
+              "steps_ms": [
+                6242.03,
+                4584.25,
+                4963.31
+              ],
+              "target_tok_s": 6.49,
+              "tok_s": 0.201,
+              "warmup_first_step_ms": 12160.18,
+              "warmup_prefill_ms": 1704400.8,
+              "window": {
+                "global_rel": 1.784e-6,
+                "global_rows": 1150,
+                "swa_rel": 1.672e-6,
+                "swa_rows": 1024
+              }
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the gate's price is the inspection, not the readahead: mincore is called twice per cache miss over the slice's 640 pages, 74,876 times per request (~585 per token), and the host side divided by those calls gives 6.3 ms in run 1 and 3.9 ms in run 2",
+              "mincore and the GPU's page faults contend for the same file mapping, so inspecting residency on the hot path competes with the very faults it is deciding about",
+              "residency is unchanged by the gate (88.8/90.6/90.0% against round 29's 88.6/89.5/88.7%), which is the point: the gate changed nothing about what is resident, only what the host did about it",
+              "routing and cache behaviour remain deterministic across runs (158,208 buffers, 299,520 kernels, 11,714 hits, 37,438 misses in all three)",
+              "the four-token frame took 130.2 s with a 101.9 s prefill, and the probe's 12-token walk 83.5 s (6.96 s/token), both consistent with a machine whose page cache is cold after three 128-token runs"
+            ],
+            "realised": [
+              "P1: the probe's twelve positions compare at the same rel values as rounds 27-29 (max 1.437e-6, cosine 1.0, argmax equal), the 1,150-row window comparison gives global 1.784e-6 and sliding 1.672e-6, and the 4-token frame returns the identical four tokens",
+              "P3: every request stayed inside 3,600 s (warm-up 1,705 s; measured runs 2,798 / 2,437 / 2,573 s)",
+              "P4: residency held at 88.8 / 90.6 / 90.0% with the gate on, i.e. >= 85% as predicted, so the page cache did not decay"
+            ],
+            "unrealised": [
+              "P2's whole chain: the host side went to 2.3-3.7 s per token instead of <= 0.5 s, the median step to 4,963.31 ms instead of 2.5-3.2 s, and the KPI to 0.201 instead of 0.31-0.40 - and it is a regression against round 29's 0.240 (falsifier F1's territory: the gate's own cost is the term it was meant to remove)",
+              "P2's premise that the 7-of-8 resident prefetches are what costs 3.5 ms each: the gate removed 93% of the prefetches (5,016 issued over 128 tokens against 585/token) and the host side barely moved, so the cost was never in the madvise"
+            ],
+            "value": 0.201,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 30
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
       ]
     }
   ]
