@@ -91,6 +91,8 @@ struct Pipeline {
     mv4t: ComputePipelineState,
     situ_t: ComputePipelineState,
     attn: ComputePipelineState,
+    attn_split: ComputePipelineState,
+    attn_merge: ComputePipelineState,
 }
 
 /// Everything a session needs that does not change per token: the model, the
@@ -134,6 +136,10 @@ pub struct Inkling2DecodeRunner {
     /// commit count falls, so the two together say whether a wall change is
     /// fewer round trips or less work.
     kernels: std::cell::Cell<usize>,
+    /// How many chunks `attn_decode` splits the visible window into.
+    /// `INKLING_ATTN_SPLIT`; 1 restores round 33's single-threadgroup-per-head
+    /// kernel and is the A/B arm.
+    attn_split: usize,
 }
 
 /// A fresh decode state: empty caches, position 0.
@@ -258,6 +264,13 @@ fn bind_slice(device: &Device, ptr: *const u8, len: usize, policy: BindPolicy) -
     }
 }
 
+/// The most rows one `attn_decode_split` threadgroup may hold, set by that
+/// kernel's `threadgroup float w[256]`. The scratch is sized to the chunk
+/// rather than to the window so that six threadgroups fit a core's 32 KB; the
+/// host must not launch a chunk past it, and falls back to `attn_decode` when
+/// `ceil(n_vis / nsplit)` would exceed it.
+const ATTN_SPLIT_CHUNK_MAX: usize = 256;
+
 /// (pages probed, pages resident) for a byte range inside the model mmap, by
 /// `mincore`-ing `samples` single pages spread over it. Walking the whole range
 /// costs 3.9-6.3 ms per 10 MB slice - round 30 paid 74,876 of those per request
@@ -343,6 +356,8 @@ impl Inkling2DecodeRunner {
             mv4t: pso("expert_matvec_iq4xs_t")?,
             situ_t: pso("situ_pair_t")?,
             attn: pso("attn_decode")?,
+            attn_split: pso("attn_decode_split")?,
+            attn_merge: pso("attn_decode_merge")?,
         };
         let shared = metal::MTLResourceOptions::StorageModeShared;
         let queue = device.new_command_queue();
@@ -526,6 +541,11 @@ impl Inkling2DecodeRunner {
             dispatch_s: std::cell::Cell::new(0.0),
             dispatches: std::cell::Cell::new(0),
             kernels: std::cell::Cell::new(0),
+            attn_split: std::env::var("INKLING_ATTN_SPLIT")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|v| *v >= 1 && *v <= 64)
+                .unwrap_or(8),
         })
     }
 
@@ -599,6 +619,55 @@ impl Inkling2DecodeRunner {
 
     fn run(&self, pso: &ComputePipelineState, setup: &dyn Fn(&metal::ComputeCommandEncoderRef), threads: usize) -> f64 {
         self.run_groups(pso, setup, (threads + 255) / 256, 256)
+    }
+
+    /// Two dependent dispatches in ONE command buffer and ONE encoder, with an
+    /// explicit `memoryBarrierWithResources` on the buffers the second reads
+    /// from the first. Two separate ENCODERS were tried first and are wrong:
+    /// over ten runs of the same fixed inputs, the split/merge pair agreed with
+    /// the single-kernel reference six times and diverged on four
+    /// (relative max 1.0063, 0.5037, 0.0070), so the second encoder was reading
+    /// partials the first had not finished writing. One command buffer keeps
+    /// the per-token round-trip count fixed, which is what round 35's P4 holds;
+    /// counts as one dispatch and two kernels, as the expert encoder already
+    /// does for its 24.
+    #[allow(clippy::too_many_arguments)]
+    fn run_chained(
+        &self,
+        pso_a: &ComputePipelineState,
+        setup_a: &dyn Fn(&metal::ComputeCommandEncoderRef),
+        groups_a: usize,
+        tg_a: usize,
+        barrier: &[&metal::ResourceRef],
+        pso_b: &ComputePipelineState,
+        setup_b: &dyn Fn(&metal::ComputeCommandEncoderRef),
+        groups_b: usize,
+        tg_b: usize,
+    ) -> f64 {
+        let cmd = self.queue.new_command_buffer();
+        let enc = cmd.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(pso_a);
+        setup_a(enc);
+        enc.dispatch_thread_groups(
+            metal::MTLSize::new(groups_a as u64, 1, 1),
+            metal::MTLSize::new(tg_a as u64, 1, 1),
+        );
+        enc.memory_barrier_with_resources(barrier);
+        enc.set_compute_pipeline_state(pso_b);
+        setup_b(enc);
+        enc.dispatch_thread_groups(
+            metal::MTLSize::new(groups_b as u64, 1, 1),
+            metal::MTLSize::new(tg_b as u64, 1, 1),
+        );
+        self.kernels.set(self.kernels.get() + 2);
+        enc.end_encoding();
+        let t0 = std::time::Instant::now();
+        cmd.commit();
+        cmd.wait_until_completed();
+        let dt = t0.elapsed().as_secs_f64();
+        self.dispatch_s.set(self.dispatch_s.get() + dt);
+        self.dispatches.set(self.dispatches.get() + 1);
+        dt
     }
 
     fn read(&self, buf: &metal::BufferRef, n: usize) -> Vec<f32> {
@@ -880,6 +949,58 @@ impl Inkling2DecodeRunner {
         let sb = f32_buf(&self.device, sink);
         let ob = self.new_f32(dq);
         let inv_sqrt_hd = 1.0f32 / (hd as f32).sqrt();
+        // Round 35: split the key dimension when the chunk fits the split
+        // kernel's 256-float scratch. `attn_decode` runs one threadgroup per
+        // head and walks all n rows inside it, so its cost is linear in the
+        // context with only 48 of 64 cores busy; `nsplit` chunks give
+        // n_head * nsplit threadgroups and an n/nsplit serial walk.
+        let nsplit = self.attn_split;
+        if nsplit > 1 && n_vis.div_ceil(nsplit) <= ATTN_SPLIT_CHUNK_MAX {
+            let slots = n_head * nsplit;
+            let pm = self.new_f32(slots);
+            let pl = self.new_f32(slots);
+            let pacc = self.new_f32(slots * hd);
+            let nsplit_u = nsplit as u32;
+            self.run_chained(
+                &self.pso.attn_split,
+                &|enc| {
+                    enc.set_buffer(0, Some(&qb), 0);
+                    enc.set_buffer(1, Some(&rb), 0);
+                    enc.set_buffer(2, Some(&kb), 0);
+                    enc.set_buffer(3, Some(&vb), 0);
+                    enc.set_buffer(4, Some(&bb), 0);
+                    enc.set_buffer(5, Some(&pm), 0);
+                    enc.set_buffer(6, Some(&pl), 0);
+                    enc.set_buffer(7, Some(&pacc), 0);
+                    enc.set_bytes(8, 4, &(n_head as u32) as *const u32 as *const _);
+                    enc.set_bytes(9, 4, &(n_kv as u32) as *const u32 as *const _);
+                    enc.set_bytes(10, 4, &(hd as u32) as *const u32 as *const _);
+                    enc.set_bytes(11, 4, &(n_rel as u32) as *const u32 as *const _);
+                    enc.set_bytes(12, 4, &(extent as u32) as *const u32 as *const _);
+                    enc.set_bytes(13, 4, &((n_vis - 1) as u32) as *const u32 as *const _);
+                    enc.set_bytes(14, 4, &0u32 as *const u32 as *const _);
+                    enc.set_bytes(15, 4, &inv_sqrt_hd as *const f32 as *const _);
+                    enc.set_bytes(16, 4, &nsplit_u as *const u32 as *const _);
+                },
+                slots,
+                hd,
+                &[&pm, &pl, &pacc],
+                &self.pso.attn_merge,
+                &|enc| {
+                    enc.set_buffer(0, Some(&pm), 0);
+                    enc.set_buffer(1, Some(&pl), 0);
+                    enc.set_buffer(2, Some(&pacc), 0);
+                    enc.set_buffer(3, Some(&sb), 0);
+                    enc.set_buffer(4, Some(&ob), 0);
+                    enc.set_bytes(5, 4, &(n_head as u32) as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &(hd as u32) as *const u32 as *const _);
+                    enc.set_bytes(7, 4, &nsplit_u as *const u32 as *const _);
+                },
+                n_head,
+                hd,
+            );
+            return self.read(&ob, dq);
+        }
         self.run_groups(
             &self.pso.attn,
             &|enc| {

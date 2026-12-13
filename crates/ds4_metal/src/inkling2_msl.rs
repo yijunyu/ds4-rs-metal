@@ -1033,4 +1033,177 @@ kernel void attn_decode(device const float* q [[buffer(0)]],
         out[(ulong)h * hd + c] = acc;
     }
 }
+
+// Flash-decoding split of `attn_decode`. One threadgroup per (head, chunk):
+// `nsplit` chunks cover the visible window, so the serial walk over n inside a
+// threadgroup shortens by `nsplit` and the grid grows from n_head to
+// n_head * nsplit threadgroups. Each chunk writes an UNNORMALISED partial -
+// its own max `pm`, the sum of exp against that max `pl`, and the weighted
+// value accumulation `pacc` - and `attn_decode_merge` folds the partials and
+// the sink with the standard log-sum-exp combine. The pair is exact against
+// `attn_decode` in exact arithmetic; only f32 reassociation differs.
+kernel void attn_decode_split(device const float* q [[buffer(0)]],
+                              device const float* rel [[buffer(1)]],
+                              device const float* kcache [[buffer(2)]],
+                              device const float* vcache [[buffer(3)]],
+                              device const float* rel_bias [[buffer(4)]],
+                              device float* pm [[buffer(5)]],
+                              device float* pl [[buffer(6)]],
+                              device float* pacc [[buffer(7)]],
+                              constant uint& n_head [[buffer(8)]],
+                              constant uint& n_kv [[buffer(9)]],
+                              constant uint& hd [[buffer(10)]],
+                              constant uint& n_rel [[buffer(11)]],
+                              constant uint& extent [[buffer(12)]],
+                              constant uint& pos [[buffer(13)]],
+                              constant uint& kmin [[buffer(14)]],
+                              constant float& inv_sqrt_hd [[buffer(15)]],
+                              constant uint& nsplit [[buffer(16)]],
+                              uint g [[threadgroup_position_in_grid]],
+                              uint lane [[thread_index_in_threadgroup]],
+                              uint tg [[threads_per_threadgroup]]) {
+    // Sized to the CHUNK, not to the window. `attn_decode` carries w[2048] so
+    // that one threadgroup can hold the whole visible set; here the point is to
+    // fit many threadgroups per core, and 2048 floats would cost 8.7 KB each
+    // and cap occupancy at three threadgroups against the 32 KB per-core
+    // threadgroup memory. 256 floats is 1.5 KB with `red`, so six fit. The
+    // host must therefore keep ceil(n/nsplit) <= ATTN_SPLIT_CHUNK_MAX; the
+    // guard below only keeps an out-of-contract launch from reading past the
+    // array, it does not make the answer right.
+    threadgroup float w[256];
+    threadgroup float red[128];
+    uint h = g / max(nsplit, 1u);
+    uint sp = g - h * max(nsplit, 1u);
+    uint n = pos - kmin + 1u;
+    uint chunk = (n + max(nsplit, 1u) - 1u) / max(nsplit, 1u);
+    if (tg > 128u || nsplit == 0u || g >= n_head * nsplit || chunk > 256u) {
+        return;
+    }
+    uint lo = sp * chunk;
+    uint hi = min(n, lo + chunk);
+    uint slot = h * nsplit + sp;
+    if (lo >= hi) {
+        // An empty chunk still has to write, or the merge reads stale memory.
+        if (lane == 0u) {
+            pm[slot] = -1e30f;
+            pl[slot] = 0.0f;
+        }
+        for (uint c = lane; c < hd; c += tg) {
+            pacc[(ulong)slot * hd + c] = 0.0f;
+        }
+        return;
+    }
+    uint m_rows = hi - lo;
+    uint kvh = h / (n_head / n_kv);
+    device const float* qv = q + (ulong)h * hd;
+    device const float* rv = rel + (ulong)h * n_rel;
+    float mx = -1e30f;
+    for (uint i = lane; i < m_rows; i += tg) {
+        uint row = lo + i;
+        uint age = pos - (kmin + row);
+        float b = 0.0f;
+        if (age < extent) {
+            float sb = 0.0f;
+            for (uint c = 0; c < n_rel; ++c) {
+                sb += rel_bias[(ulong)age * n_rel + c] * rv[c];
+            }
+            b = sb;
+        }
+        float acc = 0.0f;
+        device const float* kv = kcache + (ulong)(kmin + row) * (n_kv * hd) + (ulong)kvh * hd;
+        for (uint c = 0; c < hd; ++c) {
+            acc += qv[c] * kv[c];
+        }
+        float sc = acc * inv_sqrt_hd + b;
+        w[i] = sc;
+        mx = max(mx, sc);
+    }
+    red[lane] = mx;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint off = tg / 2u; off > 0u; off >>= 1) {
+        if (lane < off) {
+            red[lane] = max(red[lane], red[lane + off]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    // The chunk's own max, WITHOUT the sink: the sink joins once, at the merge.
+    float m = red[0];
+    // Every lane must have READ red[0] before lane 0 overwrites it with its
+    // partial sum below. A 128-lane threadgroup is four SIMD groups and only
+    // each group is lockstep, so without this barrier the group holding lane 0
+    // can run ahead and the other three read the SUM as their max. Measured:
+    // without it, 4 of 20 runs of the same fixed inputs disagreed with
+    // attn_decode (relative max up to 0.628) while the other 16 matched to
+    // 7.2e-7.
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float sm = 0.0f;
+    for (uint i = lane; i < m_rows; i += tg) {
+        w[i] = exp(w[i] - m);
+        sm += w[i];
+    }
+    red[lane] = sm;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint off = tg / 2u; off > 0u; off >>= 1) {
+        if (lane < off) {
+            red[lane] += red[lane + off];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lane == 0u) {
+        pm[slot] = m;
+        pl[slot] = red[0];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint c = lane; c < hd; c += tg) {
+        float acc = 0.0f;
+        for (uint i = 0; i < m_rows; ++i) {
+            acc += w[i] * vcache[(ulong)(kmin + lo + i) * (n_kv * hd) + (ulong)kvh * hd + c];
+        }
+        pacc[(ulong)slot * hd + c] = acc;
+    }
+}
+
+// Fold `nsplit` partials per head, with the sink logit, into the output row.
+kernel void attn_decode_merge(device const float* pm [[buffer(0)]],
+                              device const float* pl [[buffer(1)]],
+                              device const float* pacc [[buffer(2)]],
+                              device const float* sink [[buffer(3)]],
+                              device float* out [[buffer(4)]],
+                              constant uint& n_head [[buffer(5)]],
+                              constant uint& hd [[buffer(6)]],
+                              constant uint& nsplit [[buffer(7)]],
+                              uint h [[threadgroup_position_in_grid]],
+                              uint lane [[thread_index_in_threadgroup]],
+                              uint tg [[threads_per_threadgroup]]) {
+    if (h >= n_head || nsplit == 0u) {
+        return;
+    }
+    // nsplit is small (8 by default, 64 at most), so every lane repeating the
+    // fold is cheaper than a threadgroup reduction and needs no barrier.
+    float mglob = sink[h];
+    for (uint s = 0; s < nsplit; ++s) {
+        float ms = pm[h * nsplit + s];
+        if (pl[h * nsplit + s] > 0.0f) {
+            mglob = max(mglob, ms);
+        }
+    }
+    float denom = exp(sink[h] - mglob);
+    for (uint s = 0; s < nsplit; ++s) {
+        float ls = pl[h * nsplit + s];
+        if (ls > 0.0f) {
+            denom += ls * exp(pm[h * nsplit + s] - mglob);
+        }
+    }
+    float inv = 1.0f / denom;
+    for (uint c = lane; c < hd; c += tg) {
+        float acc = 0.0f;
+        for (uint s = 0; s < nsplit; ++s) {
+            uint slot = h * nsplit + s;
+            if (pl[slot] > 0.0f) {
+                acc += pacc[(ulong)slot * hd + c] * exp(pm[slot] - mglob);
+            }
+        }
+        out[(ulong)h * hd + c] = acc * inv;
+    }
+}
 "#;
