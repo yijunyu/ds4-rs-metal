@@ -2573,6 +2573,161 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the 128-token step was 94.5-96% command-buffer wait and the 384-slot no-copy cache's hits saved only a buffer registration: the expert bytes came from the OS page cache, which round 28 could not show and round 29 set out to replace with an anonymous resident cache",
+      "attempts": [
+        {
+          "action": "first implemented a resident copy cache at 64 slots/layer (3,072 slices, ~31 GB) with new_buffer_with_data, then a 12-thread mmap copy; both were refuted at the witness stage (0.17 and 0.24 GB/s against a model volume measured at 0.391/0.303 GB/s single-stream and ~0.35 GB/s aggregate over four readers), so the round kept the no-copy binding, added MADV_WILLNEED per drawn slice (INKLING_EXPERT_PREFETCH=0 disables), and added a mincore residency sample plus cached-byte and OS-resident reporting to the decode stats",
+          "rationale": "the copy cannot reach the drive, but residency is still the only lever: if the kernel is told to start the read while the layer's non-expert kernels are still on the GPU, the GPU stops faulting page by page, and the mincore sample then says how much of the drawn set the page cache actually holds",
+          "predicted": {
+            "basis": "round 28: the step is 94.5-96% command-buffer wait at 1,236 buffers/token carrying 2,340 kernels, and the 384-slot no-copy cache reports 23.8% hits but only a buffer registration is saved; the bytes are the OS page cache's. Two witness implementations of a resident copy were refuted before the KPI run: new_buffer_with_data copied 39 GB at 0.17 GB/s (12.29 s/token over 24 tokens) and a 12-thread copy reached 0.24 GB/s (10.40 s/token), against a model volume measured at 0.391/0.303 GB/s single-stream and ~0.35 GB/s aggregate over four concurrent readers (USB). So the round keeps the no-copy binding and issues MADV_WILLNEED per drawn slice, overlapping the read with the layer's non-expert kernels",
+            "claim": "prefetching each drawn expert slice moves the median step to 4.4-4.9 s and the KPI to 0.204-0.227 tok/s, because the OS already read-aheads on fault so the prefetch removes fault-by-fault stalls rather than bytes; the probe and the 8-token frame are unchanged; every request stays under 3,600 s; the mincore sample reports 55-80% page-cache residency of the drawn slices and the remaining 1.5-2.0 GB/token at 0.40 GB/s is the step's I/O floor",
+            "direction": "up",
+            "falsifiers": [
+              "F1 median step >= 4.93 s (KPI <= 0.203): prefetch is neutral, and the next lever is the 1,188 single-kernel command buffers of the non-expert path",
+              "F2 the probe or the 8-token frame changes: the binding or the readahead changed the arithmetic",
+              "F3 reader exit 3: the protocol did not finish",
+              "F4 median step <= 4.2 s: direction holds, the band is refuted low",
+              "F5 any request over 3,600 s: the prefetch's synchronous readahead stalls the host"
+            ],
+            "magnitude": 0.215,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the probe's 12-position gpu-cpu comparison against the CPU oracle",
+              "the 8-token frame's completion text and step",
+              "the reader's three step(engine) values and its last line, exit 0",
+              "the INKLING_EXPERT_STATS decode block: cmd buffers, kernels, wait seconds, hits/misses, cached GB, OS-resident fraction"
+            ]
+          },
+          "observed": {
+            "delta": "+0.037",
+            "measured": {
+              "decode_counters_per_run": {
+                "cached_gb": 3.9,
+                "cmd_buffers": 158208,
+                "hit_pct": 23.8,
+                "hits": 11714,
+                "kernels": 299520,
+                "misses": 37438,
+                "os_resident_pct": [
+                  88.6,
+                  89.5,
+                  88.7
+                ],
+                "sampled_pages": 3770637,
+                "tokens": 128,
+                "wait_s": [
+                  266.6,
+                  258.2,
+                  276.4
+                ],
+                "wall_s": [
+                  533.49,
+                  524.06,
+                  550.89
+                ]
+              },
+              "frame_4tok": {
+                "completion": "<|message_model|><|content_thinking|>The user",
+                "step_engine_ms": 13362.61
+              },
+              "gap_x": 27.0,
+              "generated_tokens": 128,
+              "median_step_ms": 4167.92,
+              "model_volume": {
+                "dd_cold_gb_s": [
+                  0.391,
+                  0.303
+                ],
+                "dd_parallel_4_aggregate_gb_s": 0.35,
+                "path": "/Volumes/Data",
+                "protocol": "USB"
+              },
+              "prefill_ms": [
+                2007485.7,
+                1662541.9,
+                1853695.6
+              ],
+              "probe_12_positions": {
+                "argmax": "equal",
+                "cosine": 1.0,
+                "rel_max": 1.437e-6,
+                "window_witness": "SIGKILL 137 under memory contention; not obtained this round"
+              },
+              "prompt_tokens": 1135,
+              "reader_exit": 0,
+              "steps_ms": [
+                4167.92,
+                4094.22,
+                4303.82
+              ],
+              "target_tok_s": 6.49,
+              "tok_s": 0.24,
+              "warmup_first_step_ms": 16259.16,
+              "warmup_prefill_ms": 2013600.2,
+              "witness_refutations_before_the_kpi_run": {
+                "parallel_copy_12threads_24tok": {
+                  "copy_gb_s": 0.24,
+                  "step_ms": 10395.81,
+                  "wait_s": 86.4,
+                  "wall_s": 249.5
+                },
+                "prefetch_pair_24tok": {
+                  "confounded_by_prefill_s": [
+                    71.5,
+                    14.5
+                  ],
+                  "off_ms": 2154.91,
+                  "on_ms": 1649.5,
+                  "residency_off": 99.0,
+                  "residency_on": 100.0
+                },
+                "serial_copy_24tok": {
+                  "copy_gb": 39,
+                  "copy_gb_s": 0.17,
+                  "misses": 3895,
+                  "slots": 3072,
+                  "step_ms": 12288.83,
+                  "wait_s": 65.7,
+                  "wall_s": 294.93
+                }
+              }
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the step's composition changed shape: command-buffer wait fell from 509.8/595.3/605.9 s to 266.6/258.2/276.4 s, i.e. from 94.5-96% of the wall to 49-50%, and the host side grew by the same ~240 s - the prefetch moves the wait from the GPU's page faults to the host's MADV_WILLNEED calls rather than deleting it",
+              "per-run pairing against round 28: 4,215.55 -> 4,167.92 (-1.1%), 4,926.54 -> 4,094.22 (-16.9%), 5,009.67 -> 4,303.82 (-14.1%); the +18% KPI is dominated by runs 2 and 3, so the mechanism's own contribution on a like-for-like pair is ~1% and the rest is system state",
+              "routing and cache behaviour are still deterministic across runs (158,208 buffers, 299,520 kernels, 11,714 hits, 37,438 misses identical in all three)",
+              "two resident-copy implementations were refuted at the witness stage before any KPI run: new_buffer_with_data copied 39 GB at 0.17 GB/s (12.29 s/token on a 24-token request) and a 12-thread copy reached 0.24 GB/s (10.40 s/token); the volume itself is USB and measures 0.391/0.303 GB/s single-stream and ~0.35 GB/s aggregate over four concurrent readers",
+              "the warm-up's single step was 16,259 ms at 35.8% residency with 0 cache hits, i.e. the first decode after the 1,135-token prefill is still drive-bound",
+              "a second, foreign KPI reader (kpi_decode_tps.py --runs 1, started 07:04 on the pre-revert copy-path binary) was holding port 8811 and the single slot; it had already reached 62,044 ms on its warm-up step and was stopped before it ran past the lease"
+            ],
+            "realised": [
+              "P1 for the 12 probe positions and the frame: rel max 1.437e-6, cosine 1.0, argmax equal at every position (the same values as rounds 27 and 28), and the 4-token frame returns the identical four tokens",
+              "P3: every request stayed inside 3,600 s (warm-up 2,030 s; measured runs 2,541 / 2,187 / 2,405 s)",
+              "P2's direction: the median step fell 4,926.54 -> 4,167.92 ms and the KPI rose 0.203 -> 0.240 tok/s (+18.2%)",
+              "the residency sample works and reports a number the campaign did not have before: 88.6-89.5% of the drawn slice pages are in the page cache at draw time"
+            ],
+            "unrealised": [
+              "P2's magnitude band: predicted 4.4-4.9 s / 0.204-0.227 tok/s; measured median 4.168 s / 0.240 - refuted LOW (falsifier F4), i.e. the prefetch bought more than 'removing fault stalls' predicted",
+              "P4's residency band: predicted 55-80%; measured 88.6-89.5% - refuted low, so the OS page cache retains nearly the whole drawn set and the remaining disk traffic is ~0.4 GB/token, not 1.5-2.0 GB",
+              "the frame's step (13,362.61 ms) is above round 28's 1,270.05 ms warm figure, but that frame was measured with a cold cache after the SIGKILLed probe, so it prices the state, not the mechanism"
+            ],
+            "value": 0.24,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 29
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+
+      ]
     }
   ]
 }

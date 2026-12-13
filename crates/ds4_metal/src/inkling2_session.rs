@@ -151,6 +151,16 @@ pub struct Inkling2DecodeSession<'r> {
     expert_hits: usize,
     expert_misses: usize,
     prefill_reads: usize,
+    /// Page-cache residency of the selected expert slices, sampled every 8th
+    /// draw: (pages sampled, pages resident). With the cache holding copies,
+    /// this says how much of the miss traffic was already in the OS cache.
+    res_pages_sampled: usize,
+    res_pages_resident: usize,
+    draws: usize,
+    /// Ask the kernel to start each drawn slice's read (MADV_WILLNEED) so the
+    /// read overlaps the layer's non-expert kernels instead of stalling the
+    /// GPU's page faults. `INKLING_EXPERT_PREFETCH=0` disables it.
+    prefetch: bool,
 }
 
 
@@ -162,6 +172,32 @@ fn f32_buf(device: &Device, v: &[f32]) -> Buffer {
             metal::MTLResourceOptions::StorageModeShared,
         )
     }
+}
+
+/// (pages covered, pages resident) for a byte range inside the model mmap.
+/// `mincore` needs a page-aligned address, so the range is rounded outwards;
+/// the answer is therefore an upper bound of at most two pages.
+fn map_resident_pages(ptr: *const u8, len: usize) -> (usize, usize) {
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    if page == 0 || len == 0 {
+        return (0, 0);
+    }
+    let start = (ptr as usize) & !(page - 1);
+    let end = (ptr as usize + len + page - 1) & !(page - 1);
+    let n = (end - start) / page;
+    let mut v = vec![0u8; n];
+    let rc = unsafe {
+        libc::mincore(
+            start as *mut libc::c_void,
+            end - start,
+            v.as_mut_ptr() as *mut libc::c_char,
+        )
+    };
+    if rc != 0 {
+        return (n, 0);
+    }
+    let resident = v.iter().filter(|b| **b & 1 != 0).count();
+    (n, resident)
 }
 
 impl Inkling2DecodeRunner {
@@ -863,6 +899,11 @@ impl<'r> Inkling2DecodeSession<'r> {
         let expert_cap = std::env::var("INKLING_EXPERT_CACHE")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
+            // Round 29's witnesses: a resident copy big enough to raise the hit
+            // rate (3,072 slices, ~31 GB) costs more than it saves, because the
+            // copy path runs at 0.17-0.24 GB/s against this volume's 0.40 GB/s
+            // and displaces the page cache that was serving ~62% of the bytes.
+            // The budget therefore stays at 384 (bindings are free here).
             .unwrap_or(384);
         Self {
             runner,
@@ -875,6 +916,10 @@ impl<'r> Inkling2DecodeSession<'r> {
             expert_hits: 0,
             expert_misses: 0,
             prefill_reads: 0,
+            res_pages_sampled: 0,
+            res_pages_resident: 0,
+            draws: 0,
+            prefetch: std::env::var("INKLING_EXPERT_PREFETCH").ok().as_deref() != Some("0"),
         }
     }
 
@@ -885,6 +930,19 @@ impl<'r> Inkling2DecodeSession<'r> {
     /// (hits, misses) of the expert-buffer cache. Exact reuse only.
     pub fn expert_stats(&self) -> (usize, usize) {
         (self.expert_hits, self.expert_misses)
+    }
+
+    /// (pages sampled, pages resident) of the selected expert slices.
+    pub fn expert_residency(&self) -> (usize, usize) {
+        (self.res_pages_sampled, self.res_pages_resident)
+    }
+
+    /// Bytes the cache currently holds as resident Metal buffers.
+    pub fn expert_cached_bytes(&self) -> usize {
+        self.expert_cache
+            .values()
+            .map(|(g, d, _, _)| (g.length() + d.length()) as usize)
+            .sum()
     }
 
     /// Expert-slice reads the layer-major prefill performed (one per selected
@@ -1432,6 +1490,17 @@ impl<'r> Inkling2DecodeSession<'r> {
             let mut keep: Vec<Buffer> = Vec::with_capacity(2 * sel.len());
             let mut outs: Vec<(Buffer, f32)> = Vec::with_capacity(sel.len());
             for &e in &sel {
+                // Residency sample before the cache lookup: what the OS page
+                // cache happened to hold for the slice we are about to draw.
+                self.draws += 1;
+                if self.draws % 8 == 0 {
+                    let (gb, _, _) = r.model.shards().raw_expert(&gu_name, e, ne)?;
+                    let (db, _, _) = r.model.shards().raw_expert(&dn_name, e, ne)?;
+                    let (n1, r1) = map_resident_pages(gb.as_ptr(), gb.len());
+                    let (n2, r2) = map_resident_pages(db.as_ptr(), db.len());
+                    self.res_pages_sampled += n1 + n2;
+                    self.res_pages_resident += r1 + r2;
+                }
                 let key = (il, e);
                 let (gub, dnb, gt, dt) = match self.expert_cache.get(&key).cloned() {
                     Some((g, dn, gt, dt)) => {
@@ -1442,6 +1511,27 @@ impl<'r> Inkling2DecodeSession<'r> {
                         self.expert_misses += 1;
                         let (gb, gt, _) = r.model.shards().raw_expert(&gu_name, e, ne)?;
                         let (db, dt, _) = r.model.shards().raw_expert(&dn_name, e, ne)?;
+                        // No-copy binding again: the copy path measured
+                        // 0.17 GB/s serial and 0.24 GB/s on 12 threads against
+                        // this volume's own 0.40 GB/s, so a resident copy costs
+                        // more than the page cache it displaces. What the copy
+                        // was buying is residency, so ask the kernel for it
+                        // instead: MADV_WILLNEED starts the read while this
+                        // layer's non-expert kernels are still on the GPU.
+                        if self.prefetch {
+                            unsafe {
+                                libc::madvise(
+                                    gb.as_ptr() as *mut libc::c_void,
+                                    gb.len(),
+                                    libc::MADV_WILLNEED,
+                                );
+                                libc::madvise(
+                                    db.as_ptr() as *mut libc::c_void,
+                                    db.len(),
+                                    libc::MADV_WILLNEED,
+                                );
+                            }
+                        }
                         let gub = unsafe {
                             r.device.new_buffer_with_bytes_no_copy(
                                 gb.as_ptr() as *const std::ffi::c_void,

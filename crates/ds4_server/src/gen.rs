@@ -1646,8 +1646,9 @@ where
         let (cmds, secs) = session.runner_dispatch_stats();
         let kernels = session.runner_kernel_count();
         let draws = (h + m - dh0 - dm0).max(1);
+        let (rs, rr) = session.expert_residency();
         eprintln!(
-            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws",
+            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages",
             cmds - dc0,
             kernels - dk0,
             secs - ds0,
@@ -1656,7 +1657,10 @@ where
             h - dh0,
             m - dm0,
             100.0 * (h - dh0) as f64 / draws as f64,
-            draws
+            draws,
+            session.expert_cached_bytes() as f64 / 1e9,
+            if rs > 0 { 100.0 * rr as f64 / rs as f64 } else { 0.0 },
+            rs
         );
     }
 
