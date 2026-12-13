@@ -3622,6 +3622,108 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 36's pin tier filled 38.0 GB correctly and served nothing, because it was a field of DecodeSession and gen.rs builds a fresh session per HTTP request; the identical 5,414/3,802 counters across two requests were the proof that the tier never survived a request boundary",
+      "attempts": [
+        {
+          "action": "moved PinTier onto Inkling2DecodeRunner (one per process, borrowed by every session), keeping INKLING_EXPERT_PIN_GB and the no-copy LRU, and witnessed two identical 24-token requests on a 14-token prompt in one process",
+          "rationale": "the runner outlives requests, so a tier owned there can pay the drawn set once per process; the witness's second request is the only thing that distinguishes a real process-scoped tier from another per-request rebuild",
+          "predicted": {
+            "basis": "round 36 pinned 38.0 GB into a session-scoped tier that every request rebuilt, and its identical hit/miss counters across two requests proved the scope bug (gen.rs builds DecodeSession::new(runner) per HTTP request); round 35 had priced the expert term at 3.0-4.1 s/token of cold reads at the volume's own 0.3 GB/s",
+            "claim": "moving PinTier onto Inkling2DecodeRunner makes it process-scoped: the second 24-token request in one process reports 0 misses and 0 slice reads, unchanged pinned bytes, and a step <= 1.0 s against the first's 1.7-3.0 s; if that holds, the reader's median is 1.0-1.4 s (0.71-1.00 tok/s), runs 2-3 report 100% hits and 55-80 GB pinned, and every request stays under 3,600 s",
+            "direction": "up",
+            "falsifiers": [
+              "F1 the second request steps >= 1.5 s or still reports misses",
+              "F2 the tier cannot exceed 40 GB or the process is killed",
+              "F3 probe, window or frame changes",
+              "F4 reader exit 3 or a request over 3,600 s",
+              "F5 median <= 0.7 s"
+            ],
+            "magnitude": 3.2,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the two decode lines' hits, misses, slice reads and pinned GB",
+              "the two step(engine) values"
+            ]
+          },
+          "observed": {
+            "delta": "0.000",
+            "measured": {
+              "carried_kpi": {
+                "round": 32,
+                "tok_s": 0.245
+              },
+              "kpi_reader_runs": 0,
+              "ratio": 3.33,
+              "requests": [
+                {
+                  "hit_pct": 59.8,
+                  "hits": 5512,
+                  "host_per_token_s": 3.49,
+                  "misses": 3704,
+                  "n": 1,
+                  "pinned_gb": 37.0,
+                  "prefill_ms": 108372.0,
+                  "residency_pct": 81.4,
+                  "slice_reads": 3704,
+                  "step_ms": 6640.14,
+                  "wait_per_token_s": 3.15,
+                  "wait_s": 75.6
+                },
+                {
+                  "hit_pct": 100.0,
+                  "hits": 9216,
+                  "host_per_token_s": 0.166,
+                  "misses": 0,
+                  "n": 2,
+                  "pinned_gb": 37.0,
+                  "prefill_ms": 71714.6,
+                  "residency_pct": 93.0,
+                  "slice_reads": 0,
+                  "step_ms": 1995.05,
+                  "wait_per_token_s": 1.829,
+                  "wait_s": 43.9
+                }
+              ],
+              "why_no_reader": "the witness confirmed the mechanism but refuted the round's step band by 2x, so the reader was deferred to a round whose prediction carries the measured residual (round 38) rather than run against a band already known to be wrong",
+              "witness": {
+                "bind": "nocopy",
+                "cache_slots": 4096,
+                "generated_tokens": 24,
+                "pin_budget_gb": 80,
+                "port": 8829,
+                "prompt_tokens": 14
+              }
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "zero expert I/O and still 1.83 s/token of command-buffer wait decomposes the step further: round 35's dense probe skipped the expert command buffer entirely (0.94 s), but the pinned path still encodes and waits for 1,188 expert kernels per token, so expert COMPUTE is ~1.0 s/token on top of the dense 0.94 s - the I/O term is now zero, the kernel term is not",
+              "the second request's prefill also fell (108.4 -> 71.7 s) because the first had warmed the page cache, which is why the witness needs request 2 to mean anything",
+              "the pin path costs one hash lookup and a Buffer clone per draw and holds a RefCell borrow only around the map access, so it cannot explain the residual 1.0 s",
+              "the probe and the frame were not rerun by this record"
+            ],
+            "realised": [
+              "the scope fix works exactly as designed: the second request reports 9,216 hits, 0 misses, 0 slice reads, 37.0 GB pinned unchanged and 100.0% hit - the first time in this campaign an expert tier has survived a request boundary",
+              "the step fell 6,640.14 -> 1,995.05 ms on identical requests in one process, a 3.33x drop, with the host term falling 3.49 -> 0.166 s/token because there were no copies left to pay"
+            ],
+            "unrealised": [
+              "P1's step band: predicted <= 1.0 s, measured 1,995.05 ms, and falsifier F1 fired at its 1.5 s bound - but for the opposite reason the falsifier named: the tier did serve every draw with zero reads, so what remains is not I/O",
+              "P2's reader band (median 1.0-1.4 s, 0.71-1.00 tok/s) is not consistent with a 2.0 s step at a 14-token context and was not run"
+            ],
+            "value": 0.245,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 37
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

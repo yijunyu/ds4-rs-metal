@@ -95,6 +95,16 @@ struct Pipeline {
     attn_merge: ComputePipelineState,
 }
 
+/// Bytes of the drawn expert set materialised into anonymous Metal memory and
+/// kept for the life of the process. Round 36 put this on the session and it was
+/// rebuilt per HTTP request, paying every copy again; the runner outlives
+/// requests, so this is the only place `INKLING_EXPERT_PIN_GB` can mean "once".
+struct PinTier {
+    budget: usize,
+    bytes: usize,
+    map: std::collections::HashMap<(usize, usize), (Buffer, Buffer, GgmlType, GgmlType)>,
+}
+
 /// Everything a session needs that does not change per token: the model, the
 /// device, the compiled kernels, the quantised projections bound once per layer,
 /// and the head.
@@ -127,6 +137,9 @@ pub struct Inkling2DecodeRunner {
     /// three frame tokens + 128 generated), and every visible row is a row the
     /// kernel holds in its table.
     pub max_pos: usize,
+    /// Round 37: the expert pin tier, owned by the runner so it survives the
+    /// per-request `DecodeSession` that round 36 mistakenly scoped it to.
+    pin: std::cell::RefCell<PinTier>,
     /// Sum of command-buffer waits (seconds) over this runner's life. Each
     /// `run` commits and waits, so this is the synchronisation cost.
     dispatch_s: std::cell::Cell<f64>,
@@ -185,13 +198,6 @@ pub struct Inkling2DecodeSession<'r> {
     /// read. The token stream is garbage by construction; the step is the
     /// reading. `INKLING_EXPERT_PROBE=dense`.
     probe_dense: bool,
-    /// Round 36's second tier: bytes of the expert set to materialise into
-    /// anonymous buffers on a key's first draw and keep until the budget is
-    /// spent (`INKLING_EXPERT_PIN_GB`, default 0 = off). Beyond it the no-copy
-    /// LRU serves, so pinning is an addition, not a replacement.
-    pin_budget: usize,
-    pin_bytes: usize,
-    pinned: std::collections::HashMap<(usize, usize), (Buffer, Buffer, GgmlType, GgmlType)>,
     /// Queue to the prefetch thread; `try_send`, so a full queue drops the
     /// hint and leaves the GPU's own fault path as the fallback.
     prefetch_tx: Option<std::sync::mpsc::SyncSender<(usize, usize)>>,
@@ -561,6 +567,15 @@ impl Inkling2DecodeRunner {
             dispatches: std::cell::Cell::new(0),
             kernels: std::cell::Cell::new(0),
             site_stats: std::cell::RefCell::new(std::collections::HashMap::new()),
+            pin: std::cell::RefCell::new(PinTier {
+                budget: std::env::var("INKLING_EXPERT_PIN_GB")
+                    .ok()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|gb| (gb * 1e9) as usize)
+                    .unwrap_or(0),
+                bytes: 0,
+                map: std::collections::HashMap::new(),
+            }),
             site_stats_on: std::env::var("INKLING_SITE_STATS").as_deref() == Ok("1"),
             // Default 1 = OFF = `attn_decode`, round 33's measured path. Round
             // 35's prediction named 8 as the default; it is 1 instead because a
@@ -1254,13 +1269,6 @@ impl<'r> Inkling2DecodeSession<'r> {
             draws: 0,
             prefetch: policy,
             probe_dense: std::env::var("INKLING_EXPERT_PROBE").ok().as_deref() == Some("dense"),
-            pin_budget: std::env::var("INKLING_EXPERT_PIN_GB")
-                .ok()
-                .and_then(|v| v.parse::<f64>().ok())
-                .map(|gb| (gb * 1e9) as usize)
-                .unwrap_or(0),
-            pin_bytes: 0,
-            pinned: std::collections::HashMap::new(),
             prefetch_tx,
             advises: 0,
             bind: BindPolicy::from_env(),
@@ -1289,7 +1297,8 @@ impl<'r> Inkling2DecodeSession<'r> {
     /// Bytes the cache currently holds as resident Metal buffers.
     /// Bytes materialised into the pinned tier and the tier's budget.
     pub fn expert_pin_stats(&self) -> (usize, usize) {
-        (self.pin_bytes, self.pin_budget)
+        let tier = self.runner.pin.borrow();
+        (tier.bytes, tier.budget)
     }
 
     /// Evictions from the expert cache since the session opened.
@@ -1875,7 +1884,8 @@ impl<'r> Inkling2DecodeSession<'r> {
                     self.res_pages_resident += r1 + r2;
                 }
                 let key = (il, e);
-                let (gub, dnb, gt, dt) = match self.pinned.get(&key).cloned() {
+                let pinned = r.pin.borrow().map.get(&key).cloned();
+                let (gub, dnb, gt, dt) = match pinned {
                     Some((g, dn, gt, dt)) => {
                         self.expert_hits += 1;
                         (g, dn, gt, dt)
@@ -1940,7 +1950,8 @@ impl<'r> Inkling2DecodeSession<'r> {
                         // difference between paying ~0.87 GB/token from the
                         // volume and paying the drawn set once per process.
                         let need = gb.len() + db.len();
-                        if self.pin_budget > 0 && self.pin_bytes + need <= self.pin_budget {
+                        let mut tier = r.pin.borrow_mut();
+                        if tier.budget > 0 && tier.bytes + need <= tier.budget {
                             let pg = r.device.new_buffer_with_data(
                                 gb.as_ptr() as *const std::ffi::c_void,
                                 gb.len() as u64,
@@ -1951,8 +1962,8 @@ impl<'r> Inkling2DecodeSession<'r> {
                                 db.len() as u64,
                                 metal::MTLResourceOptions::StorageModeShared,
                             );
-                            self.pinned.insert(key, (pg.clone(), pd.clone(), gt, dt));
-                            self.pin_bytes += need;
+                            tier.map.insert(key, (pg.clone(), pd.clone(), gt, dt));
+                            tier.bytes += need;
                             (pg, pd, gt, dt)
                         } else {
                             (gub, dnb, gt, dt)
