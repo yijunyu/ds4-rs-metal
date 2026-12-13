@@ -3019,6 +3019,126 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 31's decomposition priced the stall at 8.7 ms per miss (292 misses/token, 2.53 s), and the cache held only one token's draws (384 slots), so raising the cap above the key space should have removed both the evictions and most of the stall",
+      "attempts": [
+        {
+          "action": "measured round 32's pinned-set prediction with the frozen reader (3 x 128 tokens) under INKLING_EXPERT_CACHE=4096, and the decode line now counts evictions: 4,096 slots should hold the whole key space and never evict",
+          "rationale": "round 31 attributed 2.53 s/token of the step to 292 misses at 8.7 ms per 10.5 MB slice; if that model holds, raising the cap to cover all 3,072 (layer, expert) keys removes evictions and cuts the stall with the miss count",
+          "predicted": {
+            "basis": "the keys are 32 layers x 96 experts = 3,072, so a 4,096-entry LRU never evicts; hits should rise from 23.8% to 55-85% and the stall, priced at 8.7 ms/miss, should follow the misses down",
+            "claim": "hit rate 55-70% in the first measured run and 70-85% in the next two; 90-140 misses/token; median step 2.2-2.9 s (0.35-0.45 tok/s); every request <3600 s and no evictions; residency >=80% with prefill inside 1,642-1,884 s",
+            "direction": "up",
+            "magnitude": 0.4,
+            "metric": "the reader's three-run median step and the decode stats (hits, misses, evictions, residency)",
+            "witnesses": [
+              "reader 3 x 128 median",
+              "decode stats (hits/misses/evictions/residency/wait)",
+              "4-token frame"
+            ],
+            "falsifiers": [
+              "F1 hit <40%: the overlap is concentration not recency",
+              "F2 step >=3.6 s with hit >=60%: the stall is not proportional to the miss count, so buffer creation or page-table setup dominates, not the bytes",
+              "F3 reader exit 3, allocation failure, or a request over 3,600 s",
+              "F4 hit >=90% and step <=1.9 s",
+              "F5 residency <60% and prefill >2,100 s"
+            ]
+          },
+          "observed": {
+            "delta": -0.004,
+            "measured": {
+              "reader": {
+                "runs": 3,
+                "steps_ms": [
+                  4077.27,
+                  3994.31,
+                  4349.08
+                ],
+                "median_ms": 4077.27,
+                "tok_per_s": 0.245
+              },
+              "previous_round31_median_ms": 4019.54,
+              "previous_round31_tok_s": 0.249,
+              "decode_per_run": [
+                {
+                  "hits": 38472,
+                  "misses": 10680,
+                  "hit_pct": 78.3,
+                  "cached_gb": 40.6,
+                  "evictions": 6584,
+                  "wait_s": 491.0,
+                  "wall_s": 521.89,
+                  "host_per_token_s": 0.241,
+                  "residency_pct": 89.4
+                },
+                {
+                  "hits": 37782,
+                  "misses": 11370,
+                  "hit_pct": 76.9,
+                  "cached_gb": 40.7,
+                  "evictions": 7274,
+                  "wait_s": 477.8,
+                  "wall_s": 511.27,
+                  "host_per_token_s": 0.262,
+                  "residency_pct": 90.3
+                },
+                {
+                  "hits": 38471,
+                  "misses": 10681,
+                  "hit_pct": 78.3,
+                  "cached_gb": 40.5,
+                  "evictions": 6585,
+                  "wait_s": 523.5,
+                  "wall_s": 556.68,
+                  "host_per_token_s": 0.259,
+                  "residency_pct": 87.3
+                }
+              ],
+              "misses_per_token": 83.4,
+              "warmup": {
+                "prefill_ms": 1653603.0,
+                "first_step_ms": 13574.84,
+                "residency_pct": 55.3,
+                "evictions": 0
+              },
+              "prefill_ms_per_run": [
+                1750148.3,
+                1671834.2,
+                1761833.2
+              ],
+              "kpi": 0.245
+            },
+            "realised": [
+              "the cap change did what it says: hits 76.9-78.3% (round 31: 23.8%), cached 40.5-40.7 GB and 6,584-7,274 evictions reported; misses fell to 83.4/token",
+              "P2's hit-rate clause: the measured rates are inside 55-85% and above the low end",
+              "P2's miss clause is refuted low, not high: 83.4 misses/token is below the predicted 90-140, so capacity bought more than predicted",
+              "P3's time clause: measured requests are 2,183-2,318 s (1,671.8-1,761.8 s prefill plus 511.3-556.7 s decode), inside 3,600 s",
+              "P4: residency 87.3-90.3% (floor 80%) and prefill 1,671.8-1,761.8 s (band 1,642-1,884 s)"
+            ],
+            "unrealised": [
+              "P2's step band is refuted high: median 4,077.27 ms against 2.2-2.9 s, KPI 0.245 against 0.35-0.45 - essentially flat on round 31's 0.249",
+              "P3's 'no evictions' clause is refuted: 6,584-7,274 evictions in each measured run. The key space is not 3,072: each expert contributes two slices (gate_up and down), so 6,144 keys were pinned against a 4,096-slot cap",
+              "F2 fires at its threshold: hits 78% with step 4.077 >= 3.6 s. The stall did not follow the misses - 292 misses/token in round 31 and 83 here, with the wait at 3.83-3.84 s both times - so the 8.7 ms/miss model is wrong",
+              "the bytes asked for fell ~3.5x (from ~3.1 GB/token to ~0.87 GB/token) and the wait did not move, so the volume's byte latency is not the binding term either; what remains is per-draw work (384 buffer creations per token, hit or miss) and the page-table setup the no-copy binding implies"
+            ],
+            "observed_not_claimed": [
+              "the probe and the 4-token frame were not rerun by this record",
+              "the eviction count is the instrument this round added; it is what shows the 6,144-key space, which the round's own arithmetic (3,072) missed",
+              "the step is flat within the run-to-run spread: round 31 steps 3,643-4,115 ms, round 32 steps 3,994-4,349 ms"
+            ],
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 32
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

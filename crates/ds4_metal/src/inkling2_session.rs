@@ -150,6 +150,10 @@ pub struct Inkling2DecodeSession<'r> {
     expert_cap: usize,
     expert_hits: usize,
     expert_misses: usize,
+    /// Evilitions are the difference between "the cap was too small" and
+    /// "the routing does not reuse": a run with zero evictions and a low hit
+    /// rate says the draws never recur, whatever the capacity.
+    expert_evictions: usize,
     prefill_reads: usize,
     /// Page-cache residency of the selected expert slices, sampled every 8th
     /// draw: (pages sampled, pages resident). With the cache holding copies,
@@ -965,6 +969,7 @@ impl<'r> Inkling2DecodeSession<'r> {
             expert_cap: expert_cap.max(1),
             expert_hits: 0,
             expert_misses: 0,
+            expert_evictions: 0,
             prefill_reads: 0,
             res_pages_sampled: 0,
             res_pages_resident: 0,
@@ -995,6 +1000,11 @@ impl<'r> Inkling2DecodeSession<'r> {
     }
 
     /// Bytes the cache currently holds as resident Metal buffers.
+    /// Evictions from the expert cache since the session opened.
+    pub fn expert_evictions(&self) -> usize {
+        self.expert_evictions
+    }
+
     pub fn expert_cached_bytes(&self) -> usize {
         self.expert_cache
             .values()
@@ -1626,6 +1636,7 @@ impl<'r> Inkling2DecodeSession<'r> {
                         while self.expert_order.len() >= self.expert_cap {
                             if let Some(old) = self.expert_order.pop_front() {
                                 self.expert_cache.remove(&old);
+                                self.expert_evictions += 1;
                             }
                         }
                         self.expert_cache.insert(key, (gub.clone(), dnb.clone(), gt, dt));
