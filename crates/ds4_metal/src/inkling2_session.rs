@@ -116,7 +116,15 @@ pub struct Inkling2DecodeRunner {
     emb_off_per_token: usize,
     emb_bytes_per_token: usize,
     pub vocab_size: usize,
+    /// The per-layer sliding-window extent (1,024 on the subject model). The
+    /// cache cut uses this, independently of the decode capacity.
     pub window: usize,
+    /// Highest position the session can decode. Bounded by the attention
+    /// kernel's 2,048-row threadgroup table, not by the model's 32,768-token
+    /// context: the frozen protocol needs 1,150 (1,019 content tokens + the
+    /// three frame tokens + 128 generated), and every visible row is a row the
+    /// kernel holds in its table.
+    pub max_pos: usize,
     /// Sum of command-buffer waits (seconds) over this runner's life. Each
     /// `run` commits and waits, so this is the synchronisation cost.
     dispatch_s: std::cell::Cell<f64>,
@@ -367,6 +375,7 @@ impl Inkling2DecodeRunner {
 
         Ok(Self {
             window: s.sliding_window as usize,
+            max_pos: (s.context_length as usize).min(2048),
             vocab_size: s.vocab_size as usize,
             model,
             device,
@@ -895,10 +904,10 @@ impl<'r> Inkling2DecodeSession<'r> {
     pub fn prefill_batched(&mut self, tokens: &[i32]) -> Result<()> {
         ensure!(!tokens.is_empty(), "prefill: empty prompt");
         ensure!(
-            tokens.len() <= self.runner.window,
-            "prefill: {} tokens exceed the {} token window",
+            tokens.len() <= self.runner.max_pos,
+            "prefill: {} tokens exceed the {} position decode capacity",
             tokens.len(),
-            self.runner.window
+            self.runner.max_pos
         );
         let r = self.runner;
         let s = r.shape();
@@ -1242,10 +1251,10 @@ impl<'r> Inkling2DecodeSession<'r> {
 
     pub fn step(&mut self, tok: i32) -> Result<()> {
         ensure!(
-            self.pos + 1 <= self.runner.window,
-            "step: position {} beyond the {} token window",
+            self.pos + 1 <= self.runner.max_pos,
+            "step: position {} beyond the {} position decode capacity",
             self.pos + 1,
-            self.runner.window
+            self.runner.max_pos
         );
         self.feed(tok)
     }

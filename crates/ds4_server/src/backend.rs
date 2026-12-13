@@ -147,9 +147,10 @@ impl AnyRunner {
                 Some("inkling2") => {
                     let r = ds4_metal::inkling2_session::Inkling2DecodeRunner::open(path)?;
                     eprintln!(
-                        "ds4-server: inkling2 served session — {} layers, window {}, vocab {}",
+                        "ds4-server: inkling2 served session — {} layers, window {}, decode capacity {}, vocab {}",
                         r.n_layer(),
                         r.window,
+                        r.max_pos,
                         r.vocab_size
                     );
                     return Ok(AnyRunner::Inkling(r));

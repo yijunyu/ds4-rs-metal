@@ -1532,12 +1532,12 @@ where
     let profile = std::env::var("DS4_SERVER_PROFILE").ok().as_deref() == Some("1");
     let (mut t_step, mut t_sample, mut t_emit) = (0u128, 0u128, 0u128);
 
-    let window = runner.window;
+    let max_pos = runner.max_pos;
     let need = prompt_tokens.saturating_add(req.max_tokens as usize);
-    if need > window {
+    if need > max_pos {
         return emit(GenEvent::Error(format!(
             "prompt is {prompt_tokens} tokens and the request asks for {} more, beyond this \
-             engine's {window}-token decode window",
+             engine's {max_pos}-position decode capacity",
             req.max_tokens
         )));
     }

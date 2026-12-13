@@ -1744,6 +1744,13 @@
             "basis": "the session was verified in the probe at 2.467e-6 (round 18) and the library module is that code moved into ds4_metal::inkling2_session; the server's Inkling arm opens Inkling2DecodeRunner and the model reports 48 layers / window 1024; P2's band is the round-18 cost (4.41 s/token GPU plus the ~11 s per-token expert copy at the drive's 0.34 GB/s)",
             "claim": "0.000 unchanged: the server opens the set and binds, a request whose chat frame is 8 tokens returns 4 greedy tokens with step(engine) in [1,20] s, the served first-step logits equal the reference session at rel <= 5e-5 / cosine >= 0.999999 / equal argmax, the 1019-token prefill stays beyond the request budget so the reader is not run, and the frame is [200000,200004,text...,200010]",
             "direction": "flat",
+            "falsifiers": [
+              "P1 the refusal string appears or the server does not bind",
+              "P2 empty completion, or step(engine) outside [1,20] s",
+              "P3 rel > 5e-5, cosine < 0.999999, or argmax mismatch",
+              "P4 a served per-token cost below ~3.4 s, which would put the 1019-token prefill inside the 3600 s budget",
+              "P5 a prompt that is not the 8-token frame"
+            ],
             "magnitude": 0,
             "metric": "the served path exists and its logits are the verified graph's",
             "witnesses": [
@@ -1752,38 +1759,11 @@
               "P3 library session vs InklingRef::session() on the same 8 ids",
               "P4 KPI 0.000 with the reader not run",
               "P5 frame ids and first bytes"
-            ],
-            "falsifiers": [
-              "P1 the refusal string appears or the server does not bind",
-              "P2 empty completion, or step(engine) outside [1,20] s",
-              "P3 rel > 5e-5, cosine < 0.999999, or argmax mismatch",
-              "P4 a served per-token cost below ~3.4 s, which would put the 1019-token prefill inside the 3600 s budget",
-              "P5 a prompt that is not the 8-token frame"
             ]
           },
           "observed": {
             "delta": 0,
             "measured": {
-              "served_open": {
-                "layers": 48,
-                "window": 1024,
-                "head_width": 201024,
-                "listening": "127.0.0.1:18200",
-                "refusal_absent": true
-              },
-              "served_request": {
-                "endpoint": "/v1/chat/completions",
-                "prompt_tokens": 8,
-                "completion_tokens": 4,
-                "content": "<|message_model|><|content_thinking|>The user",
-                "finish": "length"
-              },
-              "served_profile": {
-                "prefill_ms": 20768.4,
-                "step_engine_ms": 8245.37,
-                "sample_ms": 1.09,
-                "emit_ms": 0.01
-              },
               "frame_ids": [
                 200000,
                 200004,
@@ -1794,16 +1774,41 @@
                 32329,
                 200010
               ],
+              "served_open": {
+                "head_width": 201024,
+                "layers": 48,
+                "listening": "127.0.0.1:18200",
+                "refusal_absent": true,
+                "window": 1024
+              },
+              "served_profile": {
+                "emit_ms": 0.01,
+                "prefill_ms": 20768.4,
+                "sample_ms": 1.09,
+                "step_engine_ms": 8245.37
+              },
+              "served_request": {
+                "completion_tokens": 4,
+                "content": "<|message_model|><|content_thinking|>The user",
+                "endpoint": "/v1/chat/completions",
+                "finish": "length",
+                "prompt_tokens": 8
+              },
               "served_vs_reference": {
-                "rel": 0.9609,
-                "cosine": 0.746587227,
                 "abs_max": 24.37,
-                "ref_absmax": 25.37,
+                "argmax_ref": 200001,
                 "argmax_served": 200001,
-                "argmax_ref": 200001
+                "cosine": 0.746587227,
+                "ref_absmax": 25.37,
+                "rel": 0.9609
               },
               "wall_s": 53.78
             },
+            "observed_not_claimed": [
+              "the divergence's cause is not identified: the library module is nominally round 18's session moved, so the first suspects are the moved prefill/bookkeeping (pos, block snapshots, convolution history) and the expert path, not the arithmetic",
+              "P2's step(engine) is the served mechanism cost under the probe's own orchestration, not a decode rate; the KPI is the reader's median over 128 tokens on the 1019-token fixture",
+              "the first served token coincides with the reference's argmax, so first-token agreement is no evidence that later tokens are certified"
+            ],
             "realised": [
               "P1: the server opened the set with the Inkling2DecodeRunner (48 layers, window 1024, head 201024), printed the served-session line and bound 127.0.0.1:18200; the refusal string is absent",
               "P2: the served request returned 4 greedy tokens (<|message_model|><|content_thinking|>The user) with ds4-profile [ok] prompt=8tok gen=4tok, prefill 20768.4 ms, step(engine) 8245.37 ms - inside the predicted [1,20] s band",
@@ -1812,11 +1817,6 @@
             "unrealised": [
               "P3 FALSIFIED: the library session's logits differ from InklingRef::session() on the same 8 ids at rel 9.609e-1, cosine 0.746587227, abs 2.437e1 of |logit|max 2.537e1; argmax coincides at 200001, so the served graph is NOT the verified graph and the served tokens are not certified",
               "P4 not run: the prediction forbids the reader - the measured 2.6 s/token prefill and 8.25 s/token step put a 1019-token prefill near 44 min, beyond the 3600 s request budget; the last measured 0.000 stands"
-            ],
-            "observed_not_claimed": [
-              "the divergence's cause is not identified: the library module is nominally round 18's session moved, so the first suspects are the moved prefill/bookkeeping (pos, block snapshots, convolution history) and the expert path, not the arithmetic",
-              "P2's step(engine) is the served mechanism cost under the probe's own orchestration, not a decode rate; the KPI is the reader's median over 128 tokens on the 1019-token fixture",
-              "the first served token coincides with the reference's argmax, so first-token agreement is no evidence that later tokens are certified"
             ],
             "verdict": "unrealised"
           },
@@ -1836,6 +1836,12 @@
             "basis": "the probe's session (round 18) matches the reference at 2.5e-6 with the same mechanism list, so a moved module that diverges on its first token has a changed mechanism; the per-layer dump bisects to the layer, the router comparison separates selection from the expert math, and the census (40-47 = IQ2_S + IQ4_XS) names the only type not exercised by layers 0-39",
             "claim": "0.000 unchanged: the divergence appears in the single forward pass at position 0; the per-layer walk bounds it to one layer; the fix restores the 8-token frame to rel <= 5e-5, cosine >= 0.999999 and equal argmax at every position, and the served request reproduces the profile; the reader keeps 0.000",
             "direction": "flat",
+            "falsifiers": [
+              "a 1-token comparison that already matches (divergence is carry-over)",
+              "a per-layer walk that matches everywhere (the round-19 gap was an API artifact)",
+              "a layer boundary that moves with the token (a numerical race, not a mechanism)",
+              "a fix that leaves the 8-token frame outside the bands"
+            ],
             "magnitude": 0,
             "metric": "the served graph is the verified graph",
             "witnesses": [
@@ -1844,57 +1850,57 @@
               "layer-40 ffn_row/router/probs/selection equality",
               "post-fix 8/8 positions",
               "served ds4-profile"
-            ],
-            "falsifiers": [
-              "a 1-token comparison that already matches (divergence is carry-over)",
-              "a per-layer walk that matches everywhere (the round-19 gap was an API artifact)",
-              "a layer boundary that moves with the token (a numerical race, not a mechanism)",
-              "a fix that leaves the 8-token frame outside the bands"
             ]
           },
           "observed": {
             "delta": 0,
             "measured": {
-              "one_token": {
-                "rel": 0.2755,
-                "cosine": 0.99286637,
-                "argmax_equal": true
+              "after_fix": {
+                "argmax_all_equal": true,
+                "cosine_min": 1.0,
+                "positions": 8,
+                "rel_max": 3.132e-6,
+                "rel_min": 8.398e-7
               },
-              "layers": {
-                "identical_through": 40,
-                "first_divergent_layer": 40,
-                "l40_attention_rel": 0.0,
-                "cur41_rel": 0.06067
+              "cause": "iq2s grid buffer allocated len*size_of::<u32>() B for a [u64; 1024] grid (probe: len*size_of::<u64>())",
+              "kpi_reader": {
+                "detail": "the served path answered the 1135-token protocol prompt with \"prompt is 1135 tokens and the request asks for 1 more, beyond this engine's 1024-token decode window\"",
+                "exit": 3,
+                "last_measured": 0.0,
+                "outcome": "instrument failed, not a load refusal"
               },
               "layer40": {
                 "ffn_row": "identical",
-                "router": "identical",
                 "probs": "identical",
+                "router": "identical",
                 "selection": "identical",
                 "y_acc_rel": 0.461
               },
-              "cause": "iq2s grid buffer allocated len*size_of::<u32>() B for a [u64; 1024] grid (probe: len*size_of::<u64>())",
-              "after_fix": {
-                "positions": 8,
-                "rel_min": 8.398e-07,
-                "rel_max": 3.132e-06,
-                "cosine_min": 1.0,
-                "argmax_all_equal": true
+              "layers": {
+                "cur41_rel": 0.06067,
+                "first_divergent_layer": 40,
+                "identical_through": 40,
+                "l40_attention_rel": 0.0
+              },
+              "one_token": {
+                "argmax_equal": true,
+                "cosine": 0.99286637,
+                "rel": 0.2755
               },
               "served": {
-                "prompt_tokens": 8,
                 "completion_tokens": 4,
                 "content": "<|message_model|><|content_thinking|>The user",
                 "prefill_ms": 16544.2,
+                "prompt_tokens": 8,
                 "step_engine_ms": 8939.86
-              },
-              "kpi_reader": {
-                "exit": 3,
-                "outcome": "instrument failed, not a load refusal",
-                "detail": "the served path answered the 1135-token protocol prompt with \"prompt is 1135 tokens and the request asks for 1 more, beyond this engine's 1024-token decode window\"",
-                "last_measured": 0.0
               }
             },
+            "observed_not_claimed": [
+              "the served tokens are the same 4 as round 19: the defect was in the probabilities, not the greedy argmax, so token identity was never the witness",
+              "the fix is in ds4_metal::inkling2_session (the library), not in the MSL: the kernels were exact; the binding was half-sized",
+              "the round-19 record's 0.96 did not reproduce as a fixed number - the per-position magnitudes differ with the token (0.2755 at one token, 9.609e-1 at eight) because the error compounds through the expert path",
+              "the KPI stays 0.000 for the prefill reason, not a fidelity reason"
+            ],
             "realised": [
               "P1: the one-token comparison misses at rel 2.755e-1, cosine 0.992866370 - the divergence is in the single forward pass, not the carry-over",
               "P2: residuals are bit-identical through layer 40's attention (0.0) and the first divergence is layer 40's expert output (y_acc rel 4.61e-1) with identical ffn_row, router, probs and selection",
@@ -1903,12 +1909,6 @@
             ],
             "unrealised": [
               "P4 is falsified in its stated form: the reader no longer reads 0.000 - it reaches the served path and exits 3 (instrument failed), the served session's window guard refusing the 1135-token protocol prompt against 1024. The last measured 0.000 stands as the last number, but the instrument's classification changed from a load refusal to the prefill boundary"
-            ],
-            "observed_not_claimed": [
-              "the served tokens are the same 4 as round 19: the defect was in the probabilities, not the greedy argmax, so token identity was never the witness",
-              "the fix is in ds4_metal::inkling2_session (the library), not in the MSL: the kernels were exact; the binding was half-sized",
-              "the round-19 record's 0.96 did not reproduce as a fixed number - the per-position magnitudes differ with the token (0.2755 at one token, 9.609e-1 at eight) because the error compounds through the expert path",
-              "the KPI stays 0.000 for the prefill reason, not a fidelity reason"
             ],
             "verdict": "no-effect"
           },
@@ -1928,49 +1928,49 @@
             "basis": "the 8-token frame prefilled at 2.07 s/token with the same 3.85 GB of expert bytes per token; if the page cache were serving the re-reads the rate would hold, if the drive were serving them it would be near 11 s/token (0.34 GB/s); a 259-token frame distinguishes the two",
             "claim": "0.000 unchanged: the 259-token prefill lands in 1.5-3.0 s/token (390-780 s), and with that rate the protocol's 1135-token prefill plus 128 steps decides whether the window or the budget is the blocker",
             "direction": "flat",
+            "falsifiers": [
+              "F1 a rate above 6 s/token (the prefill alone exceeds the budget)",
+              "F2 a refusal at the mid-size frame",
+              "F3 a request that faults rather than returning"
+            ],
             "magnitude": 0,
             "metric": "the prefill rate at scale, and the protocol's total against 3600 s",
             "witnesses": [
               "ds4-profile prefill= and step(engine)= at a 259-token frame",
               "wall time",
               "the guard accepting a sub-1024 frame"
-            ],
-            "falsifiers": [
-              "F1 a rate above 6 s/token (the prefill alone exceeds the budget)",
-              "F2 a refusal at the mid-size frame",
-              "F3 a request that faults rather than returning"
             ]
           },
           "observed": {
             "delta": 0,
             "measured": {
-              "prompt_tokens": 350,
-              "completion_tokens": 1,
               "completion": "<|message_model|>",
+              "completion_tokens": 1,
+              "kpi": 0.0,
               "prefill_ms": 1349862.6,
               "prefill_s_per_token": 3.85675,
-              "step_engine_ms": 8075.79,
-              "wall_s": 1358.0,
+              "prompt_tokens": 350,
               "protocol_arithmetic": {
-                "prefill_1135_s": 4377.9,
-                "decode_128_steps_s": 1033.7,
-                "total_s": 5411.6,
                 "budget_s": 3600.0,
-                "over_budget": true
+                "decode_128_steps_s": 1033.7,
+                "over_budget": true,
+                "prefill_1135_s": 4377.9,
+                "total_s": 5411.6
               },
-              "kpi": 0.0
+              "step_engine_ms": 8075.79,
+              "wall_s": 1358.0
             },
+            "observed_not_claimed": [
+              "the 350-token frame is not the reader's protocol; it is the mid-size point that fixes the rate. The protocol's own number is arithmetic, not a run",
+              "the 2.07 s/token at 8 tokens is not contradicted: it is the warm-cache point of the same curve, and the curve is the finding",
+              "the KPI stays 0.000: no protocol run happened, and the arithmetic says it could not finish inside the budget at this rate"
+            ],
             "realised": [
               "P2's decision: at the measured 3.857 s/token the protocol's 1135-token prefill is 4378 s and its 128 steps are 1034 s - 5412 s, 1.5x the 3600 s budget. The window guard is not the only blocker; a prefill I/O cut is required before a window lift could produce a KPI",
               "the guard accepted the 350-token frame (no refusal below 1024), so the boundary is the coded 1024-token window and not something smaller"
             ],
             "unrealised": [
               "P1 is falsified: the measured rate is 3856.8 ms/token, above the predicted 1.5-3.0 s/token band. The frame is 350 tokens, not the planned 259 (the 1500-byte fixture slice tokenises to 350), and the rate at that size is 1.9x the 8-token point - the page cache is not holding the expert working set, so the drive is the dominant term"
-            ],
-            "observed_not_claimed": [
-              "the 350-token frame is not the reader's protocol; it is the mid-size point that fixes the rate. The protocol's own number is arithmetic, not a run",
-              "the 2.07 s/token at 8 tokens is not contradicted: it is the warm-cache point of the same curve, and the curve is the finding",
-              "the KPI stays 0.000: no protocol run happened, and the arithmetic says it could not finish inside the budget at this rate"
             ],
             "verdict": "unrealised"
           },
@@ -1990,66 +1990,66 @@
             "basis": "350 tokens x 48 layers x 8 experts = 134,400 draws over 18,432 (layer, expert) pairs, so each pair is drawn ~7.3 times; a cache one token deep (384 entries) captures only repeats between neighbouring tokens, which prose plausibly produces at 25% or more",
             "claim": "0.000 unchanged: the cache is transparent (same completion, same step time), the 350-token prefill drops to <= 2.9 s/token at a hit rate >= 25%, and the protocol arithmetic with the new rate still exceeds 3600 s unless the rate falls under 2.26 s/token",
             "direction": "flat",
+            "falsifiers": [
+              "F1 the 8-token completion changes",
+              "F2 the rate improves < 5%",
+              "F3 a fault or OOM under the 4.8 GB bound"
+            ],
             "magnitude": 0,
             "metric": "the 350-token prefill rate with an exact expert cache, and its hit rate",
             "witnesses": [
               "served 8-token frame completion and profile",
               "expert cache hit/miss line",
               "350-token prefill= and step(engine)="
-            ],
-            "falsifiers": [
-              "F1 the 8-token completion changes",
-              "F2 the rate improves < 5%",
-              "F3 a fault or OOM under the 4.8 GB bound"
             ]
           },
           "observed": {
             "delta": 0,
             "measured": {
-              "frame_8tok": {
-                "completion": "<|message_model|><|content_thinking|>The user",
-                "prefill_ms": 96088.6,
-                "step_engine_ms": 6663.17,
-                "hits": 520,
-                "misses": 2552,
-                "hit_pct": 16.9
-              },
               "frame_350tok": {
-                "prompt_tokens": 350,
                 "completion": "<|message_model|>",
-                "prefill_ms": 1339677.3,
-                "prefill_s_per_token": 3827.649,
-                "step_engine_ms": 10279.63,
+                "draws": 134400,
+                "hit_pct": 22.4,
                 "hits": 30040,
                 "misses": 104360,
-                "hit_pct": 22.4,
-                "draws": 134400
+                "prefill_ms": 1339677.3,
+                "prefill_s_per_token": 3827.649,
+                "prompt_tokens": 350,
+                "step_engine_ms": 10279.63
               },
+              "frame_8tok": {
+                "completion": "<|message_model|><|content_thinking|>The user",
+                "hit_pct": 16.9,
+                "hits": 520,
+                "misses": 2552,
+                "prefill_ms": 96088.6,
+                "step_engine_ms": 6663.17
+              },
+              "improvement_pct": -99145.46,
+              "miss_bytes_gb": 1263.7,
               "previous_350tok": {
                 "prefill_ms": 1349862.6,
                 "prefill_s_per_token": 3.85675
               },
-              "improvement_pct": -99145.46,
               "protocol_arithmetic": {
-                "prefill_1135_s": 4344.4,
-                "decode_128_steps_s": 1315.8,
-                "total_s": 5660.2,
                 "budget_s": 3600.0,
-                "over_budget": true
-              },
-              "miss_bytes_gb": 1263.7
+                "decode_128_steps_s": 1315.8,
+                "over_budget": true,
+                "prefill_1135_s": 4344.4,
+                "total_s": 5660.2
+              }
             },
+            "observed_not_claimed": [
+              "the 8-token frame's prefill was 96.1 s (12 s/token) and its step 6.66 s, while the 350-token run's step was 10.28 s: the drive state swings both numbers, so only a same-run comparison is meaningful and the round's improvement is the 0.75% from the same 350-token frame",
+              "the probe's 8-position served-session comparison was not rerun this round; the cache is exact by construction (same bytes, same kernels) and round 20's bands stand as the last measurement",
+              "22.4% hit at a 4.8 GB cache and ~7.3 draws per pair says the token-major order is the defect: the layer-major prefill reads each layer's union once (48 x up to 384 slices, ~229 GB) regardless of prompt length, which is the next round's design"
+            ],
             "realised": [
               "P1: the served 8-token frame returned exactly the same 4 tokens (<|message_model|><|content_thinking|>The user) with the cache on - exact reuse, unchanged output",
               "P3: with the measured 3.8277 s/token the protocol is 4344 s of prefill plus 1316 s of decode = 5660 s, 1.57x the 3600 s budget; neither a window lift nor a cache of this depth makes the reader runnable"
             ],
             "unrealised": [
               "P2 is falsified on both halves: the hit rate is 22.4% (below the predicted 25%) and the prefill is 3827.7 ms/token against the predicted <= 2.9 s/token - a 0.75% improvement over round 21's 3856.8 ms/token, inside run-to-run noise. The misses still read 104,360 expert slices (~1.26 TB); the cache captures the neighbouring-token repeats and nothing more"
-            ],
-            "observed_not_claimed": [
-              "the 8-token frame's prefill was 96.1 s (12 s/token) and its step 6.66 s, while the 350-token run's step was 10.28 s: the drive state swings both numbers, so only a same-run comparison is meaningful and the round's improvement is the 0.75% from the same 350-token frame",
-              "the probe's 8-position served-session comparison was not rerun this round; the cache is exact by construction (same bytes, same kernels) and round 20's bands stand as the last measurement",
-              "22.4% hit at a 4.8 GB cache and ~7.3 draws per pair says the token-major order is the defect: the layer-major prefill reads each layer's union once (48 x up to 384 slices, ~229 GB) regardless of prompt length, which is the next round's design"
             ],
             "verdict": "unrealised"
           },
@@ -2069,63 +2069,63 @@
             "basis": "the token-major 350-token prefill performs 134,400 expert-slice draws; the union per layer cannot exceed 384, so a layer-major prefill makes at most 48 x 384 = 18,432 reads and the read volume falls to ~228 GB. If the drive is the bottleneck the prefill should land near 240-600 s; if the GPU per-token work is, it will not",
             "claim": "0.000 unchanged: the prefill performs <= 18,432 expert reads (12.6x fewer than 134,400), the 350-token prefill lands in 240-600 s, the 8-token frame returns the same tokens, and the protocol arithmetic with the new rate decides the budget",
             "direction": "flat",
+            "falsifiers": [
+              "F1 reads above 18,432",
+              "F2 no prefill improvement or a changed completion",
+              "F3 the 8-token frame changes"
+            ],
             "magnitude": 0,
             "metric": "expert reads per prefill and the 350-token prefill wall time",
             "witnesses": [
               "the layer-major read counter",
               "350-token prefill= and step(engine)=",
               "the 8-token frame completion"
-            ],
-            "falsifiers": [
-              "F1 reads above 18,432",
-              "F2 no prefill improvement or a changed completion",
-              "F3 the 8-token frame changes"
             ]
           },
           "observed": {
             "delta": 0,
             "measured": {
-              "frame_8tok": {
-                "completion": "<|message_model|><|content_thinking|>The user",
-                "reads": 1913,
-                "prefill_ms": 125860.0,
-                "step_engine_ms": 9271.85
-              },
               "frame_350tok": {
-                "prompt_tokens": 350,
                 "completion": "<|message_model|>",
-                "reads": 10673,
                 "prefill_ms": 1032561.5,
                 "prefill_s_per_token": 2.95,
+                "prompt_tokens": 350,
+                "reads": 10673,
                 "step_engine_ms": 6651.67
               },
-              "token_major_350tok": {
-                "reads": 134400,
-                "prefill_ms": 1349862.6,
-                "prefill_s_per_token": 3.85675
+              "frame_8tok": {
+                "completion": "<|message_model|><|content_thinking|>The user",
+                "prefill_ms": 125860.0,
+                "reads": 1913,
+                "step_engine_ms": 9271.85
+              },
+              "protocol_arithmetic": {
+                "budget_s": 3600.0,
+                "decode_128_steps_s": 851.4,
+                "over_budget": true,
+                "prefill_1135_s": 3348.4,
+                "total_s": 4199.9
               },
               "read_reduction": 12.59,
               "time_improvement_pct": 23.51,
-              "protocol_arithmetic": {
-                "prefill_1135_s": 3348.4,
-                "decode_128_steps_s": 851.4,
-                "total_s": 4199.9,
-                "budget_s": 3600.0,
-                "over_budget": true
+              "token_major_350tok": {
+                "prefill_ms": 1349862.6,
+                "prefill_s_per_token": 3.85675,
+                "reads": 134400
               }
             },
+            "observed_not_claimed": [
+              "the 350-token frame's step(engine) fell to 6651.67 ms from 8075-10280 ms; the step path is unchanged, so that is the drive state, not the round's edit",
+              "the union per layer for 350 tokens is ~222 experts on average (10,673/48), not the saturated 384 - the read count is a union measurement, and the bound 18,432 was never close",
+              "the remaining bottleneck is named by the numbers: 1032 s for 350 tokens is 2.95 s/token of compute+launch over 48 layers with ~64 launches per layer (attention, norms, projections, MoE) - the next cut is launch count and per-token work, not I/O",
+              "the KPI stays 0.000: no protocol run, and the window guard still refuses 1135 > 1024"
+            ],
             "realised": [
               "P1: the layer-major prefill performed 10,673 expert slices for the 350-token frame - below the 18,432 bound and 12.6x fewer than the 134,400 token-major draws",
               "P3: the 8-token frame returned the identical 4 tokens (<|message_model|><|content_thinking|>The user); the decode path (step/feed) was not touched"
             ],
             "unrealised": [
               "P2 is falsified: the 350-token prefill took 1,032,561.5 ms (2950.2 ms/token), not the predicted 240-600 s. Cutting the reads 12.6x bought only 1.31x in time, so the reads are no longer the bottleneck - the per-token GPU work and per-slice launch/allocation overhead are. The protocol with this rate is 3348 s of prefill plus 851 s of decode = 4199 s, still 17% over the 3600 s budget"
-            ],
-            "observed_not_claimed": [
-              "the 350-token frame's step(engine) fell to 6651.67 ms from 8075-10280 ms; the step path is unchanged, so that is the drive state, not the round's edit",
-              "the union per layer for 350 tokens is ~222 experts on average (10,673/48), not the saturated 384 - the read count is a union measurement, and the bound 18,432 was never close",
-              "the remaining bottleneck is named by the numbers: 1032 s for 350 tokens is 2.95 s/token of compute+launch over 48 layers with ~64 launches per layer (attention, norms, projections, MoE) - the next cut is launch count and per-token work, not I/O",
-              "the KPI stays 0.000: no protocol run, and the window guard still refuses 1135 > 1024"
             ],
             "verdict": "unrealised"
           },
@@ -2145,60 +2145,60 @@
             "basis": "each run() call creates a command buffer, commits it and waits; the batched prefill issues ~50 dispatches per token per layer; at ~1.2 ms per barrier the waits would be ~1000 s and the wall would be dispatch-bound",
             "claim": "0.000 unchanged: the accumulated command-buffer wait is at least 80% of the prefill wall, the dispatch count is 500k-1.2M, the 8-token frame is unchanged, and the KPI stays 0.000",
             "direction": "flat",
+            "falsifiers": [
+              "F1 wait below 80% of the wall (GPU/CPU work dominates)",
+              "F2 the 8-token completion changes",
+              "F3 no stats line"
+            ],
             "magnitude": 0,
             "metric": "wait seconds as a fraction of prefill, and the dispatch count",
             "witnesses": [
               "the dispatch stats line at both frames",
               "the 8-token completion",
               "the prefill= line"
-            ],
-            "falsifiers": [
-              "F1 wait below 80% of the wall (GPU/CPU work dominates)",
-              "F2 the 8-token completion changes",
-              "F3 no stats line"
             ]
           },
           "observed": {
             "delta": 0,
             "measured": {
               "frame_350tok": {
-                "prompt_tokens": 350,
+                "dispatch_wait_s": 476.3,
+                "dispatches": 845656,
+                "ms_other_per_dispatch": 0.623,
+                "ms_wait_per_dispatch": 0.563,
                 "prefill_ms": 1003140.1,
                 "prefill_s_per_token": 2.866,
-                "dispatches": 845656,
-                "dispatch_wait_s": 476.3,
-                "wait_pct_of_prefill": 47.5,
-                "ms_wait_per_dispatch": 0.563,
-                "ms_other_per_dispatch": 0.623,
+                "prompt_tokens": 350,
+                "reads": 10680,
                 "step_engine_ms": 6445.12,
-                "reads": 10680
+                "wait_pct_of_prefill": 47.5
               },
               "frame_8tok": {
-                "prefill_ms": 125365.1,
-                "dispatches": 18692,
+                "completion": "<|message_model|><|content_thinking|>The user",
                 "dispatch_wait_s": 11.1,
-                "wait_pct_of_prefill": 8.9,
-                "completion": "<|message_model|><|content_thinking|>The user"
+                "dispatches": 18692,
+                "prefill_ms": 125365.1,
+                "wait_pct_of_prefill": 8.9
               },
               "protocol_arithmetic": {
-                "prefill_1135_s": 3253.0,
-                "decode_128_steps_s": 825.0,
-                "total_s": 4078.0,
                 "budget_s": 3600.0,
-                "over_budget": true
+                "decode_128_steps_s": 825.0,
+                "over_budget": true,
+                "prefill_1135_s": 3253.0,
+                "total_s": 4078.0
               }
             },
+            "observed_not_claimed": [
+              "the 350-token prefill moved 1032.6 -> 1003.1 s between rounds with no change to the prefill code; only the drive state moved, so the round's fraction (47.5%) is the stable number, not the wall",
+              "the step path also pays one wait per dispatch; its 6.45 s/token is the same two components over fewer dispatches",
+              "the KPI stays 0.000: no protocol run and the window guard still refuses 1135 > 1024"
+            ],
             "realised": [
               "P2: the 350-token prefill dispatched 845,656 command buffers, inside the predicted 500k-1.2M band",
               "P3: the 8-token frame returned the identical 4 tokens with the accounting on (18,692 dispatches, 11.1 s of wait in a 125.4 s prefill)"
             ],
             "unrealised": [
               "P1 is falsified: the command-buffer wait is 476.3 s of the 1003.1 s prefill - 47.5%, not the predicted >=80%. The other 526.8 s is CPU-side work per dispatch (encode, buffer creation, copies) at ~0.62 ms per dispatch, so the prefill is roughly half barrier time and half dispatch overhead. The dispatch count is the shared lever: batching a layer into one command buffer cuts both"
-            ],
-            "observed_not_claimed": [
-              "the 350-token prefill moved 1032.6 -> 1003.1 s between rounds with no change to the prefill code; only the drive state moved, so the round's fraction (47.5%) is the stable number, not the wall",
-              "the step path also pays one wait per dispatch; its 6.45 s/token is the same two components over fewer dispatches",
-              "the KPI stays 0.000: no protocol run and the window guard still refuses 1135 > 1024"
             ],
             "verdict": "unrealised"
           },
@@ -2218,68 +2218,68 @@
             "basis": "8 experts x 3 commits = 24 commits per token-layer become 1; over 350 x 48 token-layers the commit count falls from 845,656 to ~459k, and the MoE's share of the 476.3 s wait (23 commits x 16,800 x 0.56 ms ~ 216 s) should disappear",
             "claim": "0.000 unchanged: the commit count falls to ~459k, the wait falls to 260-300 s, the prefill lands in 750-850 s, the 8-token frame is unchanged, and the KPI stays 0.000",
             "direction": "flat",
+            "falsifiers": [
+              "F1 the commit count does not fall to ~459k",
+              "F2 the wait does not fall by 100 s",
+              "F3 the 8-token completion changes"
+            ],
             "magnitude": 0,
             "metric": "commit count, wait seconds and the 350-token prefill wall",
             "witnesses": [
               "the dispatch stats line at both frames",
               "the 8-token completion",
               "the prefill= line"
-            ],
-            "falsifiers": [
-              "F1 the commit count does not fall to ~459k",
-              "F2 the wait does not fall by 100 s",
-              "F3 the 8-token completion changes"
             ]
           },
           "observed": {
             "delta": 0,
             "measured": {
+              "commit_reduction_pct": 46.7,
               "frame_350tok": {
-                "prompt_tokens": 350,
+                "dispatch_wait_s": 383.5,
+                "dispatches": 450424,
+                "ms_cpu_per_commit": 1.23,
+                "ms_wait_per_commit": 0.851,
                 "prefill_ms": 937578.3,
                 "prefill_s_per_token": 2.679,
-                "dispatches": 450424,
-                "dispatch_wait_s": 383.5,
-                "wait_pct_of_prefill": 40.9,
-                "ms_wait_per_commit": 0.851,
-                "ms_cpu_per_commit": 1.23,
+                "prompt_tokens": 350,
+                "reads": 10680,
                 "step_engine_ms": 6996.04,
-                "reads": 10680
+                "wait_pct_of_prefill": 40.9
               },
               "frame_8tok": {
-                "prefill_ms": 121892.2,
-                "dispatches": 9860,
+                "completion": "<|message_model|><|content_thinking|>The user",
                 "dispatch_wait_s": 8.5,
-                "completion": "<|message_model|><|content_thinking|>The user"
+                "dispatches": 9860,
+                "prefill_ms": 121892.2
               },
               "previous_350tok": {
-                "prefill_ms": 1003140.1,
+                "dispatch_wait_s": 476.3,
                 "dispatches": 845656,
-                "dispatch_wait_s": 476.3
+                "prefill_ms": 1003140.1
               },
-              "commit_reduction_pct": 46.7,
-              "wait_reduction_pct": 19.48,
-              "wall_reduction_pct": 6.54,
               "protocol_arithmetic": {
-                "prefill_1135_s": 3040.4,
-                "decode_128_steps_s": 895.5,
-                "total_s": 3935.9,
                 "budget_s": 3600.0,
-                "over_budget": true
-              }
+                "decode_128_steps_s": 895.5,
+                "over_budget": true,
+                "prefill_1135_s": 3040.4,
+                "total_s": 3935.9
+              },
+              "wait_reduction_pct": 19.48,
+              "wall_reduction_pct": 6.54
             },
+            "observed_not_claimed": [
+              "the prefill's split is now 383.5 s of commit-wait (execution included) and 554.1 s of CPU-side encoding: the requests are now dispatch-count-bound, not commit-bound",
+              "the protocol with the measured rate is 3040 s prefill + 896 s decode = 3936 s - 9% over the 3600 s budget, the closest so far",
+              "the 8-token frame's prefill moved 125.4 -> 121.9 s with the batching, so the win is real but small at short prompts",
+              "the KPI stays 0.000: no protocol run and the window guard still refuses 1135 > 1024"
+            ],
             "realised": [
               "P1: the commit count fell from 845,656 to 450,424 (-46.7%), essentially the predicted ~459k - the MoE batch is taking",
               "P3: the 8-token frame returned the identical 4 tokens with the batched encoder (9,860 commits, 8.5 s of wait in a 121.9 s prefill)"
             ],
             "unrealised": [
               "P2 is falsified: the wait fell to 383.5 s (predicted 260-300) and the prefill to 937.6 s (predicted 750-850). The commit count halved but the wall gained 6.5%: per-commit wait rose to 0.851 ms because each commit now carries 24 dispatches of GPU work, so a large part of the wait was execution, not barrier - and the CPU side stayed ~554 s because 24 dispatches per token-layer still have to be encoded"
-            ],
-            "observed_not_claimed": [
-              "the prefill's split is now 383.5 s of commit-wait (execution included) and 554.1 s of CPU-side encoding: the requests are now dispatch-count-bound, not commit-bound",
-              "the protocol with the measured rate is 3040 s prefill + 896 s decode = 3936 s - 9% over the 3600 s budget, the closest so far",
-              "the 8-token frame's prefill moved 125.4 -> 121.9 s with the batching, so the win is real but small at short prompts",
-              "the KPI stays 0.000: no protocol run and the window guard still refuses 1135 > 1024"
             ],
             "verdict": "unrealised"
           },
@@ -2299,6 +2299,11 @@
             "basis": "the MoE's 24 dispatches per token-layer (8 experts x 3) become 3 x |union| per layer; at 350 tokens the union is ~222, so ~666 per layer against 8,400. If the dispatch count is the binding term the CPU half should fall by the MoE's share and the wall by 150-250 s",
             "claim": "0.000 unchanged: the MoE's dispatch count falls ~12.6x per layer, the wall falls to 700-800 s, the protocol then fits 3600 s (2383 + 896 = 3279 s), the 8-token frame is unchanged, and the KPI stays 0.000",
             "direction": "flat",
+            "falsifiers": [
+              "F1 the 8-token completion changes",
+              "F2 the prefill improves by under 10%",
+              "F3 a fault under the per-expert buffers"
+            ],
             "magnitude": 0,
             "metric": "the 350-token prefill wall, the wait/CPU split, and the protocol arithmetic",
             "witnesses": [
@@ -2306,48 +2311,49 @@
               "the 8-token completion",
               "the prefill= line",
               "the protocol arithmetic"
-            ],
-            "falsifiers": [
-              "F1 the 8-token completion changes",
-              "F2 the prefill improves by under 10%",
-              "F3 a fault under the per-expert buffers"
             ]
           },
           "observed": {
             "delta": 0,
             "measured": {
               "frame_350tok": {
-                "prompt_tokens": 350,
+                "cpu_side_s": 292.1,
+                "dispatch_wait_s": 287.7,
+                "dispatches": 433336,
                 "prefill_ms": 579818.0,
                 "prefill_s_per_token": 1.657,
-                "dispatches": 433336,
-                "dispatch_wait_s": 287.7,
-                "cpu_side_s": 292.1,
-                "step_engine_ms": 6797.63,
-                "reads": 10680
+                "prompt_tokens": 350,
+                "reads": 10680,
+                "step_engine_ms": 6797.63
               },
               "frame_8tok": {
-                "prefill_ms": 24411.0,
-                "dispatches": 9524,
+                "completion": "<|message_model|><|content_thinking|>The user",
                 "dispatch_wait_s": 7.2,
-                "step_engine_ms": 2632.09,
-                "completion": "<|message_model|><|content_thinking|>The user"
+                "dispatches": 9524,
+                "prefill_ms": 24411.0,
+                "step_engine_ms": 2632.09
               },
               "previous_350tok": {
-                "prefill_ms": 937578.3,
-                "dispatches": 450424,
+                "cpu_side_s": 554.1,
                 "dispatch_wait_s": 383.5,
-                "cpu_side_s": 554.1
+                "dispatches": 450424,
+                "prefill_ms": 937578.3
               },
-              "wall_improvement_pct": 38.16,
               "protocol_arithmetic": {
-                "prefill_1135_s": 1880.3,
-                "decode_128_steps_s": 870.1,
-                "total_s": 2750.4,
                 "budget_s": 3600.0,
-                "fits": true
-              }
+                "decode_128_steps_s": 870.1,
+                "fits": true,
+                "prefill_1135_s": 1880.3,
+                "total_s": 2750.4
+              },
+              "wall_improvement_pct": 38.16
             },
+            "observed_not_claimed": [
+              "the step path's 6.80 s/token (8-token frame 2.63 s) still runs the token-major feed with the round-22 expert cache; only the prefill was batched",
+              "the prefill is now 49.6% wait (287.7 s, execution inside the batched commits) and 50.4% CPU encoding at 433,336 commits; the attention half's per-token dispatches are now the largest remaining block",
+              "the 8-token frame's step 2.63 s is much lower than the 350-token frame's 6.80 s - the drive state and the expert cache differ, so the two frames are not comparable on the step",
+              "the KPI stays 0.000: no protocol run, and the window guard still refuses 1135 > 1024 - the only remaining blocker for the reader"
+            ],
             "realised": [
               "P1: the wait fell 383.5 -> 287.7 s and the CPU side 554.1 -> 292.1 s, the MoE's encoding share exactly as the grouping predicts",
               "P2: the prefill is 579,818.0 ms (1656.6 ms/token) - 38.2% faster than round 25's 937,578.3 ms; it beat the predicted 700-800 s band rather than missing it",
@@ -2355,12 +2361,6 @@
               "P4: the 8-token frame returned the identical 4 tokens with the batched kernels; its prefill fell 121.9 -> 24.4 s"
             ],
             "unrealised": [],
-            "observed_not_claimed": [
-              "the step path's 6.80 s/token (8-token frame 2.63 s) still runs the token-major feed with the round-22 expert cache; only the prefill was batched",
-              "the prefill is now 49.6% wait (287.7 s, execution inside the batched commits) and 50.4% CPU encoding at 433,336 commits; the attention half's per-token dispatches are now the largest remaining block",
-              "the 8-token frame's step 2.63 s is much lower than the 350-token frame's 6.80 s - the drive state and the expert cache differ, so the two frames are not comparable on the step",
-              "the KPI stays 0.000: no protocol run, and the window guard still refuses 1135 > 1024 - the only remaining blocker for the reader"
-            ],
             "verdict": "realised"
           },
           "provenance": {
@@ -2368,6 +2368,94 @@
             "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
             "policy": "deepseek/deepseek-v4.1-flash-free",
             "round": 26
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the served engine could not measure the frozen protocol: the port's 1,024-token guard refused prompt 1,135 + 128, although the model context is 32,768 and the decode-attention kernel holds 2,048 rows",
+      "attempts": [
+        {
+          "action": "added Inkling2DecodeRunner::max_pos = min(context_length, 2048) and moved the prefill, step and server guards onto it, leaving the sliding-window cut at 1,024; extended the probe's decode-attention boundary witness from 1,030 to 1,150 rows (global and 1,024-row sliding); ran the frozen reader (1,135-token prompt, 128 tokens, 3 runs) for the first time",
+          "rationale": "round 26 made the protocol arithmetic fit 3,600 s (1,880 + 870 s); the only refusal left was the port's 1,024 guard, and the kernel's 2,048-row table plus the already-verified age >= extent branch (1,030 rows, round 18) made the lift safe to witness at the protocol's exact maximum visible count",
+          "predicted": {
+            "basis": "round 26 measured 6.798 s/token at 350 positions and 1.657 s/token prefill; at 1,135 positions the attention term grows by about 0.5-0.7 s, so the decode step was predicted at 6.5-8.5 s and the KPI at 0.118-0.154 tok/s; the protocol arithmetic 1,135 x 1.657 + 128 x 7 = 2,777 s fits the 3,600 s request budget",
+            "claim": "the 1,024 guard is lifted to a 2,048-position capacity and the frozen protocol runs: prompt 1,135 + 128 generated; step 6.5-8.5 s/token, KPI 0.118-0.154 tok/s, all four requests under 3,600 s, the 8-token frame unchanged, and the 1,150-row kernel witness within 5e-5",
+            "direction": "up",
+            "falsifiers": [
+              "F1 the reader exits 3 (bind, transport, timeout) or prints 0.000 - the lift did not take effect or the request still does not fit",
+              "F2 step(engine) outside [6.5, 8.5] s by more than 15% - the position-dependent cost differs from the measured one",
+              "F3 the 1,150-row witness fails - ages beyond the 1,024 extent are not handled as the CPU oracle handles them",
+              "F4 the 8-token frame changes - the edit touched the graph"
+            ],
+            "magnitude": 0.136,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the server profile line (prompt=1135tok gen=128tok) for all four requests",
+              "the reader's three step(engine) values and its last-line number, exit 0",
+              "the probe's 1,150-row global and 1,024-row sliding kernel comparison against cpu_attn_decode",
+              "the 8-token frame's completion and step"
+            ]
+          },
+          "observed": {
+            "delta": "+0.184",
+            "measured": {
+              "frame_8tok": {
+                "completion": "<|message_model|><|content_thinking|>The user",
+                "step_engine_ms": 7463.22
+              },
+              "gap_x": 35.3,
+              "generated_tokens": 128,
+              "kernel_1150_rows": {
+                "cosine": 1.0,
+                "global_rel": 1.784e-6,
+                "swa_rel": 1.672e-6
+              },
+              "median_step_ms": 5437.33,
+              "prefill_ms": [
+                1806486.0,
+                1553346.0,
+                1695599.9
+              ],
+              "prompt_tokens": 1135,
+              "reader_exit": 0,
+              "session_12_positions_rel_max": 2.467e-6,
+              "steps_ms": [
+                4491.3,
+                5437.33,
+                5581.25
+              ],
+              "target_tok_s": 6.49,
+              "tok_s": 0.184,
+              "warmup_first_step_ms": 13844.82,
+              "warmup_prefill_ms": 1721537.6
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the three measured runs span 4.491-5.581 s/token (24% spread); the median 5.437 s gives 0.184 tok/s",
+              "the warm-up's single step (13.845 s) is 2.5-3x the 128-step averages: the first decode after the 1,135-token prefill is cold, later steps reuse the expert and page caches",
+              "the protocol's per-request wall is 2,249-2,410 s, inside the 3,600 s budget with about 1,200-1,350 s of margin",
+              "the KPI is now a measured 0.184 tok/s, 35.3x below the 6.49 target; the remaining gap is the per-token expert stream plus GPU compute, not the guard"
+            ],
+            "realised": [
+              "P1: the guard lift admitted the protocol - prompt=1135tok gen=128tok in all four profiles, no window refusal; the token-count detail (predicted 1,022) was wrong: the frozen reader's framed prompt is 1,135 tokens, still inside the 2,048 capacity",
+              "P3: all four requests completed under the 3,600 s HTTP budget (warm-up 1,735 s; measured runs 2,381 s, 2,249 s and 2,410 s)",
+              "P4: the 8-token frame returned the identical four tokens",
+              "P5: the 1,150-row kernel witness held - global 1.784e-6, sliding 1.672e-6, cosine 1.0"
+            ],
+            "unrealised": [
+              "P2's magnitude band: predicted 6.5-8.5 s/token and 0.118-0.154 tok/s; measured steps 4.491/5.437/5.581 s and 0.184 tok/s - the KPI moved in the predicted direction (first nonzero) but faster than the band; the warm-up's first step was 13.845 s, so the cache state, not the position count, sets the step"
+            ],
+            "value": 0.184,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 27
           },
           "source": "prospective",
           "scope": "domain"

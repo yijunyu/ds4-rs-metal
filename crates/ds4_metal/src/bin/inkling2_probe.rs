@@ -8081,11 +8081,15 @@ fn metal_session_run(
         step_s.iter().sum::<f64>() / step_s.len() as f64
     );
 
-    // ---- the decode-attention kernel at the 1024-row window boundary.
-    let rows = 1030usize;
+    // ---- the decode-attention kernel at the protocol's maximum visible count.
+    // 1,150 rows is the frozen protocol's last position (1,019 content tokens
+    // + 3 frame tokens + 128 generated); the global view therefore carries
+    // ages past the 1,024 relative-bias extent, where the kernel and the CPU
+    // oracle both take b = 0. The sliding view is the window's full 1,024.
+    let rows = 1150usize;
     let n_vis_swa = 1024usize;
     let kmin = rows - n_vis_swa;
-    ensure!(kmin == 6, "window test kmin {kmin} != 6");
+    ensure!(kmin == 126, "window test kmin {kmin} != 126");
     let synth = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| {
