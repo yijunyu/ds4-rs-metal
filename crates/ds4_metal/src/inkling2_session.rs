@@ -158,11 +158,14 @@ pub struct Inkling2DecodeSession<'r> {
     res_pages_resident: usize,
     draws: usize,
     /// When to ask the kernel to start a drawn slice's read (MADV_WILLNEED):
-    /// never, only when `mincore` says the slice is not already resident (the
-    /// default, because a slice that is resident needs no read and the call
-    /// itself costs ~3.5 ms), or always (round 29's behaviour).
-    /// `INKLING_EXPERT_PREFETCH=0|resident|always`.
+    /// never, on the calling thread (round 29), or - the default - queued to a
+    /// prefetch thread, because the call costs ~3.5 ms of issue and round 30
+    /// showed that deciding about it on the hot path costs more still.
+    /// `INKLING_EXPERT_PREFETCH=0|sync|async`.
     prefetch: PrefetchPolicy,
+    /// Queue to the prefetch thread; `try_send`, so a full queue drops the
+    /// hint and leaves the GPU's own fault path as the fallback.
+    prefetch_tx: Option<std::sync::mpsc::SyncSender<(usize, usize)>>,
     /// Slice reads asked for (MADV_WILLNEED issued), so the stats line can say
     /// what the policy actually did.
     advises: usize,
@@ -183,43 +186,46 @@ fn f32_buf(device: &Device, v: &[f32]) -> Buffer {
 #[derive(Clone, Copy, PartialEq)]
 enum PrefetchPolicy {
     Off,
-    Resident,
-    Always,
+    Sync,
+    Async,
 }
 
 impl PrefetchPolicy {
     fn from_env() -> Self {
         match std::env::var("INKLING_EXPERT_PREFETCH").ok().as_deref() {
             Some("0") => Self::Off,
-            Some("always") => Self::Always,
-            _ => Self::Resident,
+            Some("sync") => Self::Sync,
+            _ => Self::Async,
         }
     }
 }
 
-/// (pages covered, pages resident) for a byte range inside the model mmap.
-/// `mincore` needs a page-aligned address, so the range is rounded outwards;
-/// the answer is therefore an upper bound of at most two pages.
-fn map_resident_pages(ptr: *const u8, len: usize) -> (usize, usize) {
+/// (pages probed, pages resident) for a byte range inside the model mmap, by
+/// `mincore`-ing `samples` single pages spread over it. Walking the whole range
+/// costs 3.9-6.3 ms per 10 MB slice - round 30 paid 74,876 of those per request
+/// - so the instrument probes instead of scanning.
+fn sampled_resident_pages(ptr: *const u8, len: usize, samples: usize) -> (usize, usize) {
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-    if page == 0 || len == 0 {
+    if page == 0 || len < page || samples == 0 {
         return (0, 0);
     }
-    let start = (ptr as usize) & !(page - 1);
-    let end = (ptr as usize + len + page - 1) & !(page - 1);
-    let n = (end - start) / page;
-    let mut v = vec![0u8; n];
-    let rc = unsafe {
-        libc::mincore(
-            start as *mut libc::c_void,
-            end - start,
-            v.as_mut_ptr() as *mut libc::c_char,
-        )
-    };
-    if rc != 0 {
-        return (n, 0);
+    let pages = len / page;
+    let n = samples.min(pages);
+    let mut resident = 0;
+    let mut v = [0u8; 1];
+    for i in 0..n {
+        let addr = (ptr as usize + (i * pages / n) * page) & !(page - 1);
+        let rc = unsafe {
+            libc::mincore(
+                addr as *mut libc::c_void,
+                page,
+                v.as_mut_ptr() as *mut libc::c_char,
+            )
+        };
+        if rc == 0 && v[0] & 1 != 0 {
+            resident += 1;
+        }
     }
-    let resident = v.iter().filter(|b| **b & 1 != 0).count();
     (n, resident)
 }
 
@@ -919,6 +925,27 @@ impl<'r> Inkling2DecodeSession<'r> {
                 f_hist: Vec::new(),
             })
             .collect();
+        let policy = PrefetchPolicy::from_env();
+        let prefetch_tx = if policy == PrefetchPolicy::Async {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, usize)>(256);
+            std::thread::Builder::new()
+                .name("inkling2-prefetch".into())
+                .spawn(move || {
+                    while let Ok((addr, len)) = rx.recv() {
+                        unsafe {
+                            libc::madvise(
+                                addr as *mut libc::c_void,
+                                len,
+                                libc::MADV_WILLNEED,
+                            );
+                        }
+                    }
+                })
+                .ok();
+            Some(tx)
+        } else {
+            None
+        };
         let expert_cap = std::env::var("INKLING_EXPERT_CACHE")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
@@ -942,7 +969,8 @@ impl<'r> Inkling2DecodeSession<'r> {
             res_pages_sampled: 0,
             res_pages_resident: 0,
             draws: 0,
-            prefetch: PrefetchPolicy::from_env(),
+            prefetch: policy,
+            prefetch_tx,
             advises: 0,
         }
     }
@@ -1525,8 +1553,8 @@ impl<'r> Inkling2DecodeSession<'r> {
                 if self.draws % 8 == 0 {
                     let (gb, _, _) = r.model.shards().raw_expert(&gu_name, e, ne)?;
                     let (db, _, _) = r.model.shards().raw_expert(&dn_name, e, ne)?;
-                    let (n1, r1) = map_resident_pages(gb.as_ptr(), gb.len());
-                    let (n2, r2) = map_resident_pages(db.as_ptr(), db.len());
+                    let (n1, r1) = sampled_resident_pages(gb.as_ptr(), gb.len(), 8);
+                    let (n2, r2) = sampled_resident_pages(db.as_ptr(), db.len(), 8);
                     self.res_pages_sampled += n1 + n2;
                     self.res_pages_resident += r1 + r2;
                 }
@@ -1547,31 +1575,36 @@ impl<'r> Inkling2DecodeSession<'r> {
                         // was buying is residency, so ask the kernel for it
                         // instead: MADV_WILLNEED starts the read while this
                         // layer's non-expert kernels are still on the GPU.
-                        let want_read = match self.prefetch {
-                            PrefetchPolicy::Off => false,
-                            PrefetchPolicy::Always => true,
-                            // A resident slice needs no read, and MADV_WILLNEED
-                            // on 10 MB costs ~3.5 ms of host time, so ask only
-                            // when this draw is actually short of pages.
-                            PrefetchPolicy::Resident => {
-                                let (n1, r1) = map_resident_pages(gb.as_ptr(), gb.len());
-                                let (n2, r2) = map_resident_pages(db.as_ptr(), db.len());
-                                (r1 * 100 < 90 * n1.max(1)) || (r2 * 100 < 90 * n2.max(1))
+                        match self.prefetch {
+                            PrefetchPolicy::Off => {}
+                            PrefetchPolicy::Sync => {
+                                self.advises += 1;
+                                unsafe {
+                                    libc::madvise(
+                                        gb.as_ptr() as *mut libc::c_void,
+                                        gb.len(),
+                                        libc::MADV_WILLNEED,
+                                    );
+                                    libc::madvise(
+                                        db.as_ptr() as *mut libc::c_void,
+                                        db.len(),
+                                        libc::MADV_WILLNEED,
+                                    );
+                                }
                             }
-                        };
-                        if want_read {
-                            self.advises += 1;
-                            unsafe {
-                                libc::madvise(
-                                    gb.as_ptr() as *mut libc::c_void,
-                                    gb.len(),
-                                    libc::MADV_WILLNEED,
-                                );
-                                libc::madvise(
-                                    db.as_ptr() as *mut libc::c_void,
-                                    db.len(),
-                                    libc::MADV_WILLNEED,
-                                );
+                            PrefetchPolicy::Async => {
+                                let tx = self.prefetch_tx.clone();
+                                if let Some(tx) = tx {
+                                    let sent = tx
+                                        .try_send((gb.as_ptr() as usize, gb.len()))
+                                        .is_ok()
+                                        && tx
+                                            .try_send((db.as_ptr() as usize, db.len()))
+                                            .is_ok();
+                                    if sent {
+                                        self.advises += 1;
+                                    }
+                                }
                             }
                         }
                         let gub = unsafe {
