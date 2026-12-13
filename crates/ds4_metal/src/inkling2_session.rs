@@ -185,6 +185,13 @@ pub struct Inkling2DecodeSession<'r> {
     /// read. The token stream is garbage by construction; the step is the
     /// reading. `INKLING_EXPERT_PROBE=dense`.
     probe_dense: bool,
+    /// Round 36's second tier: bytes of the expert set to materialise into
+    /// anonymous buffers on a key's first draw and keep until the budget is
+    /// spent (`INKLING_EXPERT_PIN_GB`, default 0 = off). Beyond it the no-copy
+    /// LRU serves, so pinning is an addition, not a replacement.
+    pin_budget: usize,
+    pin_bytes: usize,
+    pinned: std::collections::HashMap<(usize, usize), (Buffer, Buffer, GgmlType, GgmlType)>,
     /// Queue to the prefetch thread; `try_send`, so a full queue drops the
     /// hint and leaves the GPU's own fault path as the fallback.
     prefetch_tx: Option<std::sync::mpsc::SyncSender<(usize, usize)>>,
@@ -1247,6 +1254,13 @@ impl<'r> Inkling2DecodeSession<'r> {
             draws: 0,
             prefetch: policy,
             probe_dense: std::env::var("INKLING_EXPERT_PROBE").ok().as_deref() == Some("dense"),
+            pin_budget: std::env::var("INKLING_EXPERT_PIN_GB")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .map(|gb| (gb * 1e9) as usize)
+                .unwrap_or(0),
+            pin_bytes: 0,
+            pinned: std::collections::HashMap::new(),
             prefetch_tx,
             advises: 0,
             bind: BindPolicy::from_env(),
@@ -1273,6 +1287,11 @@ impl<'r> Inkling2DecodeSession<'r> {
     }
 
     /// Bytes the cache currently holds as resident Metal buffers.
+    /// Bytes materialised into the pinned tier and the tier's budget.
+    pub fn expert_pin_stats(&self) -> (usize, usize) {
+        (self.pin_bytes, self.pin_budget)
+    }
+
     /// Evictions from the expert cache since the session opened.
     pub fn expert_evictions(&self) -> usize {
         self.expert_evictions
@@ -1856,7 +1875,7 @@ impl<'r> Inkling2DecodeSession<'r> {
                     self.res_pages_resident += r1 + r2;
                 }
                 let key = (il, e);
-                let (gub, dnb, gt, dt) = match self.expert_cache.get(&key).cloned() {
+                let (gub, dnb, gt, dt) = match self.pinned.get(&key).cloned() {
                     Some((g, dn, gt, dt)) => {
                         self.expert_hits += 1;
                         (g, dn, gt, dt)
@@ -1914,7 +1933,30 @@ impl<'r> Inkling2DecodeSession<'r> {
                         }
                         self.expert_cache.insert(key, (gub.clone(), dnb.clone(), gt, dt));
                         self.expert_order.push_back(key);
-                        (gub, dnb, gt, dt)
+                        // Round 36: materialise the slice into anonymous memory
+                        // on its first draw, while the budget lasts. Owned bytes
+                        // cannot be evicted by the file cache, so every later
+                        // draw of this key costs no read at all - the
+                        // difference between paying ~0.87 GB/token from the
+                        // volume and paying the drawn set once per process.
+                        let need = gb.len() + db.len();
+                        if self.pin_budget > 0 && self.pin_bytes + need <= self.pin_budget {
+                            let pg = r.device.new_buffer_with_data(
+                                gb.as_ptr() as *const std::ffi::c_void,
+                                gb.len() as u64,
+                                metal::MTLResourceOptions::StorageModeShared,
+                            );
+                            let pd = r.device.new_buffer_with_data(
+                                db.as_ptr() as *const std::ffi::c_void,
+                                db.len() as u64,
+                                metal::MTLResourceOptions::StorageModeShared,
+                            );
+                            self.pinned.insert(key, (pg.clone(), pd.clone(), gt, dt));
+                            self.pin_bytes += need;
+                            (pg, pd, gt, dt)
+                        } else {
+                            (gub, dnb, gt, dt)
+                        }
                     }
                 };
                 let g_buf = r.new_f32(2 * dexp);

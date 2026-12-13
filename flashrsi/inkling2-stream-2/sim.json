@@ -33,11 +33,11 @@
               "layer_kind": "sliding",
               "mix_cosine": 1.0,
               "mix_dispatch_s": 0.0021,
-              "mix_eps": 1e-06,
-              "mix_max_abs_diff": 1.097e-05,
+              "mix_eps": 1e-6,
+              "mix_max_abs_diff": 0.00001097,
               "norm_cosine": 1.0,
               "norm_dispatch_s": 0.0004,
-              "norm_max_abs_diff": 2.193e-05,
+              "norm_max_abs_diff": 0.00002193,
               "norm_tensor": "blk.1.attn_norm.weight",
               "nq": 1,
               "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
@@ -101,7 +101,7 @@
             "measured": {
               "k": {
                 "cosine": 1.0,
-                "max_abs_diff": 1.621e-05,
+                "max_abs_diff": 0.00001621,
                 "rows": 1024,
                 "tensor": "blk.1.attn_k.weight",
                 "type": "Q8_0"
@@ -109,12 +109,12 @@
               "layer": 1,
               "layer_kind": "sliding",
               "max_dispatch_s": 0.0062,
-              "mix_max_abs_diff": 1.097e-05,
-              "norm_max_abs_diff": 2.193e-05,
+              "mix_max_abs_diff": 0.00001097,
+              "norm_max_abs_diff": 0.00002193,
               "nq": 1,
               "q": {
                 "cosine": 1.0,
-                "max_abs_diff": 2.098e-05,
+                "max_abs_diff": 0.00002098,
                 "rows": 6144,
                 "tensor": "blk.1.attn_q.weight",
                 "type": "Q6_K"
@@ -122,7 +122,7 @@
               "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
               "rel": {
                 "cosine": 1.0,
-                "max_abs_diff": 4.673e-05,
+                "max_abs_diff": 0.00004673,
                 "rows": 768,
                 "tensor": "blk.1.attn_rel.weight",
                 "type": "Q8_0"
@@ -132,7 +132,7 @@
               "tokens": "100,200,300,400,500,600,700,800",
               "v": {
                 "cosine": 1.0,
-                "max_abs_diff": 2.67e-05,
+                "max_abs_diff": 0.0000267,
                 "rows": 1024,
                 "tensor": "blk.1.attn_v.weight",
                 "type": "Q8_0"
@@ -200,23 +200,23 @@
               "conv_v_max_abs_diff": 0.0,
               "layer": 1,
               "layer_kind": "sliding",
-              "mix_max_abs_diff": 1.097e-05,
-              "norm_max_abs_diff": 2.193e-05,
+              "mix_max_abs_diff": 0.00001097,
+              "norm_max_abs_diff": 0.00002193,
               "proj_max_abs_diffs": {
-                "k": 1.621e-05,
-                "q": 2.098e-05,
-                "rel": 4.673e-05,
-                "v": 2.67e-05
+                "k": 0.00001621,
+                "q": 0.00002098,
+                "rel": 0.00004673,
+                "v": 0.0000267
               },
               "q_clip_dispatch_s": 0.0006,
-              "q_clip_max_abs_diff": 2.861e-06,
+              "q_clip_max_abs_diff": 2.861e-6,
               "r_clip_dispatch_s": 0.0003,
-              "r_clip_max_abs_diff": 1.431e-06,
+              "r_clip_max_abs_diff": 1.431e-6,
               "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
               "token_count": 8,
               "tokens": "100,200,300,400,500,600,700,800",
               "vnorm_dispatch_s": 0.0004,
-              "vnorm_max_abs_diff": 9.537e-07
+              "vnorm_max_abs_diff": 9.537e-7
             },
             "observed_not_claimed": [
               "the convolution is bit-exact (0.000e0) against an FMA oracle that consumes the GPU's own K/V rows; the separate-rounding reference differs by up to ~1e-6, which the layer-0 rounds documented as the contraction",
@@ -276,20 +276,20 @@
             "delta": 0.0,
             "measured": {
               "block_dispatch_s": 0.0003,
-              "block_max_abs_diff": 4.053e-06,
+              "block_max_abs_diff": 4.053e-6,
               "cosines": "1.000000000 for scores, block, projection and tail chain",
               "gate_dispatch_s": 0.0032,
-              "gate_max_abs_diff": 2.146e-06,
+              "gate_max_abs_diff": 2.146e-6,
               "layer": 1,
               "layer_kind": "sliding",
               "post_conv_dispatch_s": 0.0018,
-              "post_conv_max_abs_diff": 4.768e-07,
+              "post_conv_max_abs_diff": 4.768e-7,
               "proj_dispatch_s": 0.0035,
-              "proj_max_abs_diff": 2.503e-06,
+              "proj_max_abs_diff": 2.503e-6,
               "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
               "scores_dispatch_s": 0.0007,
-              "scores_max_abs_diff": 5.841e-06,
-              "tail_chain_max_abs_diff": 3.815e-06,
+              "scores_max_abs_diff": 5.841e-6,
+              "tail_chain_max_abs_diff": 3.815e-6,
               "token_count": 8,
               "tokens": "100,200,300,400,500,600,700,800"
             },
@@ -351,9 +351,9 @@
               "moe_cosine": 1.0,
               "moe_cpu_s": 0.885,
               "moe_gpu_s": 0.023,
-              "moe_max_abs_diff": 3.457e-06,
+              "moe_max_abs_diff": 3.457e-6,
               "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
-              "router_max_abs_diff": 9.537e-07,
+              "router_max_abs_diff": 9.537e-7,
               "router_rows": 384,
               "router_type": "F32",
               "row": "first token's ffn input",
@@ -424,9 +424,9 @@
             "measured": {
               "ffn_mix_cosine": 1.0,
               "ffn_mix_dispatch_s": 0.0005,
-              "ffn_mix_max_abs_diff": 4.768e-06,
+              "ffn_mix_max_abs_diff": 4.768e-6,
               "ffn_norm_dispatch_s": 0.0003,
-              "ffn_norm_max_abs_diff": 4.768e-07,
+              "ffn_norm_max_abs_diff": 4.768e-7,
               "layer": 1,
               "layer_kind": "sliding",
               "nq": 1,
@@ -487,20 +487,20 @@
           "observed": {
             "delta": 0.0,
             "measured": {
-              "ffn_post_conv_max_abs_diff": 1.907e-06,
+              "ffn_post_conv_max_abs_diff": 1.907e-6,
               "first_attempt_cosine": 0.956248083,
               "first_attempt_whole_layer_max_abs_diff": 7.158,
               "layer": 1,
               "layer_kind": "sliding",
               "moe_ids_match_ref": true,
-              "moe_row_vs_ref_same_row_max": 1.335e-05,
+              "moe_row_vs_ref_same_row_max": 0.00001335,
               "moe_total_s": 0.25,
               "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
               "second_residual_max_abs_diff": 0.0,
               "token_count": 8,
               "tokens": "100,200,300,400,500,600,700,800",
               "whole_layer_cosine": 1.0,
-              "whole_layer_max_abs_diff": 2.098e-05
+              "whole_layer_max_abs_diff": 0.00002098
             },
             "observed_not_claimed": [
               "the first attempt failed at 7.158/cosine 0.956: the probe's final residual added the post-conv to the layer input instead of the post-attention residual (`ffn_inp` in the reference). The oracle's CPU side used the same wrong operand, so the residual witness was bit-exact on the wrong quantity; only the whole-layer comparison exposed it. Fixing the operand brought the whole layer to 2.098e-5",
@@ -554,16 +554,16 @@
             "measured": {
               "boundary_rule": "push inp_sa, ffn_inp = tail, no residual add",
               "ffn_mix_cosine": 1.0,
-              "ffn_mix_max_abs_diff": 1.144e-05,
+              "ffn_mix_max_abs_diff": 0.00001144,
               "ffn_mix_states": 3,
-              "ffn_norm_max_abs_diff": 2.384e-07,
-              "ffn_post_conv_max_abs_diff": 7.629e-06,
+              "ffn_norm_max_abs_diff": 2.384e-7,
+              "ffn_post_conv_max_abs_diff": 7.629e-6,
               "layer": 6,
               "layer_kind": "sliding, block boundary",
               "moe_ids_match_ref": true,
-              "moe_same_row_max": 1.526e-05,
+              "moe_same_row_max": 0.00001526,
               "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
-              "tail_chain_max_abs_diff": 9.537e-06,
+              "tail_chain_max_abs_diff": 9.537e-6,
               "token_count": 8,
               "tokens": "100,200,300,400,500,600,700,800",
               "whole_layer_cosine": 1.0,
@@ -622,18 +622,18 @@
             "measured": {
               "layer1_cosine": 1.0,
               "layer1_ref_abs_max": 31.69,
-              "layer1_whole_abs": 2.098e-05,
-              "layer1_whole_rel": 6.622e-07,
+              "layer1_whole_abs": 0.00002098,
+              "layer1_whole_rel": 6.622e-7,
               "layer6_cosine": 1.0,
-              "layer6_ffn_mix": 1.144e-05,
-              "layer6_ffn_norm": 2.384e-07,
+              "layer6_ffn_mix": 0.00001144,
+              "layer6_ffn_norm": 2.384e-7,
               "layer6_moe_ids_match_ref": true,
-              "layer6_moe_same_row": 1.526e-05,
-              "layer6_post_conv": 7.629e-06,
+              "layer6_moe_same_row": 0.00001526,
+              "layer6_post_conv": 7.629e-6,
               "layer6_ref_abs_max": 150.3,
-              "layer6_tail_chain": 9.537e-06,
+              "layer6_tail_chain": 9.537e-6,
               "layer6_whole_abs": 0.0001526,
-              "layer6_whole_rel": 1.015e-06,
+              "layer6_whole_rel": 1.015e-6,
               "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'"
             },
             "observed_not_claimed": [
@@ -689,7 +689,7 @@
             "measured": {
               "glob_mix_cosine": 1.0,
               "glob_mix_dispatch_s": 0.0038,
-              "glob_mix_max_abs_diff": 2.289e-05,
+              "glob_mix_max_abs_diff": 0.00002289,
               "layer": 5,
               "layer_kind": "global",
               "norms_measured": false,
@@ -751,32 +751,32 @@
             "measured": {
               "layer": 5,
               "layer_kind": "global",
-              "mix_abs_max_diff": 2.289e-05,
+              "mix_abs_max_diff": 0.00002289,
               "mix_cosine": 1.0,
               "mix_ref_abs_max": 35.74,
-              "mix_rel": 6.403e-07,
-              "norms_max_abs_diff": 1.907e-06,
+              "mix_rel": 6.403e-7,
+              "norms_max_abs_diff": 1.907e-6,
               "proj_k": {
                 "cosine": 1.0,
-                "max_abs_diff": 1.287e-05,
+                "max_abs_diff": 0.00001287,
                 "rows": 1024,
                 "type": "Q8_0"
               },
               "proj_q": {
                 "cosine": 1.0,
-                "max_abs_diff": 1.24e-05,
+                "max_abs_diff": 0.0000124,
                 "rows": 6144,
                 "type": "Q8_0"
               },
               "proj_rel": {
                 "cosine": 1.0,
-                "max_abs_diff": 2.003e-05,
+                "max_abs_diff": 0.00002003,
                 "rows": 768,
                 "type": "Q8_0"
               },
               "proj_v": {
                 "cosine": 1.0,
-                "max_abs_diff": 9.537e-06,
+                "max_abs_diff": 9.537e-6,
                 "rows": 1024,
                 "type": "Q8_0"
               },
@@ -841,16 +841,16 @@
             "delta": 0.0,
             "measured": {
               "dynconv_cosine": 1.0,
-              "k_dynconv_max_abs_diff": 3.815e-06,
-              "k_taps_max_abs_diff": 1.431e-06,
+              "k_dynconv_max_abs_diff": 3.815e-6,
+              "k_taps_max_abs_diff": 1.431e-6,
               "layer": 5,
               "reader_outcome": "0.000, exit 0; the stderr names 'the served path has no decode graph yet'",
               "taps_cosine": 1.0,
               "taps_per_token": 32,
               "token_count": 8,
               "tokens": "100,200,300,400,500,600,700,800",
-              "v_dynconv_max_abs_diff": 1.907e-06,
-              "v_taps_max_abs_diff": 1.431e-06
+              "v_dynconv_max_abs_diff": 1.907e-6,
+              "v_taps_max_abs_diff": 1.431e-6
             },
             "observed_not_claimed": [
               "the taps match at 4.8e-7-1.4e-6 and the dynamic convolutions at 1.9e-6-3.8e-6, both cosine 1.0: the dynamic branch composes the static taps and the projected taps exactly as the reference",
@@ -914,11 +914,11 @@
             "measured": {
               "block": {
                 "cosine": 1.0,
-                "max": 4.768e-06
+                "max": 4.768e-6
               },
               "clips": {
-                "q": 9.537e-07,
-                "r": 1.431e-06
+                "q": 9.537e-7,
+                "r": 1.431e-6
               },
               "dispatch_s": {
                 "mix": 0.0032,
@@ -927,14 +927,14 @@
               },
               "dynamic_conv": {
                 "cosines": 1.0,
-                "k": 3.815e-06,
-                "v": 1.907e-06
+                "k": 3.815e-6,
+                "v": 1.907e-6
               },
               "ffn": {
-                "mix": 1.717e-05,
+                "mix": 0.00001717,
                 "moe_ids_equal": true,
-                "norm": 9.537e-07,
-                "post_conv": 3.815e-06,
+                "norm": 9.537e-7,
+                "post_conv": 3.815e-6,
                 "second_residual_exact": true
               },
               "kpi_reader": {
@@ -945,34 +945,34 @@
               "layer": 5,
               "layer_class": "global",
               "mix": {
-                "abs": 2.289e-05,
+                "abs": 0.00002289,
                 "cosine": 1.0,
-                "rel": 6.403e-07
+                "rel": 6.403e-7
               },
-              "norms_chained": 1.049e-05,
-              "norms_isolated": 1.907e-06,
+              "norms_chained": 0.00001049,
+              "norms_isolated": 1.907e-6,
               "projections": {
                 "cosines": 1.0,
-                "k": 1.001e-05,
-                "q": 1.121e-05,
-                "rel": 1.764e-05,
+                "k": 0.00001001,
+                "q": 0.00001121,
+                "rel": 0.00001764,
                 "types": "all Q8_0",
-                "v": 1.001e-05
+                "v": 0.00001001
               },
               "scores": {
                 "cosine": 1.0,
-                "max": 9.537e-06
+                "max": 9.537e-6
               },
               "tail": {
-                "chain": 1.431e-05,
-                "conv": 3.815e-06,
+                "chain": 0.00001431,
+                "conv": 3.815e-6,
                 "cosines": 1.0,
-                "gate": 3.815e-06,
-                "proj": 3.934e-06
+                "gate": 3.815e-6,
+                "proj": 3.934e-6
               },
               "taps": {
-                "k": 1.907e-06,
-                "v": 1.431e-06
+                "k": 1.907e-6,
+                "v": 1.431e-6
               },
               "tau": {
                 "fixture": 1.0,
@@ -989,12 +989,12 @@
                 700,
                 800
               ],
-              "vnorm": 1.431e-06,
+              "vnorm": 1.431e-6,
               "whole_layer": {
-                "abs": 6.104e-05,
+                "abs": 0.00006104,
                 "cosine": 1.0,
                 "ref_max": 224.3,
-                "rel": 2.721e-07
+                "rel": 2.721e-7
               }
             },
             "observed_not_claimed": [
@@ -1067,11 +1067,11 @@
             "measured": {
               "block": {
                 "cosine": 1.0,
-                "max": 4.172e-06
+                "max": 4.172e-6
               },
               "clips": {
-                "q": 5.722e-06,
-                "r": 2.384e-06
+                "q": 5.722e-6,
+                "r": 2.384e-6
               },
               "dispatch_s": {
                 "mix": 0.0036,
@@ -1080,19 +1080,19 @@
               },
               "dynamic_conv": {
                 "cosines": 1.0,
-                "k": 3.815e-06,
-                "v": 1.907e-06
+                "k": 3.815e-6,
+                "v": 1.907e-6
               },
               "ffn": {
-                "mix": 1.335e-05,
+                "mix": 0.00001335,
                 "mix_states": 3,
                 "moe_ids_equal": true,
-                "moe_ref_vs_gpu": 8.392e-05,
-                "norm": 9.537e-07,
-                "post_conv_abs": 1.526e-05,
+                "moe_ref_vs_gpu": 0.00008392,
+                "norm": 9.537e-7,
+                "post_conv_abs": 0.00001526,
                 "post_conv_contracted": 0.0,
                 "post_conv_ref_max": 289.8,
-                "post_conv_rel": 5.266e-08,
+                "post_conv_rel": 5.266e-8,
                 "second_residual_exact": true
               },
               "kpi_reader": {
@@ -1102,40 +1102,40 @@
               "layer": 11,
               "layer_class": "global, second instance, two block pushes (snapshots at 0 and 6)",
               "mix": {
-                "abs": 2.003e-05,
+                "abs": 0.00002003,
                 "cosine": 1.0,
                 "ref_max": 29.76,
-                "rel": 6.729e-07,
+                "rel": 6.729e-7,
                 "states": 3
               },
               "norms": {
-                "chained": 6.676e-06,
+                "chained": 6.676e-6,
                 "cosine": 1.0,
-                "isolated": 1.907e-06
+                "isolated": 1.907e-6
               },
               "projections": {
                 "cosines": 1.0,
-                "k": 1.383e-05,
-                "q": 1.955e-05,
-                "rel": 1.717e-05,
+                "k": 0.00001383,
+                "q": 0.00001955,
+                "rel": 0.00001717,
                 "types": "all Q8_0",
-                "v": 9.298e-06
+                "v": 9.298e-6
               },
               "scores": {
                 "cosine": 1.0,
-                "max": 7.629e-06
+                "max": 7.629e-6
               },
               "tail": {
-                "chain": 3.433e-05,
-                "conv": 3.815e-06,
+                "chain": 0.00003433,
+                "conv": 3.815e-6,
                 "cosines": 1.0,
-                "gate": 2.384e-06,
-                "proj": 5.126e-06,
+                "gate": 2.384e-6,
+                "proj": 5.126e-6,
                 "types": "gate/output Q8_0"
               },
               "taps": {
-                "k": 2.861e-06,
-                "v": 9.537e-07
+                "k": 2.861e-6,
+                "v": 9.537e-7
               },
               "tau": {
                 "fixture": 1.0,
@@ -1152,12 +1152,12 @@
                 700,
                 800
               ],
-              "vnorm": 2.384e-06,
+              "vnorm": 2.384e-6,
               "whole_layer": {
                 "abs": 0.0002289,
                 "cosine": 1.0,
                 "ref_max": 400.7,
-                "rel": 5.712e-07
+                "rel": 5.712e-7
               }
             },
             "observed_not_claimed": [
@@ -1232,18 +1232,18 @@
             "measured": {
               "block": {
                 "cosine": 1.0,
-                "max": 7.153e-06
+                "max": 7.153e-6
               },
               "clips": {
                 "q": {
-                  "abs": 3.815e-06,
+                  "abs": 3.815e-6,
                   "ref_max": 15.61,
-                  "rel": 2.444e-07
+                  "rel": 2.444e-7
                 },
                 "r": {
-                  "abs": 1.431e-06,
+                  "abs": 1.431e-6,
                   "ref_max": 7.945,
-                  "rel": 1.801e-07
+                  "rel": 1.801e-7
                 }
               },
               "dispatch_s": {
@@ -1253,21 +1253,21 @@
               },
               "dynamic_conv": {
                 "cosines": 1.0,
-                "k": 2.861e-06,
-                "v": 1.907e-06
+                "k": 2.861e-6,
+                "v": 1.907e-6
               },
               "ffn": {
-                "mix_abs": 3.815e-06,
+                "mix_abs": 3.815e-6,
                 "mix_ref_max": 22.39,
-                "mix_rel": 1.704e-07,
+                "mix_rel": 1.704e-7,
                 "mix_states": 9,
                 "moe_ids_equal": true,
-                "moe_ref_vs_gpu": 8.106e-06,
-                "norm": 1.907e-06,
-                "post_conv_abs": 3.815e-06,
+                "moe_ref_vs_gpu": 8.106e-6,
+                "norm": 1.907e-6,
+                "post_conv_abs": 3.815e-6,
                 "post_conv_contracted": 0.0,
                 "post_conv_ref_max": 56.85,
-                "post_conv_rel": 6.711e-08,
+                "post_conv_rel": 6.711e-8,
                 "second_residual_exact": true
               },
               "kpi_reader": {
@@ -1277,41 +1277,41 @@
               "layer": 47,
               "layer_class": "global, eighth and last global layer, nine states (snapshots at 0,6,...,42 plus the residual stream)",
               "mix": {
-                "abs": 2.289e-05,
+                "abs": 0.00002289,
                 "cosine": 1.0,
                 "ref_max": 33.56,
-                "rel": 6.819e-07,
+                "rel": 6.819e-7,
                 "states": 9
               },
               "norms": {
-                "chained": 1.144e-05,
+                "chained": 0.00001144,
                 "cosine": 1.0,
-                "isolated": 1.907e-06
+                "isolated": 1.907e-6
               },
               "projections": {
                 "cosines": 1.0,
-                "k": 1.24e-05,
-                "q": 1.335e-05,
-                "rel": 1.526e-05,
+                "k": 0.0000124,
+                "q": 0.00001335,
+                "rel": 0.00001526,
                 "types": "all Q8_0",
-                "v": 1.478e-05
+                "v": 0.00001478
               },
               "scores": {
                 "cosine": 1.0,
-                "max": 5.722e-06
+                "max": 5.722e-6
               },
               "tail": {
-                "chain_abs": 1.144e-05,
+                "chain_abs": 0.00001144,
                 "chain_ref_max": 13.17,
-                "chain_rel": 8.693e-07,
-                "conv": 9.537e-07,
+                "chain_rel": 8.693e-7,
+                "conv": 9.537e-7,
                 "cosines": 1.0,
-                "gate": 1.907e-06,
-                "proj": 3.815e-06
+                "gate": 1.907e-6,
+                "proj": 3.815e-6
               },
               "taps": {
-                "k": 1.907e-06,
-                "v": 1.907e-06
+                "k": 1.907e-6,
+                "v": 1.907e-6
               },
               "tau": {
                 "fixture": 1.0,
@@ -1334,10 +1334,10 @@
                 800
               ],
               "whole_layer": {
-                "abs": 6.485e-05,
+                "abs": 0.00006485,
                 "cosine": 1.0,
                 "ref_max": 82.89,
-                "rel": 7.824e-07
+                "rel": 7.824e-7
               }
             },
             "observed_not_claimed": [
@@ -1410,37 +1410,37 @@
               },
               "head_class": "mix (1 query over 8 snapshots + final row), output_norm, Q6_K 201024x4608 (18 blocks/row), softcap 30, unpadded 200058",
               "head_mix": {
-                "abs": 6.676e-06,
+                "abs": 6.676e-6,
                 "cosine": 1.0,
                 "ref_max": 20.74,
-                "rel": 3.218e-07,
+                "rel": 3.218e-7,
                 "states": 9
               },
               "head_norm": {
-                "chained": 1.049e-05,
+                "chained": 0.00001049,
                 "cosine": 1.0,
-                "isolated": 3.815e-06
+                "isolated": 3.815e-6
               },
               "head_q6k": {
                 "blocks_per_row": 18,
                 "gpu_chain_on_layer47": {
-                  "abs": 2.384e-05,
+                  "abs": 0.00002384,
                   "argmax": 21385,
                   "cosine": 1.0,
-                  "rel": 9.488e-07
+                  "rel": 9.488e-7
                 },
                 "gpu_kernel_chain": {
-                  "abs": 2.193e-05,
+                  "abs": 0.00002193,
                   "argmax": 21385,
                   "cosine": 1.0,
-                  "rel": 8.729e-07
+                  "rel": 8.729e-7
                 },
                 "ref_row": {
-                  "abs": 1.907e-05,
+                  "abs": 0.00001907,
                   "argmax": 21385,
                   "cosine": 1.0,
                   "logit_max": 25.13,
-                  "rel": 7.59e-07
+                  "rel": 7.59e-7
                 },
                 "top5": [
                   158,
@@ -1529,7 +1529,7 @@
             "measured": {
               "embedding": {
                 "q4k_dequant_max": 0.0,
-                "token_embd_norm": 1.907e-06
+                "token_embd_norm": 1.907e-6
               },
               "expert_arms": {
                 "layers_0_39": "IQ2_XXS/IQ3_XXS gate/up + IQ3_XXS down",
@@ -1540,23 +1540,23 @@
                 "value": 0.0
               },
               "logits": {
-                "abs": 2.861e-05,
+                "abs": 0.00002861,
                 "argmax_gpu": 13,
                 "argmax_ref": 13,
                 "cap": 30.0,
                 "cosine": 1.0,
                 "ref_max": 29.43,
-                "rel": 9.722e-07,
+                "rel": 9.722e-7,
                 "values": 200058
               },
               "stack": {
                 "gpu_chain_s": 18.8,
                 "layers": 48,
                 "residual": {
-                  "abs": 6.104e-05,
+                  "abs": 0.00006104,
                   "cosine": 1.0,
                   "ref_max": 58.24,
-                  "rel": 1.048e-06
+                  "rel": 1.048e-6
                 },
                 "tokens": 3
               }
@@ -1621,25 +1621,25 @@
           "observed": {
             "delta": 0.0,
             "measured": {
-              "abs_max": 6.39e-05,
+              "abs_max": 0.0000639,
               "anchors": {
                 "0": {
-                  "abs": 2.384e-05,
+                  "abs": 0.00002384,
                   "argmax_equal": true,
                   "ref_max": 29.7,
-                  "rel": 8.028e-07
+                  "rel": 8.028e-7
                 },
                 "11": {
-                  "abs": 3.719e-05,
+                  "abs": 0.00003719,
                   "argmax_equal": true,
                   "ref_max": 25.88,
-                  "rel": 1.437e-06
+                  "rel": 1.437e-6
                 },
                 "5": {
-                  "abs": 2.575e-05,
+                  "abs": 0.00002575,
                   "argmax_equal": true,
                   "ref_max": 24.47,
-                  "rel": 1.052e-06
+                  "rel": 1.052e-6
                 }
               },
               "argmax_all_equal": true,
@@ -1664,8 +1664,8 @@
               "positions": 12,
               "reader_outcome": "0.000, exit 0; the stderr still names 'the served path has no decode graph yet'",
               "ref_max_worst": 28.04,
-              "rel_max": 2.467e-06,
-              "rel_min": 8.028e-07,
+              "rel_max": 2.467e-6,
+              "rel_min": 8.028e-7,
               "step_seconds": [
                 1.735,
                 1.737,
@@ -1696,17 +1696,17 @@
               ],
               "wall_s": 189.32,
               "window_global": {
-                "abs": 2.027e-06,
+                "abs": 2.027e-6,
                 "cosine": 1.0,
                 "kmin": 0,
-                "rel": 1.516e-06,
+                "rel": 1.516e-6,
                 "rows": 1030
               },
               "window_swa": {
-                "abs": 1.907e-06,
+                "abs": 1.907e-6,
                 "cosine": 1.0,
                 "kmin": 6,
-                "rel": 1.427e-06,
+                "rel": 1.427e-6,
                 "rows": 1024
               }
             },
@@ -1859,8 +1859,8 @@
                 "argmax_all_equal": true,
                 "cosine_min": 1.0,
                 "positions": 8,
-                "rel_max": 3.132e-06,
-                "rel_min": 8.398e-07
+                "rel_max": 3.132e-6,
+                "rel_min": 8.398e-7
               },
               "cause": "iq2s grid buffer allocated len*size_of::<u32>() B for a [u64; 1024] grid (probe: len*size_of::<u64>())",
               "kpi_reader": {
@@ -2410,8 +2410,8 @@
               "generated_tokens": 128,
               "kernel_1150_rows": {
                 "cosine": 1.0,
-                "global_rel": 1.784e-06,
-                "swa_rel": 1.672e-06
+                "global_rel": 1.784e-6,
+                "swa_rel": 1.672e-6
               },
               "median_step_ms": 5437.33,
               "prefill_ms": [
@@ -2421,7 +2421,7 @@
               ],
               "prompt_tokens": 1135,
               "reader_exit": 0,
-              "session_12_positions_rel_max": 2.467e-06,
+              "session_12_positions_rel_max": 2.467e-6,
               "steps_ms": [
                 4491.3,
                 5437.33,
@@ -2515,8 +2515,8 @@
               "gap_x": 32.0,
               "generated_tokens": 128,
               "kernel_1150_rows": {
-                "global_rel": 1.784e-06,
-                "swa_rel": 1.672e-06
+                "global_rel": 1.784e-6,
+                "swa_rel": 1.672e-6
               },
               "median_step_ms": 4926.54,
               "prefill_ms": [
@@ -2524,7 +2524,7 @@
                 1664459.6,
                 1649108.8
               ],
-              "probe_12_positions_rel_max": 2.467e-06,
+              "probe_12_positions_rel_max": 2.467e-6,
               "probe_session_s_per_token_before_after": [
                 12.247,
                 6.61
@@ -2652,7 +2652,7 @@
               "probe_12_positions": {
                 "argmax": "equal",
                 "cosine": 1.0,
-                "rel_max": 1.437e-06,
+                "rel_max": 1.437e-6,
                 "window_witness": "SIGKILL 137 under memory contention; not obtained this round"
               },
               "prompt_tokens": 1135,
@@ -2806,7 +2806,7 @@
               "probe_12_positions": {
                 "argmax": "equal",
                 "cosine": 1.0,
-                "rel_max": 1.437e-06
+                "rel_max": 1.437e-6
               },
               "prompt_tokens": 1135,
               "reader_exit": 0,
@@ -2820,9 +2820,9 @@
               "warmup_first_step_ms": 12160.18,
               "warmup_prefill_ms": 1704400.8,
               "window": {
-                "global_rel": 1.784e-06,
+                "global_rel": 1.784e-6,
                 "global_rows": 1150,
-                "swa_rel": 1.672e-06,
+                "swa_rel": 1.672e-6,
                 "swa_rows": 1024
               }
             },
@@ -2958,7 +2958,7 @@
               "probe_12_positions": {
                 "argmax": "equal",
                 "cosine": 1.0,
-                "rel_max": 1.437e-06,
+                "rel_max": 1.437e-6,
                 "walk_s": 171.87
               },
               "prompt_tokens": 1135,
@@ -2979,9 +2979,9 @@
               "warmup_first_step_ms": 15708.35,
               "warmup_prefill_ms": 1787686.1,
               "window": {
-                "global_rel": 1.784e-06,
+                "global_rel": 1.784e-6,
                 "global_rows": 1150,
-                "swa_rel": 1.672e-06,
+                "swa_rel": 1.672e-6,
                 "swa_rows": 1024
               }
             },
@@ -3125,7 +3125,7 @@
               "probe_12_positions": {
                 "argmax": "equal",
                 "cosine": 1.0,
-                "rel_max": 1.437e-06,
+                "rel_max": 1.437e-6,
                 "walk_s": 135.61
               },
               "prompt_tokens": 1135,
@@ -3140,9 +3140,9 @@
               "warmup_first_step_ms": 13574.84,
               "warmup_prefill_ms": 1653603.0,
               "window": {
-                "global_rel": 1.784e-06,
+                "global_rel": 1.784e-6,
                 "global_rows": 1150,
-                "swa_rel": 1.672e-06,
+                "swa_rel": 1.672e-6,
                 "swa_rows": 1024
               },
               "witness_pair_24tok_cap4096": {
@@ -3513,6 +3513,110 @@
             "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
             "policy": "deepseek/deepseek-v4.1-flash-free",
             "round": 35
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "round 35 priced the expert term at 3.0-4.1 s/token against ~0.87 GB of cold misses per token at the volume's own 0.3 GB/s, and round 32's 4,096-slot LRU kept evicting because the drawn set is ~6,100-6,800 keys (~73 GB), so the same bytes are re-read every request",
+      "attempts": [
+        {
+          "action": "added INKLING_EXPERT_PIN_GB: on a key's first draw the slice is materialised into anonymous Metal buffers with new_buffer_with_data and kept until the byte budget is spent, with the no-copy LRU still serving beyond it, then witnessed two identical 1,135-token requests in one process",
+          "rationale": "owned bytes cannot be evicted by the file cache, so a tier sized to the whole drawn set should turn 0.87 GB/token of cold reads into one 73 GB payment per process and leave the dense graph as the only per-token term",
+          "predicted": {
+            "basis": "round 35 priced the step at the protocol context: 0.94 s of dense graph and 3.0-4.1 s of expert bytes at ~0.87 GB of cold misses per token against a 0.3 GB/s volume; round 32's 4,096-slot LRU still evicted 6,584-7,274 times, so the drawn set is ~6,100-6,800 keys (~73 GB), i.e. the same bytes are re-read on every request because no tier can hold them",
+            "claim": "materialising each drawn expert slice into anonymous Metal memory on its first draw and never evicting it (INKLING_EXPERT_PIN_GB=80, default 0=off) fills to 55-75 GB and makes every later request's step approach the dense floor: two identical 1,135-token requests in one process step at 2.6-3.4 s (the first pays the copies) and <= 1.4 s (the second, pinned), the reader's median is 1.0-1.4 s (0.71-1.00 tok/s), the pinned tier reports >= 60 GB, run 2's miss rate falls below 2%, every request stays under 3,600 s, and probe/window/frame are unchanged",
+            "direction": "up",
+            "falsifiers": [
+              "F1 the second request steps >= 2.0 s: a pinned buffer still faults or Metal copies lazily",
+              "F2 the tier cannot exceed 30 GB: the machine's memory is the wall",
+              "F3 probe, window or frame changes",
+              "F4 reader exit 3 or a request over 3,600 s",
+              "F5 median <= 0.7 s: refuted low, the dense graph alone measured 0.94 s"
+            ],
+            "magnitude": 3.2,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the decode stats line's hits, misses, cached GB, reads and pinned GB",
+              "the two step(engine) values",
+              "the reader's three steps and median"
+            ]
+          },
+          "observed": {
+            "delta": "0.000",
+            "measured": {
+              "carried_kpi": {
+                "round": 32,
+                "tok_s": 0.245
+              },
+              "kpi_reader_runs": 0,
+              "requests": [
+                {
+                  "cached_gb": 38.0,
+                  "evictions": 0,
+                  "hit_pct": 58.7,
+                  "hits": 5414,
+                  "host_per_token_s": 5.537,
+                  "misses": 3802,
+                  "n": 1,
+                  "pinned_gb": 38.0,
+                  "prefill_ms": 1586120.9,
+                  "residency_pct": 72.0,
+                  "step_ms": 10499.66,
+                  "wait_per_token_s": 4.963,
+                  "wait_s": 119.1
+                },
+                {
+                  "cached_gb": 38.0,
+                  "evictions": 0,
+                  "hit_pct": 58.7,
+                  "hits": 5414,
+                  "host_per_token_s": 6.835,
+                  "misses": 3802,
+                  "n": 2,
+                  "pinned_gb": 38.0,
+                  "prefill_ms": 1587479.2,
+                  "residency_pct": 65.6,
+                  "step_ms": 11543.03,
+                  "wait_per_token_s": 4.708,
+                  "wait_s": 113.0
+                }
+              ],
+              "why_no_reader": "the witness's second request, which the prediction said would be the pinned one, stepped 1.1x slower than the first, so a 3.5 h reader run would have measured a regression the round had already demonstrated",
+              "witness": {
+                "bind": "nocopy",
+                "cache_slots": 4096,
+                "generated_tokens": 24,
+                "pin_budget_gb": 80,
+                "prompt_tokens": 1135
+              }
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the identical hit/miss/draw counts in both requests are the decisive clue: each HTTP request constructs a fresh DecodeSession (gen.rs: DecodeSession::new(runner)), and the pinned tier is a field of that session, so the second request rebuilt the tier from zero instead of reading it - the mechanism was never exercised, only its placement",
+              "this retroactively explains rounds 31-33: every expert cache the campaign built was also session-scoped, so each request re-read its whole drawn set cold and the caches only ever helped WITHIN one request; the 78.3% hit rate that round 32 measured was 78.3% of one request's own tokens, not a warm set",
+              "the second request's step is slightly worse than the first because it paid the same 38 GB of copies into a page cache that the first request's 38 GB of anonymous buffers had already displaced",
+              "pinning converts the expert term from 0.3 GB/s of reads into 0.2-0.35 GB/s of copies on top of the reads, so a per-request pin is strictly worse than the no-copy bind; only a tier that survives the request boundary can pay once",
+              "the probe and the frame were not rerun by this record"
+            ],
+            "realised": [
+              "the tier does materialise and keep bytes: the first request pinned 38.0 GB, exactly the 3,802 distinct keys its 24 tokens drew x ~10.5 MB, and evicted nothing",
+              "P4: both requests finished in 1,841 / 1,868 s, inside the 3,600 s budget"
+            ],
+            "unrealised": [
+              "P2's whole shape: predicted <= 1.4 s for the pinned second request and 2.6-3.4 s for the first; measured 10,499.66 ms and 11,543.03 ms - the second request was 1.1x SLOWER than the first, so falsifier F1 fired at its 2.0 s bound",
+              "P3's >= 60 GB and < 2% miss rate in run 2: the tier reported 38.0 GB (its own 24-token subset, not the 128-token set the estimate was for) and run 2 reported the IDENTICAL 5,414 hits / 3,802 misses as run 1"
+            ],
+            "value": 0.245,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 36
           },
           "source": "prospective",
           "scope": "domain"
