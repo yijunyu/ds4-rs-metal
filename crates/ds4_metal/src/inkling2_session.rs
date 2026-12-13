@@ -173,6 +173,13 @@ pub struct Inkling2DecodeSession<'r> {
     /// Slice reads asked for (MADV_WILLNEED issued), so the stats line can say
     /// what the policy actually did.
     advises: usize,
+    /// How a drawn slice is bound for the GPU: `copy` materialises it into a
+    /// fresh Metal buffer on the host (a memcpy out of the page cache), `nocopy`
+    /// wraps the model mmap and lets the GPU's page faults map it. Round 32
+    /// showed the wait is flat while misses fall 3.5x, so the cost being priced
+    /// here is the per-page fault service on the bind, not the bytes.
+    /// `INKLING_EXPERT_BIND=copy|nocopy`.
+    bind: BindPolicy,
 }
 
 
@@ -201,6 +208,46 @@ impl PrefetchPolicy {
             Some("sync") => Self::Sync,
             _ => Self::Async,
         }
+    }
+}
+
+/// What the decode session does with a drawn slice's bytes at bind time.
+#[derive(Clone, Copy, PartialEq)]
+enum BindPolicy {
+    /// Host memcpy into a fresh buffer: the GPU reads a pre-faulted copy.
+    Copy,
+    /// Wrap the model's mmap; the GPU faults the pages in as it reads.
+    NoCopy,
+}
+
+impl BindPolicy {
+    fn from_env() -> Self {
+        match std::env::var("INKLING_EXPERT_BIND").ok().as_deref() {
+            Some("nocopy") => Self::NoCopy,
+            _ => Self::Copy,
+        }
+    }
+}
+
+/// Bind a drawn expert slice for the GPU under `policy`.
+fn bind_slice(device: &Device, ptr: *const u8, len: usize, policy: BindPolicy) -> Buffer {
+    match policy {
+        BindPolicy::Copy => {
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+            device.new_buffer_with_bytes(
+                bytes.as_ptr() as *const _,
+                len as u64,
+                metal::MTLResourceOptions::StorageModeShared,
+            )
+        }
+        BindPolicy::NoCopy => unsafe {
+            device.new_buffer_with_bytes_no_copy(
+                ptr as *const std::ffi::c_void,
+                len as u64,
+                metal::MTLResourceOptions::StorageModeShared,
+                None,
+            )
+        },
     }
 }
 
@@ -977,6 +1024,7 @@ impl<'r> Inkling2DecodeSession<'r> {
             prefetch: policy,
             prefetch_tx,
             advises: 0,
+            bind: BindPolicy::from_env(),
         }
     }
 
@@ -1617,22 +1665,8 @@ impl<'r> Inkling2DecodeSession<'r> {
                                 }
                             }
                         }
-                        let gub = unsafe {
-                            r.device.new_buffer_with_bytes_no_copy(
-                                gb.as_ptr() as *const std::ffi::c_void,
-                                gb.len() as u64,
-                                metal::MTLResourceOptions::StorageModeShared,
-                                None,
-                            )
-                        };
-                        let dnb = unsafe {
-                            r.device.new_buffer_with_bytes_no_copy(
-                                db.as_ptr() as *const std::ffi::c_void,
-                                db.len() as u64,
-                                metal::MTLResourceOptions::StorageModeShared,
-                                None,
-                            )
-                        };
+                        let gub = bind_slice(&r.device, gb.as_ptr(), gb.len(), self.bind);
+                        let dnb = bind_slice(&r.device, db.as_ptr(), db.len(), self.bind);
                         while self.expert_order.len() >= self.expert_cap {
                             if let Some(old) = self.expert_order.pop_front() {
                                 self.expert_cache.remove(&old);
