@@ -176,9 +176,10 @@ pub struct Inkling2DecodeSession<'r> {
     /// How a drawn slice is bound for the GPU: `copy` materialises it into a
     /// fresh Metal buffer on the host (a memcpy out of the page cache), `nocopy`
     /// wraps the model mmap and lets the GPU's page faults map it. Round 32
-    /// showed the wait is flat while misses fall 3.5x, so the cost being priced
-    /// here is the per-page fault service on the bind, not the bytes.
-    /// `INKLING_EXPERT_BIND=copy|nocopy`.
+    /// showed the wait is flat while misses fall 3.5x; round 33 then showed it
+    /// is flat when the bytes are pre-faulted too, so the wait is neither the
+    /// bytes NOR the fault service on the bind.
+    /// `INKLING_EXPERT_BIND=copy|nocopy`, default `nocopy`.
     bind: BindPolicy,
 }
 
@@ -222,9 +223,15 @@ enum BindPolicy {
 
 impl BindPolicy {
     fn from_env() -> Self {
+        // Round 33 measured the copy arm and it is 2x WORSE: pre-faulting the
+        // bytes took the command-buffer wait from 3.83 to 3.13 s per token
+        // (-18%) while the host memcpy went from 0.25 to 5.04 s per token
+        // (+20x), for a step of 8,170 ms against nocopy's 4,077 ms. The wait is
+        // therefore NOT per-page fault service on the bind. `nocopy` is the
+        // default again; `INKLING_EXPERT_BIND=copy` restores round 33.
         match std::env::var("INKLING_EXPERT_BIND").ok().as_deref() {
-            Some("nocopy") => Self::NoCopy,
-            _ => Self::Copy,
+            Some("copy") => Self::Copy,
+            _ => Self::NoCopy,
         }
     }
 }
@@ -234,7 +241,7 @@ fn bind_slice(device: &Device, ptr: *const u8, len: usize, policy: BindPolicy) -
     match policy {
         BindPolicy::Copy => {
             let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-            device.new_buffer_with_bytes(
+            device.new_buffer_with_data(
                 bytes.as_ptr() as *const _,
                 len as u64,
                 metal::MTLResourceOptions::StorageModeShared,

@@ -3309,6 +3309,126 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 32 showed the wait does not follow the hit rate (23.8% and 78.3% both wait ~3.8 s/token), so the remaining candidate was the bind itself: a no-copy buffer over the mmap faults a page at a time on first GPU read, 640 pages per 10.5 MB slice, and 83 misses/token x 640 faults x 72 us is exactly the 3.83 s observed",
+      "attempts": [
+        {
+          "action": "bound each miss by copying it into a fresh Metal buffer with new_buffer_with_bytes instead of wrapping the mmap (INKLING_EXPERT_BIND now selects copy vs nocopy), and witnessed it at the protocol's own 1,135-token context before any KPI run rather than after",
+          "rationale": "a pre-materialised buffer has no faults to service, so if the wait is per-page fault service the wait should collapse to the kernels' own execution; if it does not, the wait belongs to the context length and not to the expert binding at all",
+          "predicted": {
+            "basis": "round 32 closed the expert-cache line by bracket: 384 slots (23.8% hits) and 4,096 slots (78.3% hits) both step at ~4.0 s on the 1,135-token protocol, while a 24-token witness at the same 4,096 slots stepped at 1.68 s on a 10-token prompt. Round 32's F2 fired at 78% hits, so the stall is not per-miss work; what remains is the bind, where every miss wraps the mmap with new_buffer_with_bytes_no_copy and the GPU faults a page at a time - 83 misses x 640 pages = 53,120 faults/token at 72 us each is 3.83 s",
+            "claim": "binding each miss by copying it into a fresh Metal buffer (new_buffer_with_bytes, INKLING_EXPERT_BIND=nocopy restores round 32) takes the command-buffer wait to <= 1.2 s/token, the host side to 0.2-0.5 s/token, the median step to 1.5-2.2 s and the KPI to 0.45-0.65 tok/s; the miss count stays within 10% of round 32's 83.4/token; residency 87-93%; probe, window and frame unchanged; every request under 3,600 s",
+            "direction": "up",
+            "falsifiers": [
+              "F1 median step >= 3.5 s: the fault model is wrong and the wait is not per-page service on the bind",
+              "F2 host side > 1.2 s/token: the copy is slower than the faults it removes",
+              "F3 probe, window or frame changes",
+              "F4 reader exit 3, a Metal allocation failure, or a request over 3,600 s",
+              "F5 median step <= 1.2 s: the band is refuted low"
+            ],
+            "magnitude": 0.55,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the decode stats line: wait, wall, hits, misses, cached GB, residency",
+              "the reader's three step(engine) values and its last line",
+              "the probe's 12-position and 1,150-row window comparisons",
+              "the 4-token frame's completion text"
+            ]
+          },
+          "observed": {
+            "delta": "0.000",
+            "measured": {
+              "carried_kpi": {
+                "median_step_ms": 4077.27,
+                "round": 32,
+                "tok_s": 0.245
+              },
+              "kpi_reader_runs": 0,
+              "requests": [
+                {
+                  "cached_gb": 38.0,
+                  "evictions": 0,
+                  "hit_pct": 58.7,
+                  "hits": 5414,
+                  "host_per_token_s": 9.25,
+                  "kv_reuse_pct": 0.0,
+                  "misses": 3802,
+                  "n": 1,
+                  "prefill_ms": 1779499.5,
+                  "residency_pct": 68.1,
+                  "step_ms": 12766.58,
+                  "wait_per_token_s": 3.517,
+                  "wait_s": 84.4
+                },
+                {
+                  "cached_gb": 38.0,
+                  "evictions": 0,
+                  "hit_pct": 58.8,
+                  "hits": 5420,
+                  "host_per_token_s": 5.04,
+                  "kv_reuse_pct": 100.0,
+                  "misses": 3796,
+                  "n": 2,
+                  "prefill_ms": 1652964.4,
+                  "residency_pct": 75.8,
+                  "step_ms": 8170.21,
+                  "wait_per_token_s": 3.133,
+                  "wait_s": 75.2
+                }
+              ],
+              "round32_nocopy_same_context": {
+                "generated_tokens": 128,
+                "host_per_token_s": 0.241,
+                "prompt_tokens": 1135,
+                "step_ms": 4077.27,
+                "wait_per_token_s": 3.836
+              },
+              "round32_nocopy_short_context": {
+                "generated_tokens": 24,
+                "host_per_token_s": 0.251,
+                "prompt_tokens": 10,
+                "step_ms": 1676.01,
+                "wait_per_token_s": 1.425
+              },
+              "why_no_reader": "the action was refuted at the witness stage at the protocol's own context length before any KPI run, the same way round 29's copy implementations were; a 3.5 h reader run on a 2-3x slower action would have burned the lease to measure a known regression",
+              "witness_protocol": {
+                "bind": "copy",
+                "cache_slots": 4096,
+                "fixture": "crates/ds4_metal/tests/v41_ref/real_prose_400.txt doubled",
+                "generated_tokens": 24,
+                "prompt_tokens": 1135
+              }
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the wait is invariant across everything the campaign has changed: 3.73-4.09 s/token at 78% hits no-copy (round 32), 3.52 / 3.13 s/token at 59% hits bound by copy (this witness), 3.78 s/token at 24% hits no-copy (round 31) - the only variable that separates them from the 1.4 s wait of a 10-token-prompt run is the 1,135-token context",
+              "KV prefix reuse reports 100.0% reusable and 0 tokens to prefill, and the request still spent 1,652.9 s in prefill: the reuse path is a no-op on this model, which no round has claimed before",
+              "the copy cost scales with misses exactly as the volume would predict (3,802 misses x ~12 MB at 0.2 GB/s = 9.5 s/token, measured 9.25), so the host memcpy path is priced by RAM bandwidth here, not by the drive",
+              "the witness needed two requests to separate cold from warm page-cache state; the second request's residency rose 68.1 -> 75.8% and its step fell 4.6 s, none of which touched the wait"
+            ],
+            "realised": [
+              "the copy does bind and run correctly: both requests returned HTTP 200 and 24 tokens, the second reusing a 100% KV prefix, with zero evictions at 4,096 slots",
+              "the miss count stayed exactly where the prediction said it would - 3,802 and 3,796 over 24 tokens (58.7 / 58.8% hits) against round 32's 83.4 misses/token - so the round did change the bind and nothing else"
+            ],
+            "unrealised": [
+              "P2's wait: predicted <= 1.2 s/token, measured 3.52 and 3.13 s/token - the GPU still waited as long with the buffer pre-materialised as it did wrapping the mmap, so the page faults on the bind were not what the wait was made of (the round's own F1)",
+              "P2's host side: predicted 0.2-0.5 s/token, measured 9.25 and 5.04 s/token - the copy runs at ~0.2 GB/s, which is round 29's refuted copy speed and 20x below the 4 GB/s the band assumed (falsifier F2)",
+              "P2's step and KPI: predicted 1.5-2.2 s and 0.45-0.65 tok/s; the witness steps are 12.77 and 8.17 s, i.e. the action would have moved the KPI in the wrong direction by 2-3x"
+            ],
+            "value": 0.245,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 33
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
