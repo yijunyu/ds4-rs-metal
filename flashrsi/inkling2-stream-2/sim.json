@@ -3544,6 +3544,98 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "six rounds had changed the expert path and the wait stayed 3.1-4.1 s, and round 34 showed it is not a function of context length either; the campaign had never measured the dense-graph term separately, so the 4 s step was always a sum argued about by inference",
+      "attempts": [
+        {
+          "action": "added INKLING_EXPERT_PROBE=dense, which clears the routed expert selection so each layer keeps its attention, router, norms and the LM head but draws, binds and reads no expert slice, and ran the frozen 1,135-token fixture for 32 tokens on it",
+          "rationale": "if the dense graph over 1,135 positions is most of the step, the expert I/O work is a small term and the next lever is attention; if it is small, the expert bytes are the step and the volume is the wall",
+          "predicted": {
+            "basis": "rounds 31-33 changed the expert path five ways and the wait stayed 3.1-4.1 s/token; round 34 showed the step is not a function of context length either. Every number the campaign has is a sum of dense-graph compute and expert bytes, and the split has only ever been argued by inference, so this round splits it by construction: ran the frozen fixture with the expert kernels switched off",
+            "claim": "dense-only step 2.6-3.6 s per token over 1,135 positions, i.e. 65-90% of the 4.0 s the full path costs, with the experts' own share <= 1.4 s; the decode stats line shows 0 draws, 0 hits, 0 misses, 0 cached bytes and 0 slice reads",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 dense-only step <= 1.2 s: the dense graph is cheap and the experts (or something they trigger) carry >= 2.8 s of the 4 s",
+              "F2 dense-only step >= 3.8 s: the whole step is compute and the volume was never the constraint",
+              "F3 the decode line reports non-zero draws: the probe did not take effect",
+              "F4 the request aborts or exceeds 3,600 s"
+            ],
+            "magnitude": 0.0,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the profile line's step(engine)",
+              "the decode stats line's draws/hits/misses/cached/reads"
+            ]
+          },
+          "observed": {
+            "delta": "0.000",
+            "measured": {
+              "dense_floor_tok_s": 1.06,
+              "dense_only": {
+                "cached_gb": 0.0,
+                "cmd_buffers": 39552,
+                "draws": 1,
+                "generated_tokens": 32,
+                "hits": 0,
+                "host_per_token_s": 0.216,
+                "kernels": 38016,
+                "misses": 0,
+                "per_token_cmd_buffers": 1236,
+                "per_token_kernels": 1188,
+                "prefill_ms": 1524608.7,
+                "prompt_tokens": 1135,
+                "sampled_pages": 0,
+                "slice_reads": 0,
+                "step_ms": 943.82,
+                "wait_per_token_s": 0.728,
+                "wait_s": 23.3
+              },
+              "expert_share_ms": {
+                "high": 4130,
+                "low": 3000,
+                "pct_of_step": [
+                  74,
+                  81
+                ]
+              },
+              "full_path_same_context": {
+                "host_per_token_s": 0.241,
+                "round": 32,
+                "step_ms": 4077.27,
+                "wait_per_token_s": 3.836
+              },
+              "kpi_reader_runs": 0,
+              "target_step_ms": 154.1,
+              "why_no_reader": "the probe's token stream is garbage by construction; the round is a stopwatch and the KPI carries at round 32's 0.245"
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the dense graph alone, at the protocol's own context, is 943.82 ms/token, i.e. 1.06 tok/s with an infinite expert cache: the target's 154 ms/token would need the dense path 6x cheaper before the experts are even counted",
+              "the expert share is 3.0-4.1 s/token against ~0.87 GB of miss bytes per token at round 32's 78% hit rate, which is 0.21-0.29 GB/s - the USB volume's own measured speed - so the misses are genuinely cold reads and not page-cache hits",
+              "the dense path runs 1,188 kernels in 1,236 command buffers per token at 0.73 s of wait, so its per-kernel cost is ~0.6 ms and its command-buffer overhead is not the term either",
+              "the probe shows '1 draws' with 0 reads: the draw counter increments once per layer loop head regardless of selection, so the round's own witness is the 0 reads and the 0.0 GB cached, not the draw count"
+            ],
+            "realised": [
+              "P2 exactly: the decode line reports 0 hits, 0 misses, 0.0 GB cached and 0 slice reads, so the expert path was off and the reading is the dense graph alone"
+            ],
+            "unrealised": [
+              "P1's band: predicted dense-only 2.6-3.6 s (65-90% of the step); measured 943.82 ms, i.e. 19-23%, and falsifier F1 fired at its 1.2 s bound",
+              "the inference the whole campaign had been working from - that the ~4 s step is mostly the dense graph over 1,135 positions - is refuted: the dense graph is 0.73 s of wait plus 0.22 s of host, and the expert path carries 3.0-4.1 s of the step (74-81%)"
+            ],
+            "value": 0.245,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 35
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

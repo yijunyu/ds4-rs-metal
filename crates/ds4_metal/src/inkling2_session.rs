@@ -180,6 +180,11 @@ pub struct Inkling2DecodeSession<'r> {
     /// showed that deciding about it on the hot path costs more still.
     /// `INKLING_EXPERT_PREFETCH=0|sync|async`.
     prefetch: PrefetchPolicy,
+    /// Diagnostic stopwatch: with no expert selected the layer keeps its dense
+    /// graph (attention, router, norms, LM head) and drops every expert slice
+    /// read. The token stream is garbage by construction; the step is the
+    /// reading. `INKLING_EXPERT_PROBE=dense`.
+    probe_dense: bool,
     /// Queue to the prefetch thread; `try_send`, so a full queue drops the
     /// hint and leaves the GPU's own fault path as the fallback.
     prefetch_tx: Option<std::sync::mpsc::SyncSender<(usize, usize)>>,
@@ -1241,6 +1246,7 @@ impl<'r> Inkling2DecodeSession<'r> {
             res_pages_resident: 0,
             draws: 0,
             prefetch: policy,
+            probe_dense: std::env::var("INKLING_EXPERT_PROBE").ok().as_deref() == Some("dense"),
             prefetch_tx,
             advises: 0,
             bind: BindPolicy::from_env(),
@@ -1814,6 +1820,12 @@ impl<'r> Inkling2DecodeSession<'r> {
                     .then(a.cmp(&b))
             });
             sel.truncate(top);
+            if self.probe_dense {
+                // Round 35: price the dense graph alone at the protocol's own
+                // context. No expert is drawn, bound or read; the layer's
+                // residual still runs.
+                sel.clear();
+            }
             let sum: f32 = sel.iter().map(|&e| probs[e]).sum();
             let wscale = s.expert_weights_scale / (sum + 1e-20);
             let mut y_acc = vec![0.0f32; d];
