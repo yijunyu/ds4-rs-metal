@@ -1586,6 +1586,12 @@ where
     }
     emit(GenEvent::Prefilled { prompt_tokens })?;
 
+    // Decode-side counters, captured before the loop so the block below reports
+    // the decode's own numbers; the prefill's were printed just above.
+    let (dh0, dm0) = session.expert_stats();
+    let (dc0, ds0) = session.runner_dispatch_stats();
+    let dk0 = session.runner_kernel_count();
+
     let mut rng = SampleRng::new(req.seed);
     let max_tokens = req.max_tokens as usize;
     let mut sink = TokenSink {
@@ -1633,6 +1639,25 @@ where
             return (sink.emit)(GenEvent::Error(format!("decode step: {e}")));
         }
         t_step += td.elapsed().as_micros();
+    }
+
+    if std::env::var("INKLING_EXPERT_STATS").is_ok() {
+        let (h, m) = session.expert_stats();
+        let (cmds, secs) = session.runner_dispatch_stats();
+        let kernels = session.runner_kernel_count();
+        let draws = (h + m - dh0 - dm0).max(1);
+        eprintln!(
+            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws",
+            cmds - dc0,
+            kernels - dk0,
+            secs - ds0,
+            sink.completion_tokens,
+            t_step as f64 / 1e6,
+            h - dh0,
+            m - dm0,
+            100.0 * (h - dh0) as f64 / draws as f64,
+            draws
+        );
     }
 
     sink.flush_tail()?;

@@ -2461,6 +2461,118 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the decode expert path paid one host round trip per expert: each of 8 experts per layer copied its 10.5 MB mmap slice into a fresh Metal buffer and each of its 3 kernels got its own commit+wait (1,152 round trips and ~4.0 GB of copy per token), although the bytes were already resident in the model mmap and the prefill path already batched 8 experts into one command buffer",
+      "attempts": [
+        {
+          "action": "bound each expert slice with new_buffer_with_bytes_no_copy over the model mmap (the GLM5 expert path's own binding; the 384-slot (layer, expert) cache and its eviction order unchanged), encoded each layer's 24 expert kernels into one command buffer with a single commit+wait, added a kernels counter beside the command-buffer count, and printed decode-side expert hits/misses and dispatch totals under INKLING_EXPERT_STATS",
+          "rationale": "round 27's warm 8-token frame showed the step is 88% command-buffer wait, and round 26's layer-major prefill already proved the batched-encoder path on the same kernels; the copies were pure host work over bytes the mmap already holds, so removing them and the 1,104 extra waits priced at 0.8-1.3 s off the 5.437 s median",
+          "predicted": {
+            "basis": "round 26/27: the decode step is 4.5-5.6 s and the warm 8-token frame's step is 88% command-buffer wait; the expert half costs 4.0 GB/token of mmap->Metal copy (0.27-0.50 s at 8-15 GB/s) and 1,104 extra commit+wait round trips per token (0.55-0.77 s at 0.5-0.7 ms each), so 0.8-1.3 s should come off the 5.437 s median",
+            "claim": "binding the expert slices no-copy over the model mmap and batching each layer's 24 expert kernels into one command buffer moves the median step to 4.2-4.7 s and the KPI to 0.213-0.238 tok/s; the probe and the 8-token frame are unchanged; every request stays under 3,600 s; the decode counters report ~1,900-2,300 command buffers before and ~800-1,200 after, kernels ~2,000-2,400, expert hit rate 30-50%",
+            "direction": "up",
+            "falsifiers": [
+              "F1 step falls < 3% (KPI 0.184-0.190): the copy and the waits are not the term",
+              "F2 the probe or the 8-token frame changes: the binding or the merged encoder changed the arithmetic",
+              "F3 reader exit 3: the protocol did not finish",
+              "F4 step below 4.2 s: direction holds, magnitude band refuted low"
+            ],
+            "magnitude": 0.225,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the probe's 12-position gpu-cpu comparison against the CPU oracle",
+              "the 8-token frame's completion text and step",
+              "the reader's three step(engine) values and its last line, exit 0",
+              "the INKLING_EXPERT_STATS decode block: cmd buffers, kernels, wait seconds, cache hits/misses per run"
+            ]
+          },
+          "observed": {
+            "delta": "+0.019",
+            "measured": {
+              "decode_counters_per_run": {
+                "cmd_buffers": 158208,
+                "hit_pct": 23.8,
+                "hits": 11714,
+                "kernels": 299520,
+                "misses": 37438,
+                "step_wall_s": [
+                  539.59,
+                  630.6,
+                  641.24
+                ],
+                "tokens": 128,
+                "wait_s": [
+                  509.8,
+                  595.3,
+                  605.9
+                ]
+              },
+              "frame_8tok": {
+                "completion": "<|message_model|><|content_thinking|>The user",
+                "step_engine_ms": 1270.05
+              },
+              "gap_x": 32.0,
+              "generated_tokens": 128,
+              "kernel_1150_rows": {
+                "global_rel": 1.784e-6,
+                "swa_rel": 1.672e-6
+              },
+              "median_step_ms": 4926.54,
+              "prefill_ms": [
+                1778909.7,
+                1664459.6,
+                1649108.8
+              ],
+              "probe_12_positions_rel_max": 2.467e-6,
+              "probe_session_s_per_token_before_after": [
+                12.247,
+                6.61
+              ],
+              "prompt_tokens": 1135,
+              "reader_exit": 0,
+              "steps_ms": [
+                4215.55,
+                4926.54,
+                5009.67
+              ],
+              "target_tok_s": 6.49,
+              "tok_s": 0.203,
+              "warmup_first_step_ms": 12854.02,
+              "warmup_prefill_ms": 1691023.6
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the step is 94.5-96% command-buffer wait (509.8 / 595.3 / 605.9 s of 539.6 / 630.6 / 641.2 s), so what remains is the commit->completion time of 1,236 buffers carrying 2,340 kernels, not host arithmetic",
+              "the wait per buffer is 3.22 / 3.76 / 3.83 ms, and each expert buffer now carries 24 kernels (8 experts x gate_up, situ, down) so the wait contains the GPU's own reads of ~80 MB of expert weights per layer",
+              "routing and cache behaviour are deterministic across the three runs (identical 158,208 buffers, 299,520 kernels, 11,714 hits, 37,438 misses), so the 4,216-5,010 ms spread is system state (page cache), not sampling",
+              "the warm-up's single step was 12,854 ms with 0 cache hits and 384 misses, and its 12.4 s wait was 96% of the step: the first decode after the 1,135-token prefill reads every expert cold",
+              "the probe's session walk fell from 12.247 to 6.610 s/token, a 46% cut on the same 12 tokens and the same arithmetic"
+            ],
+            "realised": [
+              "P1: correctness unchanged - the probe's 12 positions land at the same rel values as round 27 (max 2.467e-6, cosine 1.0, argmax equal), and the 8-token frame returns the identical four tokens",
+              "P2's direction: the median step fell 5,437.33 -> 4,926.54 ms and the KPI rose 0.184 -> 0.203 tok/s (+10.3%)",
+              "P3: every request stayed inside the 3,600 s budget (warm-up 1,704 s; measured runs 2,318 / 2,295 / 2,290 s)",
+              "P4's kernel count: 299,520 kernels over 128 tokens = 2,340/token (predicted 2,000-2,400)"
+            ],
+            "unrealised": [
+              "P2's magnitude band: predicted 4.2-4.7 s / 0.213-0.238 tok/s; measured median 4.927 s / 0.203 - the direction held (each run 6-10% below its round-27 counterpart: 4,491->4,216, 5,437->4,927, 5,581->5,010) but the band was refuted high",
+              "P4's command-buffer band: 158,208 buffers over 128 tokens = 1,236/token against the predicted 800-1,200 (3% above); the expert batching removed 1,104 round trips but the non-expert path still commits one buffer per kernel",
+              "P4's expert hit rate: 23.8% (11,714 hits, 37,438 misses) against the predicted 30-50%; the 384-slot cache is 8 slots per layer, and the protocol's longer context draws a wider expert set than round 5's 38.4% sample"
+            ],
+            "value": 0.203,
+            "verdict": "improved"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 28
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
