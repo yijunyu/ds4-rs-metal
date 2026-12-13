@@ -1591,6 +1591,7 @@ where
     let (dh0, dm0) = session.expert_stats();
     let (dc0, ds0) = session.runner_dispatch_stats();
     let dk0 = session.runner_kernel_count();
+    let da0 = session.expert_prefetch_calls();
 
     let mut rng = SampleRng::new(req.seed);
     let max_tokens = req.max_tokens as usize;
@@ -1647,8 +1648,9 @@ where
         let kernels = session.runner_kernel_count();
         let draws = (h + m - dh0 - dm0).max(1);
         let (rs, rr) = session.expert_residency();
+        let advises = session.expert_prefetch_calls();
         eprintln!(
-            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages",
+            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages, {} slice reads asked for",
             cmds - dc0,
             kernels - dk0,
             secs - ds0,
@@ -1660,7 +1662,8 @@ where
             draws,
             session.expert_cached_bytes() as f64 / 1e9,
             if rs > 0 { 100.0 * rr as f64 / rs as f64 } else { 0.0 },
-            rs
+            rs,
+            advises - da0
         );
     }
 

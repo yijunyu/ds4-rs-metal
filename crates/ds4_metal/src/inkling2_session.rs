@@ -157,10 +157,15 @@ pub struct Inkling2DecodeSession<'r> {
     res_pages_sampled: usize,
     res_pages_resident: usize,
     draws: usize,
-    /// Ask the kernel to start each drawn slice's read (MADV_WILLNEED) so the
-    /// read overlaps the layer's non-expert kernels instead of stalling the
-    /// GPU's page faults. `INKLING_EXPERT_PREFETCH=0` disables it.
-    prefetch: bool,
+    /// When to ask the kernel to start a drawn slice's read (MADV_WILLNEED):
+    /// never, only when `mincore` says the slice is not already resident (the
+    /// default, because a slice that is resident needs no read and the call
+    /// itself costs ~3.5 ms), or always (round 29's behaviour).
+    /// `INKLING_EXPERT_PREFETCH=0|resident|always`.
+    prefetch: PrefetchPolicy,
+    /// Slice reads asked for (MADV_WILLNEED issued), so the stats line can say
+    /// what the policy actually did.
+    advises: usize,
 }
 
 
@@ -171,6 +176,24 @@ fn f32_buf(device: &Device, v: &[f32]) -> Buffer {
             (v.len() * 4) as u64,
             metal::MTLResourceOptions::StorageModeShared,
         )
+    }
+}
+
+/// What the decode session does about a drawn expert slice's read.
+#[derive(Clone, Copy, PartialEq)]
+enum PrefetchPolicy {
+    Off,
+    Resident,
+    Always,
+}
+
+impl PrefetchPolicy {
+    fn from_env() -> Self {
+        match std::env::var("INKLING_EXPERT_PREFETCH").ok().as_deref() {
+            Some("0") => Self::Off,
+            Some("always") => Self::Always,
+            _ => Self::Resident,
+        }
     }
 }
 
@@ -919,7 +942,8 @@ impl<'r> Inkling2DecodeSession<'r> {
             res_pages_sampled: 0,
             res_pages_resident: 0,
             draws: 0,
-            prefetch: std::env::var("INKLING_EXPERT_PREFETCH").ok().as_deref() != Some("0"),
+            prefetch: PrefetchPolicy::from_env(),
+            advises: 0,
         }
     }
 
@@ -930,6 +954,11 @@ impl<'r> Inkling2DecodeSession<'r> {
     /// (hits, misses) of the expert-buffer cache. Exact reuse only.
     pub fn expert_stats(&self) -> (usize, usize) {
         (self.expert_hits, self.expert_misses)
+    }
+
+    /// Slice reads asked for (MADV_WILLNEED) since the session opened.
+    pub fn expert_prefetch_calls(&self) -> usize {
+        self.advises
     }
 
     /// (pages sampled, pages resident) of the selected expert slices.
@@ -1518,7 +1547,20 @@ impl<'r> Inkling2DecodeSession<'r> {
                         // was buying is residency, so ask the kernel for it
                         // instead: MADV_WILLNEED starts the read while this
                         // layer's non-expert kernels are still on the GPU.
-                        if self.prefetch {
+                        let want_read = match self.prefetch {
+                            PrefetchPolicy::Off => false,
+                            PrefetchPolicy::Always => true,
+                            // A resident slice needs no read, and MADV_WILLNEED
+                            // on 10 MB costs ~3.5 ms of host time, so ask only
+                            // when this draw is actually short of pages.
+                            PrefetchPolicy::Resident => {
+                                let (n1, r1) = map_resident_pages(gb.as_ptr(), gb.len());
+                                let (n2, r2) = map_resident_pages(db.as_ptr(), db.len());
+                                (r1 * 100 < 90 * n1.max(1)) || (r2 * 100 < 90 * n2.max(1))
+                            }
+                        };
+                        if want_read {
+                            self.advises += 1;
                             unsafe {
                                 libc::madvise(
                                     gb.as_ptr() as *mut libc::c_void,
