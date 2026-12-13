@@ -152,3 +152,9 @@
 {"ts":"2026-12-12T01:20:19Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"1 of 12 named claim(s) refuted by the measurement"}
 {"ts":"2026-12-12T10:08:53Z","campaign":"inkling2-stream-2","kind":"idle_ready","detail":"go reported READY 3 times with no round recorded: READY by contract is not READY in fact"}
 {"ts":"2026-12-12T17:59:23Z","campaign":"inkling2-stream-2","kind":"contract_replaced","detail":"spec --force replaced the contract: rounds before and after are measured against different rules"}
+{"ts":"2026-12-13T03:29:32Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"1 of 5 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-13T03:29:32Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-13T06:33:33Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"3 of 7 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-13T06:33:33Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-13T10:26:51Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"3 of 7 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-13T10:26:51Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}

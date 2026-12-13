@@ -2725,6 +2725,104 @@
           },
           "source": "prospective",
           "scope": "domain"
+        },
+        {
+          "action": "measured round 30's gated-prefetch prediction with the frozen reader (3 x 128 tokens): MADV_WILLNEED is issued only for slices whose mincore sample shows <90% resident; the no-copy binding, 384-slot cache and per-layer command buffer are unchanged",
+          "rationale": "round 29 decomposed the step: the GPU's fault stalls fell by 2.4 s/token but the host side rose to ~2.07 s because 768 unconditional MADV_WILLNEED calls at 2.7 ms each; 88.6-89.5% of drawn pages were already resident, so ~7 of 8 prefetches were wasted. Gating the prefetch on residency should remove the host term",
+          "predicted": {
+            "basis": "mincore already samples every 8th draw; if the host term is the madvise, issuing it only for non-resident slices (~12% of draws) should cut ~2.07 s to <=0.5 s per token and the median step to 2.5-3.2 s",
+            "claim": "0.000 unchanged: correctness unchanged; host term <=0.5 s/token; median step 2.5-3.2 s (0.31-0.40 tok/s); every request <3600 s; residency >=85% with the gate on",
+            "direction": "up",
+            "magnitude": 0.31,
+            "metric": "the reader's three-run median step and the decode stats' host term",
+            "witnesses": [
+              "reader 3 x 128 median",
+              "decode stats (wait, wall, slice reads asked, residency)",
+              "4-token frame"
+            ],
+            "falsifiers": [
+              "P1 probe or frame changes",
+              "host term >0.5 s or median outside 2.5-3.2 s",
+              "residency <85%"
+            ]
+          },
+          "observed": {
+            "delta": -0.039,
+            "measured": {
+              "reader": {
+                "runs": 3,
+                "steps_ms": [
+                  6242.03,
+                  4584.25,
+                  4963.31
+                ],
+                "median_ms": 4963.31,
+                "tok_per_s": 0.201
+              },
+              "previous_round29_median_ms": 4167.92,
+              "decode_per_run": [
+                {
+                  "wait_s": 325.2,
+                  "wall_s": 798.98,
+                  "host_per_token_s": 3.7,
+                  "slice_reads_asked": 5016,
+                  "residency_pct": 88.8
+                },
+                {
+                  "wait_s": 293.0,
+                  "wall_s": 586.78,
+                  "host_per_token_s": 2.29,
+                  "slice_reads_asked": 3869,
+                  "residency_pct": 90.6
+                },
+                {
+                  "wait_s": 381.1,
+                  "wall_s": 635.3,
+                  "host_per_token_s": 1.99,
+                  "slice_reads_asked": 4451,
+                  "residency_pct": 90.0
+                }
+              ],
+              "draws": 49152,
+              "asks_pct_of_draws": [
+                10.2,
+                7.9,
+                9.1
+              ],
+              "expert_cache": {
+                "hits": 11714,
+                "misses": 37438,
+                "hit_pct": 23.8,
+                "cached_gb": 3.9
+              },
+              "prefill_s": 1850.394,
+              "kpi": 0.201
+            },
+            "realised": [
+              "the gate works: only 3,869-5,016 MADV_WILLNEED asks over 49,152 draws (7.9-10.2%) against round 29's unconditional 49,152",
+              "P4: residency stays at 88.8-90.6%, above the 85% floor",
+              "P3: each measured request is a 1850.4 s prefill plus a 586.8-799.0 s decode stream - 2437-2649 s, inside the 3600 s budget"
+            ],
+            "unrealised": [
+              "P2 is falsified: the host term is 1.99-3.70 s per token, not <=0.5 s, and the median step is 4963.31 ms, outside 2.5-3.2 s; the KPI fell to 0.201 tok/s from round 29's 0.240. Removing 90% of the madvise calls did not remove the host cost, so the host term is not (only) the prefetch - it is the per-dispatch CPU work the round-24 accounting named, or the mincore sampling itself",
+              "the round is a regression on the KPI: 0.240 -> 0.201 tok/s, so whatever the gate saved was smaller than the run-to-run spread (round 29's steps were 4.09-4.30 s; these are 4.58-6.24 s)"
+            ],
+            "observed_not_claimed": [
+              "the three measured runs' host terms vary 1.99-3.70 s/token, as wide as the difference the round tried to remove; the drive/host state swings more than the gate's effect",
+              "the cache still reports 3.9 GB live, 23.8% hits, over 49,152 draws - unchanged by the prefetch gate",
+              "the reader still re-prefilled 1850.4 s for the measured runs despite reusable=100% kvstats lines",
+              "P1's probe walk and 4-token frame were not rerun in this measurement"
+            ],
+            "verdict": "unrealised"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 30
+          },
+          "source": "prospective",
+          "scope": "domain"
         }
 
       ]
