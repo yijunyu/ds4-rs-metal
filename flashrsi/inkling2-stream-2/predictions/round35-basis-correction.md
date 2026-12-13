@@ -69,3 +69,19 @@ per-round-trip figure itself moved 50% between runs) and the **cold-to-warm
 process difference** that the invalid subtraction above was actually measuring.
 Neither has an instrument yet: `runner_dispatch_stats` aggregates every call
 site into one number, so no round so far can say which of the 1,188 is expensive.
+
+## Two deviations from `round35.md`, recorded rather than hidden
+
+1. **`INKLING_ATTN_SPLIT` defaults to 1 (OFF), not 8.** The prediction named 8 as
+   the default. A parallel writer shares this worktree and its rounds launch this
+   same `target/release/ds4-server`, so an on-by-default kernel would have
+   silently replaced the baseline of a round nobody asked to change - the exact
+   failure that made v41's config D drift rounds 30-36. The A/B is unaffected:
+   round 35 measures `=1` against `=8` explicitly in one process.
+2. **A per-kernel wait instrument was added in the same worktree**
+   (`INKLING_SITE_STATS=1`, also off by default). It attributes each command
+   buffer's wait to the pipeline dispatched, including the expert encoder's own
+   per-token-layer commit, and prints the split heaviest-first. It exists because
+   this correction's closing question - which of the 1,188 round trips is
+   expensive - cannot be asked of `runner_dispatch_stats`, which sums them. It is
+   inert unless switched on and does not belong to round 35's claims.

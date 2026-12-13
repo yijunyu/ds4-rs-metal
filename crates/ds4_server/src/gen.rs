@@ -1670,6 +1670,22 @@ where
         );
     }
 
+    // Which of the token's ~1,236 round trips the wait actually sits in.
+    // `runner_dispatch_stats` above aggregates every call site into one number,
+    // so no round before this one could say. Opt-in, so the A/B arms of round 35
+    // run on an unperturbed path.
+    if std::env::var("INKLING_SITE_STATS").as_deref() == Ok("1") {
+        let rows = session.runner_dispatch_by_kernel();
+        let total: f64 = rows.iter().map(|(_, _, s)| *s).sum();
+        for (name, n, secs) in &rows {
+            let per_cb_ms = if *n > 0 { secs * 1e3 / *n as f64 } else { f64::NAN };
+            eprintln!(
+                "ds4-server: inkling2 wait by kernel: {name} - {n} cmd buffers, {secs:.1} s ({:.1}% of {total:.1} s), {per_cb_ms:.3} ms per command buffer",
+                if total > 0.0 { 100.0 * secs / total } else { 0.0 }
+            );
+        }
+    }
+
     sink.flush_tail()?;
     sink.resolve_tools()?;
     let finish_reason = sink.finish.clone();

@@ -136,9 +136,16 @@ pub struct Inkling2DecodeRunner {
     /// commit count falls, so the two together say whether a wall change is
     /// fewer round trips or less work.
     kernels: std::cell::Cell<usize>,
+    /// Per-kernel command-buffer waits, keyed by the pipeline's own pointer, so
+    /// that the 1,188 single-kernel round trips a token makes can be priced per
+    /// call site instead of as one aggregate. OFF unless `INKLING_SITE_STATS=1`:
+    /// a map insert is ~50 ns against a 2.85 ms round trip, but round 35's A/B
+    /// must run on an unperturbed path.
+    site_stats: std::cell::RefCell<std::collections::HashMap<usize, (usize, f64)>>,
+    site_stats_on: bool,
     /// How many chunks `attn_decode` splits the visible window into.
-    /// `INKLING_ATTN_SPLIT`; 1 restores round 33's single-threadgroup-per-head
-    /// kernel and is the A/B arm.
+    /// `INKLING_ATTN_SPLIT`; 1 (the DEFAULT) is round 33's
+    /// single-threadgroup-per-head kernel, so the split is opt-in.
     attn_split: usize,
 }
 
@@ -541,11 +548,19 @@ impl Inkling2DecodeRunner {
             dispatch_s: std::cell::Cell::new(0.0),
             dispatches: std::cell::Cell::new(0),
             kernels: std::cell::Cell::new(0),
+            site_stats: std::cell::RefCell::new(std::collections::HashMap::new()),
+            site_stats_on: std::env::var("INKLING_SITE_STATS").as_deref() == Ok("1"),
+            // Default 1 = OFF = `attn_decode`, round 33's measured path. Round
+            // 35's prediction named 8 as the default; it is 1 instead because a
+            // parallel writer shares this worktree and its rounds launch this
+            // same binary, so an ON-by-default kernel would silently change a
+            // baseline nobody asked to change. The A/B arms are unaffected:
+            // round 35 measures INKLING_ATTN_SPLIT=1 against =8 explicitly.
             attn_split: std::env::var("INKLING_ATTN_SPLIT")
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
                 .filter(|v| *v >= 1 && *v <= 64)
-                .unwrap_or(8),
+                .unwrap_or(1),
         })
     }
 
@@ -563,6 +578,16 @@ impl Inkling2DecodeRunner {
     fn record_dispatch(&self, secs: f64) {
         self.dispatch_s.set(self.dispatch_s.get() + secs);
         self.dispatches.set(self.dispatches.get() + 1);
+        // The expert half commits its own command buffer per token-layer, so it
+        // never passes through `run_groups` and would otherwise be the one
+        // bucket missing from the split. Key 0 is a sentinel: no pipeline
+        // pointer is null.
+        if self.site_stats_on {
+            let mut m = self.site_stats.borrow_mut();
+            let e = m.entry(0usize).or_insert((0, 0.0));
+            e.0 += 1;
+            e.1 += secs;
+        }
     }
 
     /// Encode one dispatch into a caller-owned encoder, without committing.
@@ -614,7 +639,70 @@ impl Inkling2DecodeRunner {
         let dt = t0.elapsed().as_secs_f64();
         self.dispatch_s.set(self.dispatch_s.get() + dt);
         self.dispatches.set(self.dispatches.get() + 1);
+        self.record_site(pso, dt);
         dt
+    }
+
+    /// Attribute one command buffer's wait to the pipeline that was dispatched.
+    fn record_site(&self, pso: &ComputePipelineState, dt: f64) {
+        if !self.site_stats_on {
+            return;
+        }
+        use metal::foreign_types::ForeignType;
+        let key = pso.as_ptr() as usize;
+        let mut m = self.site_stats.borrow_mut();
+        let e = m.entry(key).or_insert((0, 0.0));
+        e.0 += 1;
+        e.1 += dt;
+    }
+
+    /// (kernel name, command buffers, seconds waited), heaviest first. Empty
+    /// unless `INKLING_SITE_STATS=1` was set for this process.
+    pub fn dispatch_by_kernel(&self) -> Vec<(&'static str, usize, f64)> {
+        use metal::foreign_types::ForeignType;
+        let named: [(&'static str, &ComputePipelineState); 21] = [
+            ("mix_weights", &self.pso.mixw),
+            ("mix_apply", &self.pso.mixa),
+            ("conv_taps", &self.pso.conv),
+            ("conv_taps_dynamic", &self.pso.conv_dyn),
+            ("router_matvec_f32", &self.pso.tap),
+            ("scale_clip_rows", &self.pso.clip),
+            ("vnorm_heads", &self.pso.vnorm),
+            ("sigmoid_mul", &self.pso.sig),
+            ("rms", &self.pso.rms),
+            ("q8_matvec", &self.pso.q8),
+            ("q6_matvec", &self.pso.q6),
+            ("attn_decode", &self.pso.attn),
+            ("attn_decode_split(+merge)", &self.pso.attn_split),
+            ("attn_decode_merge", &self.pso.attn_merge),
+            ("expert_matvec_iq2xxs", &self.pso.mv2),
+            ("expert_matvec_iq2s", &self.pso.mv2s),
+            ("expert_matvec_iq3xxs", &self.pso.mv3),
+            ("expert_matvec_iq4xs", &self.pso.mv4),
+            ("situ_pair", &self.pso.situ),
+            ("expert_matvec_iq2xxs_t", &self.pso.mv2t),
+            ("situ_pair_t", &self.pso.situ_t),
+        ];
+        let m = self.site_stats.borrow();
+        let mut out: Vec<(&'static str, usize, f64)> = Vec::new();
+        if let Some((n, secs)) = m.get(&0usize) {
+            out.push(("expert encoder (per token-layer)", *n, *secs));
+        }
+        out.extend(named
+            .iter()
+            .filter_map(|(name, pso)| {
+                m.get(&(pso.as_ptr() as usize)).map(|(n, s)| (*name, *n, *s))
+            }));
+        // Anything dispatched but not in the table above, so a kernel added
+        // later cannot vanish from the accounting without saying so.
+        let listed: f64 = out.iter().map(|(_, _, s)| *s).sum();
+        let total: f64 = m.values().map(|(_, s)| *s).sum();
+        let unlisted = total - listed;
+        if unlisted > 1e-9 {
+            out.push(("(unnamed pipelines)", 0, unlisted));
+        }
+        out.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+        out
     }
 
     fn run(&self, pso: &ComputePipelineState, setup: &dyn Fn(&metal::ComputeCommandEncoderRef), threads: usize) -> f64 {
@@ -667,6 +755,9 @@ impl Inkling2DecodeRunner {
         let dt = t0.elapsed().as_secs_f64();
         self.dispatch_s.set(self.dispatch_s.get() + dt);
         self.dispatches.set(self.dispatches.get() + 1);
+        // One command buffer carries both kernels, so the wait is attributed to
+        // the first; `attn_decode_merge` never appears with a count of its own.
+        self.record_site(pso_a, dt);
         dt
     }
 
@@ -1197,6 +1288,14 @@ impl<'r> Inkling2DecodeSession<'r> {
     /// (waits, seconds) of command-buffer synchronisation on the runner.
     pub fn runner_dispatch_stats(&self) -> (usize, f64) {
         self.runner.dispatch_stats()
+    }
+
+    /// (kernel, command buffers, seconds) heaviest first; empty unless
+    /// `INKLING_SITE_STATS=1`. Answers which of a token's ~1,236 round trips the
+    /// wait actually sits in - the question `runner_dispatch_stats` aggregates
+    /// away.
+    pub fn runner_dispatch_by_kernel(&self) -> Vec<(&'static str, usize, f64)> {
+        self.runner.dispatch_by_kernel()
     }
 
     /// GPU dispatches encoded by the runner (kernels, not command buffers).
