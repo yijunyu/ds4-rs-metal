@@ -4769,6 +4769,157 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the decode attention runs one threadgroup per head over the whole visible key window, so the kernel is latency-bound at long context and the engine's 1,236 command buffers per token each drain the pipeline",
+      "attempts": [
+        {
+          "action": "added attn_decode_split + attn_decode_merge (flash-decoding key split with a log-sum-exp merge, threadgroup scratch sized to a 256-row chunk so six threadgroups fit a core's 32 KB), a single-encoder run_chained with memory_barrier_with_resources, a host fallback when ceil(n_vis/nsplit) > 256, the INKLING_ATTN_SPLIT knob (default 1 = off), a model-free offline correctness gate (attn_split_check) and the per-kernel wait instrument INKLING_SITE_STATS; then closed the round on a measured ceiling instead of running its A/B",
+          "rationale": "the kernels and the gate are committed and correct, but the whole decode attention is 0.07 s per token - round 44's decode-scoped table measured it, and round 41's cumulative table plus a ramp model bounded it at 73.5 ms before that, agreeing to 4.8% - which is 3.8% of the 1.59-1.85 s warm token, against a KPI estimator whose run2-to-run3 gap is 123.1-124.5 ms. The round's own falsifier F3 therefore fires on measurement, and spending ~1.7 h of device time on an A/B that cannot be attributed would have bought a number with no verdict attached",
+          "predicted": {
+            "basis": "predictions/round35.md, committed 69e4349 before the edit. P2's band was already refuted before measurement and recorded as predictions/round35-basis-correction.md (1e02c52): it rested on a 2,401 ms context-dependent term obtained by subtracting a 10-token warm step from a 1,135-token warm step, and round 34's within-one-process curve measured the slope at -0.31 ms per prompt token, so the subtraction compared two machine states rather than two contexts.",
+            "claim": "splitting attn_decode's key dimension nsplit ways and merging by log-sum-exp raises occupancy on the decode attention and cuts the served step; P1 numerics unchanged, P2 the step falls into a band derived from a 2,401 ms context term, P3 the split arm is never slower, P4 the correctness gate holds at 5e-5",
+            "direction": "up",
+            "falsifiers": [
+              "F1 the probe or the offline gate disagrees with attn_decode by more than 5e-5",
+              "F2 the split arm is slower than nsplit=1 at the protocol context",
+              "F3 the measured effect is smaller than the KPI estimator can resolve"
+            ],
+            "magnitude": "+0.05",
+            "metric": "served_decode_tok_s"
+          },
+          "observed": {
+            "delta": "0.000",
+            "measured": {
+              "ceiling_confirmed_by_round44": {
+                "agreement_pct": 4.8,
+                "attn_decode_s_per_token_measured": 0.07,
+                "instrument": "INKLING_SITE_STATS=decode, the decode-scoped per-kernel table committed as e3b3956",
+                "my_ramp_model_upper_ms_per_token": 73.5,
+                "note": "the measured decode row replaces this record's ramp model as the primary witness; the model was derived before round 44 ran and is kept because it agreed to within 5%",
+                "pct_of_warm_step": 3.8,
+                "warm_per_token_s": [
+                  1.845,
+                  1.585
+                ]
+              },
+              "ceiling_from_round41_site_table": {
+                "buffers_cumulative": 60624,
+                "buffers_per_layer": 1263,
+                "decode_attn_wait_s_upper": 9.4,
+                "decode_buffers": 6144,
+                "decode_share_of_rows_pct": 10.13,
+                "identity": "60,624 / 48 layers = 1,263 = 1,135 prompt + 128 generated, so attn_decode is dispatched once per layer per POSITION, prefill included",
+                "ms_per_buffer_max": 1.53,
+                "ms_per_buffer_mean": 0.91,
+                "ms_per_token_upper": 73.5,
+                "pct_of_warm_step": [
+                  3.61,
+                  3.86
+                ],
+                "ramp_model": "the per-buffer cost grows with n_vis up to the 1,024 sliding window and is flat beyond it, so the mean over 1,263 positions is 0.5946 of the maximum",
+                "row": "attn_decode",
+                "seconds_cumulative": 55.1
+              },
+              "correctness_gate": {
+                "binary": "crates/ds4_metal/src/bin/attn_split_check.rs",
+                "failures": 0,
+                "gate": "finite && rel_max <= 5e-5 && cosine >= 0.999999",
+                "n_vis_range": [
+                  1,
+                  2048
+                ],
+                "nsplit_range": [
+                  4,
+                  64
+                ],
+                "probe_in_round_42": {
+                  "argmax_equal": true,
+                  "cosine": 1.0,
+                  "max_rel": 2.467e-6
+                },
+                "rel_max": 8e-7,
+                "reps": 5,
+                "runs": 70,
+                "shapes": 14
+              },
+              "defect_found_and_fixed_in_the_round": {
+                "after_fix": "0 failures in 30 runs, then 0 in the 70-run shape sweep",
+                "kind": "missing threadgroup_barrier between the chunk-max read and the partial-sum write in attn_decode_split",
+                "same_pattern_reported_not_changed_in": "attn_decode, whose output was bit-stable over 20+ runs; changing the reference mid-round would have moved the baseline",
+                "witness": "4 of 20 runs of identical fixed inputs disagreed with attn_decode, relative max up to 0.628; the other 16 matched to 7.2e-7"
+              },
+              "estimator_resolution_ms": {
+                "band_width_ms": 133.74,
+                "round40_run2_minus_run3": 123.07,
+                "round43_run2_minus_run3": 124.5,
+                "warm_step_band_over_four_rounds_ms": [
+                  1902.02,
+                  2035.76
+                ]
+              },
+              "kpi_reader_runs": 0,
+              "where_the_warm_token_actually_is": {
+                "attn_decode": [
+                  0.07,
+                  null
+                ],
+                "expert_encoder": [
+                  0.82,
+                  0.6
+                ],
+                "note": "the expert encoder plus q6_matvec are 56-64% of the warm token; attn_decode is 3.8%, which is what this round was aimed at",
+                "q6_matvec": [
+                  0.34,
+                  0.31
+                ],
+                "q8_matvec": [
+                  0.16,
+                  0.15
+                ],
+                "router_matvec_f32": [
+                  0.19,
+                  0.19
+                ],
+                "source": "round 44 warm_tables, run 2 / run 3, s per token",
+                "total": [
+                  1.845,
+                  1.585
+                ]
+              },
+              "why_no_reader": "the round was closed on a measured CEILING rather than a reader: round 41's per-kernel table bounds the whole decode attention below the KPI estimator's own run-to-run gap, so no arm of this A/B could have been attributed. The KPI carries at round 43's 0.491."
+            },
+            "metric": "served_decode_tok_s",
+            "n": null,
+            "observed_not_claimed": [
+              "the round's own falsifier F3 is what closed it, and the number that fired it came from round 41's site table, not from round 35's reader: the whole decode attention is at most 73.5 ms per token, 3.6-3.9% of the 1.90-2.04 s warm step, while the KPI estimator's run2-to-run3 gap is 123.1 ms (round 40) and 124.5 ms (round 43). Eliminating attn_decode ENTIRELY would not clear the estimator's own noise floor, so neither arm of the A/B could have been attributed and the ~1.7 h of device time it would have cost was not spent.",
+              "the identity 60,624 = 48 x (1,135 + 128) is what makes the bound tight: attention is the one dispatch in this engine that is NOT batched over the prefill, so 89.9% of its command buffers are prefill positions that never enter the KPI - the same blindness recorded in round 41, now quantified for one row",
+              "the default stays INKLING_ATTN_SPLIT=1 (off). The kernels, the host fallback at ceil(n_vis/nsplit) > 256 and the offline gate stay in the tree at zero cost to the measured path, so a later round that makes attention material can turn them on without re-deriving them",
+              "round 41's table is process-cumulative, which is exactly what round 44's unmeasured instrument change fixes; a decode-scoped table would replace this round's ramp model with a measured decode row and could only tighten the bound, not loosen it",
+              "round 44 measured the row this closure rests on four hours after the closure arithmetic was derived from round 41's cumulative table: 0.07 s per token against the model's 73.5 ms upper bound, a 4.8% agreement. The model's assumption - that the per-buffer cost ramps to the 1,024 sliding window and is flat beyond - is therefore sound for this row."
+            ],
+            "provenance_note": "no device lease was taken and no GPU work was run for this record",
+            "realised": [
+              "P1/P4: the split kernels are numerically equivalent to attn_decode - 70 in-contract runs over 14 shapes at relative max 8.0e-7 against a 5e-5 gate, and round 42's probe independently reported 2.467e-6, cosine 1.0 and equal argmax with the split code in the tree"
+            ],
+            "se": null,
+            "unrealised": [
+              "P2's step band: refuted before measurement, recorded in predictions/round35-basis-correction.md",
+              "P3: never measured - F3 fired instead, and it fired on arithmetic from another round's instrument rather than on this round's own reader"
+            ],
+            "value": 0.491,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 35
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
