@@ -5305,6 +5305,126 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 44 measured the same 24 expert kernels at 12.446-17.167 ms per command buffer out of the pinned anonymous tier against 4.650 out of the file page cache, and the host has been carrying 24.7-30.7 GB of swap with 1.6 GB of free pages, so the hypothesis was that 69.0 GB of non-evictable anonymous expert copies is compressed or swapped and is the slower warm path",
+      "attempts": [
+        {
+          "action": "removed INKLING_EXPERT_PIN_GB=80 from the frozen reader's environment so the runner's own default budget of 0 applies - no materialisation, every draw through bind_slice's no-copy binding over the model mmap - with INKLING_EXPERT_CACHE=0, INKLING_EXPERT_STATS=1, INKLING_SITE_STATS=decode and the per-request ceiling raised from 4,800 s to 7,200 s; no code changed",
+          "rationale": "the tier also owned both instrument failures round 46 hit - it is the 69 GB that cannot be reclaimed when the page cache needs room and what a killed process returns - so the lever was worth one reader even if the bandwidth argument were wrong",
+          "predicted": {
+            "basis": "round 44 measured the same 24 expert kernels at three residencies inside one campaign: 29.960 ms per command buffer from the cold volume, 12.446-17.167 out of the pinned anonymous tier, and 4.650 out of the file page cache (round 46's own one-token warm-up recorded 5.259 for the same position). The pinned path is the slower of the two warm paths by 2.7-3.7x, and it is the one the campaign has been running since round 36; 69.0 GB of anonymous StorageModeShared memory under a 132 GB working set is what the VM compressor and the swap file take, and the host has been sitting at 24.7-30.7 GB of swap",
+            "claim": "dropping the pinned tier turns materialisation off, every draw goes through the no-copy binding over the model mmap that run 1's decode already took, and the expert row falls from 12.446-17.167 to 3.5-7.0 ms per command buffer (0.17-0.34 s/token); with round 46's dense split in the same binary the warm step falls to 1.20-1.60 s and the median KPI rises to 0.62-0.83 tok/s; requests 2-4 prefill in 8-30 min because 69 GB of anonymous memory no longer competes with the 132 GB union, and the process survives all four requests",
+            "direction": "up",
+            "falsifiers": [
+              "F1 the expert row stays at >= 10 ms per command buffer - the tier was not the cost and 4.65 ms/buffer was a page-cache artefact of the prefill that preceded it",
+              "F2 the warm step stays at >= 1.75 s or the median KPI at <= 0.55",
+              "F3 the reader exits non-zero, any prefill exceeds 7,200 s, or the protocol does not finish inside the lease",
+              "F4 a different frame or a probe position past rel 5e-5",
+              "F5 swap does not fall and the decode is slower than 12.4 ms per command buffer - then the mechanism is not compression or swap and the pinned tier was earning its memory"
+            ],
+            "magnitude": 0.18,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "each decode table's expert encoder row and its hits/misses",
+              "the three dense rows and the reader's three steps and median",
+              "the four prefill walls and the reader's exit code",
+              "the 16-token frame and the twelve-position probe"
+            ]
+          },
+          "observed": {
+            "delta": "-0.444",
+            "measured": {
+              "confounds": [
+                "the volume served 33 MB/s against round 46's 113, which is 3.4x and cannot explain 41-56x",
+                "the host was under the same external load the earlier rounds recorded: a 9.4 GB Xcode ld resident, 25.0 of 26.6 GB of swap already used, 1.6 GB free",
+                "66.1% of 768 sampled slice pages report OS-resident while the draws still run at 0.11 GB/s, which is the third time this campaign has seen mincore residency disagree with what the engine pays - the sampled figure is not an instrument for this"
+              ],
+              "decode_table_warmup": {
+                "all_other_rows_s_per_token": 0.36,
+                "attn_decode": {
+                  "buffers": 48,
+                  "ms_per_buffer": 1.398,
+                  "s_per_token": 0.07
+                },
+                "conv_taps": {
+                  "buffers": 176,
+                  "ms_per_buffer": 0.425,
+                  "s_per_token": 0.07
+                },
+                "dense_family_s_per_token": 1.96,
+                "expert_encoder": {
+                  "buffers": 48,
+                  "ms_per_buffer": 698.905,
+                  "pct": 92.7,
+                  "s": 33.5,
+                  "s_per_token": 33.55
+                },
+                "q6_matvec": {
+                  "buffers": 1,
+                  "ms_per_buffer": 366.943,
+                  "s_per_token": 0.37
+                },
+                "q6_matvec_x8": {
+                  "buffers": 120,
+                  "ms_per_buffer": 10.351,
+                  "s_per_token": 1.24
+                },
+                "q8_matvec_x8": {
+                  "buffers": 168,
+                  "ms_per_buffer": 3.799,
+                  "s_per_token": 0.64
+                },
+                "router_matvec_f32_x8": {
+                  "buffers": 112,
+                  "ms_per_buffer": 0.739,
+                  "s_per_token": 0.08
+                }
+              },
+              "expert_state": {
+                "evictions": 383,
+                "hits": 0,
+                "misses": 384,
+                "os_resident_pct_of_768_sampled_pages": 66.1,
+                "pinned_gb": 0.0,
+                "slice_reads_asked": 384
+              },
+              "kpi_basis": "the warm-up token's step(engine) of the same frozen reader - the same protocol position as round 46's 9.11 s/token - because the first token already made three 128-token runs infeasible inside the 4 h lease",
+              "kpi_comparable": false,
+              "reader_exit": "stopped by the operator after the protocol's warm-up token",
+              "refuted": [
+                "P1: the expert row did not fall to 3.5-7.0 ms per command buffer. It rose to 698.905 from 12.446-17.167, 41-56x, and 133x round 46's 5.259 for the same warm-up position",
+                "P2: the dense rows are in the same place as round 46's cold table (q6_matvec_x8 10.351 vs 11.310, q8 3.799 vs 3.843, router 0.739 vs 0.716), which is consistent with no warm table being taken rather than with the split failing",
+                "P3: the warm step did not fall to 1.20-1.60 s. It rose to 36.69 s",
+                "P4's second half: request 1's prefill did complete in 44.8 min, inside the predicted 45-75 min band, and the process survived it - but the decode it handed over to was 4x slower than round 46's",
+                "F5 fired on its own terms: the decode is 41-56x slower than 12.4 ms per command buffer, so the pinned tier was earning its memory and the page cache does not substitute for it on this host",
+                "the round's premise is the casualty: 4.65 and 5.259 ms per command buffer were not page-cache speed but moments when the drawn pages happened to be resident, and with 0.0 GB pinned every draw pays the mmap fault path at 76.3 MB per 698.9 ms = 0.11 GB/s"
+              ],
+              "warmup_token": {
+                "prefill_s": 2685.3,
+                "slowdown": 4.03,
+                "step_engine_ms": 36691.68,
+                "tok_s": 0.027,
+                "volume_mb_s": 33,
+                "vs_round46_warmup_ms": 9105.68
+              },
+              "why_not_comparable": "the three-run median was not taken; the round is judged on the warm-up token and on the expert row, both of which are the same protocol positions the earlier rounds reported"
+            },
+            "metric": "served_decode_tok_s",
+            "value": 0.027,
+            "verdict": "regressed",
+            "verdict_note": "the round predicted a 2.7-3.7x gain from dropping the pinned tier and measured a 41-56x loss on the expert row; the prediction was pointed in the wrong direction, and the mechanism it named (anonymous pages compressed or swapped under 69 GB of pressure) would have to be far larger than the whole 12.4-17.2 ms it was meant to explain"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 48
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
