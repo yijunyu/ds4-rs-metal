@@ -1570,6 +1570,12 @@ where
         session = Inkling2DecodeSession::new(runner);
     }
     let prefill_us = t1.elapsed().as_micros();
+    // Round 44: `decode` scopes the per-kernel table to this request's decode by
+    // clearing it here, after the prefill's rows have been accumulated.
+    let site_mode = std::env::var("INKLING_SITE_STATS").unwrap_or_default();
+    if site_mode == "decode" {
+        session.reset_runner_sites();
+    }
     if std::env::var("INKLING_EXPERT_STATS").is_ok() {
         let (h, m) = session.expert_stats();
         eprintln!(
@@ -1696,14 +1702,21 @@ where
     // `runner_dispatch_stats` above aggregates every call site into one number,
     // so no round before this one could say. Opt-in, so the A/B arms of round 35
     // run on an unperturbed path.
-    if std::env::var("INKLING_SITE_STATS").as_deref() == Ok("1") {
+    if site_mode == "1" || site_mode == "decode" {
         let rows = session.runner_dispatch_by_kernel();
         let total: f64 = rows.iter().map(|(_, _, s)| *s).sum();
+        let ntok = sink.completion_tokens.max(1) as f64;
+        eprintln!(
+            "ds4-server: inkling2 wait by kernel ({site_mode}, {:.0} tokens, {total:.1} s):",
+            ntok
+        );
         for (name, n, secs) in &rows {
             let per_cb_ms = if *n > 0 { secs * 1e3 / *n as f64 } else { f64::NAN };
             eprintln!(
-                "ds4-server: inkling2 wait by kernel: {name} - {n} cmd buffers, {secs:.1} s ({:.1}% of {total:.1} s), {per_cb_ms:.3} ms per command buffer",
-                if total > 0.0 { 100.0 * secs / total } else { 0.0 }
+                "ds4-server: inkling2 wait by kernel: {name} - {n} cmd buffers, {secs:.1} s ({:.1}% of {total:.1} s), {per_cb_ms:.3} ms per command buffer, {:.2} s/token, {:.1} buffers/token",
+                if total > 0.0 { 100.0 * secs / total } else { 0.0 },
+                secs / ntok,
+                *n as f64 / ntok
             );
         }
     }

@@ -585,7 +585,12 @@ impl Inkling2DecodeRunner {
                 bytes: 0,
                 map: std::collections::HashMap::new(),
             }),
-            site_stats_on: std::env::var("INKLING_SITE_STATS").as_deref() == Ok("1"),
+            // Round 44: `decode` additionally clears the table after prefill (see
+            // `reset_sites`), so a request's printed rows cover its decode only.
+            site_stats_on: matches!(
+                std::env::var("INKLING_SITE_STATS").ok().as_deref(),
+                Some("1") | Some("decode")
+            ),
             // Default 1 = OFF = `attn_decode`, round 33's measured path. Round
             // 35's prediction named 8 as the default; it is 1 instead because a
             // parallel writer shares this worktree and its rounds launch this
@@ -690,6 +695,12 @@ impl Inkling2DecodeRunner {
         let e = m.entry(key).or_insert((0, 0.0));
         e.0 += 1;
         e.1 += dt;
+    }
+
+    /// Round 44: clear every per-kernel row. A prefill is 1,343,892 dispatches
+    /// against a decode's 299,520, so a decode-scoped table must start empty.
+    pub fn reset_sites(&self) {
+        self.site_stats.borrow_mut().clear();
     }
 
     /// (kernel name, command buffers, seconds waited), heaviest first. Empty
@@ -1334,6 +1345,13 @@ impl<'r> Inkling2DecodeSession<'r> {
     /// Bytes the prefill bound (not copied) for the GPU this session.
     pub fn prefill_bind_bytes(&self) -> usize {
         self.prefill_bind_bytes
+    }
+
+    /// Round 44: drop every recorded per-kernel row. The table is cumulative by
+    /// construction, and a prefill is 1,343,892 dispatches against a decode's
+    /// 299,520, so a decode-scoped read has to start from empty.
+    pub fn reset_runner_sites(&self) {
+        self.runner.reset_sites();
     }
 
     /// (waits, seconds) of command-buffer synchronisation on the runner.

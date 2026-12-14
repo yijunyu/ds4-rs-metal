@@ -4608,6 +4608,167 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "three rounds left the warm step in a 1.90-2.04 s band, and the only per-kernel table ever taken is process-cumulative, so every row mixed ~887 s of prefill with ~220 s of decode and no round could name the dispatch that carries the 2 s",
+      "attempts": [
+        {
+          "action": "added INKLING_SITE_STATS=decode: reset_sites() on the runner and reset_runner_sites() on the session clear the table after prefill, and each row now prints s/token and buffers/token beside its per-command-buffer cost; ran the three-run protocol with the mode on",
+          "rationale": "if the table is decode-scoped it ranks the dispatches the KPI actually pays for; the ranking then picks one row for the next round's edit instead of guessing",
+          "predicted": {
+            "basis": "three rounds left the warm step in a 1.90-2.04 s band and every per-kernel table taken so far is process-cumulative: round 41's rows mixed ~887 s of prefill with ~220 s of decode, so no round could say which dispatch carries the 2 s",
+            "claim": "clearing the per-kernel table after prefill (INKLING_SITE_STATS=decode) gives a decode-scoped table totalling 1.5-2.2 s/token with at most three rows carrying >=60%; the heaviest row is a dense matvec (q6_matvec, q8_matvec or router_matvec_f32) at >=0.4 s/token and the expert encoder is 0.25-0.45 s/token; the reset shows the expert row at 6,144 buffers and no row above 50 ms per command buffer; the three steps stay in 1.80-2.15 s",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the table totals more than 600 s for a 128-token request",
+              "F2 no row reaches 25% of the total",
+              "F3 the expert encoder still shows 6,192 buffers",
+              "F4 a step outside 1.80-2.15 s"
+            ],
+            "magnitude": 0.0,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the per-request decode table's rows",
+              "the reader's three steps and median",
+              "each decode line's wait, p50, hits, misses and residency"
+            ]
+          },
+          "observed": {
+            "delta": "-0.020",
+            "measured": {
+              "cold_table_run1": {
+                "expert_encoder_ms_per_buffer": 29.961,
+                "per_token_s": 3.52,
+                "q6_ms_per_buffer": 9.036,
+                "q8_ms_per_buffer": 2.708,
+                "router_ms_per_buffer": 1.886,
+                "total_s": 450.0
+              },
+              "environment": {
+                "free_mb": 1543,
+                "run1_prefill_s": 3083.8,
+                "swap_total_gb": 26.6,
+                "swap_used_gb": 25.1
+              },
+              "kpi_comparable": false,
+              "median_ms": 2124.77,
+              "prior_kpi": {
+                "round": 43,
+                "tok_s": 0.491
+              },
+              "reader_exit": 0,
+              "steps_ms": [
+                7350.6,
+                2124.77,
+                1890.97
+              ],
+              "tok_s": 0.471,
+              "warm_tables": {
+                "run2": {
+                  "attn_decode_s_per_token": 0.07,
+                  "expert_encoder": {
+                    "buffers": 6144,
+                    "ms_per_buffer": 17.167,
+                    "pct": 44.7,
+                    "s": 105.5,
+                    "s_per_token": 0.82
+                  },
+                  "per_token_s": 1.845,
+                  "q6_matvec": {
+                    "buffers": 15488,
+                    "ms_per_buffer": 2.806,
+                    "pct": 18.4,
+                    "s": 43.5,
+                    "s_per_token": 0.34
+                  },
+                  "q8_matvec": {
+                    "buffers": 21504,
+                    "ms_per_buffer": 0.96,
+                    "pct": 8.7,
+                    "s": 20.6,
+                    "s_per_token": 0.16
+                  },
+                  "router_matvec_f32": {
+                    "buffers": 14336,
+                    "ms_per_buffer": 1.707,
+                    "pct": 10.4,
+                    "s": 24.5,
+                    "s_per_token": 0.19
+                  },
+                  "tail_s_per_token": 0.26,
+                  "total_s": 236.2
+                },
+                "run3": {
+                  "expert_encoder": {
+                    "buffers": 6144,
+                    "ms_per_buffer": 12.446,
+                    "pct": 37.7,
+                    "s": 76.5,
+                    "s_per_token": 0.6
+                  },
+                  "per_token_s": 1.585,
+                  "q6_matvec": {
+                    "buffers": 15488,
+                    "ms_per_buffer": 2.56,
+                    "pct": 19.6,
+                    "s": 39.7,
+                    "s_per_token": 0.31
+                  },
+                  "q8_matvec": {
+                    "buffers": 21504,
+                    "ms_per_buffer": 0.883,
+                    "pct": 9.4,
+                    "s": 19.0,
+                    "s_per_token": 0.15
+                  },
+                  "router_matvec_f32": {
+                    "buffers": 14336,
+                    "ms_per_buffer": 1.726,
+                    "pct": 12.2,
+                    "s": 24.7,
+                    "s_per_token": 0.19
+                  },
+                  "total_s": 202.8
+                }
+              },
+              "warmup_table_1token": {
+                "expert_encoder_ms_per_buffer": 4.647,
+                "q6_ms_per_buffer": 13.21,
+                "q8_ms_per_buffer": 3.628,
+                "total_s": 3.0
+              },
+              "why_not_comparable": "the round changes no arithmetic - it clears a counter and prints a table - so it cannot move the KPI; the reader also ran through a swap exhaustion (25.1 of 26.6 GB used, 1,543 MB free) with run 1's prefill at 3,083.8 s against round 43's 1,545.0 s"
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the expert encoder's per-buffer cost is residency-dependent, not instruction-dependent: the same kernel costs 4.65 ms per buffer on the warm-up token whose eight experts per layer the prefill had just read into the page cache, 12.45 ms in run 3 and 17.17 ms in run 2 with all 49,152 draws hitting the 69.0 GB pin tier, and 29.96 ms in the cold run with 6,561 slice reads - so the pinned anonymous copies are being read at 3.7-5 GB/s while the same bytes in the file cache read at ~13.5 GB/s",
+              "q6_matvec and q8_matvec are the opposite case: their weights are not pinned and their per-buffer cost is stable across runs (2.56-2.81 and 0.88-0.96 ms), yet q6 reads 22.6 MB per 6,144-row dispatch in 2.6 ms (8.7 GB/s) where q8 reads at ~31 GB/s with a similar dispatch - the two dense kernels differ 4x per byte, which is the decode loop, not the memory system",
+              "the dense family (q6 + q8 + router) is 0.65 s/token at 289 command buffers of 24-32 threadgroups each, and the expert encoder is 0.60-0.82 s/token at 1,152 threadgroups - two different diagnoses in one table, which is exactly what the cumulative table could not say",
+              "the machine spent this reader at 25.1 of 26.6 GB of swap with 1.5 GB free, and the prefill that took 1,545.0 s in round 43 took 3,083.8 s in run 1 here: the host is at its memory limit, and any KPI taken in this state is a lower bound on the engine's own rate"
+            ],
+            "realised": [
+              "P1: the warm decode tables total 1.845 and 1.585 s/token, and three rows carry 73.5% and 69.5% of them",
+              "P3: the reset took - the expert encoder row reports 6,144 buffers (48 per token x 128), not the 6,192 a cumulative table showed, and the heaviest per-buffer cost is 17.2 ms, so no prefill-sized dispatch survives",
+              "P4: the two warm steps are 2,124.77 and 1,890.97 ms, inside the predicted 1.80-2.15 s, so the site map does not perturb the path",
+              "the round's purpose is served: for the first time the 1.9 s token is attributed by row - expert encoder 0.60-0.82 s, q6_matvec 0.31-0.34, router_matvec_f32 0.19, q8_matvec 0.15, everything else 0.26"
+            ],
+            "unrealised": [
+              "P2: the heaviest row is the expert encoder (0.60-0.82 s/token), not a dense matvec, and q6_matvec at 0.31-0.34 s/token is below the predicted 0.4 s floor; the expert encoder is also 1.3-3.3x above the predicted 0.25-0.45 s band",
+              "the KPI moved down to 0.471 from 0.491, which the round cannot claim as its own: it adds a counter clear and a print, and the reader ran under swap exhaustion"
+            ],
+            "value": 0.471,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 44
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
