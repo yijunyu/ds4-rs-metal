@@ -5067,6 +5067,244 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 44's decode-scoped table put the three dense matvecs at 0.65-0.69 s of a 1.59-1.85 s warm token, and their per-dispatch rates (q6 8.9 GB/s against q8's 33 GB/s at the same shapes and residency) said the loss was thread occupancy, not the memory system",
+      "attempts": [
+        {
+          "action": "added dense_matvec_q6k_x8, dense_matvec_q8_0_x8 and router_matvec_f32_x8 to inkling2_msl.rs - the same arithmetic and per-block order with eight rows' lanes per row and a simd_shuffle_down 1/2/4 fold - and routed project/densify to rows*8 threads, with INKLING_DENSE_SPLIT=0 keeping round 44's one-thread-per-row path as the A/B; the dispatch-by-kernel name table grew 23 -> 26",
+          "rationale": "round 42 had already taken 27% off the expert matvec with this exact split, so the mechanism was measured in this codebase rather than assumed; the dense family was the largest row block the table had never had a split applied to, and the frame A/B is a cheap session-level witness because the probe exercises the shared MSL library but not the session's dispatch choice",
+          "predicted": {
+            "basis": "round 44's decode-scoped table put three dense rows at 0.65-0.69 s of a 1.59-1.85 s warm token: q6_matvec 2.560-2.806 ms per dispatch over 121 buffers/token, q8_matvec 0.883-0.960 over 168, router_matvec_f32 1.707-1.726 over 112. q6 moves ~23 MB per dispatch in 2.6 ms (8.9 GB/s) while q8 moves a similar payload at 33 GB/s, so the gap is occupancy: one thread per row and 256-thread groups leaves a 6,144-row q projection 24 threadgroups and the 384-row f32 router two",
+            "claim": "round 42's eight-way row split (gid decodes to row and segment, block loop strided by 8, lanes fold with simd_shuffle_down 1/2/4) moves the three dense rows to q6 0.6-1.1 ms, q8 0.35-0.60 and router 0.45-0.75 per dispatch, so the dense family falls from 0.65-0.69 to 0.20-0.33 s/token, the warm step falls to 1.42-1.62 s and the median KPI rises to 0.62-0.70 tok/s; correctness stays at rel <= 5e-5, cosine >= 0.999999, equal argmax and an unchanged greedy frame",
+            "direction": "up",
+            "falsifiers": [
+              "F1 q6_matvec_x8 stays at >= 1.6 ms per dispatch",
+              "F2 the dense family stays at >= 0.45 s/token",
+              "F3 the warm step stays at >= 1.75 s or the median KPI at <= 0.55 tok/s",
+              "F4 a probe position past rel 5e-5 or a changed greedy frame"
+            ],
+            "magnitude": 0.18,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the decode table's q6_matvec_x8 / q8_matvec_x8 / router_matvec_f32_x8 rows",
+              "the reader's three steps and median",
+              "the twelve-position probe and the 16-token A/B frame"
+            ]
+          },
+          "observed": {
+            "delta": "0.000",
+            "measured": {
+              "attempts": [
+                {
+                  "outcome": "the server process vanished at the start of run 1's decode, after its prefill line and before any decode line: no panic, no Metal error, no crash report, HTTP RemoteDisconnected, and about 23 GB of free pages returned at that instant",
+                  "run1_prefill_s": 1335.7,
+                  "warmup_prefill_s": 1165.8
+                },
+                {
+                  "outcome": "the warm-up prefill had not finished after 72 min; the volume was serving 35-45 MB/s because the first attempt's 264 GB of reads had emptied the page cache, and the run was stopped to keep the lease for a runnable instrument",
+                  "warmup_prefill_s": null
+                }
+              ],
+              "cold_1token_table_ms_per_buffer": {
+                "attn_decode": {
+                  "buffers": 48,
+                  "ms": 1.673
+                },
+                "conv_taps": {
+                  "buffers": 176,
+                  "ms": 0.33
+                },
+                "expert_encoder": {
+                  "buffers": 48,
+                  "ms": 5.259,
+                  "s_per_token": 0.25
+                },
+                "mix_weights": {
+                  "buffers": 96,
+                  "ms": 0.429
+                },
+                "q6_matvec_x8": {
+                  "buffers": 120,
+                  "ms": 11.31,
+                  "s_per_token": 1.36
+                },
+                "q8_matvec_x8": {
+                  "buffers": 168,
+                  "ms": 3.843,
+                  "s_per_token": 0.65
+                },
+                "router_matvec_f32_x8": {
+                  "buffers": 112,
+                  "ms": 0.716,
+                  "s_per_token": 0.08
+                },
+                "scale_clip_rows": {
+                  "buffers": 144,
+                  "ms": 0.328
+                }
+              },
+              "frame_ab": {
+                "identical": true,
+                "split0": "<|message_model|><|content_thinking|>The user gave a classic pangram fragment: \"The quick brown ",
+                "split1": "<|message_model|><|content_thinking|>The user gave a classic pangram fragment: \"The quick brown "
+              },
+              "kpi_comparable": false,
+              "reader_completed": false,
+              "reader_exit": 3,
+              "realised": [
+                "P4 (frame half): the two arms emit byte-identical 16-token greedy frames, so the tree-fold reassociation did not move the argmax",
+                "the dispatch-by-kernel name table grew 23 -> 26 and the running binary reports the three x8 rows, so the change is in the measured path and not only in the source"
+              ],
+              "unresolved": [
+                "P1: the cold x8 rows are 11.31 / 3.843 / 0.716 ms, above the predicted warm bands, but a cold one-token run cannot decide a warm per-dispatch claim",
+                "P2: no warm dense-family total",
+                "P3: no warm step and no median"
+              ],
+              "why_not_comparable": "no served table was produced, so P1-P3 have no witness; the only numeric table in hand is a one-token warm-up taken while the pin tier was empty and the page cache cold, and there is no old-kernel cold reading to difference it against"
+            },
+            "metric": "served_decode_tok_s",
+            "value": 0.471,
+            "verdict": "inconclusive",
+            "verdict_note": "the round's own change was built and is in the binary that ran, but the frozen instrument failed twice on this host before producing a served table; recording a KPI movement here would be recording a number the round did not measure"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 46
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "the expert matvec runs 5.9-8.2x slower inside the engine than the same kernel does on resident buffers, and round 45 closed the kernel-side explanations",
+      "attempts": [
+        {
+          "action": "added four binding arms to expert_matvec_bench - resident Shared, no-copy over a page-aligned file mapping, the same mapping with every slice base 2,046 B off the page, and no-copy over a posix_memalign'ed anonymous block - each reporting its own per-page mincore residency before it is timed; the engine was not changed",
+          "rationale": "the bench bound w as a resident Shared buffer while the engine binds each pinned slice no-copy over the model mmap at an address Metal's contract forbids (residues 2,048 and 1,024 against a 16 KB page), and a realignment copy of 76.31 MB at 6-8 GB/s would have been 9.5-12.7 ms against the measured 10.4-15.1 ms gap",
+          "predicted": {
+            "basis": "round 45 measured the shipping expert matvecs at 36.12-37.01 GB/s off the model against the engine's 4.45-6.13 GB/s (round 44's decode-scoped table, 12.446-17.167 ms per expert_encoder command buffer), and closed the kernel-side explanation. The bench bound w as a resident StorageModeShared buffer; the engine binds each pinned slice with new_buffer_with_bytes_no_copy over the model mmap, whose contract requires a page-aligned pointer and a page-multiple length, and the slices are 5,474,304 B and 4,064,256 B - residues 2,048 and 1,024 against a 16 KB page, so 7 of every 8 gate_up slices and 15 of every 16 down slices are bound at an address the contract forbids",
+            "claim": "the 6-8x is in the binding and page alignment is the mechanism: no-copy over a resident aligned mapping is free (P1), a misaligned base costs at least 2x (P2), every arm is bit-exact (P3), and the arms differ in binding rather than residency (P4). A realignment copy of 76.31 MB at 6-8 GB/s is 9.5-12.7 ms against the measured 10.4-15.1 ms gap",
+            "direction": "up",
+            "falsifiers": [
+              "F1 R2 differs from R1 by more than 15% - no-copy binding itself costs, independently of alignment",
+              "F2 R3 is within 20% of R2 - alignment is free, and the only candidate left for the 6-8x is page residency",
+              "F3 any arm disagrees numerically or with itself across repetitions - that arm is void",
+              "F4 Metal refuses the misaligned no-copy buffer - then bind_slice was misread, and the reading is what needs fixing"
+            ],
+            "magnitude": "+0.3",
+            "metric": "served_decode_tok_s"
+          },
+          "observed": {
+            "delta": "0.000",
+            "measured": {
+              "binding_arms_gate_up_iq2xxs": {
+                "R1_shared": {
+                  "gb_s": 37.23,
+                  "ms": 1.176,
+                  "residency_pct": 100.0,
+                  "vs_R1": 1.0
+                },
+                "R2_mmap_aligned": {
+                  "gb_s": 37.26,
+                  "ms": 1.175,
+                  "residency_pct": 100.0,
+                  "vs_R1": 1.001
+                },
+                "R3_mmap_skew_2046": {
+                  "gb_s": 37.55,
+                  "ms": 1.166,
+                  "residency_pct": 100.0,
+                  "vs_R1": 1.009
+                },
+                "R4_anon_aligned": {
+                  "gb_s": 37.59,
+                  "ms": 1.165,
+                  "residency_pct": 100.0,
+                  "vs_R1": 1.009
+                },
+                "bytes_per_expert": 5474304,
+                "dispatches_per_command_buffer": 8,
+                "page": 16384,
+                "skew": 2046,
+                "spread_pct": 1.0,
+                "stride": 5488640
+              },
+              "device_state": "measured with no ds4-server and no reader on the host, re-checked immediately before the build, after the build and after the run; swap 25,080 of 26,624 MB used",
+              "known_cosmetic_defect": "the arm label printed 'R3 mmap, +2048 B' while the header line correctly printed 'skew 2046'; the binary measured 2,046. The label is corrected in the source after the run, not rebuilt and re-measured.",
+              "kpi_reader_runs": 0,
+              "round45_reproduction": {
+                "down_A_gb_s": {
+                  "diff_pct": 0.9,
+                  "now": 36.46,
+                  "round45": 36.12
+                },
+                "gate_up_A_gb_s": {
+                  "diff_pct": 2.2,
+                  "now": 36.2,
+                  "round45": 37.01
+                },
+                "note": "the address-space sweep was re-run unchanged in the same process and reproduced round 45 to within 2.4%, which is what makes the binding arms' 1.0% spread readable"
+              },
+              "the_gap_after_this_round": {
+                "arithmetic": "24 engine dispatches at the bench's 0.147 ms would be 3.5 ms, so the dispatch COUNT accounts for at most 3.5 of the 12.4-17.2 ms and 9-14 ms remain unexplained",
+                "bench_shipping_arms_ms_per_layer_token": 2.101,
+                "engine_expert_encoder_ms": [
+                  12.446,
+                  17.167
+                ],
+                "factor": [
+                  5.92,
+                  8.17
+                ],
+                "per_dispatch_ms_bench": 0.147,
+                "per_dispatch_ms_engine": [
+                  0.519,
+                  0.715
+                ]
+              },
+              "voided_first_run": {
+                "cause_1_contention": "a ds4-server started between the device check and the run (the ps and the bench output returned together), so the whole sweep ran against another session's launching reader: gate_up arm A read 25.82 GB/s and down arm A 13.87 against 37.01 and 36.12 clean. That run also contaminated the other session's measurement, the third time this session has done so.",
+                "cause_2_harness": "the skew was 2,048, which is not a multiple of the 66-byte block, so the misaligned read interpreted ordinary random bytes as f16 block scales and R3 came back NaN and SELF-UNSTABLE. 2,048 mod 66 = 2. The skew is now 2,046 = 31 x 66, which keeps the block grid and the forced-finite scales while leaving the variable under test - a base that is not page-aligned - unchanged, since 2,046 mod 16,384 = 2,046.",
+                "disposition": "the first run's numbers are not used anywhere in this record",
+                "when": "18:32Z"
+              },
+              "why_no_reader": "the engine was not changed: the deliverable is four further arms in the offline bench, and the round's own hypothesis was refuted by them. The KPI carries at round 43's 0.491 (round 44's 0.471 is inconclusive, measured through a 25.1 GB swap exhaustion)."
+            },
+            "metric": "served_decode_tok_s",
+            "n": 5,
+            "observed_not_claimed": [
+              "all four bindings sit within 1.0% of each other at 37.23-37.59 GB/s, which is tighter than the bench's own round-45-to-now reproduction spread of 2.4%, so the arms are indistinguishable rather than merely close. Metal does not penalise a no-copy buffer whose base is 2,046 bytes off the page, at least not in a way the GPU's read rate shows",
+              "with round 45 closing the kernel and the constant address space, and notes/residency-is-neither-the-mechanism-nor-a-valid-instrument closing page residency on the campaign's own records, EVERY named candidate for the engine's 6-8x is now closed. What is left is structural and was never varied: the engine's command buffer carries 24 dispatches rather than 8, eight of them a 2,304-thread situ_pair that is nine threadgroups on a 64-core GPU behind a full implicit barrier, and 24 fresh Metal buffers are created per layer-token - 1,152 allocations per token",
+              "the dispatch count alone does not close it either: 24 dispatches at the bench's measured 0.147 ms each is 3.5 ms against the engine's 12.4-17.2, so at most a quarter of the gap is the count and the rest is per-dispatch cost the bench does not reproduce",
+              "the bench's own repeatability is now established across sessions: the address-space sweep re-run unchanged came back within 2.4% of round 45, which is what licenses reading a 1.0% spread as 'no difference' rather than 'below the noise'"
+            ],
+            "provenance_note": "about 12 s of GPU time with no ds4-server and no reader on the host; no device lease was taken",
+            "realised": [
+              "P1: no-copy over a resident, page-aligned file mapping is free - R2 is 1.001x R1, far inside the 15% band",
+              "P3: every comparable arm is bit-exact against R1 (relative max 0.000e0, cosine 1.000000000) and no arm reported SELF-UNSTABLE across its 4 further repetitions, including the misaligned one once its block grid was preserved",
+              "P4: mincore reports 100.0% resident for R2, R3 and R4 before timing - every page, not a sample - and R4 is 1.009x R2, so neither the file mapping nor the residency separates the arms"
+            ],
+            "se": null,
+            "unrealised": [
+              "P2: R3 is 1.008x R2, not the predicted 2x or more slower. F2 fired: page alignment is free on this path"
+            ],
+            "value": 0.491,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 47
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

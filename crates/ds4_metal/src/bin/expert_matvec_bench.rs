@@ -22,6 +22,7 @@
 
 use anyhow::{anyhow, Result};
 use ds4_metal::inkling2_msl::MATVEC_MSL;
+use metal::foreign_types::ForeignType;
 use metal::{Buffer, Device, MTLResourceOptions, MTLSize};
 
 mod bench_msl;
@@ -97,6 +98,161 @@ fn compare(a: &[f32], b: &[f32]) -> (f32, f64, bool) {
     }
     let cos = if na > 0.0 && nb > 0.0 { dot / (na.sqrt() * nb.sqrt()) } else { 0.0 };
     (rel, cos, finite)
+}
+
+/// Round 47: how `w` is handed to Metal. The kernel is the same shipping
+/// `expert_matvec_iq2xxs_s8` in every arm; only the buffer differs.
+#[derive(Clone, Copy, PartialEq)]
+enum WBind {
+    /// Round 45's arm A: Metal owns the pages, written once by the host.
+    Shared,
+    /// What the engine does, with the alignment Metal's contract asks for:
+    /// `new_buffer_with_bytes_no_copy` over a file mapping, slice bases on page
+    /// boundaries.
+    MmapAligned,
+    /// What the engine actually does: the same mapping with every slice base
+    /// pushed off the page boundary by the residue the real tensor layout
+    /// produces (5,474,304 mod 16,384 = 2,048).
+    MmapUnaligned,
+    /// No-copy over an anonymous `posix_memalign`ed allocation, to separate
+    /// "Metal does not own these pages" from "these pages are a file mapping".
+    AnonAligned,
+}
+
+impl WBind {
+    fn label(self) -> &'static str {
+        match self {
+            WBind::Shared => "R1 shared (round 45)",
+            WBind::MmapAligned => "R2 mmap, aligned",
+            WBind::MmapUnaligned => "R3 mmap, +2046 B",
+            WBind::AnonAligned => "R4 anon, aligned",
+        }
+    }
+}
+
+fn page_size() -> usize {
+    let p = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if p > 0 {
+        p as usize
+    } else {
+        16384
+    }
+}
+
+/// Resident fraction of a byte range, every page probed - not sampled. An arm
+/// is labelled by the residency it actually had, because "pre-touched" is an
+/// intention and `mincore` is a measurement.
+fn residency(ptr: *const u8, len: usize) -> f64 {
+    let page = page_size();
+    let base = (ptr as usize) & !(page - 1);
+    let end = (ptr as usize + len + page - 1) & !(page - 1);
+    let pages = (end - base) / page;
+    if pages == 0 {
+        return 0.0;
+    }
+    let mut v = vec![0i8; pages];
+    let rc = unsafe {
+        libc::mincore(base as *mut libc::c_void, end - base, v.as_mut_ptr() as *mut _)
+    };
+    if rc != 0 {
+        return -1.0;
+    }
+    let resident = v.iter().filter(|b| **b & 1 != 0).count();
+    resident as f64 * 100.0 / pages as f64
+}
+
+/// Touch every page so the mapping is resident before it is timed. Returns the
+/// checksum so the reads are not optimised away.
+fn pre_touch(ptr: *const u8, len: usize) -> u64 {
+    let page = page_size();
+    let mut sum = 0u64;
+    let mut off = 0usize;
+    while off < len {
+        sum = sum.wrapping_add(unsafe { *ptr.add(off) } as u64);
+        off += page;
+    }
+    sum
+}
+
+/// A file mapping of `len` bytes filled from `fill`, kept alive by the caller.
+struct FileMap {
+    ptr: *mut u8,
+    len: usize,
+    path: std::path::PathBuf,
+}
+
+impl FileMap {
+    fn new(path: std::path::PathBuf, bytes: &[u8]) -> Result<Self> {
+        use std::io::Write;
+        {
+            let mut f = std::fs::File::create(&path)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+        }
+        let f = std::fs::File::open(&path)?;
+        let fd = std::os::unix::io::AsRawFd::as_raw_fd(&f);
+        let len = bytes.len();
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                fd,
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(anyhow!("mmap of {} failed", path.display()));
+        }
+        Ok(FileMap { ptr: ptr as *mut u8, len, path })
+    }
+}
+
+impl Drop for FileMap {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.ptr as *mut libc::c_void, self.len);
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// An anonymous allocation on a page boundary, kept alive by the caller.
+struct AnonBlock {
+    ptr: *mut u8,
+    len: usize,
+}
+
+impl AnonBlock {
+    fn new(len: usize, bytes: &[u8]) -> Result<Self> {
+        let mut p: *mut libc::c_void = std::ptr::null_mut();
+        let rc = unsafe { libc::posix_memalign(&mut p, page_size(), len) };
+        if rc != 0 || p.is_null() {
+            return Err(anyhow!("posix_memalign({len}) failed: {rc}"));
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p as *mut u8, bytes.len().min(len));
+        }
+        Ok(AnonBlock { ptr: p as *mut u8, len })
+    }
+}
+
+impl Drop for AnonBlock {
+    fn drop(&mut self) {
+        unsafe { libc::free(self.ptr as *mut libc::c_void) }
+    }
+}
+
+fn no_copy(device: &Device, ptr: *const u8, len: usize) -> Buffer {
+    unsafe {
+        device.new_buffer_with_bytes_no_copy(
+            ptr as *const std::ffi::c_void,
+            len as u64,
+            MTLResourceOptions::StorageModeShared,
+            None,
+        )
+    }
 }
 
 fn main() -> Result<()> {
@@ -327,6 +483,212 @@ fn main() -> Result<()> {
         "\nshipping arms summed: {per_layer_ms:.3} ms per layer-token against round 44's measured 12.446-17.167 ms per expert_encoder command buffer"
     );
     println!("(the engine's buffer also carries {SEL} situ_pair dispatches, which this bench does not time)");
+
+
+    // ---------------------------------------------------------------------
+    // Round 47: the same shipping kernel, four ways of handing it `w`.
+    //
+    // Round 45 bound a resident Shared buffer and measured 37 GB/s where the
+    // engine sees 4.45-6.13. The engine binds each pinned slice with
+    // `new_buffer_with_bytes_no_copy` straight over the model mmap, and the
+    // slice sizes (5,474,304 B and 4,064,256 B) leave residues of 2,048 and
+    // 1,024 against this host's 16 KB page, so most of its bindings are at an
+    // address Metal's contract forbids. R2 and R3 differ ONLY by that residue:
+    // same mapping, same page-aligned stride, same bytes read.
+    // ---------------------------------------------------------------------
+    {
+        let rows = 2 * DEXP;
+        let cols = D;
+        let block_bytes = 66usize;
+        let blocks_per_row = cols / 256;
+        let wbytes = rows * blocks_per_row * block_bytes;
+        let page = page_size();
+        let stride = wbytes.div_ceil(page) * page;
+        // Off the page boundary, but a whole number of 66-byte blocks: 2,046 =
+        // 31 x 66. The engine's own residue is 2,048, which is NOT a multiple of
+        // the block size, and a 2,048-byte skew makes the kernel read ordinary
+        // random bytes as f16 block scales - the first run of this arm came back
+        // NaN and was flagged SELF-UNSTABLE for exactly that reason, which is a
+        // defect in this harness and not in Metal. 2,046 keeps the block grid,
+        // so the forced-finite scales still land on block starts, while leaving
+        // the variable under test - the start address is not page-aligned -
+        // unchanged (2,046 mod 16,384 = 2,046).
+        let skew = 2046usize;
+        println!(
+            "\n=== binding arms, gate_up IQ2_XXS, shipping kernel : {wbytes} B per expert, page {page}, stride {stride}, skew {skew}"
+        );
+        println!(
+            "    (the engine's own residue: {wbytes} mod {page} = {}, so 1 slice in {} starts page-aligned)",
+            wbytes % page,
+            if wbytes % page == 0 { 1 } else { page / (wbytes % page) }
+        );
+
+        let mut st = 0xBEEF_0047_0047_BEEFu64;
+        let mut all = vec![0u8; SEL * stride + page];
+        for i in 0..SEL {
+            let base = i * stride;
+            for j in 0..wbytes {
+                all[base + j] = lcg_byte(&mut st);
+            }
+            // The same finite-f16 rule the address-space sweep uses.
+            for b in 0..(rows * blocks_per_row) {
+                let o = base + b * block_bytes;
+                let sign = (lcg_byte(&mut st) as u16 & 1) << 15;
+                let mant = (lcg_byte(&mut st) as u16) | ((lcg_byte(&mut st) as u16 & 0x3) << 8);
+                let bits = sign | (14u16 << 10) | mant;
+                all[o] = (bits & 0xff) as u8;
+                all[o + 1] = (bits >> 8) as u8;
+            }
+        }
+        let x: Vec<f32> = (0..cols).map(|_| lcg_f32(&mut st)).collect();
+        let grid64: Vec<u64> = (0..256)
+            .map(|_| {
+                let mut v = 0u64;
+                for i in 0..8 {
+                    v |= (lcg_byte(&mut st) as u64) << (8 * i);
+                }
+                v
+            })
+            .collect();
+        let ksigns: Vec<u8> = (0..128).map(|_| lcg_byte(&mut st)).collect();
+
+        let xb = buf_from(&device, &x);
+        let gbuf = buf_from(&device, &grid64);
+        let sbuf = buf_from(&device, &ksigns);
+        let ob = device.new_buffer(
+            (SEL * rows * 4) as u64,
+            MTLResourceOptions::StorageModeShared,
+        );
+        let f = lib
+            .get_function("expert_matvec_iq2xxs_s8", None)
+            .map_err(|e| anyhow!("shipping kernel lookup: {e}"))?;
+        let pso = device
+            .new_compute_pipeline_state_with_function(&f)
+            .map_err(|e| anyhow!("shipping kernel pso: {e}"))?;
+
+        // One mapping and one anonymous block, shared by the arms that use them,
+        // so the comparison is not confounded by two different files.
+        let scratch = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
+        let fmpath = std::path::Path::new(&scratch).join("ds4_round47_w.bin");
+        let fm = FileMap::new(fmpath, &all)?;
+        let anon = AnonBlock::new(all.len(), &all)?;
+
+        let rows_u = rows as u32;
+        let bpr_u = blocks_per_row as u32;
+        let threads = 8 * rows;
+        let tgs = threads.div_ceil(256);
+        let mut r1: Option<Vec<f32>> = None;
+        let mut r1_ms = 0.0f64;
+
+        for arm in [WBind::Shared, WBind::MmapAligned, WBind::MmapUnaligned, WBind::AnonAligned] {
+            let (bufs, res) = match arm {
+                WBind::Shared => {
+                    let v: Vec<Buffer> = (0..SEL)
+                        .map(|i| buf_from(&device, &all[i * stride..i * stride + wbytes]))
+                        .collect();
+                    (v, 100.0)
+                }
+                WBind::MmapAligned | WBind::MmapUnaligned | WBind::AnonAligned => {
+                    let base = match arm {
+                        WBind::AnonAligned => anon.ptr as *const u8,
+                        _ => fm.ptr as *const u8,
+                    };
+                    let off = if arm == WBind::MmapUnaligned { skew } else { 0 };
+                    pre_touch(base, all.len());
+                    let res = residency(base, all.len());
+                    let v: Vec<Buffer> = (0..SEL)
+                        .map(|i| unsafe { no_copy(&device, base.add(i * stride + off), wbytes) })
+                        .collect();
+                    (v, res)
+                }
+            };
+            // A nil buffer is what Metal returns when it refuses the pointer,
+            // and F4 asks for that to be reported rather than crashed into.
+            if bufs.iter().any(|b| b.as_ptr().is_null()) {
+                println!("  {:22} REFUSED: Metal returned a nil buffer", arm.label());
+                failures += 1;
+                continue;
+            }
+            let run = || -> f64 {
+                let cmd = queue.new_command_buffer();
+                let enc = cmd.new_compute_command_encoder();
+                for i in 0..SEL {
+                    enc.set_compute_pipeline_state(&pso);
+                    enc.set_buffer(0, Some(&bufs[i]), 0);
+                    enc.set_buffer(1, Some(&xb), 0);
+                    enc.set_buffer(2, Some(&gbuf), 0);
+                    enc.set_buffer(3, Some(&sbuf), 0);
+                    enc.set_buffer(4, Some(&ob), (i * rows * 4) as u64);
+                    enc.set_bytes(5, 4, &rows_u as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &bpr_u as *const u32 as *const _);
+                    enc.dispatch_thread_groups(
+                        MTLSize::new(tgs as u64, 1, 1),
+                        MTLSize::new(256, 1, 1),
+                    );
+                }
+                enc.end_encoding();
+                let t = std::time::Instant::now();
+                cmd.commit();
+                cmd.wait_until_completed();
+                t.elapsed().as_secs_f64()
+            };
+            for _ in 0..2 {
+                run();
+            }
+            let mut times: Vec<f64> = (0..reps).map(|_| run()).collect();
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let med = times[times.len() / 2];
+            let out = read_f32(&ob, SEL * rows);
+            let mut self_stable = true;
+            for _ in 0..4 {
+                run();
+                let again = read_f32(&ob, SEL * rows);
+                let (rel, _, fin) = compare(&out, &again);
+                if !fin || rel > 1e-6 {
+                    self_stable = false;
+                }
+            }
+            let gbs = (wbytes as f64 * SEL as f64) / med / 1e9;
+            let note = match &r1 {
+                None => {
+                    r1 = Some(out.clone());
+                    r1_ms = med * 1e3;
+                    // R3 reads from skew, so its bytes are NOT R1's bytes; the
+                    // comparison below is against R2, which shares R1's bytes.
+                    "reference".to_string()
+                }
+                Some(r) => {
+                    if arm == WBind::MmapUnaligned {
+                        // Different bytes by construction (shifted 2,048 B into
+                        // the same mapping), so only finiteness and stability
+                        // can be asserted here - claiming agreement would be
+                        // claiming a comparison that was never made.
+                        "different bytes by construction, not compared".to_string()
+                    } else {
+                        let (rel, cos, fin) = compare(r, &out);
+                        let ok = fin && rel <= 1e-6 && cos >= 0.999999;
+                        if !ok {
+                            failures += 1;
+                        }
+                        format!(
+                            "{} rel {rel:.3e} cos {cos:.9}",
+                            if ok { "agrees" } else { "DISAGREES" }
+                        )
+                    }
+                }
+            };
+            if !self_stable {
+                failures += 1;
+            }
+            println!(
+                "  {:22} {:8.3} ms / {SEL} dispatches, {gbs:7.2} GB/s, {:5.1}x R1, residency {res:5.1}%  [{note}{}]",
+                arm.label(),
+                med * 1e3,
+                if r1_ms > 0.0 { r1_ms / (med * 1e3) } else { 1.0 },
+                if self_stable { "" } else { ", SELF-UNSTABLE" }
+            );
+        }
+    }
 
     if failures > 0 {
         eprintln!("FAIL: {failures} arm(s) disagreed, were unstable, or were missing");
