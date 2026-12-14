@@ -69,6 +69,107 @@ kernel void expert_matvec_iq2xxs(device const uchar* w [[buffer(0)]],
     out[gid] = acc;
 }
 
+// Round 42: the single-thread-per-row matvec starves the GPU. The gate_up
+// dispatch is 4,608 threads (18 threadgroups of 256) each streaming an 18-block
+// row serially, which measured 3.3 GB/s of effective weight throughput on
+// resident bytes. These variants split a row across eight adjacent lanes: the
+// block loop is strided by the segment, and the eight partial sums are folded
+// with a simdgroup tree (deltas 1, 2, 4 - aligned inside a 32-lane group, so no
+// shuffle crosses a simdgroup). Same arithmetic, same order within a block, so
+// the result differs only by the reduction order.
+kernel void expert_matvec_iq2xxs_s8(device const uchar* w [[buffer(0)]],
+                                    constant float* x [[buffer(1)]],
+                                    constant ulong* grid [[buffer(2)]],
+                                    constant uchar* ksigns [[buffer(3)]],
+                                    device float* out [[buffer(4)]],
+                                    constant uint& rows [[buffer(5)]],
+                                    constant uint& blocks_per_row [[buffer(6)]],
+                                    uint gid [[thread_position_in_grid]]) {
+    uint row = gid / 8u;
+    uint seg = gid % 8u;
+    if (row >= rows) {
+        return;
+    }
+    device const uchar* rw = w + (ulong)row * (ulong)blocks_per_row * 66ul;
+    float acc = 0.0f;
+    for (uint b = seg; b < blocks_per_row; b += 8u) {
+        device const uchar* blk = rw + (ulong)b * 66ul;
+        ushort h = (ushort)blk[0] | ((ushort)blk[1] << 8);
+        float d = f16_to_f32(h);
+        for (uint ib32 = 0; ib32 < 8; ++ib32) {
+            uint base = 2u + 8u * ib32;
+            uint aux_g = (uint)blk[base] | ((uint)blk[base + 1] << 8) | ((uint)blk[base + 2] << 16) | ((uint)blk[base + 3] << 24);
+            uint aux_s = (uint)blk[base + 4] | ((uint)blk[base + 5] << 8) | ((uint)blk[base + 6] << 16) | ((uint)blk[base + 7] << 24);
+            float dl = d * (0.5f + float(aux_s >> 28)) * 0.25f;
+            for (uint k = 0; k < 4; ++k) {
+                uint idx = (aux_g >> (8u * k)) & 255u;
+                ulong g = grid[idx];
+                uchar signs = ksigns[(aux_s >> (7u * k)) & 127u];
+                uint vbase = b * 256u + ib32 * 32u + k * 8u;
+                for (uint ii = 0; ii < 8; ++ii) {
+                    uchar gb = (uchar)((g >> (8u * ii)) & 255u);
+                    float s = (signs & (1u << ii)) ? -1.0f : 1.0f;
+                    acc += dl * float((int8_t)gb) * s * x[vbase + ii];
+                }
+            }
+        }
+    }
+    acc += simd_shuffle_down(acc, 1);
+    acc += simd_shuffle_down(acc, 2);
+    acc += simd_shuffle_down(acc, 4);
+    if (seg == 0u) {
+        out[row] = acc;
+    }
+}
+
+kernel void expert_matvec_iq3xxs_s8(device const uchar* w [[buffer(0)]],
+                                    constant float* x [[buffer(1)]],
+                                    constant uint* grid [[buffer(2)]],
+                                    constant uchar* ksigns [[buffer(3)]],
+                                    device float* out [[buffer(4)]],
+                                    constant uint& rows [[buffer(5)]],
+                                    constant uint& blocks_per_row [[buffer(6)]],
+                                    uint gid [[thread_position_in_grid]]) {
+    uint row = gid / 8u;
+    uint seg = gid % 8u;
+    if (row >= rows) {
+        return;
+    }
+    device const uchar* rw = w + (ulong)row * (ulong)blocks_per_row * 98ul;
+    float acc = 0.0f;
+    for (uint b = seg; b < blocks_per_row; b += 8u) {
+        device const uchar* blk = rw + (ulong)b * 98ul;
+        ushort h = (ushort)blk[0] | ((ushort)blk[1] << 8);
+        float d = f16_to_f32(h);
+        for (uint ib32 = 0; ib32 < 8; ++ib32) {
+            uint sa = 66u + 4u * ib32;
+            uint aux = (uint)blk[sa] | ((uint)blk[sa + 1] << 8) | ((uint)blk[sa + 2] << 16) | ((uint)blk[sa + 3] << 24);
+            float db = d * (0.5f + float(aux >> 28)) * 0.5f;
+            for (uint l = 0; l < 4; ++l) {
+                uchar signs = ksigns[(aux >> (7u * l)) & 127u];
+                uint qbase = 2u + 8u * ib32 + 2u * l;
+                uint g1 = grid[(uint)blk[qbase]];
+                uint g2 = grid[(uint)blk[qbase + 1]];
+                uint vb = b * 256u + ib32 * 32u + l * 8u;
+                for (uint j = 0; j < 4; ++j) {
+                    float s1 = (signs & (1u << j)) ? -1.0f : 1.0f;
+                    float s2 = (signs & (1u << (j + 4u))) ? -1.0f : 1.0f;
+                    float v1 = db * float((uchar)((g1 >> (8u * j)) & 255u)) * s1;
+                    float v2 = db * float((uchar)((g2 >> (8u * j)) & 255u)) * s2;
+                    acc += v1 * x[vb + j];
+                    acc += v2 * x[vb + 4u + j];
+                }
+            }
+        }
+    }
+    acc += simd_shuffle_down(acc, 1);
+    acc += simd_shuffle_down(acc, 2);
+    acc += simd_shuffle_down(acc, 4);
+    if (seg == 0u) {
+        out[row] = acc;
+    }
+}
+
 kernel void situ_pair(device const float* g [[buffer(0)]],
                       device float* h [[buffer(1)]],
                       constant float& beta [[buffer(2)]],

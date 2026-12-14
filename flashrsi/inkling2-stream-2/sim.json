@@ -4317,6 +4317,145 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 41 found the expert layer-buffer at 24.1 ms and 149.4 s of the warm decode's 217.6 s wait, with one thread streaming one 18-block row and only 18 threadgroups of 256 threads per gate_up dispatch - a 3.3 GB/s effective throughput on resident bytes",
+      "attempts": [
+        {
+          "action": "added eight-way row-split kernels for the two quantised types the subject model's experts use (expert_matvec_iq2xxs_s8, expert_matvec_iq3xxs_s8: gid -> row, segment, blocks strided by segment, simdgroup tree reduction on 1/2/4) and switched the decode path to them with rows*8 threads, leaving prefill on its token-batched kernels",
+          "rationale": "if the row-streaming thread is the limit, spreading a row across eight lanes with 144 threadgroups should cut the expert term to 40-75 s and the warm step to ~1.5 s; if it is arithmetic-bound, the buffer row would not move",
+          "predicted": {
+            "metric": "served_decode_tok_s",
+            "direction": "up",
+            "magnitude": 0.15,
+            "basis": "round 41 found the expert encoder is 149.4 s of the warm decode's 217.6 s wait (>=55%), at 24.1 ms per layer-buffer, and that the kernel gives one thread one output row: a layer's 4,608-row gate_up dispatch is 18 threadgroups of 256 threads, and 3.85 GB of drawn expert bytes per token at ~1.15 s is 3.3 GB/s of effective throughput, two orders below DRAM",
+            "claim": "splitting each row across eight adjacent lanes (gid -> row, segment; blocks strided by segment; simdgroup tree reduction on 1/2/4) and dispatching rows*8 threads makes the expert layer-buffer 6-12 ms instead of 24.1, the expert decode term 40-75 s instead of 149.4, and the warm step 1.35-1.65 s instead of 1.90, for a median of 0.59-0.71 tok/s; dense rows stay within +-20% of their per-buffer costs, warm runs keep 49,152 hits / 0 misses / 0 reads / 69.0 GB pinned and host <= 0.3 s/token, and the probe keeps rel <= 5e-5, cosine >= 0.999999 and argmax equality at all twelve positions",
+            "falsifiers": [
+              "F1 the expert buffer falls below 4 ms (>=6x): a jump that large would mean the wait was hiding something other than thread starvation",
+              "F2 the expert buffer stays >= 20 ms (<1.2x): row streaming is not the limit and the expert term is arithmetic-bound",
+              "F3 run 2's step >= 1.85 s: no movement whatever the buffer row says",
+              "F4 probe rel > 5e-5, cosine < 0.999999, an argmax difference, or a different frame",
+              "F5 reader exit 3 or a request over 3,600 s"
+            ],
+            "witnesses": [
+              "the reader's three steps and median",
+              "each decode line's wait, per-token min/p50/max, hits, misses, reads and pinned GB",
+              "the probe's twelve positions, window and frame"
+            ]
+          },
+          "observed": {
+            "metric": "served_decode_tok_s",
+            "value": 0.526,
+            "delta": "0.000",
+            "verdict": "inconclusive",
+            "measured": {
+              "kpi_reader_runs": 2,
+              "reader_exit": 3,
+              "why_no_kpi": "the reader completed runs 1-2 and its third request timed out: the instrument's own 3,600 s per-request timeout expired while the server was still prefilling, so no three-run median exists and the KPI carries at round 40's 0.526",
+              "runs": [
+                {
+                  "n": 1,
+                  "step_ms": 4577.04,
+                  "wait_per_token_s": 2.097,
+                  "prefill_s": 1784.0,
+                  "prefill_wait_s": 871.5,
+                  "misses": 6561,
+                  "hits": 42591,
+                  "slice_reads": 6561,
+                  "evictions": 6560,
+                  "pinned_gb": 69.0,
+                  "step_min_ms": 1770,
+                  "step_p50_ms": 3854,
+                  "step_max_ms": 10567,
+                  "resident_pct": 44.7
+                },
+                {
+                  "n": 2,
+                  "step_ms": 2778.34,
+                  "wait_per_token_s": 2.526,
+                  "prefill_s": 3145.3,
+                  "prefill_wait_s": 1275.4,
+                  "misses": 0,
+                  "hits": 49152,
+                  "slice_reads": 0,
+                  "evictions": 0,
+                  "pinned_gb": 69.0,
+                  "host_per_token_s": 0.252,
+                  "step_min_ms": 1423,
+                  "step_p50_ms": 2049,
+                  "step_max_ms": 17412,
+                  "resident_pct": 13.8
+                },
+                {
+                  "n": 3,
+                  "step_ms": null,
+                  "timed_out_at_s": 3600,
+                  "note": "the server was still prefilling when the instrument's per-request timeout expired"
+                }
+              ],
+              "warmup_token": {
+                "step_ms": 14309.99,
+                "misses": 384,
+                "slice_reads": 384,
+                "pinned_gb": 3.8
+              },
+              "probe": {
+                "positions": 12,
+                "max_rel": 2.467e-06,
+                "cosine": 1.0,
+                "argmax_equal": true,
+                "window_global_rel": 1.784e-06,
+                "window_swa_rel": 1.672e-06
+              },
+              "prior_kpi": {
+                "round": 40,
+                "tok_s": 0.526
+              },
+              "prior_runs": {
+                "round40": [
+                  6305.07,
+                  1902.02,
+                  1778.95
+                ],
+                "round40_prefill_s": [
+                  1346.2,
+                  1822.7,
+                  1961.7
+                ]
+              },
+              "regression_if_counted": {
+                "two_run_median_ms": 2778.34,
+                "tok_s": 0.36,
+                "note": "not a KPI: the frozen protocol needs three runs, and the third exceeded the instrument's 3,600 s per-request timeout during prefill"
+              }
+            },
+            "realised": [
+              "P4: the split kernels are numerically equivalent - the probe's twelve positions report rel 2.467e-6, cosine 1.0 and equal argmax, and the 1,150-row window stays at 1.784e-6 global and 1.672e-6 sliding, the same values as before the change",
+              "run 1 (cold decode, 6,561 misses) stepped 4,577.04 ms against round 40's 6,305.07 and round 41's 7,201.07, with its wait halved 528.6 -> 268.4 s and its p50 6,944 -> 3,854 ms: on the path that is not memory-bound the split kernel moves the step by -27%"
+            ],
+            "unrealised": [
+              "P2's warm band: run 2 stepped 2,778.34 ms against the predicted 1.35-1.65 s, so falsifier F3 fired at its 1.85 s threshold",
+              "P1's expert-buffer band could not be read: the reader ran without INKLING_SITE_STATS, and the decode line reports only the aggregate wait",
+              "the reader never produced a median: its third request exceeded the instrument's own 3,600 s timeout during prefill (F5 fired)",
+              "the KPI itself: the reader exited 3 with no median, so the round cannot be scored as improved or regressed and the KPI carries at 0.526"
+            ],
+            "observed_not_claimed": [
+              "the warm run is dominated by memory state, not by the kernel: its prefill took 3,145.3 s against round 40's 1,823.0 s, its sampled slice residency fell to 13.8% against 28.7%, and its slowest token was 17,412 ms - a stall signature, not an arithmetic one",
+              "prefill is now the binding constraint on the served path: 1,784.0 -> 3,145.3 -> >3,600 s across the three requests, because each request still copies 13,232 expert slices (~139 GB) into anonymous buffers while 69.0 GB is pinned, and the third request could not finish inside the instrument's timeout",
+              "the two completed runs would put a two-run median at 2,778.34 ms = 0.360 tok/s, i.e. a regression against 0.526, but that number is not a KPI: the frozen protocol needs three runs",
+              "the warm-up token (384 cold draws, 3.8 GB) took 14,309.99 ms against round 38's 12.2 s, consistent with the volume being slower under the same page-cache pressure"
+            ]
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 42
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

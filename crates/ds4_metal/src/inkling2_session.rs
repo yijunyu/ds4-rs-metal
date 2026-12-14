@@ -89,6 +89,9 @@ struct Pipeline {
     mv2st: ComputePipelineState,
     mv3t: ComputePipelineState,
     mv4t: ComputePipelineState,
+    /// Round 42: eight-way row split for the decode-only expert matvecs.
+    mv2x8: ComputePipelineState,
+    mv3x8: ComputePipelineState,
     situ_t: ComputePipelineState,
     attn: ComputePipelineState,
     attn_split: ComputePipelineState,
@@ -379,6 +382,8 @@ impl Inkling2DecodeRunner {
             mv2st: pso("expert_matvec_iq2s_t")?,
             mv3t: pso("expert_matvec_iq3xxs_t")?,
             mv4t: pso("expert_matvec_iq4xs_t")?,
+            mv2x8: pso("expert_matvec_iq2xxs_s8")?,
+            mv3x8: pso("expert_matvec_iq3xxs_s8")?,
             situ_t: pso("situ_pair_t")?,
             attn: pso("attn_decode")?,
             attn_split: pso("attn_decode_split")?,
@@ -687,7 +692,7 @@ impl Inkling2DecodeRunner {
     /// unless `INKLING_SITE_STATS=1` was set for this process.
     pub fn dispatch_by_kernel(&self) -> Vec<(&'static str, usize, f64)> {
         use metal::foreign_types::ForeignType;
-        let named: [(&'static str, &ComputePipelineState); 21] = [
+        let named: [(&'static str, &ComputePipelineState); 23] = [
             ("mix_weights", &self.pso.mixw),
             ("mix_apply", &self.pso.mixa),
             ("conv_taps", &self.pso.conv),
@@ -707,6 +712,8 @@ impl Inkling2DecodeRunner {
             ("expert_matvec_iq3xxs", &self.pso.mv3),
             ("expert_matvec_iq4xs", &self.pso.mv4),
             ("situ_pair", &self.pso.situ),
+            ("expert_matvec_iq2xxs_s8", &self.pso.mv2x8),
+            ("expert_matvec_iq3xxs_s8", &self.pso.mv3x8),
             ("expert_matvec_iq2xxs_t", &self.pso.mv2t),
             ("situ_pair_t", &self.pso.situ_t),
         ];
@@ -1982,8 +1989,9 @@ impl<'r> Inkling2DecodeSession<'r> {
                 let gu_rows = (2 * dexp) as u32;
                 let gu_bpr = (d / 256) as u32;
                 match gt {
+                    // Round 42: 8 threads per row (gid decodes to row, segment).
                     GgmlType::IQ2_XXS => r.encode(
-                        &r.pso.mv2,
+                        &r.pso.mv2x8,
                         &|e| {
                             e.set_buffer(0, Some(&gub), 0);
                             e.set_buffer(1, Some(&xb), 0);
@@ -1993,7 +2001,7 @@ impl<'r> Inkling2DecodeSession<'r> {
                             e.set_bytes(5, 4, &gu_rows as *const u32 as *const _);
                             e.set_bytes(6, 4, &gu_bpr as *const u32 as *const _);
                         },
-                        2 * dexp,
+                        8 * 2 * dexp,
                         enc,
                     ),
                     GgmlType::IQ2_S => r.encode(
@@ -2029,7 +2037,7 @@ impl<'r> Inkling2DecodeSession<'r> {
                 let dn_rows = d as u32;
                 match dt {
                     GgmlType::IQ3_XXS => r.encode(
-                        &r.pso.mv3,
+                        &r.pso.mv3x8,
                         &|e| {
                             e.set_buffer(0, Some(&dnb), 0);
                             e.set_buffer(1, Some(&h_buf), 0);
@@ -2039,7 +2047,7 @@ impl<'r> Inkling2DecodeSession<'r> {
                             e.set_bytes(5, 4, &dn_rows as *const u32 as *const _);
                             e.set_bytes(6, 4, &dn_bpr as *const u32 as *const _);
                         },
-                        d,
+                        8 * d,
                         enc,
                     ),
                     GgmlType::IQ4_XS => r.encode(
