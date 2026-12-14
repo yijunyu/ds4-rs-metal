@@ -1573,10 +1573,11 @@ where
     if std::env::var("INKLING_EXPERT_STATS").is_ok() {
         let (h, m) = session.expert_stats();
         eprintln!(
-            "ds4-server: inkling2 expert cache: {h} hits, {m} misses ({:.1}% hit) over {} draws; layer-major prefill reads {} expert slices",
+            "ds4-server: inkling2 expert cache: {h} hits, {m} misses ({:.1}% hit) over {} draws; layer-major prefill reads {} expert slices, {:.1} GB bound",
             if h + m > 0 { 100.0 * h as f64 / (h + m) as f64 } else { 0.0 },
             h + m,
-            session.prefill_reads()
+            session.prefill_reads(),
+            session.prefill_bind_bytes() as f64 / 1e9
         );
         let (n, secs) = session.runner_dispatch_stats();
         eprintln!(

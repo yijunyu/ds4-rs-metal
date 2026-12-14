@@ -184,6 +184,10 @@ pub struct Inkling2DecodeSession<'r> {
     /// rate says the draws never recur, whatever the capacity.
     expert_evictions: usize,
     prefill_reads: usize,
+    /// Bytes the layer-major prefill bound for the GPU this session (round 43:
+    /// the copy arm wrote each drawn slice into anonymous pages - 13,232 slices,
+    /// ~139 GB per request - while 69 GB of pinned copies already filled memory).
+    prefill_bind_bytes: usize,
     /// Page-cache residency of the selected expert slices, sampled every 8th
     /// draw: (pages sampled, pages resident). With the cache holding copies,
     /// this says how much of the miss traffic was already in the OS cache.
@@ -1271,6 +1275,7 @@ impl<'r> Inkling2DecodeSession<'r> {
             expert_misses: 0,
             expert_evictions: 0,
             prefill_reads: 0,
+            prefill_bind_bytes: 0,
             res_pages_sampled: 0,
             res_pages_resident: 0,
             draws: 0,
@@ -1324,6 +1329,11 @@ impl<'r> Inkling2DecodeSession<'r> {
     /// union member per layer).
     pub fn prefill_reads(&self) -> usize {
         self.prefill_reads
+    }
+
+    /// Bytes the prefill bound (not copied) for the GPU this session.
+    pub fn prefill_bind_bytes(&self) -> usize {
+        self.prefill_bind_bytes
     }
 
     /// (waits, seconds) of command-buffer synchronisation on the runner.
@@ -1389,6 +1399,11 @@ impl<'r> Inkling2DecodeSession<'r> {
         let lb = s.situ_linear_beta;
         let kk = s.shortconv_kernel as usize;
         let t_len = tokens.len();
+        // Round 43: the layer-major loader binds under the same policy the decode
+        // path uses. `copy` here is 13,232 slices and ~139 GB of anonymous pages
+        // per request; `nocopy` (the default, round 33's measured winner) reads
+        // the model mmap. `INKLING_EXPERT_BIND=copy` restores the old arm.
+        let bind = BindPolicy::from_env();
         let mut x: Vec<Vec<f32>> = Vec::with_capacity(t_len);
         for &t in tokens {
             x.push(r.embed_norm(t as u32)?);
@@ -1537,17 +1552,13 @@ impl<'r> Inkling2DecodeSession<'r> {
             self.prefill_reads += union.len();
             let gu_name = format!("blk.{il}.ffn_gate_up_exps.weight");
             let dn_name = format!("blk.{il}.ffn_down_exps.weight");
-            let shared = metal::MTLResourceOptions::StorageModeShared;
             let mut loaded: Vec<(usize, Buffer, Buffer, GgmlType, GgmlType)> = Vec::with_capacity(union.len());
             for &e in &union {
                 let (gb, gt, _) = r.model.shards().raw_expert(&gu_name, e, ne)?;
                 let (db, dt, _) = r.model.shards().raw_expert(&dn_name, e, ne)?;
-                let gub = unsafe {
-                    r.device.new_buffer_with_data(gb.as_ptr() as *const _, gb.len() as u64, shared)
-                };
-                let dnb = unsafe {
-                    r.device.new_buffer_with_data(db.as_ptr() as *const _, db.len() as u64, shared)
-                };
+                let gub = bind_slice(&r.device, gb.as_ptr(), gb.len(), bind);
+                let dnb = bind_slice(&r.device, db.as_ptr(), db.len(), bind);
+                self.prefill_bind_bytes += gb.len() + db.len();
                 loaded.push((e, gub, dnb, gt, dt));
             }
             let wscales: Vec<f32> = (0..t_len)

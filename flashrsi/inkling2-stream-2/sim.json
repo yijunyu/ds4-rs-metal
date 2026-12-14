@@ -4325,11 +4325,9 @@
           "action": "added eight-way row-split kernels for the two quantised types the subject model's experts use (expert_matvec_iq2xxs_s8, expert_matvec_iq3xxs_s8: gid -> row, segment, blocks strided by segment, simdgroup tree reduction on 1/2/4) and switched the decode path to them with rows*8 threads, leaving prefill on its token-batched kernels",
           "rationale": "if the row-streaming thread is the limit, spreading a row across eight lanes with 144 threadgroups should cut the expert term to 40-75 s and the warm step to ~1.5 s; if it is arithmetic-bound, the buffer row would not move",
           "predicted": {
-            "metric": "served_decode_tok_s",
-            "direction": "up",
-            "magnitude": 0.15,
             "basis": "round 41 found the expert encoder is 149.4 s of the warm decode's 217.6 s wait (>=55%), at 24.1 ms per layer-buffer, and that the kernel gives one thread one output row: a layer's 4,608-row gate_up dispatch is 18 threadgroups of 256 threads, and 3.85 GB of drawn expert bytes per token at ~1.15 s is 3.3 GB/s of effective throughput, two orders below DRAM",
             "claim": "splitting each row across eight adjacent lanes (gid -> row, segment; blocks strided by segment; simdgroup tree reduction on 1/2/4) and dispatching rows*8 threads makes the expert layer-buffer 6-12 ms instead of 24.1, the expert decode term 40-75 s instead of 149.4, and the warm step 1.35-1.65 s instead of 1.90, for a median of 0.59-0.71 tok/s; dense rows stay within +-20% of their per-buffer costs, warm runs keep 49,152 hits / 0 misses / 0 reads / 69.0 GB pinned and host <= 0.3 s/token, and the probe keeps rel <= 5e-5, cosine >= 0.999999 and argmax equality at all twelve positions",
+            "direction": "up",
             "falsifiers": [
               "F1 the expert buffer falls below 4 ms (>=6x): a jump that large would mean the wait was hiding something other than thread starvation",
               "F2 the expert buffer stays >= 20 ms (<1.2x): row streaming is not the limit and the expert term is arithmetic-bound",
@@ -4337,6 +4335,8 @@
               "F4 probe rel > 5e-5, cosine < 0.999999, an argmax difference, or a different frame",
               "F5 reader exit 3 or a request over 3,600 s"
             ],
+            "magnitude": 0.15,
+            "metric": "served_decode_tok_s",
             "witnesses": [
               "the reader's three steps and median",
               "each decode line's wait, per-token min/p50/max, hits, misses, reads and pinned GB",
@@ -4344,69 +4344,9 @@
             ]
           },
           "observed": {
-            "metric": "served_decode_tok_s",
-            "value": 0.526,
             "delta": "0.000",
-            "verdict": "inconclusive",
             "measured": {
               "kpi_reader_runs": 2,
-              "reader_exit": 3,
-              "why_no_kpi": "the reader completed runs 1-2 and its third request timed out: the instrument's own 3,600 s per-request timeout expired while the server was still prefilling, so no three-run median exists and the KPI carries at round 40's 0.526",
-              "runs": [
-                {
-                  "n": 1,
-                  "step_ms": 4577.04,
-                  "wait_per_token_s": 2.097,
-                  "prefill_s": 1784.0,
-                  "prefill_wait_s": 871.5,
-                  "misses": 6561,
-                  "hits": 42591,
-                  "slice_reads": 6561,
-                  "evictions": 6560,
-                  "pinned_gb": 69.0,
-                  "step_min_ms": 1770,
-                  "step_p50_ms": 3854,
-                  "step_max_ms": 10567,
-                  "resident_pct": 44.7
-                },
-                {
-                  "n": 2,
-                  "step_ms": 2778.34,
-                  "wait_per_token_s": 2.526,
-                  "prefill_s": 3145.3,
-                  "prefill_wait_s": 1275.4,
-                  "misses": 0,
-                  "hits": 49152,
-                  "slice_reads": 0,
-                  "evictions": 0,
-                  "pinned_gb": 69.0,
-                  "host_per_token_s": 0.252,
-                  "step_min_ms": 1423,
-                  "step_p50_ms": 2049,
-                  "step_max_ms": 17412,
-                  "resident_pct": 13.8
-                },
-                {
-                  "n": 3,
-                  "step_ms": null,
-                  "timed_out_at_s": 3600,
-                  "note": "the server was still prefilling when the instrument's per-request timeout expired"
-                }
-              ],
-              "warmup_token": {
-                "step_ms": 14309.99,
-                "misses": 384,
-                "slice_reads": 384,
-                "pinned_gb": 3.8
-              },
-              "probe": {
-                "positions": 12,
-                "max_rel": 2.467e-06,
-                "cosine": 1.0,
-                "argmax_equal": true,
-                "window_global_rel": 1.784e-06,
-                "window_swa_rel": 1.672e-06
-              },
               "prior_kpi": {
                 "round": 40,
                 "tok_s": 0.526
@@ -4423,12 +4363,76 @@
                   1961.7
                 ]
               },
+              "probe": {
+                "argmax_equal": true,
+                "cosine": 1.0,
+                "max_rel": 2.467e-6,
+                "positions": 12,
+                "window_global_rel": 1.784e-6,
+                "window_swa_rel": 1.672e-6
+              },
+              "reader_exit": 3,
               "regression_if_counted": {
-                "two_run_median_ms": 2778.34,
+                "note": "not a KPI: the frozen protocol needs three runs, and the third exceeded the instrument's 3,600 s per-request timeout during prefill",
                 "tok_s": 0.36,
-                "note": "not a KPI: the frozen protocol needs three runs, and the third exceeded the instrument's 3,600 s per-request timeout during prefill"
-              }
+                "two_run_median_ms": 2778.34
+              },
+              "runs": [
+                {
+                  "evictions": 6560,
+                  "hits": 42591,
+                  "misses": 6561,
+                  "n": 1,
+                  "pinned_gb": 69.0,
+                  "prefill_s": 1784.0,
+                  "prefill_wait_s": 871.5,
+                  "resident_pct": 44.7,
+                  "slice_reads": 6561,
+                  "step_max_ms": 10567,
+                  "step_min_ms": 1770,
+                  "step_ms": 4577.04,
+                  "step_p50_ms": 3854,
+                  "wait_per_token_s": 2.097
+                },
+                {
+                  "evictions": 0,
+                  "hits": 49152,
+                  "host_per_token_s": 0.252,
+                  "misses": 0,
+                  "n": 2,
+                  "pinned_gb": 69.0,
+                  "prefill_s": 3145.3,
+                  "prefill_wait_s": 1275.4,
+                  "resident_pct": 13.8,
+                  "slice_reads": 0,
+                  "step_max_ms": 17412,
+                  "step_min_ms": 1423,
+                  "step_ms": 2778.34,
+                  "step_p50_ms": 2049,
+                  "wait_per_token_s": 2.526
+                },
+                {
+                  "n": 3,
+                  "note": "the server was still prefilling when the instrument's per-request timeout expired",
+                  "step_ms": null,
+                  "timed_out_at_s": 3600
+                }
+              ],
+              "warmup_token": {
+                "misses": 384,
+                "pinned_gb": 3.8,
+                "slice_reads": 384,
+                "step_ms": 14309.99
+              },
+              "why_no_kpi": "the reader completed runs 1-2 and its third request timed out: the instrument's own 3,600 s per-request timeout expired while the server was still prefilling, so no three-run median exists and the KPI carries at round 40's 0.526"
             },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the warm run is dominated by memory state, not by the kernel: its prefill took 3,145.3 s against round 40's 1,823.0 s, its sampled slice residency fell to 13.8% against 28.7%, and its slowest token was 17,412 ms - a stall signature, not an arithmetic one",
+              "prefill is now the binding constraint on the served path: 1,784.0 -> 3,145.3 -> >3,600 s across the three requests, because each request still copies 13,232 expert slices (~139 GB) into anonymous buffers while 69.0 GB is pinned, and the third request could not finish inside the instrument's timeout",
+              "the two completed runs would put a two-run median at 2,778.34 ms = 0.360 tok/s, i.e. a regression against 0.526, but that number is not a KPI: the frozen protocol needs three runs",
+              "the warm-up token (384 cold draws, 3.8 GB) took 14,309.99 ms against round 38's 12.2 s, consistent with the volume being slower under the same page-cache pressure"
+            ],
             "realised": [
               "P4: the split kernels are numerically equivalent - the probe's twelve positions report rel 2.467e-6, cosine 1.0 and equal argmax, and the 1,150-row window stays at 1.784e-6 global and 1.672e-6 sliding, the same values as before the change",
               "run 1 (cold decode, 6,561 misses) stepped 4,577.04 ms against round 40's 6,305.07 and round 41's 7,201.07, with its wait halved 528.6 -> 268.4 s and its p50 6,944 -> 3,854 ms: on the path that is not memory-bound the split kernel moves the step by -27%"
@@ -4439,18 +4443,166 @@
               "the reader never produced a median: its third request exceeded the instrument's own 3,600 s timeout during prefill (F5 fired)",
               "the KPI itself: the reader exited 3 with no median, so the round cannot be scored as improved or regressed and the KPI carries at 0.526"
             ],
-            "observed_not_claimed": [
-              "the warm run is dominated by memory state, not by the kernel: its prefill took 3,145.3 s against round 40's 1,823.0 s, its sampled slice residency fell to 13.8% against 28.7%, and its slowest token was 17,412 ms - a stall signature, not an arithmetic one",
-              "prefill is now the binding constraint on the served path: 1,784.0 -> 3,145.3 -> >3,600 s across the three requests, because each request still copies 13,232 expert slices (~139 GB) into anonymous buffers while 69.0 GB is pinned, and the third request could not finish inside the instrument's timeout",
-              "the two completed runs would put a two-run median at 2,778.34 ms = 0.360 tok/s, i.e. a regression against 0.526, but that number is not a KPI: the frozen protocol needs three runs",
-              "the warm-up token (384 cold draws, 3.8 GB) took 14,309.99 ms against round 38's 12.2 s, consistent with the volume being slower under the same page-cache pressure"
-            ]
+            "value": 0.526,
+            "verdict": "inconclusive"
           },
           "provenance": {
             "domain": "inkling2-stream-2",
             "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
             "policy": "deepseek/deepseek-v4.1-flash-free",
             "round": 42
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "round 42 ended with the served path bound by prefill (3,145.3 s and one request over the instrument's 3,600 s timeout) and its host term was the layer-major loader copying every drawn expert slice into anonymous memory (13,232 slices per request) while the decode path has bound the same bytes no-copy since round 33",
+      "attempts": [
+        {
+          "action": "routed the prefill's expert slice binding through bind_slice under INKLING_EXPERT_BIND (default nocopy, copy kept as the A/B) and added a prefill_bind_bytes counter printed on the prefill line, changing no kernel and no arithmetic",
+          "rationale": "if the copies are the prefill's host term, binding the mmap should remove 132 GB of anonymous writes per request and let the warm runs stop paying for the page-cache debt; if not, the host term stays and the copies are not the cost",
+          "predicted": {
+            "basis": "round 42's three requests prefilled in 1,784.0, 3,145.3 and >3,600 s; round 41 measured the prefill's host term at 1,134 s of a 1,990.8 s prefill against 856.0 s of command-buffer wait, and it is the layer-major loader calling new_buffer_with_data for every drawn slice (13,232 slices, ~139 GB per request) while the decode path has bound the same bytes no-copy since round 33 (copy 5.04 s/token of host memcpy against nocopy 0.25 s)",
+            "claim": "binding the prefill's drawn slices with bind_slice under INKLING_EXPERT_BIND (default nocopy) makes the prefill 400-800 s instead of 3,145, drops its host term (wall minus command-buffer wait) from 1,870 s to <300 s, reports ~139 GB of bound bytes per request, and lets the warm runs reach 1.35-1.70 s for a median of 0.59-0.74 tok/s with residency >=25%, 49,152 hits / 0 misses / 0 reads and 69.0 GB pinned; the reader then completes three runs for the first time since round 40",
+            "direction": "up",
+            "falsifiers": [
+              "F1 prefill stays >= 1,500 s while the bind bytes say ~139 GB",
+              "F2 warm step >= 1.85 s",
+              "F3 reader exit != 0 or any request over 3,600 s",
+              "F4 a prefill fault, probe rel > 5e-5, or a different frame"
+            ],
+            "magnitude": 0.15,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the reader's three steps and median",
+              "each prefill line's wall, cumulative wait and bound GB",
+              "each decode line's wait, p50, hits, misses, reads, residency and pinned GB",
+              "the probe and the frame"
+            ]
+          },
+          "observed": {
+            "delta": "-0.035",
+            "measured": {
+              "frame": "<|message_model|><|content_thinking|>The user",
+              "http_timeout_s": 4800,
+              "median_ms": 2035.76,
+              "prefill_bind_bytes_gb": 132.2,
+              "prefill_slices_per_request": 13232,
+              "prior_kpi": {
+                "round": 40,
+                "tok_s": 0.526
+              },
+              "probe": {
+                "argmax_equal": true,
+                "cosine": 1.0,
+                "max_rel": 2.467e-6,
+                "positions": 12,
+                "window_global_rel": 1.784e-6,
+                "window_swa_rel": 1.672e-6
+              },
+              "reader_exit": 0,
+              "requests": [
+                {
+                  "decode_wait_s": 270.8,
+                  "hits": 42591,
+                  "misses": 6561,
+                  "n": 1,
+                  "pinned_gb": 69.0,
+                  "prefill_host_s": 154.7,
+                  "prefill_s": 1545.0,
+                  "prefill_wait_s": 1390.3,
+                  "residency_pct": 62.8,
+                  "slice_reads": 6561,
+                  "step_ms": 4479.62
+                },
+                {
+                  "decode_wait_s": 229.5,
+                  "hits": 49152,
+                  "misses": 0,
+                  "n": 2,
+                  "pinned_gb": 69.0,
+                  "prefill_host_s": 131.8,
+                  "prefill_s": 1816.5,
+                  "prefill_wait_s": 1684.7,
+                  "residency_pct": 15.7,
+                  "slice_reads": 0,
+                  "step_max_ms": 5123,
+                  "step_min_ms": 1463,
+                  "step_ms": 2035.76,
+                  "step_p50_ms": 1970
+                },
+                {
+                  "decode_wait_s": 212.2,
+                  "hits": 49152,
+                  "misses": 0,
+                  "n": 3,
+                  "pinned_gb": 69.0,
+                  "prefill_host_s": 162.2,
+                  "prefill_s": 1848.3,
+                  "prefill_wait_s": 1686.1,
+                  "residency_pct": 21.3,
+                  "slice_reads": 0,
+                  "step_max_ms": 6063,
+                  "step_min_ms": 1458,
+                  "step_ms": 1911.26,
+                  "step_p50_ms": 1763
+                }
+              ],
+              "round42_prefill": {
+                "host_s": 912.5,
+                "wait_s": [
+                  871.5,
+                  null
+                ],
+                "wall_s": [
+                  1784.0,
+                  3145.3
+                ]
+              },
+              "runs": 3,
+              "steps_ms": [
+                4479.62,
+                2035.76,
+                1911.26
+              ],
+              "tok_s": 0.491,
+              "warmup": {
+                "misses": 384,
+                "pinned_gb": 3.8,
+                "prefill_host_s": 154.0,
+                "prefill_s": 1657.9,
+                "prefill_wait_s": 1503.9,
+                "step_ms": 9991.34
+              }
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the warm KPI drop is not attributable to the binding: round 40's warm step was 1,902.02 ms, round 41's 1,976.94, this round's 1,911.26 and 2,035.76 - a 1.90-2.04 s band across three rounds and two different kernel sets, so the 0.491 against 0.526 is inside the campaign's own warm spread",
+              "the prefill is now disk-bound and cannot be fixed by binding: 132.2 GB per request at 88 MB/s of GPU page-fault reads and 161 MB/s of host readahead is the volume, not the copy, and every request re-reads it because 69 GB of pinned experts plus 132 GB of model pages do not fit in 128 GB",
+              "the decode line says where the KPI's 2.0 s now sits: 212.2-270.8 s of command-buffer wait over 128 tokens (1.66-2.12 s/token) with 100% expert-cache hits, so the warm step is GPU work on resident bytes, and the host term is 0.25 s",
+              "an Xcode linker ran at 100% CPU with 8.3 GB RSS for four minutes (12:42-12:46Z) inside run 1's prefill, and the machine was at 23.3 of 24 GB of swap with 4,450 free pages; the round's first prefill and cold decode carry that confound"
+            ],
+            "realised": [
+              "P1's host clause in full: the prefill's host term fell from round 42's 912.5 s to 131.8-162.2 s per request (-83%), because 132.2 GB of drawn slices are now bound rather than copied",
+              "P1's byte clause exactly: 13,232 slices and 132.2 GB of bound bytes per request, printed by the new counter - the derived ~139 GB was 5% high",
+              "P3: the reader exited 0 with three runs and a KPI, the first since round 40; steps 4,479.62 / 2,035.76 / 1,911.26 ms",
+              "P4: correctness is unchanged - twelve positions at rel 2.467e-6, cosine 1.0, equal argmax, the 1,150-row window at 1.784e-6 global and 1.672e-6 sliding, and the same four frame tokens"
+            ],
+            "unrealised": [
+              "P1's total clause: prefill did not fall to 400-800 s (1,545.0-1,848.3 s), so F1 fired at its 1,500 s threshold",
+              "P2: residency reached only 15.7% and 21.3% (not >=25%) and the warm steps were 2,035.76 and 1,911.26 ms (not 1.35-1.70 s), so F2 fired; the median 2,035.76 ms is 0.491 tok/s, below round 40's 0.526",
+              "the round's own theory of the prefill was wrong in one term: the 132 GB does not stop being read, it moves from the host's readahead memcpy (161 MB/s) to the GPU's page faults (88 MB/s), so total prefill is flat (-3%) while its composition changes completely"
+            ],
+            "value": 0.491,
+            "verdict": "regressed"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 43
           },
           "source": "prospective",
           "scope": "domain"
