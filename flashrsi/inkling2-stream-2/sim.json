@@ -4920,6 +4920,153 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "the expert matvec is 37.7-44.7% of the warm token at 4.45-6.13 GB/s, 0.6-0.8% of this host's DRAM peak, and neither thread count (round 42) nor binding (round 43) moved it",
+      "attempts": [
+        {
+          "action": "built expert_matvec_bench, a model-free offline bench that runs the shipping expert_matvec_iq2xxs_s8 and expert_matvec_iq3xxs_s8 at the real shapes on synthetic resident buffers with 8 dispatches per command buffer, and swept four address-space arms for the dequantisation tables and the activation vector; the engine was not changed",
+          "rationale": "the kernel had never been measured anywhere except behind a 25-minute prefill, and the only mechanism whose magnitude matched the deficit - non-uniform indexing into the constant address space, 32 table lookups per 256-weight block - was invisible to both earlier rounds, since more threads replay more and the binding of w does not reach grid, ksigns or x",
+          "predicted": {
+            "basis": "round 44's decode-scoped table measured expert_encoder at 0.60-0.82 s per token over 48 command buffers (12.446-17.167 ms each); the kernels and the tensor shapes give 9.54 MB per expert, 76.31 MB per layer-token and 3.663 GB per token, so the engine sees 4.45-6.13 GB/s against about 800 GB/s of host DRAM",
+            "claim": "the loss is non-uniform indexing into the constant address space: both split kernels take grid, ksigns and x as constant and index all three per-thread, 32 table lookups per 256-weight block, which Apple GPUs replay per distinct value. A model-free bench of the real kernels at the real shapes will reproduce the engine's rate (P1) and show threadgroup-resident tables at least 3x faster (P2), bit-exact (P3), in under 120 s (P4)",
+            "direction": "up",
+            "falsifiers": [
+              "F1 arm A is 2x or more faster than the engine's 4.45-6.13 GB/s - the kernel is not the loss and the next round belongs on the command buffer",
+              "F2 arm B is within 20% of arm A - the constant-space hypothesis is refuted",
+              "F3 any arm disagrees numerically or with itself across its repetitions - that arm is void",
+              "F4 the bench cannot be built or the kernels refuse the synthetic shapes"
+            ],
+            "magnitude": "+0.3",
+            "metric": "served_decode_tok_s"
+          },
+          "observed": {
+            "delta": "0.000",
+            "measured": {
+              "arms_gb_s": {
+                "down_iq3xxs": {
+                  "A_constant_shipping": 36.12,
+                  "B_threadgroup_tables": 37.43,
+                  "C_all_device": 27.19,
+                  "D_tg_tables_device_x": 29.3
+                },
+                "gate_up_iq2xxs": {
+                  "A_constant_shipping": 37.01,
+                  "B_threadgroup_tables": 40.7,
+                  "C_all_device": 36.64,
+                  "D_tg_tables_device_x": 38.84
+                }
+              },
+              "arms_ms_per_8_dispatches": {
+                "down_iq3xxs": {
+                  "A": 0.9,
+                  "B": 0.869,
+                  "C": 1.196,
+                  "D": 1.11
+                },
+                "gate_up_iq2xxs": {
+                  "A": 1.183,
+                  "B": 1.076,
+                  "C": 1.195,
+                  "D": 1.128
+                }
+              },
+              "controls_run": {
+                "distinct_weight_buffers": "one 5.47 MB buffer bound 8 times fits this host's system level cache; replaced with 8 distinct perturbed buffers (76.31 MB total). Rate moved 37.03 -> 37.01 GB/s, so the cache was NOT the explanation and the control changed nothing.",
+                "finite_block_scales": "uniformly random weight bytes put one f16 scale in 32 on exponent 0x1f; the first run returned NaN on all four arms and printed cos 0.000000000. Scales forced into [0.5, 1.0), every other byte left random so the table divergence under test is unchanged."
+              },
+              "instrument": {
+                "binary": "crates/ds4_metal/src/bin/expert_matvec_bench.rs",
+                "dispatches_per_command_buffer": 8,
+                "model": "none - synthetic seeded buffers",
+                "reps": 5,
+                "statistic": "median",
+                "variants": "crates/ds4_metal/src/bin/bench_msl.rs, appended to MATVEC_MSL at runtime so inkling2_msl.rs is untouched",
+                "wall_s_whole_sweep": 10
+              },
+              "kpi_reader_runs": 0,
+              "named_candidate_for_the_gap_not_yet_tested": "the bench binds w as a resident StorageModeShared buffer; the engine binds the pinned expert slices with new_buffer_with_bytes_no_copy over the model mmap, and rounds 43 and 44 sampled slice residency at 15.7-21.3%. A page the GPU faults in during the kernel is inside the command buffer's wait and therefore inside this 6-8x. Testable by binding the bench's w the same way over a file mmap.",
+              "numerics": {
+                "every_arm_vs_shipping": {
+                  "cosine": 1.0,
+                  "note": "bit-exact, not merely within tolerance",
+                  "rel_max": 0.0
+                },
+                "rows_compared": 36864,
+                "self_stability": "4 further repetitions per arm, no run disagreed with its siblings"
+              },
+              "shapes": {
+                "bytes_per_expert_total": 9538560,
+                "bytes_per_layer_token": 76308480,
+                "bytes_per_token": 3662806,
+                "down_iq3xxs": {
+                  "block_bytes": 98,
+                  "blocks_per_row": 9,
+                  "bytes_per_expert": 4064256,
+                  "cols": 2304,
+                  "rows": 4608
+                },
+                "gate_up_iq2xxs": {
+                  "block_bytes": 66,
+                  "blocks_per_row": 18,
+                  "bytes_per_expert": 5474304,
+                  "cols": 4608,
+                  "rows": 4608
+                }
+              },
+              "the_gap": {
+                "bench_gb_s": [
+                  36.12,
+                  37.01
+                ],
+                "bench_shipping_arms_summed_ms_per_layer_token": 2.084,
+                "engine_expert_encoder_ms_per_command_buffer": [
+                  12.446,
+                  17.167
+                ],
+                "engine_gb_s": [
+                  4.45,
+                  6.13
+                ],
+                "factor": [
+                  5.97,
+                  8.24
+                ],
+                "not_timed_by_the_bench": "the engine's command buffer also carries 8 situ_pair dispatches (2,304 threads each) and 24 fresh Metal allocations per layer-token"
+              },
+              "why_no_reader": "the engine was not changed by this round: the deliverable is an offline instrument and the round's own hypothesis was refuted by it. The KPI carries at round 43's 0.491 (round 44's 0.471 is inconclusive, measured through a 25.1 GB swap exhaustion)."
+            },
+            "metric": "served_decode_tok_s",
+            "n": 5,
+            "observed_not_claimed": [
+              "the hypothesis is not merely unsupported, it is inverted on one shape: moving the tables to the device space (arm C) COSTS 25% on the down projection and 1% on gate_up, so constant is the better address space for a 1-2 KB table these kernels index per thread. The threadgroup arms win 4-10%, which is real but is a tuning gain, not a 6-8x one",
+              "the round's value is the refutation plus the instrument: the campaign has spent rounds 42, 43 and 45 on the expert path and this is the first measurement of that kernel taken anywhere except behind a 25-minute prefill. 2.084 ms per layer-token is now a floor the engine's 12.4-17.2 ms can be read against",
+              "the kernel is itself far from the machine: 37 GB/s is 4.6% of this host's 800 GB/s DRAM peak, and the scalar dequant loop spends about 6 ALU operations per weight for one FMA. That is a separate and much smaller question than the 6-8x the engine adds on top of it, and this round does not touch it",
+              "four of the eight arm measurements are within 3% of each other, which is roughly this bench's own repeat spread at 5 repetitions; only the two device-x arms on the down shape (27.19 and 29.30 against 36.12) separate cleanly. Anything this bench reports under about 5% should be re-run at a second setting before it is believed"
+            ],
+            "provenance_note": "no device lease was taken; about 10 s of GPU time, run while no ds4-server was up and between the parallel session's rounds 44 and 45",
+            "realised": [
+              "P3: every arm agrees with the shipping kernel bit-exactly - relative max 0.000e0 and cosine 1.000000000 over 36,864 output rows - and each arm is stable over 4 further repetitions, so the barrier class round 35 measured is absent from the threadgroup arms",
+              "P4: the whole four-arm, two-shape sweep runs in about 10 s of wall time and takes no device lease, against the predicted 120 s"
+            ],
+            "se": null,
+            "unrealised": [
+              "P1: arm A does NOT reproduce the engine. It reaches 36.12-37.01 GB/s against the engine's 4.45-6.13 GB/s, 5.97-8.24x faster, so F1 fired",
+              "P2: arm B is 1.04-1.10x arm A, not the predicted 3x or more, so F2 fired and the constant-space hypothesis is refuted"
+            ],
+            "value": 0.491,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 45
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
