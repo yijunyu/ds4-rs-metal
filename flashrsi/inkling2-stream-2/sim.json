@@ -3724,6 +3724,143 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 37 made the expert pin tier process-scoped and the second request in one process reported 0 misses and 0 slice reads with a 3.33x step drop, so the expert byte term - 74-81% of the step in round 35 - could be paid once per process instead of once per token; the reader had never been run on that configuration",
+      "attempts": [
+        {
+          "action": "ran the frozen KPI reader (1,135-token prompt, 128 tokens, 3 runs, one process) with INKLING_EXPERT_PIN_GB=80, cache 4096 and the no-copy bind, then validated with the probe's twelve positions and 1,150-row window and the 4-token frame",
+          "rationale": "if the tier holds at the protocol length, run 1 pays the ~69 GB of copies and runs 2-3 step at the measured dense-plus-kernels floor of ~2 s, moving the KPI off 0.245 for the first time since round 31",
+          "predicted": {
+            "basis": "round 37 made the expert pin tier process-scoped: the second request reported 0 misses, 0 slice reads and a 3.33x step drop (6,640 -> 1,995 ms) at a 14-token prompt; round 35 had priced the dense graph at 0.94 s and round 37 the expert kernels at ~1.0 s with I/O at zero",
+            "claim": "the frozen reader (1,135-token prompt, 128 tokens, 3 runs, one process, INKLING_EXPERT_PIN_GB=80) has run 1 at 5.0-7.5 s/token paying the ~69 GB of copies, runs 2-3 at 1.9-2.4 s, and a median of 1.9-2.4 s = 0.42-0.53 tok/s; run 1 reports 6,000-7,500 misses and 65-80 GB pinned, run 2 reports 0 misses and 0 slice reads with pinned bytes unchanged and host <= 0.25 s/token; every request stays under 3,600 s; probe rel <= 5e-5, cosine >= 0.999999, argmax equal at all twelve positions and the frame emits the same four tokens",
+            "direction": "up",
+            "falsifiers": [
+              "F1 median >= 3.0 s: the protocol context or memory pressure costs more than the witness says",
+              "F2 median <= 1.2 s: refuted low, dense 0.94 s plus expert kernels ~1.0 s is 2.0 s of compute",
+              "F3 run 2 reports > 2% misses or the tier stays below 55 GB",
+              "F4 reader exit 3, a request over 3,600 s, or the process killed by memory pressure",
+              "F5 probe, window or frame changes"
+            ],
+            "magnitude": 0.8,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the reader's three step(engine) values and median",
+              "the three decode lines' hits, misses, reads, evictions and pinned GB",
+              "the probe's twelve positions and 1,150-row window",
+              "the frame's four tokens"
+            ]
+          },
+          "observed": {
+            "delta": "0.072",
+            "measured": {
+              "frame": {
+                "generated_tokens": 4,
+                "prompt_tokens": 10,
+                "step_ms": 5995.3,
+                "text": "<|message_model|><|content_thinking|>The user"
+              },
+              "kpi_reader_runs": 3,
+              "prior_kpi": {
+                "round": 32,
+                "tok_s": 0.245
+              },
+              "probe": {
+                "argmax_equal": true,
+                "cosine": 1.0,
+                "max_rel": 2.467e-6,
+                "positions": 12,
+                "rel_at_pos_11": 1.437e-6,
+                "window_global_rel": 1.784e-6,
+                "window_swa_rel": 1.672e-6
+              },
+              "reader": {
+                "cache_slots": 4096,
+                "generated_tokens": 128,
+                "median_ms": 3150.79,
+                "pin_budget_gb": 80,
+                "prompt_tokens": 1135,
+                "runs": 3,
+                "steps_ms": [
+                  8423.0,
+                  3150.79,
+                  1799.21
+                ],
+                "tok_s": 0.317
+              },
+              "runs": [
+                {
+                  "evictions": 2467,
+                  "hits": 42589,
+                  "host_per_token_s": 2.724,
+                  "misses": 6563,
+                  "n": 1,
+                  "pinned_gb": 69.1,
+                  "prefill_s": 1658.6,
+                  "request_s": 2737,
+                  "slice_reads": 6563,
+                  "step_ms": 8423.0,
+                  "wait_per_token_s": 5.699
+                },
+                {
+                  "evictions": 0,
+                  "hits": 49152,
+                  "host_per_token_s": 0.272,
+                  "misses": 0,
+                  "n": 2,
+                  "pinned_gb": 69.1,
+                  "prefill_s": 1709.2,
+                  "request_s": 2112,
+                  "slice_reads": 0,
+                  "step_ms": 3150.79,
+                  "wait_per_token_s": 2.879
+                },
+                {
+                  "evictions": 0,
+                  "hits": 49152,
+                  "host_per_token_s": 0.29,
+                  "misses": 0,
+                  "n": 3,
+                  "pinned_gb": 69.1,
+                  "prefill_s": 1853.5,
+                  "request_s": 2084,
+                  "slice_reads": 0,
+                  "step_ms": 1799.21,
+                  "wait_per_token_s": 1.509
+                }
+              ]
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "run 3 stepped 1,799.21 ms at the identical configuration that gave run 2 3,150.79 ms - a 75% spread between consecutive zero-I/O runs, so the median 3.15 s is an upper-ish sample of a latent value the machine places between 1.8 and 3.2 s",
+              "the missing-read price is reproduced independently: run 1's wait exceeds run 2's by 2.82 s/token for 6,563 cold reads = 8.3 ms per miss, against round 31's 8.7 ms",
+              "the tier starves the page cache the prefill needs: prefill rose 1,658.6 -> 1,709.2 -> 1,853.5 s across runs while residency fell to 29-31%, and the warm-up line shows prefill drawing 13,232 expert slices of its own, none of them pinned (only decode draws are pinned)",
+              "the KPI is +29.4% over round 32's 0.245 (0.317 vs 0.245) and is the first movement outside the campaign's measured run-to-run spread: even the slowest pinned run (3.15 s) is faster than round 32's fastest (3.99 s)",
+              "the probe's max rel is 2.467e-6 here against 1.437e-6 reported since round 27; the difference is at position 9 and does not approach the 5e-5 gate, but it is not bit-identical to the earlier runs and should not be quoted as unchanged"
+            ],
+            "realised": [
+              "P2's cold-run arithmetic: run 1 reported 6,563 misses and 69.1 GB pinned against the predicted 6,000-7,500 and 65-80 GB, i.e. the tier filled to the whole drawn set of a 128-token run",
+              "P2's warm-run clause: runs 2 and 3 each reported 49,152 hits, 0 misses, 0 slice reads and 69.1 GB pinned unchanged - the expert byte term is zero at the protocol length for the first time",
+              "P3: the three requests took 2,737 / 2,112 / 2,084 s, all under 3,600 s",
+              "P4: the probe's twelve positions hold argmax and cosine 1.0 with max rel 2.467e-6 (limit 5e-5), the 1,150-row window gives global 1.784e-6 and sliding 1.672e-6, and the frame emits the same four tokens"
+            ],
+            "unrealised": [
+              "P1's median band: predicted 1.9-2.4 s, measured 3,150.79 ms, and falsifier F1 fired at its 3.0 s threshold - the protocol-length step is 1.2 s above the sum of round 35's dense 0.94 s and round 37's expert kernels ~1.0 s",
+              "P1's run-1 band: predicted 5.0-7.5 s, measured 8,423.0 ms, because run 1 held 69.1 GB of pinned bytes and 40.6 GB of no-copy LRU mappings at once and each displaced the other's pages (wait 5.70 s/token against round 32's 3.84)"
+            ],
+            "value": 0.317,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 38
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
