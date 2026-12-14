@@ -5613,6 +5613,57 @@
           "scope": "tool"
         }
       ]
+    },
+    {
+      "root_cause": "Round 49's P2 names an unmeasured term - r, the internal volume's read rate - without which the swap hypothesis for the engine's 4.97-5.78 GB/s is an analogy rather than arithmetic. Round 49 itself is blocked: its instrument goes into inkling2_session.rs and the parallel session holds that file with uncommitted round-51 work.",
+      "attempts": [
+        {
+          "action": "Round 54: 2 GiB sequential reads at three offsets of a large file on the internal volume, F_NOCACHE set on the descriptor so the bytes never enter the page cache, median reported. No source file touched, nothing purged, nothing written.",
+          "rationale": "The operator's reading - that 4.97-5.78 GB/s is between SSD and memory rather than memory - is the only candidate left for the engine's 5.8-8.0x after rounds 45, 47, 50, 52 and 53 closed address space, page alignment, cache capacity, virgin destination pages and per-command-buffer queue latency by measurement. Its mechanism is swap, which lives on the internal volume, so that volume's rate decides whether the coincidence is quantitative. F_NOCACHE was mandatory: the host has 24.9 of 26.6 GB swapped and the other session's throughput depends on hours of warm page cache over the model on the USB volume.",
+          "predicted": {
+            "F1": "under 2.5 or over 9 GB/s means the engine rate is not this volume and the swap hypothesis needs a different mechanism such as CPU-bound compression bandwidth",
+            "F2": "passes disagree by more than 30% means regions were measured, not the volume",
+            "F3": "F_NOCACHE unsettable, or swap or free memory moving more than 1 GB, aborts the read",
+            "P1": "4.0-7.0 GB/s with F_NOCACHE",
+            "P2": "the engine measured 4.97-5.78 GB/s falls inside P1 range, making the swap reading arithmetically consistent rather than analogous",
+            "P3": "the three passes agree within 15%",
+            "metric": "internal_volume_read_gb_s"
+          },
+          "observed": {
+            "F1": "did not fire",
+            "F2": "did not fire",
+            "F3": "did not fire - swap read 24896.31 MB used before AND after, unchanged",
+            "P1": "realised - 5.23 GB/s",
+            "P2": "realised - 5.23 sits inside the engine measured 4.97-5.78 and near its midpoint",
+            "P3": "realised - 4.6%",
+            "collateral_observation": "the internal volume now shows 275 GiB available against 42 GiB after this session cleanup, and coder-store/Engram-IQ4_NL.gguf (103 GiB) and h3-model/Pika-H3-Flex (139 GiB) are both gone - the 242 GiB of byte-verified duplicates this session identified. The model is 190.6 GB, so relocating it from the USB volume to internal NVMe is now feasible on space",
+            "gb_s_by_offset": {
+              "0.0": 5.15,
+              "1.6": 5.38,
+              "3.2": 5.23
+            },
+            "host": "m1u, device clear before, during and after",
+            "kpi": 0.491,
+            "kpi_note": "host characterisation, engine unchanged, KPI carried from round 43",
+            "median_gb_s": 5.23,
+            "metric": "served_decode_tok_s",
+            "n": 3,
+            "pass_spread_pct": 4.6,
+            "se": null,
+            "verdict": "no-effect",
+            "volume": "/dev/disk3s5 on /System/Volumes/Data, Apple Fabric, Internal, Solid State yes",
+            "what_this_is_not": "a proof. Round 48 recorded mincore residency disagreeing with what the engine pays three times, and a 5 GB/s ceiling could have other sources. It removes an unmeasured term from round 49 arithmetic and makes the swap reading quantitatively consistent, nothing more"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 54
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
