@@ -1050,6 +1050,110 @@ fn main() -> Result<()> {
         }
     }
 
+    // Round 53: what does an empty command buffer cost?
+    //
+    // The engine issues 1,236 command buffers per token, each with its own
+    // commit() and wait_until_completed(). Every ceiling in the replan that is
+    // not about bytes rests on the cost of that round trip, and that number has
+    // never been measured - it was inferred from the engine's cheapest rows
+    // (mix_apply 0.268 ms, conv_taps 0.286, the unnamed tail 0.352). Rounds 50
+    // and 52 closed cache capacity and virgin destination pages, so the
+    // constant is either this round trip or it is memory.
+    //
+    // t(n) = a + b*n over a one-thread, one-store kernel: `a` is the
+    // per-command-buffer cost and `b` the per-dispatch cost, with no bytes read.
+    {
+        let f = lib
+            .get_function("bench_noop", None)
+            .map_err(|e| anyhow!("bench_noop missing: {e}"))?;
+        let pso = device
+            .new_compute_pipeline_state_with_function(&f)
+            .map_err(|e| anyhow!("pipeline: {e}"))?;
+        let ob = device.new_buffer(64, MTLResourceOptions::StorageModeShared);
+
+        println!("\n=== round-trip sweep : one-thread no-op kernel, n dispatches per command buffer, nothing read");
+
+        let ns = [1usize, 2, 4, 8, 24, 48, 96];
+        let mut pts: Vec<(f64, f64)> = Vec::new();
+        let mut t1 = 0.0f64;
+        let mut unstable = false;
+        for &n in &ns {
+            let run = || -> f64 {
+                let cmd = queue.new_command_buffer();
+                let enc = cmd.new_compute_command_encoder();
+                for _ in 0..n {
+                    enc.set_compute_pipeline_state(&pso);
+                    enc.set_buffer(0, Some(&ob), 0);
+                    enc.dispatch_thread_groups(MTLSize::new(1, 1, 1), MTLSize::new(1, 1, 1));
+                }
+                enc.end_encoding();
+                let t = std::time::Instant::now();
+                cmd.commit();
+                cmd.wait_until_completed();
+                t.elapsed().as_secs_f64()
+            };
+            // An empty buffer is cheap, so time many of them: 200 per sample,
+            // reps samples, median of the samples.
+            let sample = || -> f64 {
+                let it = 200usize;
+                let mut tot = 0.0;
+                for _ in 0..it {
+                    tot += run();
+                }
+                tot / it as f64
+            };
+            for _ in 0..2 {
+                sample();
+            }
+            let mut ts: Vec<f64> = (0..reps).map(|_| sample()).collect();
+            ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let med = ts[ts.len() / 2] * 1e3;
+            let spread = (ts[ts.len() - 1] - ts[0]) / ts[ts.len() / 2];
+            if spread > 0.25 {
+                unstable = true;
+            }
+            if n == 1 {
+                t1 = med;
+            }
+            pts.push((n as f64, med));
+            println!(
+                "  n={n:3} dispatches   {med:7.4} ms per command buffer, {:6.4} ms per dispatch, {:5.2}x n=1   [sample spread {:4.1}%]",
+                med / n as f64,
+                if t1 > 0.0 { med / t1 } else { 1.0 },
+                spread * 100.0
+            );
+        }
+        // Least squares on t(n) = a + b*n, and the ceiling it implies.
+        let m = pts.len() as f64;
+        let sx: f64 = pts.iter().map(|p| p.0).sum();
+        let sy: f64 = pts.iter().map(|p| p.1).sum();
+        let sxx: f64 = pts.iter().map(|p| p.0 * p.0).sum();
+        let sxy: f64 = pts.iter().map(|p| p.0 * p.1).sum();
+        let b = (m * sxy - sx * sy) / (m * sxx - sx * sx);
+        let a = (sy - b * sx) / m;
+        let ybar = sy / m;
+        let ss_tot: f64 = pts.iter().map(|p| (p.1 - ybar).powi(2)).sum();
+        let ss_res: f64 = pts.iter().map(|p| (p.1 - (a + b * p.0)).powi(2)).sum();
+        let r2 = 1.0 - ss_res / ss_tot;
+        println!(
+            "  fit t(n) = {a:.4} + {b:.5}*n ms,  R^2 = {r2:.4},  a vs t(1) = {:+.1}%",
+            100.0 * (a - t1) / t1
+        );
+        if r2 >= 0.95 && b <= 0.05 {
+            println!(
+                "  implied ceiling of 1,236 command buffers per token: 1000/(1236 x {:.4} ms) = {:.2} tok/s",
+                t1,
+                1000.0 / (1236.0 * t1)
+            );
+        } else {
+            println!("  F3: R^2 {r2:.4} or slope {b:.5} ms fails the fit test; no ceiling is quoted from these points");
+        }
+        if unstable {
+            println!("  F4: a sample spread exceeded 25%; the instrument is reported unstable");
+            failures += 1;
+        }
+    }
+
     if failures > 0 {
         eprintln!("FAIL: {failures} arm(s) disagreed, were unstable, or were missing");
         std::process::exit(3);

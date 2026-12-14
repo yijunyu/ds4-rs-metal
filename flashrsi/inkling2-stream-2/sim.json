@@ -5543,6 +5543,76 @@
           "scope": "tool"
         }
       ]
+    },
+    {
+      "root_cause": "Every ceiling in the replan that is not about bytes rests on the cost of one command-buffer round trip, and that number had never been measured - it was inferred from the engine's cheapest rows (mix_apply 0.268 ms, conv_taps 0.286, the unnamed tail 0.352) and used to read a 2.3-3.0 tok/s ceiling off 1,236 command buffers per token.",
+      "attempts": [
+        {
+          "action": "Round 53: round-trip sweep. A bench_noop kernel - one thread, one store, nothing read - dispatched n times per command buffer for n = 1, 2, 4, 8, 24, 48, 96, 200 buffers per sample, median of 5 samples, fitting t(n) = a + b*n. n = 24 is the engine's expert command buffer and n = 48 its layer count.",
+          "rationale": "Rounds 50 and 52 closed cache capacity and virgin destination pages (0.008 ms per dispatch), so the engine's per-dispatch constant is either queue latency or memory. This prices the first half offline in two minutes and decides whether the replan's largest proposed lever - a layer-batched rewrite of the decode path - is worth its cost.",
+          "predicted": {
+            "F1": "t(1) < 0.05 ms leaves memory as the only candidate for the 5.8-8.0x",
+            "F2": "t(1) > 0.6 ms means round 44 per-buffer attribution is wrong",
+            "F3": "R^2 < 0.95 or b > 0.05 ms means no ceiling may be quoted",
+            "F4": "self-unstable or non-monotonic voids the instrument",
+            "P1": "t(1) in 0.15-0.45 ms",
+            "P2": "b <= 0.02 ms and t(48) under 2x t(1)",
+            "P3": "R^2 >= 0.95 and a within 20% of t(1)",
+            "P4": "report 1000/(1236*a) as the implied ceiling rather than asserting the replan 2.3-3.0",
+            "metric": "offline_ms_per_command_buffer"
+          },
+          "observed": {
+            "F1": "did not fire",
+            "F2": "did not fire",
+            "F3": "did not fire",
+            "F4": "did not fire",
+            "P1": "realised - t(1) = 0.1881 ms",
+            "P2": "split - b = 0.00339 ms realised, but t(48)/t(1) = 2.10x against a predicted under 2x, refuted by 5%",
+            "P3": "realised, barely - R^2 0.9737 and a within 19.6% of t(1), inside the 20% bound by 0.4 points",
+            "P4": "realised and it CORRECTS the replan: the implied ceiling is 4.30 tok/s from t(1), or 4.19 from the real mix, not the 2.3-3.0 the replan carried from an inferred 0.27-0.35 ms",
+            "closes": "dispatch count cannot explain the expert row: the engine expert command buffer IS n=24 and costs 0.3175 ms against that row measured 12.446-17.167 ms, i.e. 1.8-2.6% of it",
+            "corrected_ceilings": {
+              "current_overhead_ms_per_token": 238.7,
+              "derivation": "1188 single-dispatch buffers x 0.1881 + 48 expert buffers x 0.3175",
+              "dispatch_only_ceiling_tok_s": 4.19,
+              "engine_structural_ceiling_tok_s": 2.07,
+              "was_in_replan": "2.3-3.0"
+            },
+            "cost_of_the_replan_stage_A": "batching 1,236 buffers to 48 layer buffers of 48.75 dispatches each costs 18.7 ms against 238.7, a saving of 220.0 ms per token = 10.8-11.6% of a 1900-2040 ms step, reaching 0.55-0.60 tok/s - BELOW the replan stage A band of 0.63-0.69",
+            "fit": {
+              "a_ms": 0.225,
+              "a_vs_t1_pct": 19.6,
+              "b_ms_per_dispatch": 0.00339,
+              "r2": 0.9737
+            },
+            "host": "m1u, device clear before, during and after",
+            "kpi": 0.491,
+            "kpi_note": "instrument round, engine unchanged, KPI carried from round 43",
+            "metric": "served_decode_tok_s",
+            "ms_per_command_buffer": {
+              "1": 0.1881,
+              "2": 0.2321,
+              "24": 0.3175,
+              "4": 0.2527,
+              "48": 0.3942,
+              "8": 0.2678,
+              "96": 0.5431
+            },
+            "n": 5,
+            "sample_spread_pct": "1.5-4.5",
+            "se": null,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 53
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
     }
   ]
 }

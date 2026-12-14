@@ -299,4 +299,14 @@ kernel void bench_iq3xxs_tgdev(device const uchar* w [[buffer(0)]],
     if (seg == 0u) { out[row] = acc; }
 }
 
+
+// Round 53: an empty kernel, so a command buffer's cost can be measured with no
+// bytes read and no arithmetic done. One thread, one store - the store exists
+// only so the dispatch cannot be elided.
+kernel void bench_noop(
+    device float* out [[buffer(0)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid == 0u) { out[0] = 1.0f; }
+}
 "#;
