@@ -160,3 +160,19 @@
 {"ts":"2026-12-13T10:26:51Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
 {"ts":"2026-12-13T14:06:55Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"2 of 5 named claim(s) refuted by the measurement"}
 {"ts":"2026-12-13T14:06:55Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict regressed recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-13T19:59:15Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"4 of 8 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-13T21:10:45Z","campaign":"inkling2-stream-2","kind":"magnitude_miss","detail":"predicted +0.55, observed +0 (0.0x)"}
+{"ts":"2026-12-13T23:46:02Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"2 of 4 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-13T23:46:02Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict regressed recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-13T23:55:03Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"2 of 4 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-14T02:25:36Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"2 of 6 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-14T04:02:58Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"3 of 7 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-14T06:30:44Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"3 of 7 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-14T14:16:11Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"3 of 7 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-14T14:16:11Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict regressed recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-14T17:11:40Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"2 of 3 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-14T17:22:02Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"2 of 4 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-14T19:48:14Z","campaign":"inkling2-stream-2","kind":"magnitude_miss","detail":"predicted +0.18, observed +0 (0.0x)"}
+{"ts":"2026-12-14T19:48:37Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"1 of 4 named claim(s) refuted by the measurement"}
+{"ts":"2026-12-14T20:46:29Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"predicted up, observed delta \"-0.444\""}
+{"ts":"2026-12-14T20:46:29Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict regressed recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}

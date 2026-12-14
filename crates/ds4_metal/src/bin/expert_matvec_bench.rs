@@ -690,6 +690,174 @@ fn main() -> Result<()> {
         }
     }
 
+    // Round 50: was the bench measuring a cached working set?
+    //
+    // Round 48 objected that every arm so far reads SEL x 5,474,304 B = 43.8 MB,
+    // which fits this host's system level cache, while the engine's drawn set is
+    // 69 GB and cannot. Round 45's control - one buffer bound eight times,
+    // replaced by eight distinct buffers - ruled out reuse WITHIN one slice; it
+    // did not rule out the whole 43.8 MB sitting in cache. That control answered
+    // a smaller question than the one it was taken to answer.
+    //
+    // The variable here is REUSE DISTANCE and only that. Every arm times the
+    // same command buffer: SEL dispatches over SEL distinct buffers, 43.8 MB
+    // read, identical encoding, identical kernel. What changes is the size of
+    // the pool those SEL are drawn from, advancing by SEL every call - so at
+    // N = 8 a buffer is re-read SEL dispatches later, and at N = 256 it is
+    // re-read 256 dispatches and 1.4 GB later. Every buffer in the pool holds
+    // the SAME bytes, so the result is bit-identical at every N while the
+    // addresses, and therefore the cache lines, are all distinct.
+    {
+        let rows = 2 * DEXP;
+        let cols = D;
+        let block_bytes = 66usize;
+        let blocks_per_row = cols / 256;
+        let wbytes = rows * blocks_per_row * block_bytes;
+
+        let mut st = 0xC0FFEE_0050_0050u64;
+        let mut w = vec![0u8; wbytes];
+        for b in w.iter_mut() {
+            *b = lcg_byte(&mut st);
+        }
+        for b in 0..(rows * blocks_per_row) {
+            let o = b * block_bytes;
+            let sign = (lcg_byte(&mut st) as u16 & 1) << 15;
+            let mant = (lcg_byte(&mut st) as u16) | ((lcg_byte(&mut st) as u16 & 0x3) << 8);
+            let bits = sign | (14u16 << 10) | mant;
+            w[o] = (bits & 0xff) as u8;
+            w[o + 1] = (bits >> 8) as u8;
+        }
+        let x: Vec<f32> = (0..cols).map(|_| lcg_f32(&mut st)).collect();
+        let grid64: Vec<u64> = (0..256)
+            .map(|_| {
+                let mut v = 0u64;
+                for i in 0..8 {
+                    v |= (lcg_byte(&mut st) as u64) << (8 * i);
+                }
+                v
+            })
+            .collect();
+        let ksigns: Vec<u8> = (0..128).map(|_| lcg_byte(&mut st)).collect();
+
+        let xb = buf_from(&device, &x);
+        let gbuf = buf_from(&device, &grid64);
+        let sbuf = buf_from(&device, &ksigns);
+        let ob = device.new_buffer(
+            (SEL * rows * 4) as u64,
+            MTLResourceOptions::StorageModeShared,
+        );
+        let f = lib
+            .get_function("expert_matvec_iq2xxs_s8", None)
+            .map_err(|e| anyhow!("expert_matvec_iq2xxs_s8 missing: {e}"))?;
+        let pso = device
+            .new_compute_pipeline_state_with_function(&f)
+            .map_err(|e| anyhow!("pipeline: {e}"))?;
+        let rows_u = rows as u32;
+        let bpr_u = blocks_per_row as u32;
+        let tgs = (rows * 8).div_ceil(256);
+
+        println!(
+            "\n=== working-set sweep, gate_up IQ2_XXS, shipping kernel : {wbytes} B per buffer, {} MB read per timed command buffer",
+            (wbytes * SEL) as f64 / 1e6
+        );
+        println!(
+            "    (every arm times the SAME {SEL} dispatches; only the reuse distance changes, and every buffer holds identical bytes)"
+        );
+
+        let mut r1: Option<Vec<f32>> = None;
+        let mut r1_gbs = 0.0f64;
+        for &n in &[1usize, 8, 16, 32, 64, 128, 256] {
+            let pool: Vec<Buffer> = (0..n)
+                .map(|_| unsafe {
+                    device.new_buffer_with_data(
+                        w.as_ptr() as *const _,
+                        wbytes as u64,
+                        MTLResourceOptions::StorageModeShared,
+                    )
+                })
+                .collect();
+            let pool_mb = (n * wbytes) as f64 / 1e6;
+            // F4: report a pool Metal refused rather than crashing into it.
+            if pool.iter().any(|b| b.as_ptr().is_null()) {
+                println!("  N={n:4} ({pool_mb:7.1} MB)  REFUSED: Metal returned a nil buffer");
+                failures += 1;
+                continue;
+            }
+            let cursor = std::cell::Cell::new(0usize);
+            let run = || -> f64 {
+                let base = cursor.get();
+                cursor.set(base + SEL);
+                let cmd = queue.new_command_buffer();
+                let enc = cmd.new_compute_command_encoder();
+                for i in 0..SEL {
+                    enc.set_compute_pipeline_state(&pso);
+                    enc.set_buffer(0, Some(&pool[(base + i) % n]), 0);
+                    enc.set_buffer(1, Some(&xb), 0);
+                    enc.set_buffer(2, Some(&gbuf), 0);
+                    enc.set_buffer(3, Some(&sbuf), 0);
+                    enc.set_buffer(4, Some(&ob), (i * rows * 4) as u64);
+                    enc.set_bytes(5, 4, &rows_u as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &bpr_u as *const u32 as *const _);
+                    enc.dispatch_thread_groups(
+                        MTLSize::new(tgs as u64, 1, 1),
+                        MTLSize::new(256, 1, 1),
+                    );
+                }
+                enc.end_encoding();
+                let t = std::time::Instant::now();
+                cmd.commit();
+                cmd.wait_until_completed();
+                t.elapsed().as_secs_f64()
+            };
+            // Walk the whole pool once before timing, so no arm is timed on a
+            // buffer the host has only just written.
+            for _ in 0..(n / SEL).max(1) + 1 {
+                run();
+            }
+            let mut times: Vec<f64> = (0..reps).map(|_| run()).collect();
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let med = times[times.len() / 2];
+            let out = read_f32(&ob, SEL * rows);
+            let mut self_stable = true;
+            for _ in 0..4 {
+                run();
+                let again = read_f32(&ob, SEL * rows);
+                let (rel, _, fin) = compare(&out, &again);
+                if !fin || rel > 1e-6 {
+                    self_stable = false;
+                }
+            }
+            let gbs = (wbytes as f64 * SEL as f64) / med / 1e9;
+            let note = match &r1 {
+                None => {
+                    r1 = Some(out.clone());
+                    r1_gbs = gbs;
+                    "reference".to_string()
+                }
+                Some(r) => {
+                    let (rel, cos, fin) = compare(r, &out);
+                    let ok = fin && rel <= 1e-6 && cos >= 0.999999;
+                    if !ok {
+                        failures += 1;
+                    }
+                    format!(
+                        "{} rel {rel:.3e} cos {cos:.9}",
+                        if ok { "agrees" } else { "DISAGREES" }
+                    )
+                }
+            };
+            if !self_stable {
+                failures += 1;
+            }
+            println!(
+                "  N={n:4} ({pool_mb:7.1} MB)  {:8.3} ms, {gbs:7.2} GB/s, {:5.2}x N=1  [{note}{}]",
+                med * 1e3,
+                if gbs > 0.0 { r1_gbs / gbs } else { 1.0 },
+                if self_stable { "" } else { ", SELF-UNSTABLE" }
+            );
+        }
+    }
+
     if failures > 0 {
         eprintln!("FAIL: {failures} arm(s) disagreed, were unstable, or were missing");
         std::process::exit(3);

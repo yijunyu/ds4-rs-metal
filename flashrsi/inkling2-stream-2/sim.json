@@ -5425,6 +5425,59 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "The bench's 37 GB/s was suspected of being a cached-working-set artefact: every arm read SEL x 5,474,304 B = 43.8 MB, which fits this host's caches, while the engine's drawn set is 69 GB and cannot.",
+      "attempts": [
+        {
+          "action": "Round 50: working-set sweep in expert_matvec_bench. The shipping expert_matvec_iq2xxs_s8 over a pool of N distinct buffers drawn round-robin, advancing by SEL each call, N = 1, 8, 16, 32, 64, 128, 256 (5.5 MB to 1,401.4 MB). Every arm times the SAME command buffer - SEL dispatches, 43.8 MB read, identical encoding - so the only variable is reuse distance; every buffer in the pool holds identical bytes, so the result is bit-identical at every N while the addresses are all distinct.",
+          "rationale": "Round 48's record objected that rounds 45 and 47 compared a cached working set against an uncached one, which would make their 5.9-8.2x engine penalty an artefact and the replan's 4.10 tok/s ceiling wrong. Round 45's own control - one buffer bound eight times replaced by eight distinct buffers - ruled out reuse within a slice, not the whole 43.8 MB sitting in cache, so the objection was correct as stated and had to be tested before round 49, which rests on those two records.",
+          "predicted": {
+            "F1": "flat within 15% from 5.5 to 700.7 MB refutes the cache explanation",
+            "F4": "a pool Metal refuses, or swap moving more than 1 GB, caps the sweep and is reported",
+            "P1": ">= 32 GB/s at 43.8 MB and <= 15 GB/s at 350.4 MB",
+            "P2": "largest single-step drop between 87.6 and 350.4 MB, then a plateau flat within 15% to 700.7 MB",
+            "P3": "the 350-700 MB plateau within 2x of the engine measured 6.1 GB/s",
+            "P4": "bit-exact at every N",
+            "metric": "offline_kernel_gb_s"
+          },
+          "observed": {
+            "F1": "FIRED",
+            "P1": "refuted - 36.73 GB/s at 350.4 MB against a predicted <= 15",
+            "P2": "refuted - no knee exists to locate",
+            "P3": "refuted - the plateau is 35.89 GB/s, 5.9x the engine, not within 2x",
+            "P4": "realised",
+            "gb_s_by_pool_mb": {
+              "1401.4": 35.89,
+              "175.2": 35.82,
+              "350.4": 36.73,
+              "43.8": 37.76,
+              "5.5": 38.3,
+              "700.7": 36.88,
+              "87.6": 36.94
+            },
+            "host": "m1u, device clear before, during and after",
+            "knee": "none",
+            "kpi": 0.491,
+            "kpi_note": "instrument round, engine unchanged, KPI carried from round 43",
+            "metric": "served_decode_tok_s",
+            "n": 5,
+            "numerics": "bit-exact at every N, rel 0.000e0, cos 1.000000000, no arm self-unstable",
+            "se": null,
+            "spread_over_256x_working_set": "6.3%",
+            "swap_before_mb": 24960.38,
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 50
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
     }
   ]
 }
