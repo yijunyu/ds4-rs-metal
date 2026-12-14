@@ -1935,7 +1935,13 @@ impl<'r> Inkling2DecodeSession<'r> {
                         }
                         let gub = bind_slice(&r.device, gb.as_ptr(), gb.len(), self.bind);
                         let dnb = bind_slice(&r.device, db.as_ptr(), db.len(), self.bind);
-                        while self.expert_order.len() >= self.expert_cap {
+                        // Round 40: cap 0 turns the LRU off (the pin tier
+                        // serves every draw). The guard must test emptiness as
+                        // well - `while len >= 0` with an empty order never
+                        // terminates.
+                        while !self.expert_order.is_empty()
+                            && self.expert_order.len() >= self.expert_cap
+                        {
                             if let Some(old) = self.expert_order.pop_front() {
                                 self.expert_cache.remove(&old);
                                 self.expert_evictions += 1;
