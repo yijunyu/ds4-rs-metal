@@ -574,6 +574,108 @@ kernel void dense_matvec_q8_0(device const uchar* w [[buffer(0)]],
     out[gid] = acc;
 }
 
+// Round 46: eight-way row split for the dense matvecs. Same arithmetic and the
+// same per-block order as router_matvec_f32, with one row's work spread over
+// eight lanes of the same simdgroup and a 1/2/4 shuffle fold; lane 0 writes the
+// row. The ffn router is 384 rows, so the one-thread-per-row kernel was two
+// threadgroups on a 64-core GPU.
+kernel void router_matvec_f32_x8(device const float* w [[buffer(0)]],
+                                 constant float* x [[buffer(1)]],
+                                 device float* out [[buffer(2)]],
+                                 constant uint& rows [[buffer(3)]],
+                                 constant uint& cols [[buffer(4)]],
+                                 uint gid [[thread_position_in_grid]]) {
+    uint row = gid / 8u;
+    uint seg = gid % 8u;
+    if (row >= rows) {
+        return;
+    }
+    device const float* rw = w + (ulong)row * (ulong)cols;
+    float acc = 0.0f;
+    for (uint i = seg; i < cols; i += 8u) {
+        acc += rw[i] * x[i];
+    }
+    acc += simd_shuffle_down(acc, 1);
+    acc += simd_shuffle_down(acc, 2);
+    acc += simd_shuffle_down(acc, 4);
+    if (seg == 0u) {
+        out[row] = acc;
+    }
+}
+
+kernel void dense_matvec_q6k_x8(device const uchar* w [[buffer(0)]],
+                                constant float* x [[buffer(1)]],
+                                device float* out [[buffer(2)]],
+                                constant uint& rows [[buffer(3)]],
+                                constant uint& blocks_per_row [[buffer(4)]],
+                                uint gid [[thread_position_in_grid]]) {
+    uint row = gid / 8u;
+    uint seg = gid % 8u;
+    if (row >= rows) {
+        return;
+    }
+    device const uchar* rw = w + (ulong)row * (ulong)blocks_per_row * 210ul;
+    float acc = 0.0f;
+    for (uint b = seg; b < blocks_per_row; b += 8u) {
+        device const uchar* blk = rw + (ulong)b * 210ul;
+        ushort h = (ushort)blk[208] | ((ushort)blk[209] << 8);
+        float d = f16_to_f32(h);
+        uint vb = b * 256u;
+        for (uint hf = 0; hf < 2u; ++hf) {
+            for (uint group = 0; group < 4u; ++group) {
+                for (uint l = 0; l < 32u; ++l) {
+                    uint ql = hf * 64u + l + ((group == 1u || group == 3u) ? 32u : 0u);
+                    uchar qlb = blk[ql];
+                    uint nib = (group >= 2u) ? (uint)(qlb >> 4) : (uint)(qlb & 0x0fu);
+                    uint qhb = blk[128u + hf * 32u + l];
+                    uint bits = (qhb >> (2u * group)) & 3u;
+                    int q = (int)(nib | (bits << 4)) - 32;
+                    uint is = 8u * hf + (l >> 4) + 2u * group;
+                    float sc = (float)(int8_t)blk[192u + is];
+                    uint vi = vb + hf * 128u + group * 32u + l;
+                    acc += d * sc * (float)q * x[vi];
+                }
+            }
+        }
+    }
+    acc += simd_shuffle_down(acc, 1);
+    acc += simd_shuffle_down(acc, 2);
+    acc += simd_shuffle_down(acc, 4);
+    if (seg == 0u) {
+        out[row] = acc;
+    }
+}
+
+kernel void dense_matvec_q8_0_x8(device const uchar* w [[buffer(0)]],
+                                 constant float* x [[buffer(1)]],
+                                 device float* out [[buffer(2)]],
+                                 constant uint& rows [[buffer(3)]],
+                                 constant uint& blocks_per_row [[buffer(4)]],
+                                 uint gid [[thread_position_in_grid]]) {
+    uint row = gid / 8u;
+    uint seg = gid % 8u;
+    if (row >= rows) {
+        return;
+    }
+    device const uchar* rw = w + (ulong)row * (ulong)blocks_per_row * 34ul;
+    float acc = 0.0f;
+    for (uint b = seg; b < blocks_per_row; b += 8u) {
+        device const uchar* blk = rw + (ulong)b * 34ul;
+        ushort h = (ushort)blk[0] | ((ushort)blk[1] << 8);
+        float d = f16_to_f32(h);
+        uint vb = b * 32u;
+        for (uint k = 0; k < 32u; ++k) {
+            acc += d * (float)(int8_t)blk[2u + k] * x[vb + k];
+        }
+    }
+    acc += simd_shuffle_down(acc, 1);
+    acc += simd_shuffle_down(acc, 2);
+    acc += simd_shuffle_down(acc, 4);
+    if (seg == 0u) {
+        out[row] = acc;
+    }
+}
+
 kernel void dequant_q8_0(device const uchar* w [[buffer(0)]],
                          device float* out [[buffer(1)]],
                          constant uint& n_blocks [[buffer(2)]],

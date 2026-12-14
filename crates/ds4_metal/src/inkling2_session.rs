@@ -73,6 +73,10 @@ struct Pipeline {
     rms: ComputePipelineState,
     q6: ComputePipelineState,
     q8: ComputePipelineState,
+    /// Round 46: eight-way row split for the dense projections and f32 taps.
+    q6x8: ComputePipelineState,
+    q8x8: ComputePipelineState,
+    tapx8: ComputePipelineState,
     q4k: ComputePipelineState,
     conv: ComputePipelineState,
     conv_dyn: ComputePipelineState,
@@ -159,6 +163,10 @@ pub struct Inkling2DecodeRunner {
     /// must run on an unperturbed path.
     site_stats: std::cell::RefCell<std::collections::HashMap<usize, (usize, f64)>>,
     site_stats_on: bool,
+    /// Round 46: route `project`/`densify` through the eight-way row split.
+    /// `INKLING_DENSE_SPLIT=0` keeps round 44's one-thread-per-row path as the
+    /// A/B; ON by default because the round's prediction is about the split.
+    dense_split: bool,
     /// How many chunks `attn_decode` splits the visible window into.
     /// `INKLING_ATTN_SPLIT`; 1 (the DEFAULT) is round 33's
     /// single-threadgroup-per-head kernel, so the split is opt-in.
@@ -370,6 +378,9 @@ impl Inkling2DecodeRunner {
             rms: pso("rms_norm_w_rows")?,
             q6: pso("dense_matvec_q6k")?,
             q8: pso("dense_matvec_q8_0")?,
+            q6x8: pso("dense_matvec_q6k_x8")?,
+            q8x8: pso("dense_matvec_q8_0_x8")?,
+            tapx8: pso("router_matvec_f32_x8")?,
             q4k: pso("dequant_q4k")?,
             conv: pso("conv_taps")?,
             conv_dyn: pso("conv_taps_dynamic")?,
@@ -591,6 +602,7 @@ impl Inkling2DecodeRunner {
                 std::env::var("INKLING_SITE_STATS").ok().as_deref(),
                 Some("1") | Some("decode")
             ),
+            dense_split: std::env::var("INKLING_DENSE_SPLIT").as_deref() != Ok("0"),
             // Default 1 = OFF = `attn_decode`, round 33's measured path. Round
             // 35's prediction named 8 as the default; it is 1 instead because a
             // parallel writer shares this worktree and its rounds launch this
@@ -707,7 +719,7 @@ impl Inkling2DecodeRunner {
     /// unless `INKLING_SITE_STATS=1` was set for this process.
     pub fn dispatch_by_kernel(&self) -> Vec<(&'static str, usize, f64)> {
         use metal::foreign_types::ForeignType;
-        let named: [(&'static str, &ComputePipelineState); 23] = [
+        let named: [(&'static str, &ComputePipelineState); 26] = [
             ("mix_weights", &self.pso.mixw),
             ("mix_apply", &self.pso.mixa),
             ("conv_taps", &self.pso.conv),
@@ -719,6 +731,9 @@ impl Inkling2DecodeRunner {
             ("rms", &self.pso.rms),
             ("q8_matvec", &self.pso.q8),
             ("q6_matvec", &self.pso.q6),
+            ("q8_matvec_x8", &self.pso.q8x8),
+            ("q6_matvec_x8", &self.pso.q6x8),
+            ("router_matvec_f32_x8", &self.pso.tapx8),
             ("attn_decode", &self.pso.attn),
             ("attn_decode_split(+merge)", &self.pso.attn_split),
             ("attn_decode_merge", &self.pso.attn_merge),
@@ -823,7 +838,13 @@ impl Inkling2DecodeRunner {
         assert_eq!(x.len(), w.cols);
         let xb = f32_buf(&self.device, x);
         let ob = self.new_f32(w.rows);
-        let p = if w.q6 { &self.pso.q6 } else { &self.pso.q8 };
+        let p = if self.dense_split {
+            if w.q6 { &self.pso.q6x8 } else { &self.pso.q8x8 }
+        } else if w.q6 {
+            &self.pso.q6
+        } else {
+            &self.pso.q8
+        };
         self.run(
             p,
             &|enc| {
@@ -833,7 +854,7 @@ impl Inkling2DecodeRunner {
                 enc.set_bytes(3, 4, &(w.rows as u32) as *const u32 as *const _);
                 enc.set_bytes(4, 4, &w.bpr as *const u32 as *const _);
             },
-            w.rows,
+            if self.dense_split { w.rows * 8 } else { w.rows },
         );
         self.read(&ob, w.rows)
     }
@@ -845,7 +866,7 @@ impl Inkling2DecodeRunner {
         let xb = f32_buf(&self.device, x);
         let ob = self.new_f32(rows);
         self.run(
-            &self.pso.tap,
+            if self.dense_split { &self.pso.tapx8 } else { &self.pso.tap },
             &|enc| {
                 enc.set_buffer(0, Some(&wb), 0);
                 enc.set_buffer(1, Some(&xb), 0);
@@ -853,7 +874,7 @@ impl Inkling2DecodeRunner {
                 enc.set_bytes(3, 4, &(rows as u32) as *const u32 as *const _);
                 enc.set_bytes(4, 4, &(cols as u32) as *const u32 as *const _);
             },
-            rows,
+            if self.dense_split { rows * 8 } else { rows },
         );
         self.read(&ob, rows)
     }
