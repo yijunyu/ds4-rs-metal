@@ -4128,6 +4128,195 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 40 left a warm step of 1.78-1.90 s of which 1.53-1.62 s is command-buffer wait over 1,236 round trips and 2,340 kernels per token, and the site table that would say which dispatches carry it had never been run at the protocol length on the pinned configuration",
+      "attempts": [
+        {
+          "action": "ran two protocol-length requests in one process with INKLING_SITE_STATS=1, INKLING_EXPERT_CACHE=0 and INKLING_EXPERT_PIN_GB=80, printing the 14-row per-kernel wait table after each request's decode line",
+          "rationale": "if the wait is round-trip bound the fix is encoding independent dispatches into one command buffer; if it is work bound the fix is inside the kernel, and the table's per-buffer milliseconds decide which",
+          "predicted": {
+            "basis": "round 40's warm step is 1,779-1,902 ms with 0.245-0.284 s of host work and 1.53-1.62 s of command-buffer wait over 1,236 round trips and 2,340 kernels per token, so the wait is ~86% of the KPI's step; the site table (INKLING_SITE_STATS=1) had never been run at the protocol length on the pinned configuration",
+            "claim": "the dense half is round-trip bound: the site table totals 40-90 s over request 2's 128 tokens (0.31-0.70 s/token, i.e. 0.3-0.7 ms per dense command buffer) against the line's ~1.55 s, the 48 expert buffers per token carry the other 0.85-1.25 s, the heaviest dense row is attn_decode or a projection at 15-35% and 1.5-4.0 ms per buffer, no dense row exceeds 5 ms or 40%, and request 2 reproduces round 40's numbers (step 1.7-2.0 s, p50 1.5-1.9 s, 49,152 hits, 0 misses, 0 reads, 69-80 GB pinned, host <= 0.3 s)",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 dense total < 20 s: the dense path is nearly free and batching would pay < 0.1 s/token",
+              "F2 dense total > 130 s: the dense kernels are work-bound and batching buys nothing",
+              "F3 one dense row > 5 ms per buffer and > 40% of the dense total",
+              "F4 request 2's step outside 1.7-2.0 s or its hits/misses/reads differ from 49,152 / 0 / 0",
+              "F5 the frame's four tokens change"
+            ],
+            "magnitude": 0.0,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the site table's rows",
+              "the decode line's wait, hits, misses, reads and pinned GB",
+              "the profile's step(engine)"
+            ]
+          },
+          "observed": {
+            "delta": "0.000",
+            "measured": {
+              "expert_buffers_per_run": {
+                "avg_ms_run1": 39.047,
+                "avg_ms_run2_own": 24.1,
+                "decode": 6144,
+                "prefill": 48
+              },
+              "expert_bytes_per_token_at_zero_hits": 3848601600,
+              "kpi_reader_runs": 0,
+              "phase_reconciliation": {
+                "run1": {
+                  "prefill_wait_plus_decode_wait_s": 1286.7,
+                  "table_s": 1286.7
+                },
+                "run2_own_s": {
+                  "decode_wait": 217.6,
+                  "prefill_wait": 887.2,
+                  "table_diff": 1104.8
+                }
+              },
+              "prior_kpi": {
+                "round": 40,
+                "tok_s": 0.526
+              },
+              "requests": [
+                {
+                  "cmd_buffers": 158208,
+                  "decode_wait_s": 430.7,
+                  "evictions": 6944,
+                  "hits": 42207,
+                  "kernels": 299520,
+                  "misses": 6945,
+                  "n": 1,
+                  "pinned_gb": 69.0,
+                  "prefill_dispatches": 1343892,
+                  "prefill_s": 1990.8,
+                  "prefill_wait_s": 856.0,
+                  "request_s": 2912.8,
+                  "slice_reads": 6945,
+                  "step_max_ms": 21568,
+                  "step_min_ms": 2281,
+                  "step_ms": 7201.07,
+                  "step_p50_ms": 6414
+                },
+                {
+                  "cmd_buffers": 158208,
+                  "decode_wait_s": 217.6,
+                  "evictions": 0,
+                  "hits": 49152,
+                  "host_per_token_s": 0.279,
+                  "kernels": 299520,
+                  "misses": 0,
+                  "n": 2,
+                  "pinned_gb": 69.0,
+                  "prefill_s": 1793.2,
+                  "prefill_wait_s": 887.2,
+                  "request_s": 2046.4,
+                  "slice_reads": 0,
+                  "step_max_ms": 7141,
+                  "step_min_ms": 1484,
+                  "step_ms": 1976.94,
+                  "step_p50_ms": 1861
+                }
+              ],
+              "site_rows_request1": {
+                "attn_decode": {
+                  "buffers": 60624,
+                  "ms_per_buffer": 0.91,
+                  "pct": 4.3,
+                  "s": 55.1
+                },
+                "conv_taps": {
+                  "buffers": 222288,
+                  "ms_per_buffer": 0.286,
+                  "pct": 4.9,
+                  "s": 63.6
+                },
+                "expert_encoder": {
+                  "buffers": 6192,
+                  "ms_per_buffer": 39.047,
+                  "pct": 18.8,
+                  "s": 241.8
+                },
+                "mix_apply": {
+                  "buffers": 120114,
+                  "ms_per_buffer": 0.268,
+                  "pct": 2.5,
+                  "s": 32.1
+                },
+                "mix_weights": {
+                  "buffers": 120114,
+                  "ms_per_buffer": 0.397,
+                  "pct": 3.7,
+                  "s": 47.7
+                },
+                "q6_matvec": {
+                  "buffers": 151689,
+                  "ms_per_buffer": 2.008,
+                  "pct": 23.7,
+                  "s": 304.6
+                },
+                "q8_matvec": {
+                  "buffers": 212184,
+                  "ms_per_buffer": 0.717,
+                  "pct": 11.8,
+                  "s": 152.2
+                },
+                "rms": {
+                  "buffers": 142848,
+                  "ms_per_buffer": 0.306,
+                  "pct": 3.4,
+                  "s": 43.7
+                },
+                "router_matvec_f32": {
+                  "buffers": 141456,
+                  "ms_per_buffer": 1.743,
+                  "pct": 19.2,
+                  "s": 246.5
+                },
+                "scale_clip_rows": {
+                  "buffers": 181872,
+                  "ms_per_buffer": 0.316,
+                  "pct": 4.5,
+                  "s": 57.6
+                }
+              },
+              "site_table_cumulative_s": 1286.7,
+              "site_table_request2_s": 2391.5,
+              "why_no_reader": "pricing round: no action that could move the KPI, and the KPI carries at round 40's 0.526"
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the expert term is bounded without a clean table: request 2's own expert buffers total 149.4 s over 6,192 buffers, and its decode wait is only 217.6 s, so the expert encoder is at least ~55% of the warm decode wait and at most 149 s of it",
+              "the subject model draws 3,848,601,600 B of expert bytes per token at zero cache hits (384 draws of ~10 MB), which at the measured 1.15 s of expert wait is ~3.3 GB/s of effective weight throughput - two orders below the host's DRAM bandwidth, so the expert kernels are not bandwidth bound",
+              "the expert matvec kernel assigns one thread to one output row and streams the whole row serially (4,608 weights per row for gate_up, 2,304 for down), so a layer's 4,608-row gate_up dispatch is only 18 threadgroups of 256 threads - the arithmetic that a 3.85 GB/token read costs 1.15 s is a thread-starvation signature, not a bandwidth one",
+              "the prefill's host copies are 57% of a request's wall time and do not enter the KPI at all, so the frozen KPI is blind to the largest term in the served path"
+            ],
+            "realised": [
+              "P4: request 2 stepped 1,976.94 ms with p50 1,861 ms, 49,152 hits, 0 misses, 0 slice reads, 69.0 GB pinned and host 0.279 s/token - every clause inside its band",
+              "the two phase lines reconcile to the second: request 1's prefill wait 856.0 s plus its decode wait 430.7 s is exactly the table's 1,286.7 s, so the table is an exact accounting of every wait the runner took",
+              "the expert encoder is a real row with 6,192 command buffers per run (6,144 decode + 48 prefill) at 39.0 ms in run 1 and 24.1 ms for run 2's own buffers: the expert layer-buffer is the heaviest single dispatch in the model, 3-80x the per-buffer cost of every dense row",
+              "prefill is not compute: 1,990.8 s wall against 856.0 s of GPU wait leaves ~1,134 s of host work, which is the 13,232 expert slices copied per request into fresh shared buffers (~139 GB at 0.12 GB/s)"
+            ],
+            "unrealised": [
+              "P1's scope: predicted a dense-only table of 40-90 s, measured a process-cumulative table containing the prefill (request 1: 1,286.7 s = 856.0 prefill + 430.7 decode), so the decode split between dense and expert is still not separately attributed",
+              "P2's ranking: the heaviest row is q6_matvec at 22.5% (not attn_decode), and its 2.008 ms per buffer is a prefill-weighted average, not a decode number",
+              "P3: not testable as stated, because every row mixes prefill and decode dispatches"
+            ],
+            "value": 0.526,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 41
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
