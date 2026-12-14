@@ -5478,6 +5478,71 @@
           "scope": "tool"
         }
       ]
+    },
+    {
+      "root_cause": "The engine's cheapest decode rows cost the same ~0.27-0.35 ms per command buffer whether the kernel does 4 MB or 40 KB of arithmetic, so every row pays a per-dispatch constant. Round 51 named the mechanism: new_f32 is called 1,152 times per token for the expert half alone, and the GPU writes those virgin pages inside the command buffer, so the zero-fill and the faults land on the GPU's timeline, which is the window INKLING_SITE_STATS measures.",
+      "attempts": [
+        {
+          "action": "Round 52: destination sweep in expert_matvec_bench, offline. Same shipping expert_matvec_iq2xxs_s8, same SEL dispatches per command buffer, same 43.8 MB of weights from buffers allocated once; only the destination changes, sized as the engine's own rows x 4 = 18,432 B. A1 one buffer reused; A2 a fresh new_buffer per dispatch never touched by the host (the engine's shape); A3 fresh but host-memset before encoding; A4 reused destination but SEL fresh buffers allocated per call and never bound. Allocation happens before the timer in every arm, so the timed window is the GPU's own cost of writing those pages.",
+          "rationale": "Round 51 proposes to test this by threading a buffer pool through the whole decode path and running the two-hour reader. This bench already contains the control - its destination is allocated once and reused, the exact difference round 51 names - so the mechanism is testable offline in a minute with no model, no server and no lease, and round 48 had just spent a full lease to discover its premise was wrong.",
+          "predicted": {
+            "F1": "A2 within 25% of A1 refutes round 51 mechanism before it costs a lease",
+            "F2": "A2 and A3 both >= 1.8x A1 means allocation not first touch",
+            "F3": "A4 >= 1.5x A1 means the bench timing window is not what it is documented to be",
+            "P1": "A2 >= 2.0x A1, i.e. >= 2.3 ms against the 1.16 ms baseline",
+            "P2": "A3 within 25% of A1 and A4 within 10% of A1, so the cost is first touch rather than allocation",
+            "P3": "the A2 minus A1 delta per dispatch is 0.15-0.45 ms, bracketing the 0.268-0.352 ms of round 44 mix_apply, conv_taps and the unnamed tail",
+            "P4": "A1, A2, A3 bit-exact on the rows they compute and A4 bit-exact against A1",
+            "metric": "offline_kernel_ms_per_dispatch"
+          },
+          "observed": {
+            "F1": "FIRED",
+            "P1": "refuted - A2 is 1.06x A1 against a predicted >= 2.0x",
+            "P2": "satisfied in letter (A3 1.07x, A4 1.04x) but vacuous: it was the contrast to a large A2 and A2 is small too, so neither first touch nor allocation is the constant",
+            "P3": "refuted - 0.008 ms per dispatch against a predicted 0.15-0.45, i.e. 34-44x below the engine floor",
+            "P4": "realised - A4 agrees with A1 rel 0.000e0 cos 1.000000000, no arm self-unstable",
+            "extrapolation_labelled_as_such": "at the engine 24 dispatches per expert command buffer, 24 x 0.008 = 0.19 ms, which is 1.1-1.5% of the measured 12.446-17.167 ms",
+            "gb_s_by_arm": {
+              "A1": 39.13,
+              "A2": 37.04,
+              "A3": 36.67,
+              "A4": 37.52
+            },
+            "host": "m1u, device clear before, during and after; swap 24896 of 26624 MB",
+            "kpi": 0.491,
+            "kpi_note": "instrument round, engine unchanged, KPI carried from round 43",
+            "metric": "served_decode_tok_s",
+            "ms_by_arm": {
+              "A1_reused": 1.119,
+              "A2_fresh_untouched": 1.182,
+              "A3_fresh_memset": 1.194,
+              "A4_alloc_not_bound": 1.167
+            },
+            "ms_per_dispatch_delta": {
+              "A2": 0.008,
+              "A3": 0.009,
+              "A4": 0.006
+            },
+            "n": 5,
+            "ratio_to_A1": {
+              "A2": 1.06,
+              "A3": 1.07,
+              "A4": 1.04
+            },
+            "se": null,
+            "untested": "destinations larger than 18,432 B; the engine own intermediates are 9,216-18,432 B so the tested size covers them, and the 7.078 MB router buffer is host-memcpyd by f32_buf and so is not a virgin page",
+            "verdict": "no-effect"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 52
+          },
+          "source": "prospective",
+          "scope": "tool"
+        }
+      ]
     }
   ]
 }

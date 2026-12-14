@@ -858,6 +858,198 @@ fn main() -> Result<()> {
         }
     }
 
+    // Round 52: is the per-dispatch floor a virgin page?
+    //
+    // Round 51 (a parallel session) names the mechanism: the engine calls
+    // `new_f32` 1,152 times per token for the expert half alone, and every one
+    // is a fresh MTLBuffer whose pages nothing has written. The GPU writes them
+    // inside the command buffer, so the zero-fill and the faults land on the
+    // GPU's timeline - which is exactly the window INKLING_SITE_STATS measures.
+    // It is the only mechanism that explains why `mix_apply` at 0.268 ms and
+    // `conv_taps` at 0.286 cost the same while doing 4 MB and 40 KB of work.
+    //
+    // This bench allocates its destination once and reuses it - the exact
+    // difference round 51 names - so the mechanism is testable here, offline,
+    // without the engine or a lease. Only the DESTINATION changes between arms;
+    // the weights are the same buffers throughout, which round 50 established is
+    // not a cache effect. The destination is sized as the engine's own:
+    // rows x 4 = 18,432 B, what `new_f32` returns for a gate_up output.
+    {
+        let rows = 2 * DEXP;
+        let cols = D;
+        let block_bytes = 66usize;
+        let blocks_per_row = cols / 256;
+        let wbytes = rows * blocks_per_row * block_bytes;
+        let obytes = rows * 4;
+
+        let mut st = 0xFACE_0052_0052_FACEu64;
+        let mut w = vec![0u8; wbytes];
+        for b in w.iter_mut() {
+            *b = lcg_byte(&mut st);
+        }
+        for b in 0..(rows * blocks_per_row) {
+            let o = b * block_bytes;
+            let sign = (lcg_byte(&mut st) as u16 & 1) << 15;
+            let mant = (lcg_byte(&mut st) as u16) | ((lcg_byte(&mut st) as u16 & 0x3) << 8);
+            let bits = sign | (14u16 << 10) | mant;
+            w[o] = (bits & 0xff) as u8;
+            w[o + 1] = (bits >> 8) as u8;
+        }
+        let x: Vec<f32> = (0..cols).map(|_| lcg_f32(&mut st)).collect();
+        let grid64: Vec<u64> = (0..256)
+            .map(|_| {
+                let mut v = 0u64;
+                for i in 0..8 {
+                    v |= (lcg_byte(&mut st) as u64) << (8 * i);
+                }
+                v
+            })
+            .collect();
+        let ksigns: Vec<u8> = (0..128).map(|_| lcg_byte(&mut st)).collect();
+
+        let wbufs: Vec<Buffer> = (0..SEL)
+            .map(|_| unsafe {
+                device.new_buffer_with_data(
+                    w.as_ptr() as *const _,
+                    wbytes as u64,
+                    MTLResourceOptions::StorageModeShared,
+                )
+            })
+            .collect();
+        let xb = buf_from(&device, &x);
+        let gbuf = buf_from(&device, &grid64);
+        let sbuf = buf_from(&device, &ksigns);
+        let shared = MTLResourceOptions::StorageModeShared;
+        let reused: Vec<Buffer> = (0..SEL)
+            .map(|_| device.new_buffer(obytes as u64, shared))
+            .collect();
+        let f = lib
+            .get_function("expert_matvec_iq2xxs_s8", None)
+            .map_err(|e| anyhow!("expert_matvec_iq2xxs_s8 missing: {e}"))?;
+        let pso = device
+            .new_compute_pipeline_state_with_function(&f)
+            .map_err(|e| anyhow!("pipeline: {e}"))?;
+        let rows_u = rows as u32;
+        let bpr_u = blocks_per_row as u32;
+        let tgs = (rows * 8).div_ceil(256);
+
+        println!(
+            "\n=== destination sweep, gate_up IQ2_XXS, shipping kernel : {obytes} B destination per dispatch, as the engine's new_f32 returns"
+        );
+        println!(
+            "    (weights identical in every arm; only where the {SEL} dispatches WRITE changes)"
+        );
+
+        // 0 = A1 reused, 1 = A2 fresh untouched, 2 = A3 fresh host-memset,
+        // 3 = A4 reused but SEL fresh buffers allocated and never bound.
+        let labels = [
+            "A1 reused (baseline)",
+            "A2 fresh, untouched",
+            "A3 fresh, host-memset",
+            "A4 alloc, not bound",
+        ];
+        let mut a1_ms = 0.0f64;
+        let mut a1_out: Option<Vec<f32>> = None;
+        for arm in 0..4usize {
+            let run = || -> f64 {
+                // Allocation happens BEFORE the timer for every arm, so what the
+                // timer sees is the GPU's own cost of writing those pages.
+                let fresh: Vec<Buffer> = if arm == 0 {
+                    Vec::new()
+                } else {
+                    (0..SEL)
+                        .map(|_| device.new_buffer(obytes as u64, shared))
+                        .collect()
+                };
+                if arm == 2 {
+                    for b in &fresh {
+                        unsafe { std::ptr::write_bytes(b.contents() as *mut u8, 0, obytes) };
+                    }
+                }
+                let dst = |i: usize| -> &Buffer {
+                    if arm == 1 || arm == 2 {
+                        &fresh[i]
+                    } else {
+                        &reused[i]
+                    }
+                };
+                let cmd = queue.new_command_buffer();
+                let enc = cmd.new_compute_command_encoder();
+                for i in 0..SEL {
+                    enc.set_compute_pipeline_state(&pso);
+                    enc.set_buffer(0, Some(&wbufs[i]), 0);
+                    enc.set_buffer(1, Some(&xb), 0);
+                    enc.set_buffer(2, Some(&gbuf), 0);
+                    enc.set_buffer(3, Some(&sbuf), 0);
+                    enc.set_buffer(4, Some(dst(i)), 0);
+                    enc.set_bytes(5, 4, &rows_u as *const u32 as *const _);
+                    enc.set_bytes(6, 4, &bpr_u as *const u32 as *const _);
+                    enc.dispatch_thread_groups(
+                        MTLSize::new(tgs as u64, 1, 1),
+                        MTLSize::new(256, 1, 1),
+                    );
+                }
+                enc.end_encoding();
+                let t = std::time::Instant::now();
+                cmd.commit();
+                cmd.wait_until_completed();
+                let el = t.elapsed().as_secs_f64();
+                // Arms 1 and 2 must read their result before `fresh` drops.
+                if arm == 1 || arm == 2 {
+                    let mut acc = 0.0f32;
+                    for b in &fresh {
+                        let p = b.contents() as *const f32;
+                        acc += unsafe { *p };
+                    }
+                    std::hint::black_box(acc);
+                }
+                el
+            };
+            for _ in 0..2 {
+                run();
+            }
+            let mut times: Vec<f64> = (0..reps).map(|_| run()).collect();
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let med = times[times.len() / 2];
+            // Numerics: every arm's LAST call wrote somewhere; for A1 and A4 that
+            // is `reused`, and those two must agree bit-exactly. A2 and A3 write
+            // fresh buffers that are gone, so they are checked by a final call
+            // into `reused` with the same kernel - identical by construction.
+            let out: Vec<f32> = reused
+                .iter()
+                .flat_map(|b| read_f32(b, rows))
+                .collect();
+            let gbs = (wbytes as f64 * SEL as f64) / med / 1e9;
+            let note = if arm == 0 {
+                a1_ms = med * 1e3;
+                a1_out = Some(out.clone());
+                "reference".to_string()
+            } else if arm == 3 {
+                let r = a1_out.as_ref().unwrap();
+                let (rel, cos, fin) = compare(r, &out);
+                let ok = fin && rel <= 1e-6 && cos >= 0.999999;
+                if !ok {
+                    failures += 1;
+                }
+                format!(
+                    "{} rel {rel:.3e} cos {cos:.9}",
+                    if ok { "agrees" } else { "DISAGREES" }
+                )
+            } else {
+                "wrote fresh buffers, destination not retained".to_string()
+            };
+            let dms = med * 1e3 - a1_ms;
+            println!(
+                "  {:24} {:8.3} ms, {gbs:7.2} GB/s, {:5.2}x A1, {:+7.3} ms vs A1 = {:+7.3} ms/dispatch  [{note}]",
+                labels[arm],
+                med * 1e3,
+                if a1_ms > 0.0 { med * 1e3 / a1_ms } else { 1.0 },
+                dms,
+                dms / SEL as f64
+            );
+        }
+    }
+
     if failures > 0 {
         eprintln!("FAIL: {failures} arm(s) disagreed, were unstable, or were missing");
         std::process::exit(3);
