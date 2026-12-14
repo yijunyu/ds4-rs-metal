@@ -1,17 +1,17 @@
 {
- "percent": 3.1,
+ "percent": 7.6,
  "goals": [
   {
    "goal": "CRSI inkling2-small: establish, by measurement, whether Inkling-2 matches the retired DeepSeek-V4.1-Flash -- registered KPI 6.49 tok/s single-stream decode on Inkling-2-Small",
-   "percent": 3.1,
-   "assessed": "2026-12-08",
-   "campaign": "inkling2-small",
+   "percent": 7.6,
+   "assessed": "2026-12-14",
+   "campaign": "inkling2-stream-2 (continues inkling2-small; same registered KPI 6.49)",
    "kpi": {
     "name": "single-stream decode tok/s, Inkling-2-Small UD-IQ2_XXS on m1u",
-    "current": "0.011-0.5 tok/s, MEASURED on this host by the owning session (round 44 = 0.2 generation, 0.1 prompt; the 0.011 end is round 1's cold-mapped case). The PAGE-CACHE HIT RATE picks the end, not the engine. Even the best end is 13x short, the worst 590x. (69b8728) -- 3.1% of target, 32x short. This REFUTES the earlier 'NOT MEASURABLE ON THIS HOST' verdict of rounds 2, 4 and 5, which rested on every placement ALLOCATING the weights into memory; the one configuration never tried -- mapped, evictable, file-backed pages -- loads and generates: exit 0, 91.6 GB resident, wired flat at 2.3 GB, zero swap growth, never under 51 GB reclaimable. Independently corroborated from the other direction by round 12's derived complete-engine ceiling of 0.154 tok/s, from a measured 0.2223 GB/s drive and 3.849 GB of expert slices per token. A model larger than memory is SLOW here, not unloadable. The stop stands on the speed verdict, not on loadability, and the KPI is kept as registered rather than replaced by an easier one.",
+    "current": "0.491 tok/s, MEASURED (round 43, three runs, median step 2035.76 ms) by the ds4_metal streaming engine on the frozen protocol -- 7.6% of the 6.49 target, 13.2x short. The campaign has 50 recorded attempts; 22 measured rounds bought 2.7x and the last nine are net -6.7%. Round 50 added the denominator the campaign never had: 9.167 GB of weights per decode token, parsed from the GGUF headers and validated against the recorded 3,848,601,600 B expert figure. Three ceilings follow, each from measured quantities: 6.49 tok/s needs 59.5 GB/s on weights with zero time for anything else (80-110 GB/s once the measured 70 ms attention row is charged); the best rate ever measured for these kernels is 37.6 GB/s, flat across a 256x working-set sweep from 5.5 MB to 1.4 GB (round 50), which caps the KPI at 4.10 tok/s with no overhead at all; and the round-trip floor of 0.27-0.35 ms over 1,236 command buffers per token caps it at 2.3-3.0 tok/s with every kernel free. By the same parse the reference model reads 7.690 GB/token, so llama.cpp achieved 49.9 GB/s and this model is bandwidth-equivalent to 5.45 tok/s, not 6.49. The goal is NOT moved; the ceilings are recorded beside it. Honest reachable figure for the next 10-15 rounds: 1.5-2.9 tok/s.",
     "target": "6.49 tok/s",
-    "reader": "./flashrsi/inkling2-small/kpi_decode_tps.sh",
-    "percent_rule": "measured KPI / 6.49; 0.2/6.49 = 3.1% as the representative value, best end 0.5/6.49 = 7.7%",
+    "reader": "python3 flashrsi/inkling2-stream-2/kpi_decode_tps.py",
+    "percent_rule": "measured KPI / 6.49; 0.491/6.49 = 7.6%",
     "superseded_verdict": "NOT MEASURABLE ON THIS HOST (rounds 2, 4, 5): 190.6 GB of weights on a 128 GB machine, every llama.cpp placement closed by arithmetic, smallest quant UD-IQ1_S still 171.7 GB. The KPI is kept as registered rather than replaced by an easier one."
    },
    "secondary_axis": {
