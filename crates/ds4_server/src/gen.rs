@@ -1609,6 +1609,12 @@ where
         emit,
     };
 
+    // Round 39: every per-token step, so the decode line can report the shape of
+    // the distribution (min / p50 / max) instead of only its mean. Round 38's
+    // three runs averaged 8.42 / 3.15 / 1.80 s at the same configuration, and a
+    // mean cannot say whether that is a stable level or a bimodal machine.
+    let mut step_us_samples: Vec<u128> = Vec::new();
+
     let inkling_stops: Vec<i32> = [st.eos, st.think_end]
         .into_iter()
         .filter(|&id| id >= 0)
@@ -1640,7 +1646,9 @@ where
             emit_profile(profile, "decode_fault", prompt_tokens, sink.completion_tokens, tokenize_us, prefill_us, t_step, t_sample, t_emit);
             return (sink.emit)(GenEvent::Error(format!("decode step: {e}")));
         }
-        t_step += td.elapsed().as_micros();
+        let step_us = td.elapsed().as_micros();
+        t_step += step_us;
+        step_us_samples.push(step_us);
     }
 
     if std::env::var("INKLING_EXPERT_STATS").is_ok() {
@@ -1652,8 +1660,15 @@ where
         let advises = session.expert_prefetch_calls();
         let evictions = session.expert_evictions();
         let (pin_bytes, pin_budget) = session.expert_pin_stats();
+        let mut sorted = step_us_samples.clone();
+        sorted.sort_unstable();
+        let (smin, sp50, smax) = if sorted.is_empty() {
+            (0, 0, 0)
+        } else {
+            (sorted[0], sorted[sorted.len() / 2], sorted[sorted.len() - 1])
+        };
         eprintln!(
-            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages, {} slice reads asked for, {} evictions, {:.1} of {:.1} GB pinned",
+            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages, {} slice reads asked for, {} evictions, {:.1} of {:.1} GB pinned; per-token step min {} p50 {} max {} ms",
             cmds - dc0,
             kernels - dk0,
             secs - ds0,
@@ -1669,7 +1684,10 @@ where
             advises - da0,
             evictions - de0,
             pin_bytes as f64 / 1e9,
-            pin_budget as f64 / 1e9
+            pin_budget as f64 / 1e9,
+            smin / 1000,
+            sp50 / 1000,
+            smax / 1000
         );
     }
 

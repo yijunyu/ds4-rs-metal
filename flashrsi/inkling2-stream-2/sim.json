@@ -3861,6 +3861,127 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 38's three runs gave 8.42 / 3.15 / 1.80 s at one configuration, and a mean cannot distinguish a stable level from a bimodal machine; the campaign's own run-to-run spreads (2.9x in round 34, 75% in round 37) are wider than every band it writes, so the distribution's shape had to be measured before another lever was chosen",
+      "attempts": [
+        {
+          "action": "added per-token step min/p50/max to the decode stats line and ran two 128-token requests at the protocol context in one process with the pin tier at 80 GB, sampling vm_stat every 5 s and aligning the samples to the decode windows",
+          "rationale": "if the warm run's slow tokens coincide with compression, the 69 GB tier is the problem and the next lever is its budget or the prefill's page-cache reads; if the warm distribution is tight, the next lever is the 2,340 kernels per token",
+          "predicted": {
+            "basis": "round 38's three runs at one configuration averaged 8.42 / 3.15 / 1.80 s per token, and a mean cannot say whether the middle value is a stable level or a bimodal machine; round 34 saw a 2.9x spread between consecutive requests and round 37 a 75% spread between two zero-I/O runs, so the distribution's shape is the campaign's limiting uncertainty",
+            "claim": "request 1 is front-loaded (mean 7.5-9.5 s, max 11-14 s, min <= 2.5 s once the drawn set stops growing); request 2 is within-run bimodal (p50 1.7-2.2 s, max >= 2.8 s, min <= 1.5 s, spread >= 1.0 s, at least 4 tokens above 2.5 s) and its slow tokens coincide with Compressions rising >= 50,000 pages and Swapouts > 0; request 2 still reports 0 misses, 0 slice reads, 69.1 GB pinned and host <= 0.3 s/token",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 request 2's spread <= 0.5 s: the distribution is tight and the run-to-run spread is machine state",
+              "F2 Compressions rise < 50,000 and Swapouts stay 0: the memory-event hypothesis is dead",
+              "F3 probe, window or frame changes",
+              "F4 a request over 3,600 s or the process killed"
+            ],
+            "magnitude": 0.0,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the decode line's per-token min/p50/max",
+              "the vm_stat series inside the decode window",
+              "the decode line's hits, misses, reads and pinned GB"
+            ]
+          },
+          "observed": {
+            "delta": "0.000",
+            "measured": {
+              "kpi_reader_runs": 0,
+              "prior_kpi": {
+                "round": 38,
+                "tok_s": 0.317
+              },
+              "requests": [
+                {
+                  "compressions": 59443206,
+                  "decompressions": 55309916,
+                  "evictions": 2849,
+                  "hits": 42207,
+                  "host_per_token_s": 2.455,
+                  "intervals_with_compression": 198,
+                  "misses": 6945,
+                  "n": 1,
+                  "pageins": 2701697,
+                  "pinned_gb": 69.0,
+                  "prefill_s": 1551.4,
+                  "sampling_intervals": 200,
+                  "slice_reads": 6945,
+                  "step_max_ms": 15101,
+                  "step_min_ms": 3319,
+                  "step_ms": 7824.96,
+                  "step_p50_ms": 7903,
+                  "swapins": 304,
+                  "swapouts": 0,
+                  "wait_per_token_s": 5.37
+                },
+                {
+                  "compressions": 0,
+                  "decompressions": 4316188,
+                  "evictions": 0,
+                  "hits": 49152,
+                  "host_per_token_s": 0.296,
+                  "intervals_with_compression": 0,
+                  "misses": 0,
+                  "n": 2,
+                  "pageins": 40672,
+                  "pinned_gb": 69.0,
+                  "prefill_s": 1718.0,
+                  "sampling_intervals": 46,
+                  "slice_reads": 0,
+                  "step_max_ms": 5587,
+                  "step_min_ms": 1238,
+                  "step_ms": 1801.16,
+                  "step_p50_ms": 1761,
+                  "swapins": 542,
+                  "swapouts": 0,
+                  "wait_per_token_s": 1.505
+                }
+              ],
+              "why_no_reader": "the round is an instrument, not an action: it measures the shape of the distribution the KPI is drawn from; the KPI carries at round 38's 0.317",
+              "witness": {
+                "bind": "nocopy",
+                "cache_slots": 4096,
+                "generated_tokens": 128,
+                "pin_budget_gb": 80,
+                "prompt_tokens": 1135,
+                "requests": 2
+              }
+            },
+            "metric": "served_decode_tok_s",
+            "observed_not_claimed": [
+              "the warm steady state is 1,801.16 ms mean and 1,761 ms p50 with zero compressions, i.e. 0.568 tok/s at the median token - not the 3,151 ms that round 38's run 2 reported",
+              "the cold fill compresses ~950 GB of pages (59.4M pages x 16 KB) while the warm request decompresses 4.3M pages and compresses none: the run-2 penalty round 38 measured is the cold fill's memory debt being repaid, not the warm path's own cost",
+              "this places the KPI's median on the wrong side of a placement problem: the reader's median is run 2, which in a fresh process is always the one decompressing run 1's cold fill",
+              "request 2's pageins fell to 40,672 (from 2.7M) and decompressions were 4.3M with 0 compressions, so the memory system was still working during the warm run even though it was not compressing",
+              "the count of tokens above 2.5 s cannot be read off min/p50/max; only the spread can, and it is 4.35 s"
+            ],
+            "realised": [
+              "P1's mean: request 1 stepped 7,824.96 ms against a 7.5-9.5 s band",
+              "P2's shape: request 2's per-token min/p50/max are 1,238 / 1,761 / 5,587 ms, i.e. p50 inside 1.7-2.2, max >= 2.8, min <= 1.5 and a 4.35 s spread against a required 1.0 s",
+              "P4: request 2 reported 49,152 hits, 0 misses, 0 slice reads, 69.0 GB pinned and host 0.296 s/token",
+              "the instrument itself: the same process produced a cold request and a warm one, and the vm series separates their memory behaviour with 200 and 46 samples inside the decode windows"
+            ],
+            "unrealised": [
+              "P1's max and min: measured 15,101 ms against 11-14 s and 3,319 ms against <= 2.5 s",
+              "P3 in full: request 1 compressed 59,443,206 pages (1,000x the 50,000 threshold) with 198 of 200 intervals moving, but request 2 compressed 0 pages and swapped 0 - falsifier F2 fired for the steady state",
+              "F1 did not fire (spread 4.35 s), so neither arm of the round's own fork is the whole story: the warm distribution is broad without compression"
+            ],
+            "value": 0.317,
+            "verdict": "partial"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 39
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
