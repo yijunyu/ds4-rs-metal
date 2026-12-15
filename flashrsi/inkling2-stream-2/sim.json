@@ -6911,6 +6911,70 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "rounds 63 and 64 both ran the expert tier with the mlock wire budget BELOW the pin budget, so part of the tier was pinned but not wired - 14.0 GB of overflow in round 63, 20.0 GB in round 64 - and at matched machine state the expert row tracked that overflow (5.020 and 8.858 ms a command buffer). Neither round performed the experiment it was reaching for, because the obvious fix - shrink the pin budget to the wire budget - is refused by the arithmetic: the decode draws 6,945 distinct slices = 69.6 GB, so a 60 GB tier would miss ~53 times a token at the 88 MB/s GPU-fault rate = 6.0 s a token, where an unwired-but-swapped slice costs 1.92 ms at the internal volume 5.23 GB/s. Swap is 59x cheaper than a tier miss",
+      "attempts": [
+        {
+          "action": "raised the wire budget to the pin budget instead of lowering the pin budget - INKLING_WIRE_GB 60 -> 80 against INKLING_EXPERT_PIN_GB=80, single-variable against round 64, no code change and no rebuild. Ran the frozen reader at --runs 3 under an ultrahub lease",
+          "rationale": "the tier at 80 GB already covers the whole 69.6 GB the decode draws, so the only defect left was that 20 GB of it lived outside the mlock budget; wiring 80 GB on a 137.4 GB host was the untested step (round 58 wired 60 GB with 0 failures) and was recorded as the round falsifier F1",
+          "predicted": {
+            "F1": "mlock failures above 0, or swap grows past its 25,600 MB total, or the host stalls -> the experiment is void, not a result",
+            "F2": "the expert row does not fall below 8.0 ms a buffer at matched machine state -> the overflow account built from rounds 63 and 64 is refuted",
+            "F3": "misses rise above 0 in a warm run -> the 69.6 GB coverage figure from round 41 does not describe this protocol",
+            "P1": "80.0 of 80.0 GB pinned AND tier 80.0 of 80.0 GB wired (0 mlock failures), unwired sampled pages at or near zero",
+            "P2": "the expert row falls from 8.858 to 2.3-4.3 ms a buffer at matched machine state; below 3.0 refutes round 64's situ_pair decomposition and says the row is bandwidth-bound, 3.4-4.3 upholds it and puts the weight part at the offline bench floor",
+            "P3": "misses stay 0 and evictions stay 0 in both warm runs",
+            "P4": "the KPI lands at 0.98-1.20, and the round is NOT decided by it - round 63 measured a 1.3-1.5x machine-state factor between runs of ONE configuration, larger than the effect predicted here",
+            "committed_as": "flashrsi/inkling2-stream-2/predictions/round65.md, commit 0c9f858, written before the run",
+            "metric": "served_decode_tok_s"
+          },
+          "observed": {
+            "F1": "did NOT fire. 0 mlock failures on all three runs; swap used went 24,296.06 MB at the baseline -> 24,280.06 during -> 24,272.06 at the end, i.e. it FELL by 24 MB against a 25,600 MB total; no stall. Wiring 80 GB of expert tier on a 137.4 GB host is viable, which is the step round 58 left untested",
+            "F2": "did NOT fire, and went the right way: 3.593 is far below the 8.0 threshold",
+            "F3": "did NOT fire",
+            "P1": "REALISED in its wiring clause, NOT in its size clause. Measured: 72.4 of 80.0 GB pinned, tier 72.4 of 80.0 GB wired (0 mlock failures), tier pages OS-resident 100.0% of 58,968 / 132,696 / 206,424 sampled wired pages and 0.0% of 0 unwired, on runs 1, 2 and 3. The ENTIRE tier is wired and the unwired page count is zero for the first time in this campaign - round 63 carried 2,124 -> 13,716 unwired pages and round 64 wired only 60.0 of a 74-80 GB tier. But the tier settled at 72.4 GB, not the predicted 80.0",
+            "P1_unexplained": "at the SAME pin budget of 80 GB, round 64 reported 80.0 of 80.0 GB pinned and round 65 reports 72.4 of 80.0. Round 62 also reported 72.4. So 72.4 appears twice and 80.0 once, and the only env difference between 64 and 65 is the wire budget, which should not change admission. Recorded as an open discrepancy, not smoothed over",
+            "P2": "REALISED, in its upper arm. The expert row is 3.593 ms a buffer in run 2 and 4.471 in run 3, against round 63's 4.259 / 5.020 and round 64's 8.858. The predicted band was 2.3-4.3 and the discriminating threshold was 3.0: the measured 3.593 (machine-normalised 3.71-3.81) is above it, so round 64's decomposition - that about 2.0 ms of the row is the eight situ_pair kernels rather than weights - is UPHELD in direction",
+            "P2_but_the_decomposition_is_numerically_too_high": "3.849 GB a token over 48 buffers is 80.2 MB a buffer, so 3.593 ms is an effective 22.3 GB/s. The offline bench ceiling of 36-38 GB/s puts the weight floor at 2.11-2.23 ms, leaving 1.37-1.48 ms of non-bandwidth cost in the row - NOT the ~2.0 ms round 64 assumed. Subtracting 2.0 would put the weight part at 50 GB/s, above the offline ceiling, which is impossible. Right direction, high by about 0.6 ms",
+            "P3": "REALISED. Runs 2 and 3 both read 49,152 hits, 0 misses (100.0% hit) and 0 tier evictions. Run 1 is the fill run: 42,241 hits, 6,911 misses (85.9%), comparable to round 63's run 1 at 7,075 misses",
+            "P4": "REFUTED. Predicted 0.98-1.20, measured 0.880. The prediction file recorded in advance that the round is not decided by this, and the reason it gave is exactly what happened: with three runs and a positional median the KPI equals run 3's value whenever run 3 lies between the other two, so the whole KPI rests on one reading",
+            "baseline": 0.963,
+            "headline": "three of the four predictions realised and no falsifier fired, while the KPI went DOWN 8.6%. At matched machine state the step is within 0.7% of round 63 and the expert row is 19% better, so the KPI reading is where the positional median landed, not a regression in the engine",
+            "machine_state_control": "round 65 run 3 against round 63 run 3, same position and same protocol: attn_decode 1.657/1.529 = 1.084, router_matvec_f32_x8 0.703/0.618 = 1.138, conv_taps 0.381/0.351 = 1.085 - three kernels of different shapes agreeing that round 65 run 3 sits at a 10.2% SLOWER machine state. Normalised by that factor the expert row is 4.471/1.102 vs 5.020 = 0.808 and step(engine) is 1136.61/1.102 vs 1038.07 = 0.993. Round 65 run 2 against round 63 run 3: attn 0.996, router 0.879, conv_taps 0.954, mean 0.943",
+            "median_ms": 1136.61,
+            "metric": "served_decode_tok_s",
+            "provenance": {
+              "code": "unchanged from round 64 - target/release/ds4-server dated 2026-12-15 11:41, the same minute as 8f7ad7b, which is the commit that restored the tier capacity check. No rebuild for this round",
+              "contamination_disclosed": "this session wrote 63 GB to /Volumes/Data between 13:20 and 14:00Z downloading a catalogue model, onto the same volume as the Inkling-2 weights. The warm-up prefill then took 3,826.1 s against round 63's 1,579.0 s - 2.42x - with the dispatch count IDENTICAL at 1,343,892 and the command-buffer wait identical at 2.9 s, and with slice-page residency at 57.8% against round 63's 68.2% and round 64's 78.3%. Only 3.8 GB was wired at that point, so the wire budget cannot explain it. Run 1's prefill then fell to about 19.7 minutes as the cache re-warmed. The KPI median comes from run 3, after re-warming, but the round is disclosed as having been run on a colder volume than its comparators",
+              "env": "INKLING_EXPERT_PIN_GB=80 INKLING_EXPERT_CACHE=0 INKLING_SITE_STATS=decode INKLING_EXPERT_STATS=1 INKLING_WIRE_GB=80 DS4_V41_HTTP_TIMEOUT=7200",
+              "lease": "released after the run; the ds4-server process exited with the reader and pgrep ds4-server is empty",
+              "log": "/tmp/ds4-inkling2-stream.log, 4 kvstats / 4 profile / 4 decode blocks (warm-up plus three measured runs)",
+              "reader": "python3 flashrsi/inkling2-stream-2/kpi_decode_tps.py --runs 3, frozen, launched 14:03:55Z through flashrsi/v41-prefill/leased_run.sh under an ultrahub lease to 18:04:02Z; reader rc=0 at 16:19:29Z",
+              "stop_rule": "the campaign contract stops after 2 consecutive rounds with no realised prediction. Round 62 was the first. Round 65 realises P1 (in its wiring clause), P2 and P3, so the rule does not trigger",
+              "withdrawn_from_the_previous_round": "this session had withdrawn the page-cache explanation for round 65's slow start on the ground that round 63's own prefill ran at the 87 MB/s GPU-fault rate and was therefore also cold. That reasoning was wrong: 87 MB/s is a partly-cached rate, and the fully-cold rate measured here is 35.9 MB/s. The explanation is restored and the attribution is to this session's download"
+            },
+            "steps_ms": [
+              4171.05,
+              880.84,
+              1136.61
+            ],
+            "the_control_free_statement": "the ratio expert / conv_taps needs no normalisation, because both are command buffers on the same queue in the same run and only one touches expert weights. It reads 18.60 (r63 run2), 14.30 (r63 run3), 10.73 (r65 run2), 11.73 (r65 run3). The expert row fell from 14.3-18.6x a kernel that reads no expert weights to 10.7-11.7x, a 25-42% reduction that no machine-state factor can explain away",
+            "the_dose_response_now_has_three_points": "overflow above the wire budget against the expert row at matched machine state: 20.0 GB -> 8.858 (round 64), 14.0 GB -> 5.020 (round 63 run 3), 0.0 GB -> 3.593/4.471 (round 65). Monotone across 20 GB with the light-kernel control holding at each point. Overflow is the cost; the fix was to wire the tier, not to shrink it",
+            "value": 0.88,
+            "verdict": "partial",
+            "what_this_did_not_touch": "the 979 command buffers a token (round 62's own 0.219 ms a removed buffer prices the remaining ones at up to 183 ms a token), the dense q6_matvec_x8 row at 1.466 ms a buffer in run 3, and the ~20-64 minutes every request spends re-prefilling because the inkling2 path has no KV reuse at all"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 65
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
