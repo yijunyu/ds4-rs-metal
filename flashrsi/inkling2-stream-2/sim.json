@@ -6210,6 +6210,108 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 58's first steady-state run leaves 276 ms a token outside every command-buffer wait - 24% of step(engine) - and the campaign has never attributed it: round 52 refuted a scratch pool on the GPU-side cost of writing into a fresh destination, but neither round timed the host-side MetalBuffer call, and with 1,235 dispatches a token the loop creates roughly 2,500 buffers and 1,235 command buffers inside that window",
+      "attempts": [
+        {
+          "action": "added buffer_alloc_bench, a standalone Metal binary with no model and no kernels: 2,500 allocations per arm at 4,608 / 18,432 / 36,864 B, each arm dropped, held, with a data copy and pooled, three reps, median; then 1,235 dispatches of a do-nothing 4,096 B kernel, once as one command buffer per dispatch with commit+wait, once committed per dispatch but waited at the end, and once all 1,235 inside a single command buffer",
+          "rationale": "if 2,500 allocations cost 0.15 s the host gap is allocator churn and a size-keyed cache is a few dozen call sites; if they cost 0.01 s the hypothesis is dead and the same session can price the other object the loop churns - the command buffer - before the campaign spends two hours on an engine run",
+          "predicted": {
+            "basis": "no engine code changes; the KPI carries at 0.881. Round 58's steady-state run leaves 276 ms a token outside every command-buffer wait (24% of step(engine)) and the campaign has never attributed it; round 52 refuted a scratch pool on the GPU-side cost of a fresh destination but never timed the host-side MetalBuffer call",
+            "claim": "the 276 ms is Metal buffer churn: the decode loop makes ~2,500 new_buffer/new_buffer_with_data calls a token, each costing 60-110 us, so 0.15-0.40 s; reuse would cost <= 0.03 s; and the per-commit object churn (1,235 command buffers and encoders a token) is 0.15-0.30 ms each, of which >= 60% is outside the GPU wait",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 2,500 dropped 18 KB new_buffer calls total <= 0.05 s - buffer creation is not the 276 ms and the host side must be found with phase timers inside the engine",
+              "F2 pooled reuse is slower than allocating - reuse is not the fix",
+              "F3 holding every buffer alive is 10x worse than dropping each - the engine's live set, not its call count, is the quantity",
+              "F4 the per-commit round trip is <= 0.05 ms - command-buffer churn is not the host gap either"
+            ],
+            "magnitude": 0.0,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "arm A/B/C/D in buffer_alloc_bench: 2,500 allocations at 4,608 / 18,432 / 36,864 B, dropped, held, with data, and pooled, three reps, median",
+              "arm E: 1,235 dispatches of a do-nothing 4,096 B kernel, one command buffer each with commit+wait, the same with a single wait at the end, and all 1,235 inside one command buffer"
+            ]
+          },
+          "observed": {
+            "F1": "FIRED - allocations are 0.011-0.021 s per token",
+            "F2": "did not fire",
+            "F3": "did not fire - holding buffers alive is cheaper, not 10x worse",
+            "F4": "did not fire - the round trip is 0.252 ms",
+            "P1": "refuted - 2,500 dropped 18 KB new_buffer calls cost 0.011 s (4.3 us each), not >= 0.15 s. F1 fired: buffer creation is 4% of the 276 ms host gap, not 90% of it",
+            "P2": "satisfied in direction, immaterial in size - with_data is 1.7x new_buffer (7.3 vs 4.3 us at 18,432 B), so the copy is real but the whole arm is 0.021 s",
+            "P3": "satisfied - pooling costs 0.1-0.3 us per round against 4.2-7.7 us for allocation, 15-50x cheaper, so a size-keyed cache would work if allocation were the problem",
+            "P4": "satisfied - the cost is a latency, not a size: 7.7 us at 4,608 B and 4.2 us at 36,864 B, i.e. eight times the bytes for less than the cost",
+            "P5": "satisfied - holding all 2,500 alive is FASTER than dropping each (2.9 vs 4.3 us), so Metal's recycling on drop is itself part of the price",
+            "P6": "satisfied in size, refuted in attribution - the round trip is 0.252 ms per commit and 1,235 of them is 0.311 s a token, inside the predicted 0.19-0.37 s, but only 0.028 ms of the 0.252 is object churn; the rest is the commit-to-wait latency",
+            "P7": "refuted - 11.1% of the round trip is outside the GPU wait (0.028 of 0.252 ms), not >= 60%. The per-commit object churn a token is 35 ms, so the 276 ms host gap is still unattributed and is CPU model work, not Metal",
+            "confounds": [
+              "arm E's kernel is a do-nothing 4,096 B write, so its 0.224 ms wait is a floor for this GPU, not the engine's per-kernel GPU time; the engine's real waits are that floor plus the kernel's own work",
+              "the 276 ms host gap is now known NOT to be Metal buffer or encoder creation (0.011-0.021 + 0.035 s), so the remaining ~0.24 s a token is host CPU work inside the layer loop - most likely the f32 materialisation of weights that `densify` and the router take as `&[f32]` - and that has not been measured",
+              "the allocations were measured in a fresh process with a 250 GB model file NOT mapped, so the allocator's cost is not measured under the engine's page pressure; the engine's tier is wired, though, and the numbers are 4-8 us either way"
+            ],
+            "delta": "0.000",
+            "measured": {
+              "alloc_us_per_call": {
+                "18432B": {
+                  "held": 2.9,
+                  "new_buffer": 4.3,
+                  "pooled": 0.3,
+                  "with_data": 7.3
+                },
+                "36864B": {
+                  "held": 3.1,
+                  "new_buffer": 4.2,
+                  "pooled": 0.3,
+                  "with_data": 8.5
+                },
+                "4608B": {
+                  "held": 1.5,
+                  "new_buffer": 7.7,
+                  "pooled": 0.1,
+                  "with_data": 8.6
+                }
+              },
+              "arm_E": {
+                "all_in_one_cmdbuf_s": 0.004,
+                "commits": 1235,
+                "fraction_outside_wait": 0.111,
+                "one_cmdbuf_each_commit_wait_s": 0.311,
+                "one_each_waited_at_end_s": 0.035,
+                "per_commit_encoding_only_ms": 0.028,
+                "per_commit_ms": 0.252,
+                "per_commit_wait_ms": 0.224
+              },
+              "engine_context": {
+                "cb_wait_s_per_token": 0.859,
+                "dispatches_per_token": 1235,
+                "host_side_ms_per_token": 276,
+                "step_ms": 1135.03
+              },
+              "extrapolated_to_2500_calls_s": {
+                "new_buffer": 0.011,
+                "pooled": 0.001,
+                "with_data": 0.021
+              },
+              "instrument": "a standalone Metal binary with no model and no kernels (buffer_alloc_bench): 2,500 allocations per arm at three of the engine's sizes, dropped/held/with-data/pooled, three reps each, median; then 1,235 dispatches of a do-nothing 4,096 B kernel under three commit regimes"
+            },
+            "mechanism": "the decode loop pays 1,235 commit-to-wait latencies of 0.224 ms a token = 0.272 s, and that is latency, not work: the same 1,235 dispatches encoded into ONE command buffer cost 0.004 s, and encoding them separately but waiting once costs 0.035 s. So the price is the wait, and the only way not to pay it is to stop committing per kernel. Round 53's 0.1881 ms round trip was the same object measured on a lighter payload",
+            "metric": "served_decode_tok_s",
+            "value": 0.881,
+            "verdict": "no-effect",
+            "verdict_note": "a cheap negative with a large side result: buffer churn, the last untested legacy hypothesis of the campaign, is 0.011-0.021 s a token rather than 0.276, and the same session priced the per-commit wait at 0.224 ms - 1,235 of them is 0.272 s a token, 24% of the step, removable only by committing less often. The bench also shows the prize directly: 1,235 dispatches in one command buffer cost 4 ms"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 59
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
