@@ -27,3 +27,45 @@ ds4-server: inkling2 wait by kernel: conv_taps_dynamic - 16 cmd buffers, 0.0 s (
 ds4-server: inkling2 wait by kernel: (unnamed pipelines) - 0 cmd buffers, 0.0 s (0.0% of 3.0 s), NaN ms per command buffer, 0.00 s/token, 0.0 buffers/token
 ds4-profile: [ok] prompt=1135tok gen=1tok | tokenize=10.9ms prefill=1456386.6ms | per-tok: step(engine)=9249.83ms sample(service)=0.51ms emit(service)=0.23ms | service-total=0.73ms/tok (0.0%)
 ds4-kvstats: prompt=1135 prev=1135 common=1135 reusable=100.0% would_prefill=0 head=1fa7b8a1283cf69f prefix=67fd672633e27599 extends
+ds4-server: inkling2 expert cache: 0 hits, 0 misses (0.0% hit) over 0 draws; layer-major prefill reads 13353 expert slices, 133.2 GB bound
+ds4-server: inkling2 prefill dispatch: 2688764 dispatches, 2374.8 s of command-buffer wait (prefill was 1201.7 s)
+ds4-server: inkling2 decode: 125440 cmd buffers, 299520 kernels, 364.2 s command-buffer wait over 128 tokens (950.89 s/token decode wall); expert cache 40591 hits, 8561 misses (82.6% hit) over 49152 draws, 0.0 GB cached, OS-resident 66.7% of 98304 sampled slice pages, 8561 slice reads asked for, 8560 evictions, 80.0 of 80.0 GB pinned; prefill-pinned 0.0 of 0.0 GB, tier 80.0 GB, 0 tier evictions; host weight uploads 0.114 s (1569516 hits / 566 misses), activations 141.741 s over 3343725 calls, readback 13.510 s over 2689208 calls; tier 60.0 of 60.0 GB wired (0 mlock failures), tier pages OS-resident 100.0% of 48828 wired and 2.7% of 7344 unwired; per-token step min 1557 p50 6426 max 30616 ms
+ds4-server: inkling2 wait by kernel (decode, 128 tokens, 364.2 s):
+ds4-server: inkling2 wait by kernel: q6_matvec_x8 - 15360 cmd buffers, 153.8 s (42.2% of 364.2 s), 10.011 ms per command buffer, 1.20 s/token, 120.0 buffers/token
+ds4-server: inkling2 wait by kernel: expert encoder (per token-layer) - 6144 cmd buffers, 84.6 s (23.2% of 364.2 s), 13.763 ms per command buffer, 0.66 s/token, 48.0 buffers/token
+ds4-server: inkling2 wait by kernel: q8_matvec_x8 - 3072 cmd buffers, 35.8 s (9.8% of 364.2 s), 11.650 ms per command buffer, 0.28 s/token, 24.0 buffers/token
+ds4-server: inkling2 wait by kernel: q6_matvec - 128 cmd buffers, 26.2 s (7.2% of 364.2 s), 204.913 ms per command buffer, 0.20 s/token, 1.0 buffers/token
+ds4-server: inkling2 wait by kernel: router_matvec_f32_x8 - 14336 cmd buffers, 24.9 s (6.8% of 364.2 s), 1.737 ms per command buffer, 0.19 s/token, 112.0 buffers/token
+ds4-server: inkling2 wait by kernel: attn_decode - 6144 cmd buffers, 9.7 s (2.7% of 364.2 s), 1.573 ms per command buffer, 0.08 s/token, 48.0 buffers/token
+ds4-server: inkling2 wait by kernel: conv_taps - 22528 cmd buffers, 8.4 s (2.3% of 364.2 s), 0.371 ms per command buffer, 0.07 s/token, 176.0 buffers/token
+ds4-server: inkling2 wait by kernel: mix_weights - 12288 cmd buffers, 5.3 s (1.4% of 364.2 s), 0.429 ms per command buffer, 0.04 s/token, 96.0 buffers/token
+ds4-server: inkling2 wait by kernel: rms - 12544 cmd buffers, 4.4 s (1.2% of 364.2 s), 0.354 ms per command buffer, 0.03 s/token, 98.0 buffers/token
+ds4-server: inkling2 wait by kernel: mix_apply - 12288 cmd buffers, 3.5 s (1.0% of 364.2 s), 0.289 ms per command buffer, 0.03 s/token, 96.0 buffers/token
+ds4-server: inkling2 wait by kernel: scale_clip_rows - 6144 cmd buffers, 3.0 s (0.8% of 364.2 s), 0.493 ms per command buffer, 0.02 s/token, 48.0 buffers/token
+ds4-server: inkling2 wait by kernel: vnorm_heads - 6144 cmd buffers, 2.0 s (0.6% of 364.2 s), 0.328 ms per command buffer, 0.02 s/token, 48.0 buffers/token
+ds4-server: inkling2 wait by kernel: sigmoid_mul - 6144 cmd buffers, 1.9 s (0.5% of 364.2 s), 0.312 ms per command buffer, 0.01 s/token, 48.0 buffers/token
+ds4-server: inkling2 wait by kernel: conv_taps_dynamic - 2048 cmd buffers, 0.7 s (0.2% of 364.2 s), 0.323 ms per command buffer, 0.01 s/token, 16.0 buffers/token
+ds4-server: inkling2 wait by kernel: (unnamed pipelines) - 0 cmd buffers, 0.1 s (0.0% of 364.2 s), NaN ms per command buffer, 0.00 s/token, 0.0 buffers/token
+ds4-profile: [ok] prompt=1135tok gen=128tok | tokenize=6.4ms prefill=1201723.5ms | per-tok: step(engine)=7428.83ms sample(service)=0.26ms emit(service)=0.01ms | service-total=0.27ms/tok (0.0%)
+ds4-kvstats: prompt=1135 prev=1135 common=1135 reusable=100.0% would_prefill=0 head=1fa7b8a1283cf69f prefix=67fd672633e27599 extends
+ds4-server: inkling2 expert cache: 0 hits, 0 misses (0.0% hit) over 0 draws; layer-major prefill reads 13353 expert slices, 133.2 GB bound
+ds4-server: inkling2 prefill dispatch: 4158096 dispatches, 3651.9 s of command-buffer wait (prefill was 1059.7 s)
+ds4-server: inkling2 decode: 125440 cmd buffers, 299520 kernels, 129.1 s command-buffer wait over 128 tokens (158.23 s/token decode wall); expert cache 48244 hits, 908 misses (98.2% hit) over 49152 draws, 0.0 GB cached, OS-resident 4.1% of 98304 sampled slice pages, 908 slice reads asked for, 907 evictions, 80.0 of 80.0 GB pinned; prefill-pinned 0.0 of 0.0 GB, tier 80.0 GB, 0 tier evictions; host weight uploads 0.114 s (2393292 hits / 566 misses), activations 222.088 s over 5107218 calls, readback 20.690 s over 4127507 calls; tier 60.0 of 60.0 GB wired (0 mlock failures), tier pages OS-resident 100.0% of 109236 wired and 31.9% of 18744 unwired; per-token step min 643 p50 1056 max 4884 ms
+ds4-server: inkling2 wait by kernel (decode, 128 tokens, 129.1 s):
+ds4-server: inkling2 wait by kernel: expert encoder (per token-layer) - 6144 cmd buffers, 54.4 s (42.2% of 129.1 s), 8.858 ms per command buffer, 0.43 s/token, 48.0 buffers/token
+ds4-server: inkling2 wait by kernel: q6_matvec_x8 - 15360 cmd buffers, 21.1 s (16.4% of 129.1 s), 1.376 ms per command buffer, 0.17 s/token, 120.0 buffers/token
+ds4-server: inkling2 wait by kernel: router_matvec_f32_x8 - 14336 cmd buffers, 8.8 s (6.8% of 129.1 s), 0.613 ms per command buffer, 0.07 s/token, 112.0 buffers/token
+ds4-server: inkling2 wait by kernel: attn_decode - 6144 cmd buffers, 8.8 s (6.8% of 129.1 s), 1.430 ms per command buffer, 0.07 s/token, 48.0 buffers/token
+ds4-server: inkling2 wait by kernel: conv_taps - 22528 cmd buffers, 7.9 s (6.1% of 129.1 s), 0.352 ms per command buffer, 0.06 s/token, 176.0 buffers/token
+ds4-server: inkling2 wait by kernel: mix_weights - 12288 cmd buffers, 5.4 s (4.2% of 129.1 s), 0.437 ms per command buffer, 0.04 s/token, 96.0 buffers/token
+ds4-server: inkling2 wait by kernel: rms - 12544 cmd buffers, 4.5 s (3.5% of 129.1 s), 0.358 ms per command buffer, 0.04 s/token, 98.0 buffers/token
+ds4-server: inkling2 wait by kernel: mix_apply - 12288 cmd buffers, 3.8 s (3.0% of 129.1 s), 0.311 ms per command buffer, 0.03 s/token, 96.0 buffers/token
+ds4-server: inkling2 wait by kernel: q8_matvec_x8 - 3072 cmd buffers, 3.8 s (2.9% of 129.1 s), 1.239 ms per command buffer, 0.03 s/token, 24.0 buffers/token
+ds4-server: inkling2 wait by kernel: scale_clip_rows - 6144 cmd buffers, 2.9 s (2.3% of 129.1 s), 0.480 ms per command buffer, 0.02 s/token, 48.0 buffers/token
+ds4-server: inkling2 wait by kernel: q6_matvec - 128 cmd buffers, 2.8 s (2.2% of 129.1 s), 22.121 ms per command buffer, 0.02 s/token, 1.0 buffers/token
+ds4-server: inkling2 wait by kernel: vnorm_heads - 6144 cmd buffers, 2.0 s (1.6% of 129.1 s), 0.330 ms per command buffer, 0.02 s/token, 48.0 buffers/token
+ds4-server: inkling2 wait by kernel: sigmoid_mul - 6144 cmd buffers, 1.9 s (1.5% of 129.1 s), 0.317 ms per command buffer, 0.02 s/token, 48.0 buffers/token
+ds4-server: inkling2 wait by kernel: conv_taps_dynamic - 2048 cmd buffers, 0.7 s (0.5% of 129.1 s), 0.335 ms per command buffer, 0.01 s/token, 16.0 buffers/token
+ds4-server: inkling2 wait by kernel: (unnamed pipelines) - 0 cmd buffers, 0.1 s (0.1% of 129.1 s), NaN ms per command buffer, 0.00 s/token, 0.0 buffers/token
+ds4-profile: [ok] prompt=1135tok gen=128tok | tokenize=5.4ms prefill=1059747.5ms | per-tok: step(engine)=1236.15ms sample(service)=0.33ms emit(service)=0.02ms | service-total=0.35ms/tok (0.0%)
+ds4-server: connection error: Broken pipe (os error 32)

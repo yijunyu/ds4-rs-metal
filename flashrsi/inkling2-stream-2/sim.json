@@ -6863,6 +6863,54 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 62 folded the expert tier capacity check into its eviction loop, which is gated on prefill_budget > 0, so with the prefill off the loop body never ran and every insert was admitted - round 63 set INKLING_EXPERT_PIN_GB=60 and measured a 74.0 GB tier, 14 GB of it outside the 60 GB mlock budget with 61-69% of those pages off RAM",
+      "attempts": [
+        {
+          "action": "the opencode driver restored the refusal (the loop runs unconditionally and returns None when eviction is off, commit 8f7ad7b) and ran the frozen reader at --runs 3 with INKLING_EXPERT_PIN_GB=80 against INKLING_WIRE_GB=60. This session stopped the run after two of the three measured runs, on the operator instruction of 2026-12-15 to end the parallel driver; the stop was drained before SIGTERM and the server exited idle with no wedge",
+          "rationale": "the capacity check had to be enforced again before any budget experiment could mean anything; the opencode driver predicted a restore to 0.96-1.06 rather than a gain",
+          "predicted": {
+            "basis": "round 63's premise was impossible: INKLING_EXPERT_PIN_GB=60 grew a 74.0 GB tier because round 62 folded the capacity check into its eviction loop, so with the prefill off the loop body never ran and every insert was admitted. The evidence is in that run: 14 GB outside mlock, 69% of it swapped on a host with 800 MB of swap free, a fill run at 9,295.48 ms whose CB wait was only 218.4 s of a 1,189.82 s token wall, and 7.6 s a token of host-side volume reads before any dispatch",
+            "claim": "restoring the refusal (the loop runs unconditionally and returns None when eviction is off) with INKLING_EXPERT_PIN_GB=80 against INKLING_WIRE_GB=60 puts the tier back inside its budget on every run and the KPI back at 0.96-1.06 - a restore, not a gain. The warm runs keep round 63's 1.3-1.5x bimodality because nothing here touches the machine factor, and the expert row stays at or above 3.4 ms a buffer because ~2.0 ms of its 4.264 is the eight situ_pair kernels rather than weights",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the tier exceeds 80.0 GB - the check is still not enforced and the round is void",
+              "F2 the expert row falls below 3.0 ms a buffer - the row is bandwidth-bound after all, the 2.2 + 2.0 decomposition is wrong, and the memory thread reopens at full value",
+              "F3 the KPI lands below 0.90 - the restore did not restore and the host is not reproducible at all"
+            ],
+            "magnitude": 0.0,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the frozen reader unchanged at --runs 3",
+              "the 'N of 80.0 GB pinned' clause on all three runs, which is the enforcement witness",
+              "the per-kernel table of the two warm runs, which shows whether the uniform 1.4x factor returns",
+              "the expert encoder row, which prices the decomposition"
+            ]
+          },
+          "observed": {
+            "F1": "did NOT fire, and this is the round's result - the stat line reads 80.0 of 80.0 GB pinned on BOTH warm runs, where round 63 read 74.0 of 60.0. The capacity check 8f7ad7b restored is enforced",
+            "F2": "did NOT fire, and it fired the other way - the expert row did not fall below 3.0 ms a buffer, it ROSE to 8.858 (run 2) and 13.763 (run 1) from round 63's 4.259 and 5.020",
+            "F3": "not decidable - no KPI median was produced",
+            "machine_state_control": "round 64 run 2 sits at round 63 RUN 3's machine state, not run 2's: conv_taps 0.352 vs 0.351 (ratio 1.003), router_matvec_f32_x8 0.613 vs 0.618 (0.992), attn_decode 1.430 vs 1.529 (0.935) - three kernels of different shapes agreeing within 7%. Against that matched state the expert row is 8.858 vs 5.020 = x1.76, q6_matvec_x8 1.376 vs 1.201 = x1.15 and step(engine) 1,236.15 vs 1,038.07 = x1.19",
+            "metric": "served_decode_tok_s",
+            "the_dose_response": "overflow above the wire budget 14.0 -> 20.0 GB (+43%) buys expert row 5.020 -> 8.858 ms a buffer (+76%). Two points only, so a slope is not a law, but both points lie on the same side and the light-kernel control says it is not the machine",
+            "the_finding": "enforcing the budget at 80 GB against a 60 GB wire budget makes the expert row WORSE, because the enforced tier now overflows mlock by 20.0 GB where the unenforced one overflowed by 14.0 GB. Controlling for the machine-state factor round 63 measured, the excess is real and large",
+            "value": null,
+            "verdict": "inconclusive",
+            "what_nobody_has_run": "the enforced check WITH the pin budget equal to the wire budget - INKLING_EXPERT_PIN_GB=60 against INKLING_WIRE_GB=60, i.e. ZERO overflow. Round 63 intended exactly that and its check was broken; round 64 fixed the check and kept the budget at 80. One env var separates the campaign from the experiment it has been trying to run for two rounds",
+            "why_no_value": "the run was stopped after 2 of 3 measured runs on the operator's instruction, so the frozen reader never printed a median. Steps measured: 7,428.83 (run 1, tier fill) and 1,236.15 ms (run 2). Round 63's three were 9,295.48 / 752.06 / 1,038.07"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 64
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
