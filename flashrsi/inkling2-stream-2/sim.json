@@ -6440,6 +6440,118 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 60's three measured runs differ in one observable: the expert hit rate. Run 1 at 85.1% costs 4,371.94 ms while runs 2 and 3 at 100% cost 885.58 and 967.91, and the fill is 40 GB of slices read from the model volume because the pin tier is admitted only on the decode hit path - while the layer-major prefill already reads 13,393 slices (about 73 GB) over the same fixture and binds them without ever admitting them",
+      "attempts": [
+        {
+          "action": "wired the prefill into the tier through one shared pin_materialise() that owns the copy, the mlock and the map insert for both callers, under a separate INKLING_PREFILL_PIN_GB share (55 of the 80 GB budget) and a proportional wire share (41 of 60 GB), and added LRU eviction to the tier so a decode insert that does not fit reclaims the oldest entry instead of falling back to the volume",
+          "rationale": "if the prefill's 73 GB covers the decode's 76.7 GB working set, the first measured run stops paying 40 GB of volume reads and the median moves; the LRU and the separate budget exist so that a partial overlap cannot make the warm runs worse, which is the risk the round is designed around",
+          "predicted": {
+            "basis": "round 60's three measured runs differ in one observable - the expert hit rate - and the run that decides the median is the one still filling the tier: run 1 at 85.1% costs 4,371.94 ms while runs 2 and 3 at 100% cost 885.58 and 967.91. The fill is 40 GB of slices read from the volume because the pin tier is admitted only on the decode hit path, while the prefill already reads 13,393 slices (about 73 GB) over the same fixture and binds them without admitting them",
+            "claim": "admitting the prefill's slices into the tier through one shared pin_materialise(), under a separate INKLING_PREFILL_PIN_GB share so the decode keeps room, with LRU eviction so the decode can reclaim prefill entries, drops run 1's misses from 7,342 to 1,000-4,000 and its step to 1,400-3,200 ms, and lifts the median to max(run 1, 885.58), i.e. KPI 1.03-1.13, without regressing the two warm runs",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the prefill admits < 10 GB - the budget plumbing is wrong and the measurement is void",
+              "F2 run 1 still misses ~7,342 slices - the prefill's expert set and the decode's are disjoint, so the tier cannot be warmed by the prefill",
+              "F3 a warm run regresses past 1,100 ms or misses - eviction is dropping entries the warm runs need and the tier is thrashing"
+            ],
+            "magnitude": 0.0,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the frozen reader unchanged at --runs 3",
+              "the per-run expert line: hits, misses, evictions, pinned GB, and the new prefill-pinned GB and tier evictions",
+              "the per-kernel wait table, which prices every kernel independently of the host side"
+            ]
+          },
+          "observed": {
+            "F1": "did not fire - 55.0 GB admitted",
+            "F2": "fired at 36% - the prefill's set covers 137 of the 384 draws of the next token, so the two sets overlap by about a third, not the 60-80% the round assumed",
+            "F3": "fired - both warm runs regress past 1,100 ms and both miss",
+            "P1": "satisfied exactly and to the byte - prefill-pinned 55.0 of 55.0 GB, tier 57.5 GB, 0 tier evictions at the end of the warm-up token - and the admission is precisely what broke the tier",
+            "P2": "refuted - 6,015 misses in run 1 and 7,877 in run 3 against a predicted 1,000-4,000; the warm-up token measures the overlap directly at 137 of 384 draws, 35.7%",
+            "P3": "refuted - run 1 is 5,490.34 ms against a predicted 1,400-3,200, i.e. WORSE than round 60's fill run at 4,371.94",
+            "P4": "refuted and inverted - the KPI falls to 0.182 rather than rising to 1.03-1.13, because the two warm runs disappear: run 3 misses 7,877 slices where round 60's run 3 missed none",
+            "P5": "refuted - the warm runs do not survive: 84.0% and 87.8% hit rates and 28,894 cumulative tier evictions against 0",
+            "confounds": [
+              "the tier is now churning at a steady state, so this is not a one-run fill cost: every run re-reads 42-48 GB of slices, which is why all three steps are 5,086-5,563 ms instead of the 4,372 / 886 / 968 shape",
+              "run 1's LM head kernel reads at 196.410 ms and run 3's at 72.142, against 5.7-19.3 in round 60 - the dense weights are being re-faulted from the volume under the read traffic, so the regression is not confined to the expert path",
+              "the 55 GB prefill copy also lengthens prefill (1,512 s against 1,435 s) and leaves the machine with less headroom, but the KPI is decode-only and prefill is not what moved"
+            ],
+            "delta": "-0.851",
+            "measured": {
+              "instrument": "the frozen reader unchanged, --runs 3, with round 60's environment plus INKLING_PREFILL_PIN_GB=55",
+              "median_ms": 5490.34,
+              "per_run": {
+                "run1": {
+                  "cb_wait_s": 356.1,
+                  "expert_encoder_ms": 13.011,
+                  "expert_evictions": 6014,
+                  "expert_hit": 0.878,
+                  "expert_misses": 6015,
+                  "prefill_pinned_gb": 16.9,
+                  "q6_head_ms": 196.41,
+                  "q6x8_ms": 8.019,
+                  "step_ms": 5490.34,
+                  "tier_evictions": 3998,
+                  "tier_gb": 80.0
+                },
+                "run2": {
+                  "expert_misses": null,
+                  "prefill_pinned_gb": 0.0,
+                  "step_ms": 5562.73,
+                  "tier_evictions": 15396,
+                  "tier_gb": 80.0
+                },
+                "run3": {
+                  "cb_wait_s": 166.2,
+                  "expert_encoder_ms": 6.365,
+                  "expert_evictions": 7876,
+                  "expert_hit": 0.84,
+                  "expert_misses": 7877,
+                  "prefill_pinned_gb": 0.0,
+                  "q6_head_ms": 72.142,
+                  "q6x8_ms": 2.967,
+                  "step_ms": 5086.07,
+                  "tier_evictions": 28894,
+                  "tier_gb": 80.0
+                }
+              },
+              "round60_median_ms": 967.91,
+              "round60_steps_ms": [
+                4371.94,
+                885.58,
+                967.91
+              ],
+              "steps_ms": [
+                5490.34,
+                5562.73,
+                5086.07
+              ],
+              "warmup_token": {
+                "expert_hit": 0.357,
+                "hits": 137,
+                "misses": 247,
+                "prefill_pinned_gb": 55.0,
+                "step_ms": 10191.78
+              }
+            },
+            "mechanism": "three defects in one change. (1) The order deque is FIFO, not LRU: a hit never moves the key to the back, so on a working set that no longer fits the cache degenerates to a cyclic-miss pattern, evicting the entry the next token needs - 3,998 then 15,396 then 28,894 evictions across the three runs. (2) The prefill occupies 55 of the 80 GB at decode start, so the decode's effective capacity is 25 GB until it has churned the prefill out, and churning it out costs a munlock, a free and a 9.5 MB copy per entry. (3) Eviction returns only the evicted entry's wire share, so the 16.9 GB of prefill entries still in the tier keep holding mlock budget the decode needs - the tier ends at 80 GB of which the decode's own entries are partly unwired, and the expert encoder reads at 13.011 ms per command buffer in run 1, the compression signature round 58 identified",
+            "metric": "served_decode_tok_s",
+            "value": 0.182,
+            "verdict": "regressed",
+            "verdict_note": "a clean, self-inflicted regression with a single name: FIFO eviction plus a prefill that takes the room the decode needs. The mechanism is understood well enough to state the fix (eviction off by default, hits touch the order, prefill entries never hold wire budget) and the number to beat is round 60's 967.91"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 61
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
