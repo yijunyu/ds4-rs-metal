@@ -162,6 +162,19 @@ pub struct Inkling2DecodeRunner {
     /// Round 37: the expert pin tier, owned by the runner so it survives the
     /// per-request `DecodeSession` that round 36 mistakenly scoped it to.
     pin: std::cell::RefCell<PinTier>,
+    /// Round 60: static weight slices, memoised by (pointer, length) for the
+    /// runner's life. Every `densify`/`norm`/`conv`/`clip`/`attn` used to copy
+    /// its weights into a fresh Metal buffer on every token; the arguments are
+    /// fields of the layer structs, which never move or change, so the copy is
+    /// pure repetition. Activations go through `act_buf` and are never cached.
+    weight_cache: std::cell::RefCell<std::collections::HashMap<(usize, usize), Buffer>>,
+    weight_hits: std::cell::Cell<usize>,
+    weight_misses: std::cell::Cell<usize>,
+    weight_upload_s: std::cell::Cell<f64>,
+    act_upload_s: std::cell::Cell<f64>,
+    act_upload_calls: std::cell::Cell<usize>,
+    read_s: std::cell::Cell<f64>,
+    read_calls: std::cell::Cell<usize>,
     /// Sum of command-buffer waits (seconds) over this runner's life. Each
     /// `run` commits and waits, so this is the synchronisation cost.
     dispatch_s: std::cell::Cell<f64>,
@@ -602,6 +615,14 @@ impl Inkling2DecodeRunner {
             dispatches: std::cell::Cell::new(0),
             kernels: std::cell::Cell::new(0),
             site_stats: std::cell::RefCell::new(std::collections::HashMap::new()),
+            weight_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            weight_hits: std::cell::Cell::new(0),
+            weight_misses: std::cell::Cell::new(0),
+            weight_upload_s: std::cell::Cell::new(0.0),
+            act_upload_s: std::cell::Cell::new(0.0),
+            act_upload_calls: std::cell::Cell::new(0),
+            read_s: std::cell::Cell::new(0.0),
+            read_calls: std::cell::Cell::new(0),
             pin: std::cell::RefCell::new(PinTier {
                 budget: std::env::var("INKLING_EXPERT_PIN_GB")
                     .ok()
@@ -852,7 +873,41 @@ impl Inkling2DecodeRunner {
     }
 
     fn read(&self, buf: &metal::BufferRef, n: usize) -> Vec<f32> {
-        unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, n) }.to_vec()
+        let t = std::time::Instant::now();
+        let v = unsafe { std::slice::from_raw_parts(buf.contents() as *const f32, n) }.to_vec();
+        self.read_s.set(self.read_s.get() + t.elapsed().as_secs_f64());
+        self.read_calls.set(self.read_calls.get() + 1);
+        v
+    }
+
+    /// Round 60: a weight slice, uploaded once. Only call this with a slice that
+    /// outlives the runner - a layer field or a norm vector - because the key is
+    /// the pointer and a freed allocation's address can be handed to a different
+    /// vector of the same length.
+    fn wbuf(&self, w: &[f32]) -> Buffer {
+        let key = (w.as_ptr() as usize, w.len());
+        if let Some(b) = self.weight_cache.borrow().get(&key) {
+            self.weight_hits.set(self.weight_hits.get() + 1);
+            return b.clone();
+        }
+        let t = std::time::Instant::now();
+        let b = f32_buf(&self.device, w);
+        self.weight_upload_s
+            .set(self.weight_upload_s.get() + t.elapsed().as_secs_f64());
+        self.weight_misses.set(self.weight_misses.get() + 1);
+        self.weight_cache.borrow_mut().insert(key, b.clone());
+        b
+    }
+
+    /// An activation: uploaded every time, and timed, so the host side of a token
+    /// can be attributed instead of inferred.
+    fn act_buf(&self, v: &[f32]) -> Buffer {
+        let t = std::time::Instant::now();
+        let b = f32_buf(&self.device, v);
+        self.act_upload_s
+            .set(self.act_upload_s.get() + t.elapsed().as_secs_f64());
+        self.act_upload_calls.set(self.act_upload_calls.get() + 1);
+        b
     }
 
     fn new_f32(&self, n: usize) -> Buffer {
@@ -862,7 +917,7 @@ impl Inkling2DecodeRunner {
 
     fn project(&self, w: &SessionProj, x: &[f32]) -> Vec<f32> {
         assert_eq!(x.len(), w.cols);
-        let xb = f32_buf(&self.device, x);
+        let xb = self.act_buf(x);
         let ob = self.new_f32(w.rows);
         let p = if self.dense_split {
             if w.q6 { &self.pso.q6x8 } else { &self.pso.q8x8 }
@@ -888,8 +943,8 @@ impl Inkling2DecodeRunner {
     fn densify(&self, w: &[f32], rows: usize, cols: usize, x: &[f32]) -> Vec<f32> {
         assert_eq!(w.len(), rows * cols);
         assert_eq!(x.len(), cols);
-        let wb = f32_buf(&self.device, w);
-        let xb = f32_buf(&self.device, x);
+        let wb = self.wbuf(w);
+        let xb = self.act_buf(x);
         let ob = self.new_f32(rows);
         self.run(
             if self.dense_split { &self.pso.tapx8 } else { &self.pso.tap },
@@ -908,8 +963,8 @@ impl Inkling2DecodeRunner {
     fn norm(&self, w: &[f32], x: &[f32]) -> Vec<f32> {
         let d = x.len();
         assert_eq!(w.len(), d);
-        let wb = f32_buf(&self.device, w);
-        let xb = f32_buf(&self.device, x);
+        let wb = self.wbuf(w);
+        let xb = self.act_buf(x);
         let ob = self.new_f32(d);
         self.run_groups(
             &self.pso.rms,
@@ -934,8 +989,8 @@ impl Inkling2DecodeRunner {
             sf.extend_from_slice(st);
         }
         sf.extend_from_slice(cur);
-        let sb = f32_buf(&self.device, &sf);
-        let qb = f32_buf(&self.device, query);
+        let sb = self.act_buf(&sf);
+        let qb = self.act_buf(query);
         let wb = self.new_f32(nq * ns);
         let ib = self.new_f32(nq);
         let ob = self.new_f32(nq * d);
@@ -997,14 +1052,14 @@ impl Inkling2DecodeRunner {
         }
         all.extend_from_slice(x);
         assert_eq!(all.len(), kk * channels);
-        let xb = f32_buf(&self.device, &all);
-        let wb = f32_buf(&self.device, w);
+        let xb = self.act_buf(&all);
+        let wb = self.wbuf(w);
         let ob = self.new_f32(kk * channels);
         if let Some(dt) = dynv {
             assert_eq!(dt.len(), kk * n_kv);
             let mut db = vec![0.0f32; kk * kk * n_kv];
             db[(kk - 1) * kk * n_kv..].copy_from_slice(dt);
-            let dbb = f32_buf(&self.device, &db);
+            let dbb = self.act_buf(&db);
             self.run(
                 &self.pso.conv_dyn,
                 &|enc| {
@@ -1043,8 +1098,8 @@ impl Inkling2DecodeRunner {
     fn clip(&self, x: &[f32], sw: &[f32], rows: usize, rowlen: usize, thr: f32) -> Vec<f32> {
         assert_eq!(x.len(), rows * rowlen);
         assert_eq!(sw.len(), rows * rowlen);
-        let xb = f32_buf(&self.device, x);
-        let sb = f32_buf(&self.device, sw);
+        let xb = self.act_buf(x);
+        let sb = self.wbuf(sw);
         let ob = self.new_f32(rows * rowlen);
         self.run(
             &self.pso.clip,
@@ -1068,7 +1123,7 @@ impl Inkling2DecodeRunner {
         let hd = s.key_len as usize;
         let dkv = n_kv * hd;
         assert_eq!(x.len(), dkv);
-        let xb = f32_buf(&self.device, x);
+        let xb = self.act_buf(x);
         let ob = self.new_f32(dkv);
         self.run(
             &self.pso.vnorm,
@@ -1088,8 +1143,8 @@ impl Inkling2DecodeRunner {
     fn sigmul(&self, attn: &[f32], gate: &[f32]) -> Vec<f32> {
         let dq = attn.len();
         assert_eq!(gate.len(), dq);
-        let gb = f32_buf(&self.device, gate);
-        let xb = f32_buf(&self.device, attn);
+        let gb = self.act_buf(gate);
+        let xb = self.act_buf(attn);
         self.run(
             &self.pso.sig,
             &|enc| {
@@ -1128,12 +1183,12 @@ impl Inkling2DecodeRunner {
         assert_eq!(rel_bias.len(), extent * n_rel);
         assert_eq!(sink.len(), n_head);
         assert!(n_vis <= 2048, "decode attention n_vis {n_vis} > 2048");
-        let qb = f32_buf(&self.device, q);
-        let rb = f32_buf(&self.device, rel);
-        let kb = f32_buf(&self.device, kc);
-        let vb = f32_buf(&self.device, vc);
-        let bb = f32_buf(&self.device, rel_bias);
-        let sb = f32_buf(&self.device, sink);
+        let qb = self.act_buf(q);
+        let rb = self.act_buf(rel);
+        let kb = self.act_buf(kc);
+        let vb = self.act_buf(vc);
+        let bb = self.wbuf(rel_bias);
+        let sb = self.wbuf(sink);
         let ob = self.new_f32(dq);
         let inv_sqrt_hd = 1.0f32 / (hd as f32).sqrt();
         // Round 35: split the key dimension when the chunk fits the split
@@ -1217,7 +1272,7 @@ impl Inkling2DecodeRunner {
         let s = self.model.shape();
         let d = s.d_embd as usize;
         assert_eq!(x.len(), d);
-        let xb = f32_buf(&self.device, x);
+        let xb = self.act_buf(x);
         let ob = self.new_f32(self.head_rows);
         self.run(
             &self.pso.q6,
@@ -1369,6 +1424,21 @@ impl<'r> Inkling2DecodeSession<'r> {
     pub fn expert_pin_stats(&self) -> (usize, usize) {
         let tier = self.runner.pin.borrow();
         (tier.bytes, tier.budget)
+    }
+
+    /// Round 60: (weight hits, weight misses, seconds in weight uploads, seconds
+    /// in activation uploads, activation upload calls, seconds in readback,
+    /// readback calls).
+    pub fn host_stats(&self) -> (usize, usize, f64, f64, usize, f64, usize) {
+        (
+            self.runner.weight_hits.get(),
+            self.runner.weight_misses.get(),
+            self.runner.weight_upload_s.get(),
+            self.runner.act_upload_s.get(),
+            self.runner.act_upload_calls.get(),
+            self.runner.read_s.get(),
+            self.runner.read_calls.get(),
+        )
     }
 
     /// Round 58: (wired bytes, wire budget, mlock failures, wired pages sampled,
