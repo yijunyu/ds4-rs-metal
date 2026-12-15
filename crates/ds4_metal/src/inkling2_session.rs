@@ -123,6 +123,18 @@ struct PinTier {
     wired_resident: usize,
     loose_sampled: usize,
     loose_resident: usize,
+    /// Round 61: the share of `budget` the prefill may fill, so the decode
+    /// always has room to admit what it actually draws, and the order in which
+    /// entries were admitted, so a decode insert that does not fit can reclaim
+    /// a prefill entry instead of falling back to the volume.
+    prefill_budget: usize,
+    /// The share of `wire_budget` the prefill may `mlock`, proportional to its
+    /// share of the total budget, so the decode is never left with unwired
+    /// entries on a machine with no free pages.
+    prefill_wire_budget: usize,
+    prefill_bytes: usize,
+    tier_evictions: usize,
+    order: std::collections::VecDeque<(usize, usize)>,
     /// Whether each entry is wired, so the draw can be attributed.
     map: std::collections::HashMap<(usize, usize), (Buffer, Buffer, GgmlType, GgmlType, bool)>,
 }
@@ -635,6 +647,36 @@ impl Inkling2DecodeRunner {
                     .and_then(|v| v.parse::<f64>().ok())
                     .map(|gb| (gb * 1e9) as usize)
                     .unwrap_or(0),
+                prefill_budget: std::env::var("INKLING_PREFILL_PIN_GB")
+                    .ok()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|gb| (gb * 1e9) as usize)
+                    .unwrap_or(0),
+                prefill_wire_budget: {
+                    // Round 61: the prefill's proportional share of the wire
+                    // budget, so the decode is never left with unwired entries
+                    // on a machine with no free pages.
+                    let g = |k: &str| {
+                        std::env::var(k)
+                            .ok()
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .map(|gb| (gb * 1e9) as usize)
+                            .unwrap_or(0)
+                    };
+                    let (b, pb, w) = (
+                        g("INKLING_EXPERT_PIN_GB"),
+                        g("INKLING_PREFILL_PIN_GB"),
+                        g("INKLING_WIRE_GB"),
+                    );
+                    if b > 0 && pb > 0 {
+                        w * pb / b
+                    } else {
+                        0
+                    }
+                },
+                prefill_bytes: 0,
+                tier_evictions: 0,
+                order: std::collections::VecDeque::new(),
                 wired: 0,
                 wire_fails: 0,
                 wired_sampled: 0,
@@ -706,6 +748,90 @@ impl Inkling2DecodeRunner {
             metal::MTLSize::new(256, 1, 1),
         );
         self.kernels.set(self.kernels.get() + 1);
+    }
+
+    /// Round 61: take one expert slice pair into the tier, copying it out of
+    /// the model file's mapping into anonymous memory and wiring it when the
+    /// wire budget allows. `prefill` marks a call made from the layer-major
+    /// prefill, which may only fill `prefill_budget` and whose entries the
+    /// decode may reclaim. Returns the two buffers when the tier took the pair;
+    /// the caller then hands the GPU the copy instead of the mapped slice.
+    fn pin_materialise(
+        &self,
+        key: (usize, usize),
+        gb: &[u8],
+        db: &[u8],
+        gt: GgmlType,
+        dt: GgmlType,
+        prefill: bool,
+    ) -> Option<(Buffer, Buffer)> {
+        let need = gb.len() + db.len();
+        let mut tier = self.pin.borrow_mut();
+        if let Some((pg, pd, _, _, _)) = tier.map.get(&key) {
+            // Already admitted (a second prefill over the same fixture): hand
+            // back the copy rather than re-binding the mapped slice.
+            return Some((pg.clone(), pd.clone()));
+        }
+        if prefill {
+            if tier.prefill_budget == 0 || tier.prefill_bytes + need > tier.prefill_budget {
+                return None;
+            }
+        } else {
+            if tier.budget == 0 {
+                return None;
+            }
+            while tier.bytes + need > tier.budget {
+                match tier.order.pop_front() {
+                    Some(old) => {
+                        if let Some((pg, pd, _, _, wired)) = tier.map.remove(&old) {
+                            if wired {
+                                unsafe {
+                                    libc::munlock(pg.contents(), pg.length() as libc::size_t);
+                                    libc::munlock(pd.contents(), pd.length() as libc::size_t);
+                                }
+                            }
+                            let freed = pg.length() as usize + pd.length() as usize;
+                            tier.bytes -= freed;
+                            if wired {
+                                tier.wired = tier.wired.saturating_sub(freed);
+                            }
+                            tier.prefill_bytes = tier.prefill_bytes.saturating_sub(freed);
+                            tier.tier_evictions += 1;
+                        }
+                    }
+                    None => return None,
+                }
+            }
+        }
+        let pg = self.device.new_buffer_with_data(
+            gb.as_ptr() as *const std::ffi::c_void,
+            gb.len() as u64,
+            metal::MTLResourceOptions::StorageModeShared,
+        );
+        let pd = self.device.new_buffer_with_data(
+            db.as_ptr() as *const std::ffi::c_void,
+            db.len() as u64,
+            metal::MTLResourceOptions::StorageModeShared,
+        );
+        let mut is_wired = false;
+        let wire_cap = if prefill { tier.prefill_wire_budget } else { tier.wire_budget };
+        if wire_cap > 0 && tier.wired + need <= wire_cap {
+            let a = unsafe { libc::mlock(pg.contents(), pg.length() as libc::size_t) };
+            let b = unsafe { libc::mlock(pd.contents(), pd.length() as libc::size_t) };
+            if a == 0 && b == 0 {
+                tier.wired += need;
+                is_wired = true;
+            } else {
+                tier.wire_fails += 1;
+            }
+        }
+        tier.map.insert(key, (pg.clone(), pd.clone(), gt, dt, is_wired));
+        tier.bytes += need;
+        if prefill {
+            tier.prefill_bytes += need;
+        }
+        tier.order.push_back(key);
+        Some((pg, pd))
     }
 
     pub fn shape(&self) -> &InklingShape {
@@ -1441,6 +1567,14 @@ impl<'r> Inkling2DecodeSession<'r> {
         )
     }
 
+    /// Round 61: (prefill-pinned bytes, prefill budget, tier bytes, tier
+    /// evictions) - how much of the tier the prefill filled and how much of it
+    /// the decode had to reclaim.
+    pub fn tier_admission(&self) -> (usize, usize, usize, usize) {
+        let t = self.runner.pin.borrow();
+        (t.prefill_bytes, t.prefill_budget, t.bytes, t.tier_evictions)
+    }
+
     /// Round 58: (wired bytes, wire budget, mlock failures, wired pages sampled,
     /// wired pages resident, loose pages sampled, loose pages resident) of the
     /// tier's own anonymous buffers.
@@ -1707,8 +1841,18 @@ impl<'r> Inkling2DecodeSession<'r> {
             for &e in &union {
                 let (gb, gt, _) = r.model.shards().raw_expert(&gu_name, e, ne)?;
                 let (db, dt, _) = r.model.shards().raw_expert(&dn_name, e, ne)?;
-                let gub = bind_slice(&r.device, gb.as_ptr(), gb.len(), bind);
-                let dnb = bind_slice(&r.device, db.as_ptr(), db.len(), bind);
+                // Round 61: the prefill draws about 73 GB of slices over the
+                // same fixture the decode then draws from, and used to bind
+                // them without ever admitting them, so the decode re-read them
+                // from the volume inside its measured tokens. This path fills
+                // the tier's prefill share; the decode may reclaim it.
+                let (gub, dnb) = match r.pin_materialise((il, e), &gb, &db, gt, dt, true) {
+                    Some((pg, pd)) => (pg, pd),
+                    None => (
+                        bind_slice(&r.device, gb.as_ptr(), gb.len(), bind),
+                        bind_slice(&r.device, db.as_ptr(), db.len(), bind),
+                    ),
+                };
                 self.prefill_bind_bytes += gb.len() + db.len();
                 loaded.push((e, gub, dnb, gt, dt));
             }
@@ -2145,44 +2289,9 @@ impl<'r> Inkling2DecodeSession<'r> {
                         // draw of this key costs no read at all - the
                         // difference between paying ~0.87 GB/token from the
                         // volume and paying the drawn set once per process.
-                        let need = gb.len() + db.len();
-                        let mut tier = r.pin.borrow_mut();
-                        if tier.budget > 0 && tier.bytes + need <= tier.budget {
-                            let pg = r.device.new_buffer_with_data(
-                                gb.as_ptr() as *const std::ffi::c_void,
-                                gb.len() as u64,
-                                metal::MTLResourceOptions::StorageModeShared,
-                            );
-                            let pd = r.device.new_buffer_with_data(
-                                db.as_ptr() as *const std::ffi::c_void,
-                                db.len() as u64,
-                                metal::MTLResourceOptions::StorageModeShared,
-                            );
-                            // Round 58: wire what the budget allows. `mlock` on
-                            // the two buffers is the only way to make an anonymous
-                            // page unswappable and uncompressible; it is a no-op
-                            // for the data path, so a numeric change would be a
-                            // bug rather than a trade.
-                            let mut is_wired = false;
-                            if tier.wire_budget > 0 && tier.wired + need <= tier.wire_budget {
-                                let a = unsafe {
-                                    libc::mlock(pg.contents(), pg.length() as libc::size_t)
-                                };
-                                let b = unsafe {
-                                    libc::mlock(pd.contents(), pd.length() as libc::size_t)
-                                };
-                                if a == 0 && b == 0 {
-                                    tier.wired += need;
-                                    is_wired = true;
-                                } else {
-                                    tier.wire_fails += 1;
-                                }
-                            }
-                            tier.map.insert(key, (pg.clone(), pd.clone(), gt, dt, is_wired));
-                            tier.bytes += need;
-                            (pg, pd, gt, dt)
-                        } else {
-                            (gub, dnb, gt, dt)
+                        match r.pin_materialise(key, &gb, &db, gt, dt, false) {
+                            Some((pg, pd)) => (pg, pd, gt, dt),
+                            None => (gub, dnb, gt, dt),
                         }
                     }
                 };

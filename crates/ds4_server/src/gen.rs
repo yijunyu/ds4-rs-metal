@@ -1672,6 +1672,9 @@ where
         let (wire_bytes, wire_budget, wire_fails, ws, wr, ls, lr) = session.expert_tier_residency();
         // Round 60: where the host side of a token actually goes.
         let (wh, wm, wu, au, ac, rd, rc) = session.host_stats();
+        // Round 61: how much of the tier the prefill filled and how much the
+        // decode had to reclaim.
+        let (pb, pbud, tb, tev) = session.tier_admission();
         let mut sorted = step_us_samples.clone();
         sorted.sort_unstable();
         let (smin, sp50, smax) = if sorted.is_empty() {
@@ -1680,7 +1683,7 @@ where
             (sorted[0], sorted[sorted.len() / 2], sorted[sorted.len() - 1])
         };
         eprintln!(
-            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages, {} slice reads asked for, {} evictions, {:.1} of {:.1} GB pinned; host weight uploads {:.3} s ({} hits / {} misses), activations {:.3} s over {} calls, readback {:.3} s over {} calls; tier {:.1} of {:.1} GB wired ({} mlock failures), tier pages OS-resident {:.1}% of {} wired and {:.1}% of {} unwired; per-token step min {} p50 {} max {} ms",
+            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages, {} slice reads asked for, {} evictions, {:.1} of {:.1} GB pinned; prefill-pinned {:.1} of {:.1} GB, tier {:.1} GB, {} tier evictions; host weight uploads {:.3} s ({} hits / {} misses), activations {:.3} s over {} calls, readback {:.3} s over {} calls; tier {:.1} of {:.1} GB wired ({} mlock failures), tier pages OS-resident {:.1}% of {} wired and {:.1}% of {} unwired; per-token step min {} p50 {} max {} ms",
             cmds - dc0,
             kernels - dk0,
             secs - ds0,
@@ -1697,6 +1700,10 @@ where
             evictions - de0,
             pin_bytes as f64 / 1e9,
             pin_budget as f64 / 1e9,
+            pb as f64 / 1e9,
+            pbud as f64 / 1e9,
+            tb as f64 / 1e9,
+            tev,
             wu,
             wh,
             wm,
