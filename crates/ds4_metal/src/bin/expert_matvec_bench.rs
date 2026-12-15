@@ -259,6 +259,32 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let reps: usize = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(5);
 
+    // Round 56: the engine's 74.9 GB tier does not run alone. It coexists with
+    // the 126 GB a prefill has just paged in and with the KV state, and round 55
+    // measured the result: 75.5 GB of compressor occupancy, 30.7 GB of swap, and
+    // 15.7% of the tier's sampled pages OS-resident. This bench has never held a
+    // working set in that regime - round 50's sweep stopped at 1.4 GB - so the
+    // ballast reproduces the footprint while every other variable is held.
+    let ballast_gb: usize = std::env::var("INK_BALLAST_GB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let ballast: Vec<u8> = if ballast_gb > 0 {
+        let n = ballast_gb << 30;
+        let mut b = vec![0u8; n];
+        // One byte per 16 KiB page: every page becomes a real physical page
+        // without paying 45 GB of memcpy.
+        let mut i = 0usize;
+        while i < n {
+            b[i] = 1;
+            i += 16384;
+        }
+        println!("ballast: {ballast_gb} GB anonymous, one byte per 16 KiB page touched");
+        b
+    } else {
+        Vec::new()
+    };
+
     let shapes = [
         Shape {
             name: "gate_up IQ2_XXS",
@@ -763,10 +789,23 @@ fn main() -> Result<()> {
         println!(
             "    (every arm times the SAME {SEL} dispatches; only the reuse distance changes, and every buffer holds identical bytes)"
         );
+        let random_order = std::env::var("INK_ORDER").as_deref() == Ok("rand");
+        println!(
+            "    order: {}",
+            if random_order {
+                "random - eight indices drawn per command buffer, as the router draws them"
+            } else {
+                "sequential - command buffer k reads buffers 8k..8k+7"
+            }
+        );
+        let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
 
         let mut r1: Option<Vec<f32>> = None;
         let mut r1_gbs = 0.0f64;
-        for &n in &[1usize, 8, 16, 32, 64, 128, 256] {
+        // Round 56: 2048 = 11.2 GB, 7308 = 40.0 GB, 12788 = 70.0 GB. Round 57
+        // adds 694 = 3.80 GB, the size of the tier the engine's warm-up token
+        // ran against at 4.830 ms per command buffer.
+        for &n in &[1usize, 8, 16, 32, 64, 128, 256, 694, 2048, 7308, 12788] {
             let pool: Vec<Buffer> = (0..n)
                 .map(|_| unsafe {
                     device.new_buffer_with_data(
@@ -783,15 +822,12 @@ fn main() -> Result<()> {
                 failures += 1;
                 continue;
             }
-            let cursor = std::cell::Cell::new(0usize);
-            let run = || -> f64 {
-                let base = cursor.get();
-                cursor.set(base + SEL);
+            let run = |idx: &[usize]| -> f64 {
                 let cmd = queue.new_command_buffer();
                 let enc = cmd.new_compute_command_encoder();
-                for i in 0..SEL {
+                for (i, &b) in idx.iter().enumerate() {
                     enc.set_compute_pipeline_state(&pso);
-                    enc.set_buffer(0, Some(&pool[(base + i) % n]), 0);
+                    enc.set_buffer(0, Some(&pool[b]), 0);
                     enc.set_buffer(1, Some(&xb), 0);
                     enc.set_buffer(2, Some(&gbuf), 0);
                     enc.set_buffer(3, Some(&sbuf), 0);
@@ -809,18 +845,48 @@ fn main() -> Result<()> {
                 cmd.wait_until_completed();
                 t.elapsed().as_secs_f64()
             };
+            // Round 57: the order the pool is walked in. Sequential is every arm
+            // this bench has ever run - command buffer k reads buffers 8k..8k+7,
+            // so consecutive command buffers touch adjacent 43.8 MB regions. The
+            // engine draws 8 routed experts out of 7,234 pairs scattered over
+            // 69 GB, and the warm-up token that saw only a 3.8 GB tier ran the
+            // same kernel 3.9x faster. INK_ORDER=rand draws the eight indices
+            // per command buffer instead of taking the next window.
+            let mut draw = |n: usize| -> usize {
+                rng = rng
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                ((rng >> 33) as usize) % n
+            };
+            let mut walk = |n: usize, seq_at: &mut usize, random: bool| -> Vec<usize> {
+                if random {
+                    (0..SEL).map(|_| draw(n)).collect()
+                } else {
+                    let v = (0..SEL).map(|i| (*seq_at + i) % n).collect();
+                    *seq_at += SEL;
+                    v
+                }
+            };
             // Walk the whole pool once before timing, so no arm is timed on a
-            // buffer the host has only just written.
+            // buffer the host has only just written. The pre-walk is always
+            // sequential: it exists to touch every page, not to measure.
+            let mut seq_at = 0usize;
             for _ in 0..(n / SEL).max(1) + 1 {
-                run();
+                let idx = walk(n, &mut seq_at, false);
+                run(&idx);
             }
-            let mut times: Vec<f64> = (0..reps).map(|_| run()).collect();
+            let mut times: Vec<f64> = Vec::with_capacity(reps);
+            for _ in 0..reps {
+                let idx = walk(n, &mut seq_at, random_order);
+                times.push(run(&idx));
+            }
             times.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let med = times[times.len() / 2];
             let out = read_f32(&ob, SEL * rows);
             let mut self_stable = true;
             for _ in 0..4 {
-                run();
+                let idx = walk(n, &mut seq_at, random_order);
+                run(&idx);
                 let again = read_f32(&ob, SEL * rows);
                 let (rel, _, fin) = compare(&out, &again);
                 if !fin || rel > 1e-6 {
@@ -1158,6 +1224,9 @@ fn main() -> Result<()> {
         eprintln!("FAIL: {failures} arm(s) disagreed, were unstable, or were missing");
         std::process::exit(3);
     }
+    // Keep the ballast alive to the last line: it is the experiment, not a
+    // leftover, and the compiler must not be free to drop its pages early.
+    drop(std::hint::black_box(&ballast));
     println!("all arms agree with the shipping kernel");
     Ok(())
 }

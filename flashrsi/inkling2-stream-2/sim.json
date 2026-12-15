@@ -5863,6 +5863,244 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 55 left the engine at 3.9-5.8 GB/s on a 74.9 GB tier while the same kernel reports 35.89-38.30 GB/s offline, and the offline sweep had never allocated more than 1,401 MB, so the campaign's whole kernel-vs-engine comparison rested on a working set three orders of magnitude smaller than the engine's",
+      "attempts": [
+        {
+          "action": "extended round 50's working-set sweep from 1,401 MB to 11.2, 40.0 and 70.0 GB with the same kernel and the same 8 dispatches per timed command buffer, and added an INK_BALLAST_GB anonymous block so the same sweep could be run under the engine's total footprint; ran it twice, 0 GB and 45 GB of ballast, with peak RSS 105.5 GB and free pages down to 56 MB in the second",
+          "rationale": "if a 70 GB working set under a 105 GB footprint fell to the engine's 3.9-5.8 GB/s the campaign would be a capacity campaign and the lever would be residency; if it did not, the remaining candidates are structural and the bench has to be rebuilt around the engine's dispatch order instead of its working-set size",
+          "predicted": {
+            "basis": "no engine code changes; the KPI carries from round 55's 0.486. The round is an instrument round on the bench that produced every 'the kernel can do 36 GB/s' figure the campaign has used since round 45, and round 55 showed that bench has never held more than 1,401 MB while the engine holds 74.9 GB",
+            "claim": "the engine's 3.9-5.8 GB/s is a working-set effect rather than a kernel effect: without ballast every pool up to 70 GB stays at >= 25 GB/s, and with a 45 GB ballast (115 GB total footprint, the engine's regime) the 70 GB arm falls to 3.0-6.0 GB/s while the 5.5-44 MB arms stay above 30",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 the ballast arm's 70 GB point stays >= 20 GB/s - then working-set pressure is not the mechanism, the engine's 3.9-5.8 GB/s is its own structure (24 dispatches per expert command buffer, 8 scattered buffers per draw, a fresh binding per miss), and the next round goes there",
+              "F2 arm A's 70 GB point falls below 15 GB/s - then the knee is the working-set size alone and the round reports where the knee is",
+              "F3 Metal returns a nil buffer for a large pool, or the process is killed - the bench cannot reach the engine's scale",
+              "F4 any arm disagrees numerically or is self-unstable; that arm's timing is void"
+            ],
+            "magnitude": 0.0,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the GB/s column of the working-set sweep in both runs, same kernel expert_matvec_iq2xxs_s8, same SEL=8 dispatches, reps=9",
+              "the agrees rel/cos column and the self-stability check at every N",
+              "peak RSS and minimum free pages sampled every 2 s during the ballast run, and the compressor's physical occupancy from vm_stat"
+            ]
+          },
+          "observed": {
+            "F1": "FIRED - the ballast arm's 70 GB point is 24.14 GB/s against a 20 GB/s threshold. Working-set pressure is not the mechanism, and the engine's 3.9-5.8 GB/s is 4-6x below even the pressured bench",
+            "F2": "did not fire - arm A's 70 GB point is 38.99 GB/s, above the 15 threshold",
+            "F3": "did not fire - no nil buffers, no kill, a 105.5 GB footprint reached on a 128 GB host",
+            "F4": "did not fire in the working-set sweep",
+            "P1": "satisfied - without ballast the 40 GB pool does 59.58 GB/s and the 70 GB pool 38.99, both above the predicted 25",
+            "P2": "refuted - with 45 GB of ballast the 70 GB arm does 24.14 GB/s, not 3.0-6.0. The footprint costs 1.61x, not 6.5-13x",
+            "P3": "satisfied - the ballast run's 5.5 and 43.8 MB points are 37.55 and 37.23 GB/s, statistically the same as arm A's 37.29 and 37.05",
+            "P4": "satisfied - rel 0.000e0 and cos 1.000000000 at all twenty arms, no arm self-unstable: the compression, whatever it did, moved the clock and not the values",
+            "P5": "half - free pages did fall to 3,575 (56 MB) with a 105.5 GB peak RSS, but the compressor never engaged (23,923 pages, 0.37 GB physical) and swap did not move. The 105 GB was absorbed by evicting file-backed pages, not by compressing the pool, so the predicted 40 GB of compressor occupancy did not happen",
+            "confounds": [
+              "the ballast run never forced compression (0.37 GB physical, swap unchanged), so it tested footprint and not compression: round 55's 75.5 GB of compressor occupancy came from a regime this bench cannot reproduce by allocating anonymous memory alone",
+              "arm B's 40 GB point (22.63) is slower than its 70 GB point (24.14), which is not monotone and is the run's own noise floor at the 1.6x scale",
+              "the small arms moved 35.9-38.3 to 37.0-59.8 GB/s between round 50 and now with no code change, so the host's background load sets the absolute rate and only the A/B pair is interpretable"
+            ],
+            "delta": "0.000",
+            "measured": {
+              "arm_A_no_ballast_gb_s": {
+                "11211.4": 59.8,
+                "1401.4": 59.63,
+                "175.2": 49.97,
+                "350.4": 59.15,
+                "40006.2": 59.58,
+                "43.8": 37.05,
+                "5.5": 37.29,
+                "700.7": 49.71,
+                "70005.4": 38.99,
+                "87.6": 36.7
+              },
+              "arm_B_45gb_ballast_gb_s": {
+                "11211.4": 59.83,
+                "1401.4": 58.8,
+                "175.2": 36.31,
+                "350.4": 37.58,
+                "40006.2": 22.63,
+                "43.8": 37.23,
+                "5.5": 37.55,
+                "700.7": 42.65,
+                "70005.4": 24.14,
+                "87.6": 37.43
+              },
+              "arm_B_pressure": {
+                "compressor_pages_occupied": 23923,
+                "compressor_physical_gb": 0.37,
+                "min_free_mb": 56,
+                "min_free_pages": 3575,
+                "peak_rss_gb": 105.5,
+                "swap_before_and_after_mb": 25841
+              },
+              "exit_code": 3,
+              "exit_code_note": "the binary's rc is from the round-trip sweep's own pre-existing F4 spread test (a sample spread exceeded 25%), not from a disagreement: the working-set sweep is clean in both runs",
+              "footprint_ratio_at_70gb": {
+                "A": 38.99,
+                "B": 24.14,
+                "ratio": 1.61
+              },
+              "host_note": "this run's small arms are 49.97-59.83 GB/s against round 50's 35.82-38.30, because the 9.4 GB Xcode ld that was resident then is gone; cross-round absolute rates are not comparable, only within-run A/B pairs are",
+              "instrument": "round 50's working-set sweep extended from 1,401 MB to 70,005 MB, same kernel expert_matvec_iq2xxs_s8, same SEL=8 dispatches per timed command buffer, reps=9, run twice with the only difference being INK_BALLAST_GB",
+              "numerics": "every arm in both runs agrees rel 0.000e0 cos 1.000000000, no arm self-unstable"
+            },
+            "mechanism": "the missing factor is not how large the working set is, and it is not the compressor. It has to be how the working set is used: the bench walks its pool sequentially, advancing SEL buffers per command buffer, so consecutive command buffers touch adjacent 43.8 MB regions; the engine draws 8 routed experts out of 7,234 pairs, scattered over 69 GB, with a reuse distance of about 19 tokens. Same kernel, same 8 dispatches, same bytes per dispatch - different order, and the next round's arm is exactly that",
+            "metric": "served_decode_tok_s",
+            "value": 0.486,
+            "verdict": "no-effect",
+            "verdict_note": "an instrument round that returned a negative: the 70 GB working set costs 1.61x, and the engine is 4-6x below that. The bench has now been taken to the engine's scale and still does not reproduce the engine, which retires 'the bench was measuring a cached working set' as the explanation for the gap the campaign has carried since round 45"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 56
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
+    },
+    {
+      "root_cause": "round 56 took the bench to a 70 GB pool under a 105.5 GB footprint and the rate only fell 1.61x, so the last purely spatial difference between the bench and the engine was the order the working set is walked in: every arm reads adjacent 43.8 MB windows, while the engine's router draws 8 experts out of 7,234 pairs scattered over 69 GB, and the engine's own warm-up token at a 3.8 GB tier ran the same kernel 3.9x faster than at 74.9 GB",
+      "attempts": [
+        {
+          "action": "added INK_ORDER=rand to the working-set sweep, drawing the eight buffer indices per command buffer from an LCG instead of taking the next window, added N=694 (3.80 GB) as the exact counterpart of the engine's warm-up tier, kept the pre-walk sequential, and ran seq rand rand seq back to back at reps=9",
+          "rationale": "if a random walk over a 70 GB pool reproduced 3.9-5.8 GB/s the campaign would know the gap is address order and could go after a kernel that tolerates a random working set; if it did not, the remaining candidates are the engine's 16-dispatch command buffer and its 84% non-resident tier, and the bench has to be rebuilt around one of those",
+          "predicted": {
+            "basis": "no engine code changes; the KPI carries at 0.486. The round varies the one thing every arm of this bench has held fixed: the order the pool is walked in. Sequential means command buffer k reads buffers 8k..8k+7, so consecutive command buffers touch adjacent 43.8 MB regions; the engine draws 8 routed experts out of 7,234 pairs scattered over 69 GB",
+            "claim": "the engine's 4-6x below the pressured bench is address order: random over 3.80 GB lands at 10-20 GB/s (the engine's warm-up token at that tier size measured 15.8), random over 40 GB falls to 6-15, and random over 70 GB falls to 3.0-6.0, which is the engine's band",
+            "direction": "flat",
+            "falsifiers": [
+              "F1 random at 70 GB stays >= 15 GB/s - access order is not the mechanism either, and what is left is the engine's dispatch structure (16 dispatches per expert command buffer at 4.77 MB each, against this bench's 8 at 5.47)",
+              "F2 random at 70 GB falls below 2 GB/s - the bench overshoots and the mechanism is a mixture",
+              "F3 Metal returns a nil buffer, or the process is killed",
+              "F4 any arm disagrees numerically or is self-unstable"
+            ],
+            "magnitude": 0.0,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the N=694, N=7308 and N=12788 rows of the working-set sweep in four runs, two per order, alternating",
+              "the agrees rel/cos column and the self-stability check at every N",
+              "the engine's own 4.830 ms per command buffer at a 3.8 GB tier, which is the anchor the 3.80 GB arm was added for"
+            ]
+          },
+          "observed": {
+            "F1": "FIRED - random at 70 GB is 17.16 and 28.02, above the 15 threshold. Access order is not the 4-6x either",
+            "F2": "did not fire",
+            "F3": "did not fire",
+            "F4": "did not fire",
+            "P1": "refuted - random over 3.80 GB does 58.92 and 52.35 GB/s, not 10-20. The engine's 15.8 GB/s at the same tier size is not an order effect",
+            "P2": "refuted - random over 40 GB does 33.20 and 60.46 GB/s, not 6-15",
+            "P3": "refuted - random over 70 GB does 17.16 and 28.02 GB/s, not 3.0-6.0",
+            "P4": "satisfied - at 43.8 MB the two orders are 37.22 and 36.74, 1.01x",
+            "P5": "satisfied - every arm agrees at rel 0.000e0 cos 1.000000000",
+            "confounds": [
+              "the same binary, same N, produced 17.16 and 28.02 GB/s for random and 27.83 and 40.18 for sequential in consecutive runs, so the large arms are not reproducible at the 1.5x level and only within-run pairs are interpretable",
+              "each run re-allocates 70 GB of buffers, so the physical placement of the pool differs run to run, which is itself a candidate for the spread",
+              "the 3.8 GB and 43.8 MB arms are stable across all four runs (52.35-60.25 and 36.74-37.64), so the instability is confined to the two largest arms"
+            ],
+            "delta": "0.000",
+            "measured": {
+              "exit_code": 3,
+              "exit_code_note": "again the round-trip sweep's pre-existing F4 spread test, not a disagreement; the working-set sweep is clean in all four runs",
+              "gb_s_by_run": {
+                "rand_1": {
+                  "3.8": 58.92,
+                  "40.0": 33.2,
+                  "70.0": 17.16
+                },
+                "rand_2": {
+                  "3.8": 52.35,
+                  "40.0": 60.46,
+                  "70.0": 28.02
+                },
+                "seq_1": {
+                  "3.8": 60.25,
+                  "40.0": 34.43,
+                  "70.0": 27.83
+                },
+                "seq_2": {
+                  "3.8": 60.0,
+                  "40.0": 59.38,
+                  "70.0": 40.18
+                }
+              },
+              "instrument": "INK_ORDER=rand draws each command buffer's eight buffer indices from an LCG over the pool instead of taking the next window; the pre-walk stays sequential; N=694 (3.80 GB) added as the counterpart of the engine's warm-up tier; four runs, two per order, alternating seq rand rand seq, reps=9",
+              "numerics": "rel 0.000e0, cos 1.000000000 at every arm of every run, no arm self-unstable",
+              "order_effect_at_70gb": {
+                "rand": [
+                  17.16,
+                  28.02
+                ],
+                "ratio_seq_over_rand": [
+                  1.62,
+                  1.43
+                ],
+                "seq": [
+                  27.83,
+                  40.18
+                ]
+              },
+              "rand_1_full": {
+                "11211.4": 58.83,
+                "1401.4": 59.05,
+                "175.2": 60.06,
+                "350.4": 61.18,
+                "3799.2": 58.92,
+                "40006.2": 33.2,
+                "43.8": 36.74,
+                "5.5": 36.94,
+                "700.7": 58.91,
+                "70005.4": 17.16,
+                "87.6": 42.13
+              },
+              "run_to_run_spread_at_70gb": {
+                "max_over_min": 2.34,
+                "rand": [
+                  17.16,
+                  28.02
+                ],
+                "seq": [
+                  27.83,
+                  40.18
+                ]
+              },
+              "seq_1_full": {
+                "11211.4": 34.16,
+                "1401.4": 60.15,
+                "175.2": 36.34,
+                "350.4": 36.29,
+                "3799.2": 60.25,
+                "40006.2": 34.43,
+                "43.8": 37.22,
+                "5.5": 37.64,
+                "700.7": 50.74,
+                "70005.4": 27.83,
+                "87.6": 36.75
+              }
+            },
+            "mechanism": "the remaining differences between this bench and the engine are structural, not spatial: the engine puts 16 dispatches in one command buffer at 4.77 MB each where the bench puts 8 at 5.47 MB, the engine binds a different buffer per dispatch and a fresh destination per dispatch, and the engine's tier is 84% non-resident where this bench's pool is resident (the ballast run in round 56 reached 105.5 GB RSS with 56 MB free and still compressed only 0.37 GB). The next round forces the compressor instead of merely filling RAM",
+            "metric": "served_decode_tok_s",
+            "value": 0.486,
+            "verdict": "inconclusive",
+            "verdict_note": "the hypothesis is not supported and the instrument cannot resolve the effect it was built for, so the round records inconclusive rather than a refutation: what it does establish is that the bench at the engine's size, footprint and order still runs 3-7x faster than the engine, which leaves the engine's own dispatch structure and its 84% non-resident tier as the only untested differences",
+            "why_inconclusive": "the effect the round was built to measure (1.43-1.62x at 70 GB) is smaller than the instrument's own run-to-run spread at the same N (2.34x: 17.16 to 40.18). The one thing that is not ambiguous is the negative: no arm, in either order, at any size from 5.5 MB to 70 GB, in any of the four runs, reached the engine's 3.9-5.8 GB/s. The bench has now been given the engine's working-set size, footprint and access order and still does 17-60 GB/s"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 57
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
