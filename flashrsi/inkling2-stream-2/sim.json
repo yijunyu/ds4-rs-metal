@@ -6101,6 +6101,115 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 55 reported 15.7% of sampled tier pages OS-resident and the campaign read it as the tier being 84% compressed - but the sample is taken from raw_expert(), the model file's mmap'd slice, before the pin-tier lookup, so the tier's own residency had never been measured; the tier is a 74.5 GB anonymous Metal allocation, which is precisely the memory macOS compresses, and the expert encoder ran 13.197-19.694 ms per command buffer on it against 4.830 ms on the 3.8 GB tier of the warm-up token",
+      "attempts": [
+        {
+          "action": "added a mincore probe on each pin-tier hit that accumulates tier-page residency separately for wired and unwired entries, and INKLING_WIRE_GB which mlock()s each entry's two Metal buffers as the tier is materialised; ran the frozen reader unchanged at --runs 3 with round 55's environment plus INKLING_WIRE_GB=60, so 60 of the 74.5 GB was wired and the remaining 14.9 GB was the control inside the same run",
+          "rationale": "if the tier is compressed, the two halves of one run must diverge - wired at 100% resident and fast, unwired at tens of percent and slow - and no cross-round comparison is then needed to attribute the effect; if both come back resident, the remaining candidate is the engine's dispatch structure and the round says so",
+          "predicted": {
+            "basis": "round 55's mechanism claim - the tier is 84% compressed - was never measured: the residency sample in inkling2_session.rs reads raw_expert(), the model file's mmap'd slice, before the pin-tier lookup. The tier is a 74.5 GB anonymous Metal allocation, which is exactly what macOS compresses. A pre-test at 01:26Z wired 60 GB anonymous in 3.66 s (rc 0, 100% resident by mincore), so mlock is available at this size",
+            "claim": "the tier's own anonymous pages are compressed, and that is what the expert encoder pays: unwired entries are 20-60% OS-resident, wired entries >= 95%, and wiring 60 of the 74.5 GB drops the expert encoder from 13.197-19.694 ms per command buffer to <= 8.0, taking the per-token step median to 1,250-1,800 ms and the KPI to 0.55-0.80",
+            "direction": "up",
+            "falsifiers": [
+              "F1 unwired tier entries come back >= 90% resident - the tier is not compressed, the 15.7% was only ever about file pages, and the expert row's 4-6x is the engine's own dispatch structure (16 dispatches per expert command buffer at 4.77 MB each)",
+              "F2 wired >= 95% resident and the expert row stays >= 12 ms - residency is not what sets the rate",
+              "F3 mlock fails for most of the budget (wired < 20 GB, failures climbing) - the lever is unavailable on this host",
+              "F4 the reader exits non-zero, the server is killed, or the run does not finish inside the lease"
+            ],
+            "magnitude": 0.55,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the tier line of INKLING_EXPERT_STATS: wired and unwired pages sampled with mincore at draw time, and the mlock failure count",
+              "the expert encoder row of INKLING_SITE_STATS=decode, against round 55's 13.197/19.694/14.564 ms on the same reader and environment",
+              "the frozen reader's median step over three 128-token runs",
+              "vm_stat: the compressor's stored and physical pages, sampled every 15 s"
+            ]
+          },
+          "observed": {
+            "F1": "did not fire - unwired entries are 16.3-35.1% resident, not >= 90",
+            "F2": "did not fire - wired pages are 100% resident and the expert row fell to 4.317-5.105 ms",
+            "F3": "did not fire - 60.0 of 60.0 GB wired, zero failures",
+            "F4": "did not fire - exit 0, all three runs completed inside the lease",
+            "P1": "satisfied in direction, one run below the band - unwired tier entries came back 16.3% (run 1), 32.5% (run 2) and 35.1% (run 3) resident against a predicted 20-60%; run 1 is 3.7 points under, runs 2-3 are inside. The qualitative claim - the tier's own anonymous pages are compressed, and that is what round 55 mistook for a file-page figure - holds",
+            "P2": "satisfied - 60.0 of 60.0 GB wired with 0 mlock failures, and 100.0% of 55,632 / 122,736 / 189,840 sampled wired pages resident in the three runs",
+            "P3": "satisfied and exceeded - 5.105, 4.760 and 4.317 ms per expert command buffer against a predicted ceiling of 8.0 and round 55's 13.197-19.694. The fully resident 3.8 GB tier's anchor was 4.830 ms, so the encoder is now AT the resident rate",
+            "P4": "exceeded - median step 1,135.03 ms = 0.881 tok/s against a predicted 1,250-1,800 ms and 0.55-0.80 tok/s. Runs 2 and 3 are 1,135.03 and 970.32 ms; only run 1, which builds the tier and reads 74 GB of slices, is slow at 4,033.5 ms",
+            "P5": "partially witnessed - the reader exited 0 and generated 128 tokens in each run; the change is two VM calls (mlock, mincore) that cannot touch the data path, but the 16-token frame equality was NOT re-run this round, so numeric identity is argued from the change's nature, not measured",
+            "confounds": [
+              "run 1 is not comparable to runs 2-3: it builds the tier, performs 7,146 slice reads (58.9 GB in round 55's run 1) and carries cold-start dense rows (q6_matvec 101.302 ms vs 19.512 warm), so the median is set by run 2",
+              "the comparison is across rounds, against round 55's same reader and environment (2,058.42 / 1,648 / 1,391 ms); this round's runs 2-3 are 1,135 / 970, i.e. 1.45x and 1.43x. Only the pair is interpretable, not the absolute rate",
+              "wiring changes the host's global memory regime (compressor emptied, 67 GB wired), so the result is an attribution to residency as a class, not a per-kernel measurement; the expert row is the direct witness",
+              "the parallel session shares this worktree and host; no other GPU measurement ran during the reader, but host load was not controlled"
+            ],
+            "delta": "+0.395",
+            "measured": {
+              "compressor_stored_pages": {
+                "round55": 2015173,
+                "round58": 3775
+              },
+              "exit_code": 0,
+              "expert_encoder_ms_per_cmdbuf": {
+                "round55": [
+                  13.197,
+                  19.694,
+                  14.564
+                ],
+                "round55_3_8gb_tier": 4.83,
+                "round58_run1": 5.105,
+                "round58_run2": 4.76,
+                "round58_run3": 4.317
+              },
+              "instrument": "the frozen KPI reader unchanged, --runs 3, round 55's environment (INKLING_EXPERT_PIN_GB=80 INKLING_EXPERT_CACHE=0 INKLING_SITE_STATS=decode INKLING_EXPERT_STATS=1) plus INKLING_WIRE_GB=60; the only code change is mincore probing of the tier's own buffers at draw time and mlock of each entry as it is materialised",
+              "kpi_prev": 0.486,
+              "median_step_ms": 1135.03,
+              "mlock_failures": 0,
+              "run2_cb_wait_s": 110.0,
+              "run2_host_side_ms_per_token": 276,
+              "run3_cb_wait_s": 96.5,
+              "step_p50_ms": {
+                "run1": 3806,
+                "run2": 1073,
+                "run3": 907
+              },
+              "steps_ms": [
+                4033.5,
+                1135.03,
+                970.32
+              ],
+              "steps_without_wiring_same_reader_round55": {
+                "median": 2058.42,
+                "run1": 4842.21,
+                "run2": 2058.42,
+                "run3": 1779.83
+              },
+              "tier_bytes_gb": 74.9,
+              "tier_residency_percent": {
+                "unwired_run1": 16.3,
+                "unwired_run2": 32.5,
+                "unwired_run3": 35.1,
+                "wired": 100.0
+              },
+              "wire_budget_gb": 60.0,
+              "wired_bytes_gb": 60.0
+            },
+            "mechanism": "the pin tier is a 74.5 GB anonymous Metal allocation, and macOS compressed it: with 60 GB wired the compressor's stored pages fall from 2,015,173 (round 55) to 3,775, i.e. it loses its only large customer. The expert encoder's 4-6x penalty was the decompression of a compressed page inside the command buffer's wait, as the 3.8 GB-tier anchor (4.830 ms) predicted. What is left is a new gap: the encoder now moves 76.31 MB per command buffer in 4.760 ms = 16.0 GB/s, while the bench does 37-60 GB/s on the same kernel with everything resident",
+            "metric": "served_decode_tok_s",
+            "value": 0.881,
+            "verdict": "improved",
+            "verdict_note": "the first lever since round 40 to move the KPI: 0.486 -> 0.881, +81%, with the mechanism measured rather than inferred. It also retires the campaign's own misreading - round 55's 15.7% was the model file, not the tier - and leaves a precise new target: the encoder is now resident at 16.0 GB/s where the same kernel does 37-60"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 58
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }

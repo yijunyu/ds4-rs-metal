@@ -1667,6 +1667,9 @@ where
         let advises = session.expert_prefetch_calls();
         let evictions = session.expert_evictions();
         let (pin_bytes, pin_budget) = session.expert_pin_stats();
+        // Round 58: the tier's OWN residency, as opposed to the model-file pages
+        // sampled before the cache lookup.
+        let (wire_bytes, wire_budget, wire_fails, ws, wr, ls, lr) = session.expert_tier_residency();
         let mut sorted = step_us_samples.clone();
         sorted.sort_unstable();
         let (smin, sp50, smax) = if sorted.is_empty() {
@@ -1675,7 +1678,7 @@ where
             (sorted[0], sorted[sorted.len() / 2], sorted[sorted.len() - 1])
         };
         eprintln!(
-            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages, {} slice reads asked for, {} evictions, {:.1} of {:.1} GB pinned; per-token step min {} p50 {} max {} ms",
+            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages, {} slice reads asked for, {} evictions, {:.1} of {:.1} GB pinned; tier {:.1} of {:.1} GB wired ({} mlock failures), tier pages OS-resident {:.1}% of {} wired and {:.1}% of {} unwired; per-token step min {} p50 {} max {} ms",
             cmds - dc0,
             kernels - dk0,
             secs - ds0,
@@ -1692,6 +1695,13 @@ where
             evictions - de0,
             pin_bytes as f64 / 1e9,
             pin_budget as f64 / 1e9,
+            wire_bytes as f64 / 1e9,
+            wire_budget as f64 / 1e9,
+            wire_fails,
+            if ws > 0 { 100.0 * wr as f64 / ws as f64 } else { 0.0 },
+            ws,
+            if ls > 0 { 100.0 * lr as f64 / ls as f64 } else { 0.0 },
+            ls,
             smin / 1000,
             sp50 / 1000,
             smax / 1000

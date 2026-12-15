@@ -109,7 +109,22 @@ struct Pipeline {
 struct PinTier {
     budget: usize,
     bytes: usize,
-    map: std::collections::HashMap<(usize, usize), (Buffer, Buffer, GgmlType, GgmlType)>,
+    /// Round 58: bytes wired with `mlock`, and the budget for it. The tier is
+    /// anonymous memory, so it is exactly the kind macOS compresses and swaps.
+    /// Round 55 sampled residency of the *model file* pages before the cache
+    /// lookup and reported 15.7%; that number was read as the tier's, and the
+    /// tier's own residency was never measured.
+    wire_budget: usize,
+    wired: usize,
+    wire_fails: usize,
+    /// (pages sampled, pages resident) of wired and unwired tier entries,
+    /// probed at draw time with `mincore`.
+    wired_sampled: usize,
+    wired_resident: usize,
+    loose_sampled: usize,
+    loose_resident: usize,
+    /// Whether each entry is wired, so the draw can be attributed.
+    map: std::collections::HashMap<(usize, usize), (Buffer, Buffer, GgmlType, GgmlType, bool)>,
 }
 
 /// Everything a session needs that does not change per token: the model, the
@@ -594,6 +609,17 @@ impl Inkling2DecodeRunner {
                     .map(|gb| (gb * 1e9) as usize)
                     .unwrap_or(0),
                 bytes: 0,
+                wire_budget: std::env::var("INKLING_WIRE_GB")
+                    .ok()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|gb| (gb * 1e9) as usize)
+                    .unwrap_or(0),
+                wired: 0,
+                wire_fails: 0,
+                wired_sampled: 0,
+                wired_resident: 0,
+                loose_sampled: 0,
+                loose_resident: 0,
                 map: std::collections::HashMap::new(),
             }),
             // Round 44: `decode` additionally clears the table after prefill (see
@@ -1345,6 +1371,22 @@ impl<'r> Inkling2DecodeSession<'r> {
         (tier.bytes, tier.budget)
     }
 
+    /// Round 58: (wired bytes, wire budget, mlock failures, wired pages sampled,
+    /// wired pages resident, loose pages sampled, loose pages resident) of the
+    /// tier's own anonymous buffers.
+    pub fn expert_tier_residency(&self) -> (usize, usize, usize, usize, usize, usize, usize) {
+        let tier = self.runner.pin.borrow();
+        (
+            tier.wired,
+            tier.wire_budget,
+            tier.wire_fails,
+            tier.wired_sampled,
+            tier.wired_resident,
+            tier.loose_sampled,
+            tier.loose_resident,
+        )
+    }
+
     /// Evictions from the expert cache since the session opened.
     pub fn expert_evictions(&self) -> usize {
         self.expert_evictions
@@ -1943,8 +1985,29 @@ impl<'r> Inkling2DecodeSession<'r> {
                 let key = (il, e);
                 let pinned = r.pin.borrow().map.get(&key).cloned();
                 let (gub, dnb, gt, dt) = match pinned {
-                    Some((g, dn, gt, dt)) => {
+                    Some((g, dn, gt, dt, is_wired)) => {
                         self.expert_hits += 1;
+                        // Round 58: what the tier itself costs. An anonymous page
+                        // the compressor has taken must be decompressed before the
+                        // GPU can read it, and that happens inside the command
+                        // buffer's wait, so it looks like a slow kernel.
+                        if self.draws % 8 == 0 {
+                            let (n1, r1) =
+                                sampled_resident_pages(g.contents() as *const u8, g.length() as usize, 6);
+                            let (n2, r2) = sampled_resident_pages(
+                                dn.contents() as *const u8,
+                                dn.length() as usize,
+                                6,
+                            );
+                            let mut tier = r.pin.borrow_mut();
+                            if is_wired {
+                                tier.wired_sampled += n1 + n2;
+                                tier.wired_resident += r1 + r2;
+                            } else {
+                                tier.loose_sampled += n1 + n2;
+                                tier.loose_resident += r1 + r2;
+                            }
+                        }
                         (g, dn, gt, dt)
                     }
                     None => {
@@ -2025,7 +2088,27 @@ impl<'r> Inkling2DecodeSession<'r> {
                                 db.len() as u64,
                                 metal::MTLResourceOptions::StorageModeShared,
                             );
-                            tier.map.insert(key, (pg.clone(), pd.clone(), gt, dt));
+                            // Round 58: wire what the budget allows. `mlock` on
+                            // the two buffers is the only way to make an anonymous
+                            // page unswappable and uncompressible; it is a no-op
+                            // for the data path, so a numeric change would be a
+                            // bug rather than a trade.
+                            let mut is_wired = false;
+                            if tier.wire_budget > 0 && tier.wired + need <= tier.wire_budget {
+                                let a = unsafe {
+                                    libc::mlock(pg.contents(), pg.length() as libc::size_t)
+                                };
+                                let b = unsafe {
+                                    libc::mlock(pd.contents(), pd.length() as libc::size_t)
+                                };
+                                if a == 0 && b == 0 {
+                                    tier.wired += need;
+                                    is_wired = true;
+                                } else {
+                                    tier.wire_fails += 1;
+                                }
+                            }
+                            tier.map.insert(key, (pg.clone(), pd.clone(), gt, dt, is_wired));
                             tier.bytes += need;
                             (pg, pd, gt, dt)
                         } else {
