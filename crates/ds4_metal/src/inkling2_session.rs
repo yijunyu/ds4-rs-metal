@@ -106,6 +106,17 @@ struct Pipeline {
 /// kept for the life of the process. Round 36 put this on the session and it was
 /// rebuilt per HTTP request, paying every copy again; the runner outlives
 /// requests, so this is the only place `INKLING_EXPERT_PIN_GB` can mean "once".
+/// Round 62: a hit has to move its key to the back or the order is FIFO and a
+/// working set that does not fit degenerates to cyclic misses.
+impl PinTier {
+    fn touch(&mut self, key: (usize, usize)) {
+        if let Some(i) = self.order.iter().position(|k| *k == key) {
+            self.order.remove(i);
+            self.order.push_back(key);
+        }
+    }
+}
+
 struct PinTier {
     budget: usize,
     bytes: usize,
@@ -601,7 +612,7 @@ impl Inkling2DecodeRunner {
         let tok_norm = f32t("token_embd_norm.weight")?;
         ensure!(tok_norm.len() == d, "token_embd_norm");
 
-        Ok(Self {
+        let sess = Self {
             window: s.sliding_window as usize,
             max_pos: (s.context_length as usize).min(2048),
             vocab_size: s.vocab_size as usize,
@@ -703,7 +714,56 @@ impl Inkling2DecodeRunner {
                 .and_then(|v| v.parse::<usize>().ok())
                 .filter(|v| *v >= 1 && *v <= 64)
                 .unwrap_or(1),
-        })
+        };
+        if std::env::var("INKLING_BATCH_SELFTEST").ok().as_deref() == Some("1") {
+            sess.batch_selftest();
+        }
+        Ok(sess)
+    }
+
+    /// Round 62: three independent kernels share one command encoder. That is
+    /// the one thing this round changes about how the GPU is driven, so it is
+    /// checked before the prefill rather than after: the same three dispatches,
+    /// once as three encoders and once inside one, on fixed data. A wrong
+    /// encoder sharing shows up as a relative error near 1, not near 1e-7.
+    fn batch_selftest(&self) {
+        let d = 256usize;
+        let mk = |seed: u64| -> Vec<f32> {
+            let mut z = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (0..d)
+                .map(|_| {
+                    z = z.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    ((z >> 33) as f32 / (1u32 << 31) as f32) - 0.5
+                })
+                .collect()
+        };
+        let (x1, x2, x3) = (mk(1), mk(2), mk(3));
+        let (w1, w2, w3) = (mk(4), mk(5), mk(6));
+        let serial = [
+            self.norm(&w1, &x1),
+            self.norm(&w2, &x2),
+            self.norm(&w3, &x3),
+        ];
+        let batched = self.norm3([&w1, &w2, &w3], [&x1, &x2, &x3]);
+        let mut worst = 0.0f64;
+        for i in 0..3 {
+            for k in 0..d {
+                let a = serial[i][k];
+                let b = batched[i][k];
+                let rel = ((a - b).abs() as f64) / (a.abs().max(1e-6) as f64);
+                if rel > worst {
+                    worst = rel;
+                }
+            }
+        }
+        eprintln!(
+            "ds4-server: batch selftest - 3 rms norms: one encoder vs three, worst relative {:.3e}",
+            worst
+        );
+        assert!(
+            worst < 1e-6,
+            "round 62 batch selftest: one encoder does not reproduce three ({worst:.3e})"
+        );
     }
 
     /// (waits, seconds) accumulated over every dispatched command buffer.
@@ -780,7 +840,11 @@ impl Inkling2DecodeRunner {
             if tier.budget == 0 {
                 return None;
             }
-            while tier.bytes + need > tier.budget {
+            // Round 62: eviction is OFF unless the prefill is asked for. Round
+            // 61 turned it on unconditionally and the tier, whose working set
+            // fits only because admission refuses, degenerated into a cyclic
+            // miss cache: 3,998 -> 15,396 -> 28,894 evictions over three runs.
+            while tier.prefill_budget > 0 && tier.bytes + need > tier.budget {
                 match tier.order.pop_front() {
                     Some(old) => {
                         if let Some((pg, pd, _, _, wired)) = tier.map.remove(&old) {
@@ -880,6 +944,187 @@ impl Inkling2DecodeRunner {
         let e = m.entry(key).or_insert((0, 0.0));
         e.0 += 1;
         e.1 += dt;
+    }
+
+    /// Round 62: encode one dispatch into an encoder the caller owns, without
+    /// committing it, so several independent kernels can share one command
+    /// buffer and the host pays one commit-to-wait latency instead of one each.
+    fn encode_into(
+        &self,
+        enc: &metal::ComputeCommandEncoderRef,
+        pso: &ComputePipelineState,
+        setup: &dyn Fn(&metal::ComputeCommandEncoderRef),
+        groups: usize,
+        tg: usize,
+    ) {
+        enc.set_compute_pipeline_state(pso);
+        setup(enc);
+        enc.dispatch_thread_groups(
+            metal::MTLSize::new(groups as u64, 1, 1),
+            metal::MTLSize::new(tg as u64, 1, 1),
+        );
+        self.kernels.set(self.kernels.get() + 1);
+    }
+
+    /// Round 62: one command buffer, one commit, one wait, whatever `f`
+    /// encodes. The wait is charged to `label_pso` in the site table, so a
+    /// batched row reads as 1/N the buffers carrying N dispatches each.
+    fn run_batch(
+        &self,
+        label_pso: &ComputePipelineState,
+        f: impl FnOnce(&metal::ComputeCommandEncoderRef),
+    ) -> f64 {
+        let cmd = self.queue.new_command_buffer();
+        let enc = cmd.new_compute_command_encoder();
+        f(enc);
+        enc.end_encoding();
+        let t0 = std::time::Instant::now();
+        cmd.commit();
+        cmd.wait_until_completed();
+        let dt = t0.elapsed().as_secs_f64();
+        self.dispatch_s.set(self.dispatch_s.get() + dt);
+        self.dispatches.set(self.dispatches.get() + 1);
+        self.record_site(label_pso, dt);
+        dt
+    }
+
+    /// Three independent row norms in one command buffer. They are the same
+    /// kernel on three slices of one activation, so nothing orders them.
+    fn norm3(&self, w: [&[f32]; 3], x: [&[f32]; 3]) -> [Vec<f32>; 3] {
+        let d = x[0].len();
+        let xb: Vec<Buffer> = x.iter().map(|v| self.act_buf(v)).collect();
+        let wb: Vec<Buffer> = w.iter().map(|v| self.wbuf(v)).collect();
+        let ob: Vec<Buffer> = (0..3).map(|_| self.new_f32(d)).collect();
+        let eps = self.model.shape().rms_eps;
+        self.run_batch(&self.pso.rms, |enc| {
+            for i in 0..3 {
+                self.encode_into(
+                    enc,
+                    &self.pso.rms,
+                    &|e| {
+                        e.set_buffer(0, Some(&xb[i]), 0);
+                        e.set_buffer(1, Some(&wb[i]), 0);
+                        e.set_buffer(2, Some(&ob[i]), 0);
+                        e.set_bytes(3, 4, &(d as u32) as *const u32 as *const _);
+                        e.set_bytes(4, 4, &eps as *const f32 as *const _);
+                    },
+                    1,
+                    256,
+                );
+            }
+        });
+        [
+            self.read(&ob[0], d),
+            self.read(&ob[1], d),
+            self.read(&ob[2], d),
+        ]
+    }
+
+    /// The attention block's four projections - q, k, v and the relative
+    /// position projection - in one command buffer. Each is one dispatch on a
+    /// distinct weight and output, so nothing orders them.
+    fn project4(&self, w: [&SessionProj; 4], xs: [&[f32]; 4]) -> [Vec<f32>; 4] {
+        let xb: Vec<Buffer> = xs.iter().map(|x| self.act_buf(x)).collect();
+        let ob: Vec<Buffer> = w.iter().map(|p| self.new_f32(p.rows)).collect();
+        let lp = if self.dense_split {
+            if w[0].q6 {
+                &self.pso.q6x8
+            } else {
+                &self.pso.q8x8
+            }
+        } else if w[0].q6 {
+            &self.pso.q6
+        } else {
+            &self.pso.q8
+        };
+        self.run_batch(lp, |enc| {
+            for i in 0..4 {
+                let p = w[i];
+                let pso = if self.dense_split {
+                    if p.q6 {
+                        &self.pso.q6x8
+                    } else {
+                        &self.pso.q8x8
+                    }
+                } else if p.q6 {
+                    &self.pso.q6
+                } else {
+                    &self.pso.q8
+                };
+                let threads = if self.dense_split { p.rows * 8 } else { p.rows };
+                self.encode_into(
+                    enc,
+                    pso,
+                    &|e| {
+                        e.set_buffer(0, Some(&p.buf), 0);
+                        e.set_buffer(1, Some(&xb[i]), 0);
+                        e.set_buffer(2, Some(&ob[i]), 0);
+                        e.set_bytes(3, 4, &(p.rows as u32) as *const u32 as *const _);
+                        e.set_bytes(4, 4, &p.bpr as *const u32 as *const _);
+                    },
+                    (threads + 255) / 256,
+                    256,
+                );
+            }
+        });
+        [
+            self.read(&ob[0], w[0].rows),
+            self.read(&ob[1], w[1].rows),
+            self.read(&ob[2], w[2].rows),
+            self.read(&ob[3], w[3].rows),
+        ]
+    }
+
+    /// The three attention clips - q, k and the relative bias - in one command
+    /// buffer. `cached` selects the memoised upload for a layer weight and a
+    /// fresh one for a per-token vector, because the cache is keyed by the
+    /// slice's address.
+    fn clip3(
+        &self,
+        x: [&[f32]; 3],
+        sw: [&[f32]; 3],
+        cached: [bool; 3],
+        rows: [usize; 3],
+        rowlen: [usize; 3],
+        thr: [f32; 3],
+    ) -> [Vec<f32>; 3] {
+        let xb: Vec<Buffer> = x.iter().map(|v| self.act_buf(v)).collect();
+        let sb: Vec<Buffer> = (0..3)
+            .map(|i| {
+                if cached[i] {
+                    self.wbuf(sw[i])
+                } else {
+                    self.act_buf(sw[i])
+                }
+            })
+            .collect();
+        let ob: Vec<Buffer> = (0..3).map(|i| self.new_f32(rows[i] * rowlen[i])).collect();
+        self.run_batch(&self.pso.clip, |enc| {
+            for i in 0..3 {
+                let (r, rl) = (rows[i], rowlen[i]);
+                let t = thr[i];
+                self.encode_into(
+                    enc,
+                    &self.pso.clip,
+                    &|e| {
+                        e.set_buffer(0, Some(&xb[i]), 0);
+                        e.set_buffer(1, Some(&sb[i]), 0);
+                        e.set_buffer(2, Some(&ob[i]), 0);
+                        e.set_bytes(3, 4, &1u32 as *const u32 as *const _);
+                        e.set_bytes(4, 4, &(r as u32) as *const u32 as *const _);
+                        e.set_bytes(5, 4, &(rl as u32) as *const u32 as *const _);
+                        e.set_bytes(6, 4, &t as *const f32 as *const _);
+                    },
+                    r,
+                    256,
+                );
+            }
+        });
+        [
+            self.read(&ob[0], rows[0] * rowlen[0]),
+            self.read(&ob[1], rows[1] * rowlen[1]),
+            self.read(&ob[2], rows[2] * rowlen[2]),
+        ]
     }
 
     /// Round 44: clear every per-kernel row. A prefill is 1,343,892 dispatches
@@ -2069,18 +2314,27 @@ impl<'r> Inkling2DecodeSession<'r> {
                 }
             };
             if global {
-                in_q = r.norm(w.q_inp.as_ref().unwrap(), &in_q);
-                in_k = r.norm(w.k_inp.as_ref().unwrap(), &in_k);
-                in_v = r.norm(w.v_inp.as_ref().unwrap(), &in_v);
+                // Round 62: the three input norms are independent, so they share
+                // one command buffer and one commit-to-wait.
+                let [a, b, c] = r.norm3(
+                    [
+                        w.q_inp.as_ref().unwrap(),
+                        w.k_inp.as_ref().unwrap(),
+                        w.v_inp.as_ref().unwrap(),
+                    ],
+                    [&in_q, &in_k, &in_v],
+                );
+                in_q = a;
+                in_k = b;
+                in_v = c;
             } else {
                 in_q = r.norm(w.attn_norm.as_ref().unwrap(), &in_q);
                 in_k = in_q.clone();
                 in_v = in_q.clone();
             }
-            let q0 = r.project(&w.q, &in_q);
-            let k0 = r.project(&w.k, &in_k);
-            let v0 = r.project(&w.v, &in_v);
-            let rel0 = r.project(&w.rel, &in_q);
+            // Round 62: four independent projections, one command buffer.
+            let [q0, k0, v0, rel0] =
+                r.project4([&w.q, &w.k, &w.v, &w.rel], [&in_q, &in_k, &in_v, &in_q]);
             let (kdyn, vdyn) = if global {
                 (
                     Some(r.densify(w.kproj.as_ref().unwrap(), (s.shortconv_kernel as usize) * n_kv, d, &in_k)),
@@ -2100,11 +2354,22 @@ impl<'r> Inkling2DecodeSession<'r> {
             if st.v_hist.len() > kk - 1 {
                 st.v_hist.remove(0);
             }
-            let qcl = r.clip(&q0, &w.q_clip, n_head, hd, s.qk_clip_threshold);
             let ones = vec![1.0f32; dkv];
-            let kcl = r.clip(&k, &ones, n_kv, hd, s.qk_clip_threshold);
+            // Round 62: the three clips are independent, so they share one
+            // command buffer. `ones` is a per-token vector, never memoised.
+            let [qcl, kcl, rcl] = r.clip3(
+                [&q0, &k, &rel0],
+                [&w.q_clip, &ones, &w.rel_clip],
+                [true, false, true],
+                [n_head, n_kv, n_head],
+                [hd, hd, s.d_rel as usize],
+                [
+                    s.qk_clip_threshold,
+                    s.qk_clip_threshold,
+                    s.rel_clip_threshold,
+                ],
+            );
             let vn = r.vnorm(&v);
-            let rcl = r.clip(&rel0, &w.rel_clip, n_head, s.d_rel as usize, s.rel_clip_threshold);
             let mut q = qcl;
             let mut rel = rcl;
             if global {
@@ -2197,7 +2462,19 @@ impl<'r> Inkling2DecodeSession<'r> {
                     self.res_pages_resident += r1 + r2;
                 }
                 let key = (il, e);
-                let pinned = r.pin.borrow().map.get(&key).cloned();
+                // Round 62: a hit touches the order, so eviction is LRU.
+                // Round 62: a hit touches the order only when eviction can run,
+                // so the default path costs nothing; a scan of an 8,000-entry
+                // deque on every hit would be 2.7 M comparisons per token.
+                let pinned = if r.pin.borrow().map.contains_key(&key) {
+                    let v = r.pin.borrow().map.get(&key).cloned();
+                    if r.pin.borrow().prefill_budget > 0 {
+                        r.pin.borrow_mut().touch(key);
+                    }
+                    v
+                } else {
+                    None
+                };
                 let (gub, dnb, gt, dt) = match pinned {
                     Some((g, dn, gt, dt, is_wired)) => {
                         self.expert_hits += 1;
