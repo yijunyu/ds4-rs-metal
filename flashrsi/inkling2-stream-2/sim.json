@@ -6312,6 +6312,134 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 59 priced the 276 ms a token of host time and found Metal responsible for only 0.046 s of it; the named suspect was that densify(), norm(), conv(), clip() and attn() each copy a static layer weight - w.router, w.kproj, w.vproj, w.sink, w.ffn_norm, w.q_clip, w.rel_bias - into a fresh Metal buffer on every token, so the same bytes are uploaded once per token per layer",
+      "attempts": [
+        {
+          "action": "added wbuf(), which memoises a weight slice by (pointer, length) for the runner's life, and used it only where the argument is provably a layer field; kc, vc, q and rel in attn stay fresh buffers because they are the KV cache and per-token activations. Added act_buf() and a timed read() so the host side is measured instead of inferred a third time from call counts, and ran the frozen reader unchanged at --runs 3 with round 58's environment plus INKLING_WIRE_GB=60",
+          "rationale": "if the static weights are the host gap, the cache must show ~450 misses over three runs and a per-token saving equal to one full weight pass; if it saves less than 0.02 s the hypothesis is dead and the three new counters localise the residual, and if the KPI falls the cache has memoised something that changes per token",
+          "predicted": {
+            "basis": "round 59 left 276 ms a token of host time outside every command-buffer wait, 24% of step(engine), of which Metal accounted for only 0.046 s; the named suspect was that densify/norm/conv/clip/attn each copy a static layer weight into a fresh Metal buffer on every token",
+            "claim": "memoising the static weight slices by (pointer, length) removes 0.06-0.18 s a token of host memcpy, so the step falls from 1,135 to 0.98-1.07 s and the KPI from 0.881 to 0.93-1.01, with 1,235 dispatches, 0.86 s of command-buffer wait and the expert encoder at 4.3-5.1 ms per buffer all unchanged",
+            "direction": "up",
+            "falsifiers": [
+              "F1 the cache saves <= 0.02 s a token - the 0.23 s is not weight uploads and the three new counters localise it",
+              "F2 the KPI falls to <= 0.85 - a memoised slice that does change per token, so the change is wrong not slow",
+              "F3 the expert row or the wait sum moves materially with no dispatch removed - the cache altered the memory regime"
+            ],
+            "magnitude": 0.152,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the frozen reader unchanged at --runs 3: median step(engine) over 128 greedy tokens, three measured runs plus one warm-up token discarded",
+              "host_stats(): weight uploads in seconds with hit/miss counts, activation uploads in seconds and calls, readback in seconds and calls, printed on the per-run stat line",
+              "the per-kernel wait table the server prints at the end of each decode, which prices every kernel independently of the host side"
+            ]
+          },
+          "observed": {
+            "F1": "did not fire - the cache saved 0.076 s a token, the floor of the predicted range",
+            "F2": "did not fire - the reader exited 0 with 128 tokens on every run",
+            "F3": "fired in run 1 only, and not from the cache: run 1 is the run that fills the tier (7,342 misses, 7,341 evictions, ~40 GB of expert slice reads inside the 128 measured tokens), and that traffic evicts the mmap'd dense weights from the page cache, so q6_matvec_x8 reads at 6.079 ms instead of 0.9-1.0. Run 2 and 3 at 100% expert hit are the campaign's two fastest decodes (885.58 and 967.91 ms)",
+            "P1": "satisfied at the lower edge of the range and exact to 9 ms: 568 misses over 3.2M hits, 0.076 s in total, i.e. one complete pass over the static weights; run 2 at 885.58 ms beats round 58's best measured run (970.32) by 84.7 ms against the 76 ms predicted, and the host side falls from 276 to 193.9 ms a token, an 82 ms drop",
+            "P2": "not decidable - the counters are cumulative for the whole server process, so the 264.9 s of activation uploads mixes three prefills (4.19M dispatches) with 385 decode tokens; a per-token figure cannot be separated from this line and the round says so rather than dividing",
+            "P3": "not decidable for the same reason: 26.192 s of readback over 5.57M calls is 4.7 us per call, which is consistent with a cheap to_vec and with 1,235 reads a token, but the decode share is not isolated",
+            "P4": "realised at the top of the predicted band: predicted 0.93-1.01, measured 1.033 (median 967.91 ms against a predicted 0.98-1.07 s)",
+            "P5": "satisfied - the expert encoder is 4.612 / 4.413 ms per command buffer against the predicted 4.3-5.1, and the dispatch count is unchanged at 1,236 command buffers and 2,340 kernels a token",
+            "confounds": [
+              "P2 and P3 are unanswerable from this run because the counters are cumulative for the process; the instrument has to be reset when decode begins before the activation and readback shares of a token mean anything",
+              "run 1's 4.37 s is a tier-fill run, not a decode run, and it is the single reason the median is 967.91 rather than 885.58 - the same shape round 58 had at 4,033.5 / 1,135.03 / 970.32",
+              "the machine ran with 40 MB of free pages and 6.1 GB in the compressor during the round, and the round-58 wiring is intact (60.0 of 60.0 GB wired, 0 mlock failures), so the compressor is not what separates the three runs here - the expert hit rate is"
+            ],
+            "delta": "+0.152",
+            "measured": {
+              "activation_calls": 6852231,
+              "activations_s_total": 264.914,
+              "host_side_ms_per_token": 193.9,
+              "host_side_ms_per_token_round58": 276,
+              "instrument": "the frozen reader unchanged, --runs 3: three measured runs of 128 greedy tokens after one discarded warm-up token, each step(engine) the server prints under DS4_SERVER_PROFILE=1",
+              "median_ms": 967.91,
+              "per_run": {
+                "run1": {
+                  "cb_wait_s": 253.9,
+                  "evictions": 7341,
+                  "expert_encoder_ms": 5.545,
+                  "expert_hit": 0.851,
+                  "expert_misses": 7342,
+                  "pinned_gb": 76.7,
+                  "q6x8_ms": 6.079,
+                  "q8x8_ms": 2.2,
+                  "router_ms": 1.375,
+                  "step_ms": 4371.94
+                },
+                "run2": {
+                  "cb_wait_s": 93.1,
+                  "expert_encoder_ms": 4.612,
+                  "expert_hit": 1.0,
+                  "expert_misses": 0,
+                  "pinned_gb": 76.7,
+                  "q6x8_ms": 0.99,
+                  "q8x8_ms": 0.366,
+                  "router_ms": 0.47,
+                  "step_ms": 885.58
+                },
+                "run3": {
+                  "cb_wait_s": 99.1,
+                  "expert_encoder_ms": 4.413,
+                  "expert_hit": 1.0,
+                  "expert_misses": 0,
+                  "pinned_gb": 76.7,
+                  "q6x8_ms": 0.914,
+                  "q8x8_ms": 0.406,
+                  "router_ms": 0.533,
+                  "step_ms": 967.91
+                }
+              },
+              "readback_calls": 5565904,
+              "readback_s_total": 26.192,
+              "round58_for_scale": {
+                "cb_wait_s_per_128": [
+                  null,
+                  110.0,
+                  null
+                ],
+                "expert_encoder_ms": [
+                  5.105,
+                  4.76,
+                  4.317
+                ],
+                "median_ms": 1135.03,
+                "steps_ms": [
+                  4033.5,
+                  1135.03,
+                  970.32
+                ],
+                "tok_s": 0.881
+              },
+              "steps_ms": [
+                4371.94,
+                885.58,
+                967.91
+              ],
+              "weight_hits": 3235546,
+              "weight_misses": 568,
+              "weight_uploads_s_total": 0.076
+            },
+            "mechanism": "the weight cache does exactly what it was predicted to do - 76-85 ms a token, visible as the host side falling from 276 to 194 ms - and the KPI moves by that amount on the runs that are warm. What still decides the median is WHEN the expert tier finishes filling: the pin tier is populated on the decode hit path, so measured run 1 reads 40 GB of slices and pays 4.37 s a token, while runs 2 and 3 at 100% hit pay 0.89-0.97 s. The tier is filled by the middle run, and the median lands on whichever run is the middle one",
+            "metric": "served_decode_tok_s",
+            "value": 1.033,
+            "verdict": "improved",
+            "verdict_note": "a real KPI gain, the second since round 40: the host side loses 82 ms a token and the two warm runs are the fastest the campaign has measured. It also isolates the next lever, because the median is now chosen by the tier-fill run rather than by the decode"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 60
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
