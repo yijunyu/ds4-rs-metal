@@ -288,6 +288,12 @@
     {
       "campaign": "inkling2-stream-2",
       "session": "inkling2-stream-2",
+      "claimant": {
+        "session": "ds4-rs-metal Claude Code session 'Wide gap explanation' [65e166], recording since round 49",
+        "writes_from": "/Users/yijun/ds4-rs-metal",
+        "claimed": "2026-12-15",
+        "note": "Claimed on the operator's instruction of 2026-12-15 after two drivers collided: an opencode-driven agent and this session both recorded round 63 (cf2b987 and 2f002aa, four minutes apart), and the opencode side had committed round 64 and taken a fresh ultrahub lease before this session saw it. The opencode driver's round 64 was stopped mid-run on that instruction; its partial log is preserved. The crsi device lease keys on the CAMPAIGN name, so it cannot separate two writers of the same campaign - this claim is the only mechanism that can. Reading is welcome; please do not record new rounds or take the ultrahub slot for this campaign while this claim stands. See flashrsi/inkling2-stream-2/notes/round63-two-records-and-what-the-second-holds.md."
+      },
       "worktree": "/Users/yijun/ds4-rs-metal",
       "current_worktree": "/Users/yijun/ds4-rs-metal",
       "active": true,
