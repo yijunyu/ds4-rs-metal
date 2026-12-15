@@ -87,3 +87,49 @@ Round 64 is the opencode driver's: it holds the ultrahub slot to
 2026-12-15T15:41:54Z and started `ds4-server` pid 3902 at 11:41. This session
 took no device round after 11:39:43Z and will not until the slot is observed
 free.
+
+## Correction to finding 4, from the source (2026-12-15, AST-queried)
+
+Finding 4 above said a guard on `would_prefill > 0` would cut a round's wall
+clock from about 2 hours to about 15 minutes. **That is wrong, and the reason
+matters.** There is no guard to restore, because there is no prompt KV reuse in
+the inkling2 serving path at all:
+
+- `observe_prompt_prefix` (`crates/ds4_server/src/gen.rs:120-171`) is pure
+  observation. It hashes the prompt, compares it to a `static PREV`, prints
+  `would_prefill`, stores the prompt and returns. It takes no decision and is
+  consulted by nothing. Its own name says so.
+- `generate_inkling2` (`gen.rs:1509-1760`) constructs a **fresh session per
+  request** at line 1548, `let mut session = Inkling2DecodeSession::new(runner)`,
+  then calls `session.prefill(&prompt)` at 1550 with the whole prompt.
+- `prefill` (`inkling2_session.rs:1904-1906`) forwards to `prefill_batched`
+  (`1914-2270`), which rebuilds every KV cache, convolution history and block
+  snapshot from `pos = 0`. There is no resume path and no check of existing
+  state.
+
+So `reusable=100.0% would_prefill=0` reports an **opportunity that exists and is
+not taken**, not a decision the engine ignored. The cost figure is unchanged -
+1,074-1,604 s a request, 13,719 slices, 137.5 GB at 0.0857 GB/s, three times a
+round, never inside `step(engine)` - but the fix is a feature, not a one-line
+guard, and anyone who reads finding 4 as cheap will be surprised.
+
+**The precedent is in the same file.** `generate_ds41` already does prefix
+reuse: a `V41_PREFIX_CACHE`, `session.snapshot(&prompt)`, `session.position()`,
+and resumption with `session.prefill(&prompt[start..content_len])` and
+`session.prefill(&prompt[start..])` (`gen.rs:781-825`). The machinery is
+written; inkling2 simply does not use it.
+
+**What porting it costs.** `Inkling2DecodeSession` has none of
+`position`, `snapshot`, `restore` or `adopt` - checked by AST query over
+`inkling2_session.rs`, all four absent. The session holds per-layer KV caches,
+four convolution histories and per-block snapshots, so a snapshot API has to
+capture all of them. That is the real work, and it is worth stating as a size
+before anyone starts it.
+
+An intermediate that needs no snapshot API: retain the session across requests
+and skip prefill when the prompt is an exact repeat of the one the session was
+built for - which is what the frozen protocol's three measured runs send. The
+obstacle is that decode has already advanced the caches to position 1,263, so
+reuse needs a rollback to 1,135, which is the snapshot API again unless the
+state arrays can simply be truncated. Whether they can is the one thing left to
+check, and it decides whether this is an afternoon or a week.
