@@ -6668,6 +6668,137 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 62's run 3 reports 72.4 of 80.0 GB pinned against a 60.0 GB wire budget, and its own residency clause says 100.0% of 193,572 wired pages are resident against 38.5% of 12,852 unwired - i.e. 61.5% of the unwired tier is not in RAM on a host with 800 MB of swap free, while the expert encoder is the largest row in the token at 3.849 GB read in 236 ms = 16.3 GB/s against 36-38 for the same eight-distinct-buffers shape in the bench",
+      "attempts": [
+        {
+          "action": "set the tier budget equal to the wire budget (INKLING_EXPERT_PIN_GB=60 against an unchanged INKLING_WIRE_GB=60, prefill off) on the theory that a tier that fits inside mlock has nothing left to swap, with no code change",
+          "rationale": "if the 16.3 GB/s is swap reads on the unwired 17% of the tier, then removing the unwired portion should move the expert row to 130-200 ms a token; the round was designed to be one variable and to be refuted by either the presence of unwired pages or an unchanged expert row",
+          "predicted": {
+            "basis": "round 62's run 3 ends with 72.4 of 80.0 GB pinned against a wire budget of 60.0 GB, so 12.4 GB of the tier is outside mlock, and its own residency clause reports 100.0% of 193,572 wired pages resident against 38.5% of 12,852 unwired - i.e. 61.5% of the unwired tier is not in RAM, on a host with 800 MB of swap free. Every expert draw landing there is served partly from the swap device, and the expert encoder is the largest row in the token: 3.849 GB read in 236 ms = 16.3 GB/s against 36-38 for the same eight-distinct-buffers shape in the bench",
+            "claim": "setting the tier budget equal to the wire budget (INKLING_EXPERT_PIN_GB=60, unchanged INKLING_WIRE_GB=60, eviction off, prefill off) makes every admitted entry wired and leaves nothing to swap: the stat line reports no unwired pages, the expert row falls from 236 to 130-200 ms a token, misses rise from 0 to 640-5,120 a run because the tier now covers about 78% of the 76.7 GB union, the warm runs land at 860-930 ms, and the KPI rises to 1.06-1.15",
+            "direction": "up",
+            "falsifiers": [
+              "F1 mlock failures above 0 or unwired pages still present - the 60 GB budget does not fit this host and the experiment is void",
+              "F2 expert misses above 60 a token - a first-seen 60 GB tier is a poor approximation of the hot set, the working set does not fit in RAM, and the thread is retired",
+              "F3 the expert row stays at or above 236 ms/token - residency was not the cause and 16.3 GB/s is the kernel's own shape"
+            ],
+            "magnitude": 0.08,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the frozen reader unchanged at --runs 3",
+              "the tier residency clause: wired vs unwired pages and their OS-resident percentages",
+              "the 'N hits, M misses (X% hit)' and '0 evictions' clauses, which separate a mapped-file read from an eviction",
+              "the per-kernel wait table's expert row"
+            ]
+          },
+          "observed": {
+            "F1": "fired - unwired pages are present (7,920 and 13,716 of them, 31-34% OS-resident) because the budget was not enforced",
+            "F2": "did not fire - the warm runs have 0 misses",
+            "F3": "did not fire, but only just: run 2's 205 ms is inside the falsifier's 'at or above 236' and run 3's 241 is at it",
+            "P1": "first half satisfied to the byte and second half refuted, for one reason: the stat line reads 'tier 60.0 of 60.0 GB wired (0 mlock failures)' AND 'OS-resident 100.0% of 124,692 wired and 31.2% of 7,920 unwired', i.e. unwired pages exist because the tier is 74.0 GB against a 60.0 GB budget",
+            "P2": "refuted at the boundary - the expert row is 4.264 ms a buffer in run 2 (205 ms a token) and 5.014 in run 3 (241 ms), against a predicted 130-200 ms, and the row is 18.8 GB/s at its best rather than the 36-38 the bench gives for eight matvecs",
+            "P3": "refuted in both directions - the warm runs miss nothing at all (49,152 hits, 0 misses, 0 slice reads) because the tier grew to 74 GB, while run 1's 7,075 misses at 55 a token were not cheap: each is a volume read and the run took 9.3 s a token, 7.6 s of it host-side",
+            "P4": "refuted - 0.963, identical to round 62's median",
+            "confounds": [
+              "run 2's 752.06 ms is the fastest decode this contract has measured, 133 ms inside round 60's best 885.58, and its q6_matvec_x8 reads at 0.829 ms a buffer = 35 GB/s, i.e. at the bench ceiling - so the dense path is not uniformly broken, it is at the mercy of the same machine state",
+              "the expert row's 4.264 ms carries 24 kernels, not the 8 matvecs the bench times (the bench says so in its own output), so part of its distance from 36 GB/s may be arithmetic the bench does not include and cannot be attributed from the wait table alone",
+              "cross-round absolute rates remain incomparable on this host; the within-run 1.4x factor is the largest single term in the median and no code change in this campaign has touched it"
+            ],
+            "delta": "0.000",
+            "measured": {
+              "instrument": "the frozen reader unchanged, --runs 3, round 62's environment with INKLING_EXPERT_PIN_GB=60 against an unchanged INKLING_WIRE_GB=60",
+              "median_ms": 1038.07,
+              "per_run": {
+                "run1": {
+                  "cb_wait_s": 218.4,
+                  "expert_hit": 0.856,
+                  "expert_misses": 7075,
+                  "expert_ms": 5.196,
+                  "max_token_ms": 63038,
+                  "p50_token_ms": 4220,
+                  "q6_head_ms": 117.92,
+                  "q6x8_ms": 6.427,
+                  "step_ms": 9295.48,
+                  "tier_budget_gb": 60.0,
+                  "tier_gb": 74.0,
+                  "unwired_pages": 2124,
+                  "unwired_resident": 0.153,
+                  "wall_s_per_token": 1189.82,
+                  "wired_gb": 60.0
+                },
+                "run2": {
+                  "attn_s": 8.3,
+                  "cb_wait_s": 77.3,
+                  "conv_ms": 0.229,
+                  "conv_s": 5.2,
+                  "expert_hit": 1.0,
+                  "expert_misses": 0,
+                  "expert_ms": 4.264,
+                  "expert_s": 26.2,
+                  "mix_weights_s": 4.2,
+                  "p50_token_ms": 702,
+                  "q6x8_ms": 0.829,
+                  "q6x8_s": 12.7,
+                  "router_ms": 0.43,
+                  "router_s": 6.2,
+                  "step_ms": 752.06,
+                  "tier_gb": 74.0,
+                  "unwired_pages": 7920,
+                  "unwired_resident": 0.312,
+                  "wired_gb": 60.0
+                },
+                "run3": {
+                  "attn_s": 9.4,
+                  "cb_wait_s": 103.1,
+                  "conv_ms": 0.351,
+                  "conv_s": 7.9,
+                  "expert_hit": 1.0,
+                  "expert_misses": 0,
+                  "expert_ms": 5.014,
+                  "expert_s": 30.8,
+                  "mix_weights_s": 5.6,
+                  "p50_token_ms": 921,
+                  "q6x8_ms": 1.201,
+                  "q6x8_s": 18.5,
+                  "router_ms": 0.618,
+                  "router_s": 8.9,
+                  "step_ms": 1038.07,
+                  "tier_gb": 74.0,
+                  "unwired_pages": 13716,
+                  "unwired_resident": 0.339,
+                  "wired_gb": 60.0
+                }
+              },
+              "round62_median_ms": 1037.94,
+              "round62_steps_ms": [
+                5061.58,
+                902.62,
+                1037.94
+              ],
+              "steps_ms": [
+                9295.48,
+                752.06,
+                1038.07
+              ]
+            },
+            "mechanism": "the round's premise was impossible as written, and the reason is a defect round 62 introduced. `pin_materialise` gates eviction on `prefill_budget > 0`, and with the prefill off the loop body never runs - so the capacity check disappeared with the eviction policy and an insert is always admitted. Round 62 did not show it because 76.7 GB still fitted the 80 GB budget; this round's 60 GB budget let the tier grow to 74.0 GB, 14 GB of it outside mlock, 69% of that swapped out on a host with 800 MB of swap free. Run 1 paid for it: 9,295.48 ms, CB wait only 218.4 s of a 1,189.82 s token wall, i.e. 7.6 s a token spent in host-side volume reads before any dispatch, and one token took 63 s. Runs 2 and 3 were 100% hits and expose a second, larger fact: they differ by 38% (752.06 against 1,038.07) with a UNIFORM 1.3-1.5x factor on every row, compute-bound ones included (conv_taps 0.229 -> 0.351 ms, router 0.430 -> 0.618, attn_decode 1.348 -> 1.529, expert 4.264 -> 5.014, q6x8 0.829 -> 1.201). A uniform factor across kernels of very different shapes is machine state, not data placement: run 3 ran with 15 MB of free pages and 9.4 GB in the compressor, which is a bandwidth consumer every kernel shares",
+            "metric": "served_decode_tok_s",
+            "value": 0.963,
+            "verdict": "no-effect",
+            "verdict_note": "the KPI did not move, but the round bought the two facts the next rounds depend on: the tier's capacity check is gone and must be restored, and the median is now decided by a uniform 1.4x machine factor rather than by anything in the engine. It also produced the contract's fastest decode, 752.06 ms, which is what the engine does when the host is quiet"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 63
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
