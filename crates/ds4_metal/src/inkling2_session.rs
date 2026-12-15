@@ -844,7 +844,17 @@ impl Inkling2DecodeRunner {
             // 61 turned it on unconditionally and the tier, whose working set
             // fits only because admission refuses, degenerated into a cyclic
             // miss cache: 3,998 -> 15,396 -> 28,894 evictions over three runs.
-            while tier.prefill_budget > 0 && tier.bytes + need > tier.budget {
+            //
+            // Round 64: and when eviction is off the budget must still REFUSE.
+            // Round 62 folded the capacity check into the eviction loop, so
+            // with `prefill_budget == 0` the loop never ran and every insert
+            // was admitted: round 63's 60 GB budget grew a 74.0 GB tier, 14 GB
+            // of it outside mlock, 69% of that swapped out, and the fill run
+            // cost 9.3 s a token.
+            while tier.bytes + need > tier.budget {
+                if tier.prefill_budget == 0 {
+                    return None;
+                }
                 match tier.order.pop_front() {
                     Some(old) => {
                         if let Some((pg, pd, _, _, wired)) = tier.map.remove(&old) {
