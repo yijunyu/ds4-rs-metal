@@ -176,3 +176,12 @@
 {"ts":"2026-12-14T19:48:37Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"1 of 4 named claim(s) refuted by the measurement"}
 {"ts":"2026-12-14T20:46:29Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"predicted up, observed delta \"-0.444\""}
 {"ts":"2026-12-14T20:46:29Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict regressed recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-14T22:46:10Z","campaign":"inkling2-stream-2","kind":"idle_ready","detail":"go reported READY 3 times with no round recorded: READY by contract is not READY in fact"}
+{"ts":"2026-12-15T02:15:28Z","campaign":"inkling2-stream-2","kind":"idle_ready","detail":"go reported READY 3 times with no round recorded: READY by contract is not READY in fact"}
+{"ts":"2026-12-15T03:22:16Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-15T06:03:09Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict improved recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-15T08:05:51Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict regressed recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-15T09:44:21Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"predicted up, observed delta \"-0.070\""}
+{"ts":"2026-12-15T09:44:21Z","campaign":"inkling2-stream-2","kind":"no_uncertainty","detail":"verdict regressed recorded with no se/t/n: the size of the noise is unknown (a KPI with no sampling noise declares \"kpi_deterministic\": true in its charter)"}
+{"ts":"2026-12-15T10:38:11Z","campaign":"inkling2-stream-2","kind":"idle_ready","detail":"go reported READY 3 times with no round recorded: READY by contract is not READY in fact"}
+{"ts":"2026-12-15T11:40:04Z","campaign":"inkling2-stream-2","kind":"prediction_unrealised","detail":"predicted up, observed delta \"0.000\""}

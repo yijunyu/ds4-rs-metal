@@ -1,169 +1,169 @@
 {
- "percent": 7.6,
- "goals": [
-  {
-   "goal": "CRSI inkling2-small: establish, by measurement, whether Inkling-2 matches the retired DeepSeek-V4.1-Flash -- registered KPI 6.49 tok/s single-stream decode on Inkling-2-Small",
-   "percent": 7.6,
-   "assessed": "2026-12-14",
-   "campaign": "inkling2-stream-2 (continues inkling2-small; same registered KPI 6.49)",
-   "kpi": {
-    "name": "single-stream decode tok/s, Inkling-2-Small UD-IQ2_XXS on m1u",
-    "current": "0.491 tok/s, MEASURED (round 43, three runs, median step 2035.76 ms) by the ds4_metal streaming engine on the frozen protocol -- 7.6% of the 6.49 target, 13.2x short. The campaign has 50 recorded attempts; 22 measured rounds bought 2.7x and the last nine are net -6.7%. Round 50 added the denominator the campaign never had: 9.167 GB of weights per decode token, parsed from the GGUF headers and validated against the recorded 3,848,601,600 B expert figure. Three ceilings follow, each from measured quantities: 6.49 tok/s needs 59.5 GB/s on weights with zero time for anything else (80-110 GB/s once the measured 70 ms attention row is charged); the best rate ever measured for these kernels is 37.6 GB/s, flat across a 256x working-set sweep from 5.5 MB to 1.4 GB (round 50), which caps the KPI at 4.10 tok/s with no overhead at all; and the round-trip floor of 0.27-0.35 ms over 1,236 command buffers per token caps it at 2.3-3.0 tok/s with every kernel free. By the same parse the reference model reads 7.690 GB/token, so llama.cpp achieved 49.9 GB/s and this model is bandwidth-equivalent to 5.45 tok/s, not 6.49. The goal is NOT moved; the ceilings are recorded beside it. Honest reachable figure for the next 10-15 rounds: 1.5-2.9 tok/s.",
-    "target": "6.49 tok/s",
-    "reader": "python3 flashrsi/inkling2-stream-2/kpi_decode_tps.py",
-    "percent_rule": "measured KPI / 6.49; 0.491/6.49 = 7.6%",
-    "superseded_verdict": "NOT MEASURABLE ON THIS HOST (rounds 2, 4, 5): 190.6 GB of weights on a 128 GB machine, every llama.cpp placement closed by arithmetic, smallest quant UD-IQ1_S still 171.7 GB. The KPI is kept as registered rather than replaced by an easier one."
-   },
-   "secondary_axis": {
-    "name": "capability on the Inkling-2 that DOES run here (Inkling-2-Mini, a DIFFERENT model), fixed 20-task set, deterministic checkers, temp 0",
-    "measured": "UD-IQ2_XXS mainline 19 pass / 1 fail (rc4) / 0 errors at ctx 8192, repeated row-for-row identical (rounds 7, 8a); Uncensored AD-IQ2_M 19 pass / 0 fail / 1 LOOP error (fp1) at ctx 8192 (round 8b, 9). Same context, so comparable: equal totals, different behaviour on two tasks.",
-    "not_claimed": "that Mini answers the Small question, or that either arm is as capable as the retired model -- the DeepSeek arm has never been run"
-   },
-   "milestones": [
+  "percent": 14.8,
+  "goals": [
     {
-     "done": true,
-     "what": "Capability set and 20 checkers fixed and verified before any model ran (sha256 a3d7808f...)"
+      "goal": "CRSI inkling2-small: establish, by measurement, whether Inkling-2 matches the retired DeepSeek-V4.1-Flash -- registered KPI 6.49 tok/s single-stream decode on Inkling-2-Small",
+      "percent": 14.8,
+      "assessed": "2026-12-15",
+      "campaign": "inkling2-stream-2 (continues inkling2-small; same registered KPI 6.49)",
+      "kpi": {
+        "name": "single-stream decode tok/s, Inkling-2-Small UD-IQ2_XXS on m1u",
+        "current": "0.963 tok/s (round 63, median of 9,295.48 / 752.06 / 1,038.07 ms; round 62 measured the same configuration at 0.963, median 1,037.94, so the KPI median repeats to 0.013%). Denominator 9.167 GB of weights read a decode token. Ceilings: offline kernel 37.6 GB/s = 4.10 tok/s; reference engine achieved 49.9 GB/s = 5.45 equivalent; 6.49 requires 59.5 GB/s. Internal volume reads 5.23 GB/s. Run 2 of round 63 hit 752.06 ms = 1.33 tok/s, the fastest this contract has measured, with q6_matvec_x8 at 0.829 ms a buffer = 35 GB/s, at the offline ceiling.",
+        "target": "6.49 tok/s",
+        "reader": "python3 flashrsi/inkling2-stream-2/kpi_decode_tps.py",
+        "percent_rule": "0.963/6.49 = 14.8%",
+        "superseded_verdict": "NOT MEASURABLE ON THIS HOST (rounds 2, 4, 5): 190.6 GB of weights on a 128 GB machine, every llama.cpp placement closed by arithmetic, smallest quant UD-IQ1_S still 171.7 GB. The KPI is kept as registered rather than replaced by an easier one."
+      },
+      "secondary_axis": {
+        "name": "capability on the Inkling-2 that DOES run here (Inkling-2-Mini, a DIFFERENT model), fixed 20-task set, deterministic checkers, temp 0",
+        "measured": "UD-IQ2_XXS mainline 19 pass / 1 fail (rc4) / 0 errors at ctx 8192, repeated row-for-row identical (rounds 7, 8a); Uncensored AD-IQ2_M 19 pass / 0 fail / 1 LOOP error (fp1) at ctx 8192 (round 8b, 9). Same context, so comparable: equal totals, different behaviour on two tasks.",
+        "not_claimed": "that Mini answers the Small question, or that either arm is as capable as the retired model -- the DeepSeek arm has never been run"
+      },
+      "milestones": [
+        {
+          "done": true,
+          "what": "Capability set and 20 checkers fixed and verified before any model ran (sha256 a3d7808f...)"
+        },
+        {
+          "done": true,
+          "what": "Small closed on this host by arithmetic over every placement, not by trial and error"
+        },
+        {
+          "done": true,
+          "what": "Round 7: the UD-IQ2_XXS arm's total failure traced to the engine's default context, not contention; 19/20 at ctx 8192"
+        },
+        {
+          "done": true,
+          "what": "Round 8: the capability count is reproducible (row-for-row identical repeat, n=2) and both arms measured at one context: 19/20 each, disagreeing on two tasks in opposite directions"
+        },
+        {
+          "done": true,
+          "what": "Round 9: AD-IQ2_M's fp1 error is a LOOP, not a token appetite; the budget's old justification retracted and a measured loop test added"
+        },
+        {
+          "done": true,
+          "what": "Re-run the AD-IQ2_M arm at ctx 8192 so the two arms are one measurement"
+        },
+        {
+          "done": false,
+          "what": "The DeepSeek-V4.1-Flash arm of the capability comparison: needs ds4_server and the chip"
+        },
+        {
+          "done": false,
+          "what": "Decide whether a Mini decode-rate axis is opened (one 23.8 tok/s reading exists, unclaimed; a rate needs five repeats and a band)"
+        },
+        {
+          "done": true,
+          "what": "Round 10: the 9.9-day price of path (2) was wrong by an order of magnitude -- 910c HAS egress (the old figure came from one blocked endpoint) and pulls at a measured 4.93 MB/s on 8 streams, so ~1 day for both models, 11.9 h for Inkling alone; the recommendation to the operator inverts, marginally, with the DS4 repo's mirror presence UNCONFIRMED"
+        },
+        {
+          "done": true,
+          "what": "Round 11: read the tensor table path (1) was priced on. Streaming working set is 9.688 GB (5.839 resident + 3.849 per-token slices), NOT the 42.8 GB predicted -- 11.9x headroom, fits to ctx 262144. Per-expert slices are contiguous whole quant blocks, so the GLM-5 no-copy machinery transfers. But round 5's decomposition was wrong in BOTH terms with compensating errors, inkling2 carries operators GLM-5 lacks (sinks, relative position, QK-clip, four 4-wide convs with decode state), and 8 of 48 blocks are structurally different, so the engine needs two block variants"
+        },
+        {
+          "done": true,
+          "what": "Round 12: measured the drive instead of assuming it. 0.2223 GB/s at 10 MB random cold reads on the external USB volume (predicted 0.75, refuted). Decode ceiling 0.154 tok/s, 42x short of 6.49. 6.49 would need 99.11 percent of each token's expert bytes already resident while at most 62.5 percent of the pool can be resident at all. The first instrument, F_NOCACHE, failed its own registered self-check and was replaced by a per-sample double-read classifier separating 44-234x"
+        },
+        {
+          "done": false,
+          "what": "OPERATOR: path (1) as chosen cannot reach the KPI on this host -- the wall is the drive, not the engine. The remaining options are a faster store for 190.6 GB (internal has 69 GiB free of 926), a quantisation that fits RAM, or measuring the expert routing distribution somewhere Small can actually load (910c, where round 10 priced the transfer at ~12 hours)"
+        },
+        {
+          "done": true,
+          "what": "Round 44 (owning session) refuted the clause the stop cited: Small LOADS and generates here with mapped evictable pages, 0.2 tok/s -- so the stop rests on speed (32x short), not on loadability"
+        },
+        {
+          "done": true,
+          "what": "Rounds 10-12 (this session): 910c egress exists; rates ENDPOINT-SPECIFIC and 47x apart -- ModelScope 4.93 MB/s on 8 streams (Inkling 10.7-11.9 h) but hf-mirror only 0.105 MB/s (Inkling 21.1 d); drive measured at 0.2182 GB/s at 10 MB with F_NOCACHE shown NOT to bypass the cache; per-token expert figure corrected 3.66 -> 3.849 GB"
+        },
+        {
+          "done": true,
+          "what": "Duplicate-round incident closed: my redundant round parked at 9013 outside the live sequence after both 13 and 47 collided, and crsi shown to silently drop hand-added fields in typed positions"
+        },
+        {
+          "done": true,
+          "what": "CLOSED by lookup: ModelScope carries unsloth/Inkling-2-Small-GGUF byte-identically (190,584,243,104 B, ratio 1.000000, file API, control unsloth/DeepSeek-V4.1-Flash-1017-GGUF), so presence and rate are on ONE endpoint at last. Price for the 190.6 GB transfer: 10.7 h at 4.93 MB/s on 8 ranged streams, 50.4 h = 2.10 d single-stream floor on the same endpoint; hf-mirror's 21.0 d stands as that endpoint's figure. Still a PRICE, not a measurement -- 4.93 MB/s is a ~300 s sample and nobody has sustained it across 190 GB. The earlier 10.7 h was INVALID AS STATED even though the number came back unchanged: what makes it legitimate is the lookup, not the arithmetic."
+        }
+      ],
+      "stopped": {
+        "stop_condition_met": "clause 3 of the registered rule: the model proves unloadable on this host for a reason not fixable here (190.6 GB on a 128 GB unified-memory machine, every placement closed by arithmetic)",
+        "see": "flashrsi/inkling2-small/00-READ-FIRST.md then CLOSING-ANSWER.md",
+        "note": "crsi go still prints READY for this campaign; it does not read spec.json's stop_condition_met. Recorded in meta as claim_tally_inert."
+      },
+      "operator_decision_open": {
+        "question": "which path makes the retirement judgement checkable",
+        "path_1": "implement inkling2 in the streaming ds4_metal engine -- ~5,000-6,000 lines by the GLM-5 precedent; the risky streaming machinery is already solved and measured",
+        "path_2": "pull the weights onto 910c (2010 GB RAM, 718 G free) from ModelScope at 4.93 MB/s -- about 1 day for both models, 11.9 hours for Inkling-2-Small alone; blocked only on whether DeepSeek-V4.1-Flash is on a domestic mirror, which is unconfirmed",
+        "recommendation": "path 2, which round 10 inverted -- but it spends a shared 320-core box and the margin against the declared under-a-day threshold is 0.4%",
+        "chosen": "path 1 (2026-12-07): implement inkling2 in the streaming ds4_metal engine",
+        "coordination": "RESOLVED 2026-12-08 12:20Z. The campaign is CLAIMED by the session writing from /Users/yijun/convergence-wt (loops.json claimant block, a74f3ba); it recorded rounds 13-49. This session records no further rounds on it. The collision's cause was that loops.json's worktree field said /Users/yijun/ds4-rs-metal and named no claimant, so only git log could have revealed an outside writer.",
+        "two_operator_decisions": "What remains on this campaign is not measurement. (1) The capability set needs ~2 h with m1u to itself; ~92.6 GB of 137 GB is held by four long-lived servers from other lanes (none belonging to either session on this campaign) and a converged run needs 91.6 GB. (2) spec.json records that the threshold for 'as capable as the retired DeepSeek-V4.1-Flash' was NEVER DEFINED -- no run can supply a definition. Both are the operator's. (3) Path (2), moving the weights to 910c, is the ONLY option that could move the rate KPI rather than re-measure the wall -- 910c is the only machine that can hold them resident, and residency is not subject to the page-cache ceiling every measured rate was taken under. Price now settled as a range on one endpoint: about half a day if the rate holds, 2.1 days as the single-stream floor. Cost of being wrong each way: approving and finding the rate does not hold wastes unattended hours on a host nobody else is using; not approving leaves the rate KPI answered only where the page cache starves the model, which measures this machine rather than the model.",
+        "operator_answered_2026-12-08": {
+          "push_site_commits": "both -- BLOCKED: this session's permission classifier refused `git push`; commits 3903856 and 25dfe90 remain unpushed",
+          "seppia_one_kernel_probe": "yes -- port the moe gather-indexed expert matvec to the tile DSL, emit msl, compare against llama.cpp Metal on a model that FITS (Qwen4-35B-A3B); timed comparison needs the freed host, so it is sequenced after the capability run",
+          "unwire_the_host": "yes -- BLOCKED: permission classifier refused `kill -TERM`. The only real holder is the RETIRED Coder service on :8017 (26.6 GB RSS, 0 established connections); the Qwen4 and MiniCPM servers have already released to 15 MB and 10 MB so stopping them frees nothing; glm53_token (25 GB, started 13:32:06) is a live Metal measurement and must not be killed mid-dispatch",
+          "as_capable_threshold": "operator said NOT SURE -- three candidate definitions drafted in NOTE-TO-THE-OTHER-SESSION.md; recommended form is a per-task floor on the frozen 20-task set with a one-task exception budget and the two measured disagreeing tasks named, written BEFORE the set is re-run",
+          "move_the_weights": "APPROVED -- path (2) to 910c. Owned by the claimant session; two things ahead of the first byte: settle curl -C - byte-correct resume (one connection, in tmux on that host, 10 MB one-shot vs 4 MB + resume, then cmp) and re-check the rate at the hour of the start, since the FLOOR moved 5.1x while the ceiling held"
+        }
+      }
     },
     {
-     "done": true,
-     "what": "Small closed on this host by arithmetic over every placement, not by trial and error"
+      "goal": "CRSI v41-flash-decode: four-slot served decode C4 on the pinned 1019+128 Coder IQ2_XXS protocol reaches 17.5 tok/s, byte-identical",
+      "percent": 55,
+      "assessed": "2026-12-07",
+      "campaign": "v41-flash-decode",
+      "kpi": {
+        "name": "C4 tok/s",
+        "current": "best 9.619 (round 46, WIDENED_BUF, ABBA +10.7%/+16.2%, byte-identical). R43-44 CHAIN_B_DEVICE_IN default on (+5.0..+9.8%). Previous best 9.236 (round 41).",
+        "target": "17.5 tok/s",
+        "reader": "DS4_V41_EXPERT_CACHE=0 + config D + round-24 flags; python3 bench/v41_slots.py --slots 4 --json --dry-run --warmup (after python3 bench/v41_prewarm.py); quiet host incl. external-disk reads",
+        "percent_rule": "best measured C4 / 17.5"
+      },
+      "milestones": [
+        {
+          "done": true,
+          "what": "Served batching + per-slot submissions (direction A): trio config, C4 4.45 -> 6.24 (rows 204-209)"
+        },
+        {
+          "done": true,
+          "what": "Chain flags on the device route: 231 -> 119 submissions a token (rows 210/211)"
+        },
+        {
+          "done": true,
+          "what": "Reproducible served measurement: PIN_EXPERTS removes the expert-window stall; served prefill 144 s, C4 measured byte-identical (row 225)"
+        },
+        {
+          "done": true,
+          "what": "Served configs measured back to back on a reproducible path: serial D+PIN 5.868 (row 225), batched 5.952 (row 226); batching shares no work"
+        },
+        {
+          "done": false,
+          "what": "Fewer submissions: 876 -> 236 cbs a 4-slot step (rows 228-229); round 31 chain_a standalone 492->332 CBs; next: reduce remaining 332"
+        },
+        {
+          "done": false,
+          "what": "Direction B: shared projections + shared expert (rows 228-229); BATCH_ROUTED_MOE exhausted (rounds 27-28); next: kernel efficiency or host-GPU overlap"
+        }
+      ],
+      "status": "closed",
+      "closed": "2026-12-07",
+      "closed_reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo).",
+      "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
     },
     {
-     "done": true,
-     "what": "Round 7: the UD-IQ2_XXS arm's total failure traced to the engine's default context, not contention; 19/20 at ctx 8192"
-    },
-    {
-     "done": true,
-     "what": "Round 8: the capability count is reproducible (row-for-row identical repeat, n=2) and both arms measured at one context: 19/20 each, disagreeing on two tasks in opposite directions"
-    },
-    {
-     "done": true,
-     "what": "Round 9: AD-IQ2_M's fp1 error is a LOOP, not a token appetite; the budget's old justification retracted and a measured loop test added"
-    },
-    {
-     "done": true,
-     "what": "Re-run the AD-IQ2_M arm at ctx 8192 so the two arms are one measurement"
-    },
-    {
-     "done": false,
-     "what": "The DeepSeek-V4.1-Flash arm of the capability comparison: needs ds4_server and the chip"
-    },
-    {
-     "done": false,
-     "what": "Decide whether a Mini decode-rate axis is opened (one 23.8 tok/s reading exists, unclaimed; a rate needs five repeats and a band)"
-    },
-    {
-     "done": true,
-     "what": "Round 10: the 9.9-day price of path (2) was wrong by an order of magnitude -- 910c HAS egress (the old figure came from one blocked endpoint) and pulls at a measured 4.93 MB/s on 8 streams, so ~1 day for both models, 11.9 h for Inkling alone; the recommendation to the operator inverts, marginally, with the DS4 repo's mirror presence UNCONFIRMED"
-    },
-    {
-     "done": true,
-     "what": "Round 11: read the tensor table path (1) was priced on. Streaming working set is 9.688 GB (5.839 resident + 3.849 per-token slices), NOT the 42.8 GB predicted -- 11.9x headroom, fits to ctx 262144. Per-expert slices are contiguous whole quant blocks, so the GLM-5 no-copy machinery transfers. But round 5's decomposition was wrong in BOTH terms with compensating errors, inkling2 carries operators GLM-5 lacks (sinks, relative position, QK-clip, four 4-wide convs with decode state), and 8 of 48 blocks are structurally different, so the engine needs two block variants"
-    },
-    {
-     "done": true,
-     "what": "Round 12: measured the drive instead of assuming it. 0.2223 GB/s at 10 MB random cold reads on the external USB volume (predicted 0.75, refuted). Decode ceiling 0.154 tok/s, 42x short of 6.49. 6.49 would need 99.11 percent of each token's expert bytes already resident while at most 62.5 percent of the pool can be resident at all. The first instrument, F_NOCACHE, failed its own registered self-check and was replaced by a per-sample double-read classifier separating 44-234x"
-    },
-    {
-     "done": false,
-     "what": "OPERATOR: path (1) as chosen cannot reach the KPI on this host -- the wall is the drive, not the engine. The remaining options are a faster store for 190.6 GB (internal has 69 GiB free of 926), a quantisation that fits RAM, or measuring the expert routing distribution somewhere Small can actually load (910c, where round 10 priced the transfer at ~12 hours)"
-    },
-    {
-     "done": true,
-     "what": "Round 44 (owning session) refuted the clause the stop cited: Small LOADS and generates here with mapped evictable pages, 0.2 tok/s -- so the stop rests on speed (32x short), not on loadability"
-    },
-    {
-     "done": true,
-     "what": "Rounds 10-12 (this session): 910c egress exists; rates ENDPOINT-SPECIFIC and 47x apart -- ModelScope 4.93 MB/s on 8 streams (Inkling 10.7-11.9 h) but hf-mirror only 0.105 MB/s (Inkling 21.1 d); drive measured at 0.2182 GB/s at 10 MB with F_NOCACHE shown NOT to bypass the cache; per-token expert figure corrected 3.66 -> 3.849 GB"
-    },
-    {
-     "done": true,
-     "what": "Duplicate-round incident closed: my redundant round parked at 9013 outside the live sequence after both 13 and 47 collided, and crsi shown to silently drop hand-added fields in typed positions"
-    },
-    {
-     "done": true,
-     "what": "CLOSED by lookup: ModelScope carries unsloth/Inkling-2-Small-GGUF byte-identically (190,584,243,104 B, ratio 1.000000, file API, control unsloth/DeepSeek-V4.1-Flash-1017-GGUF), so presence and rate are on ONE endpoint at last. Price for the 190.6 GB transfer: 10.7 h at 4.93 MB/s on 8 ranged streams, 50.4 h = 2.10 d single-stream floor on the same endpoint; hf-mirror's 21.0 d stands as that endpoint's figure. Still a PRICE, not a measurement -- 4.93 MB/s is a ~300 s sample and nobody has sustained it across 190 GB. The earlier 10.7 h was INVALID AS STATED even though the number came back unchanged: what makes it legitimate is the lookup, not the arithmetic."
+      "goal": "CRSI v41-prefill: MXFP4 1019-token coder-round prefill, 324 ms/token saved off 556 (spec.json v3)",
+      "percent": 78.6,
+      "assessed": "2026-12-06",
+      "campaign": "v41-prefill",
+      "kpi": {
+        "name": "prefill ms/token saved off 556",
+        "current": "best 254.7 (round 18, flag on); latest 223.1 (round 20, 90 GB cache); 266.0 (session-A round 13 reproduction, contended device)",
+        "target": "324",
+        "reader": "./flashrsi/v41-prefill/kpi_prefill_ms.sh -v",
+        "percent_rule": "best saved / 324"
+      },
+      "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
     }
-   ],
-   "stopped": {
-    "stop_condition_met": "clause 3 of the registered rule: the model proves unloadable on this host for a reason not fixable here (190.6 GB on a 128 GB unified-memory machine, every placement closed by arithmetic)",
-    "see": "flashrsi/inkling2-small/00-READ-FIRST.md then CLOSING-ANSWER.md",
-    "note": "crsi go still prints READY for this campaign; it does not read spec.json's stop_condition_met. Recorded in meta as claim_tally_inert."
-   },
-   "operator_decision_open": {
-    "question": "which path makes the retirement judgement checkable",
-    "path_1": "implement inkling2 in the streaming ds4_metal engine -- ~5,000-6,000 lines by the GLM-5 precedent; the risky streaming machinery is already solved and measured",
-    "path_2": "pull the weights onto 910c (2010 GB RAM, 718 G free) from ModelScope at 4.93 MB/s -- about 1 day for both models, 11.9 hours for Inkling-2-Small alone; blocked only on whether DeepSeek-V4.1-Flash is on a domestic mirror, which is unconfirmed",
-    "recommendation": "path 2, which round 10 inverted -- but it spends a shared 320-core box and the margin against the declared under-a-day threshold is 0.4%",
-    "chosen": "path 1 (2026-12-07): implement inkling2 in the streaming ds4_metal engine",
-    "coordination": "RESOLVED 2026-12-08 12:20Z. The campaign is CLAIMED by the session writing from /Users/yijun/convergence-wt (loops.json claimant block, a74f3ba); it recorded rounds 13-49. This session records no further rounds on it. The collision's cause was that loops.json's worktree field said /Users/yijun/ds4-rs-metal and named no claimant, so only git log could have revealed an outside writer.",
-    "two_operator_decisions": "What remains on this campaign is not measurement. (1) The capability set needs ~2 h with m1u to itself; ~92.6 GB of 137 GB is held by four long-lived servers from other lanes (none belonging to either session on this campaign) and a converged run needs 91.6 GB. (2) spec.json records that the threshold for 'as capable as the retired DeepSeek-V4.1-Flash' was NEVER DEFINED -- no run can supply a definition. Both are the operator's. (3) Path (2), moving the weights to 910c, is the ONLY option that could move the rate KPI rather than re-measure the wall -- 910c is the only machine that can hold them resident, and residency is not subject to the page-cache ceiling every measured rate was taken under. Price now settled as a range on one endpoint: about half a day if the rate holds, 2.1 days as the single-stream floor. Cost of being wrong each way: approving and finding the rate does not hold wastes unattended hours on a host nobody else is using; not approving leaves the rate KPI answered only where the page cache starves the model, which measures this machine rather than the model.",
-    "operator_answered_2026-12-08": {
-     "push_site_commits": "both -- BLOCKED: this session's permission classifier refused `git push`; commits 3903856 and 25dfe90 remain unpushed",
-     "seppia_one_kernel_probe": "yes -- port the moe gather-indexed expert matvec to the tile DSL, emit msl, compare against llama.cpp Metal on a model that FITS (Qwen4-35B-A3B); timed comparison needs the freed host, so it is sequenced after the capability run",
-     "unwire_the_host": "yes -- BLOCKED: permission classifier refused `kill -TERM`. The only real holder is the RETIRED Coder service on :8017 (26.6 GB RSS, 0 established connections); the Qwen4 and MiniCPM servers have already released to 15 MB and 10 MB so stopping them frees nothing; glm53_token (25 GB, started 13:32:06) is a live Metal measurement and must not be killed mid-dispatch",
-     "as_capable_threshold": "operator said NOT SURE -- three candidate definitions drafted in NOTE-TO-THE-OTHER-SESSION.md; recommended form is a per-task floor on the frozen 20-task set with a one-task exception budget and the two measured disagreeing tasks named, written BEFORE the set is re-run",
-     "move_the_weights": "APPROVED -- path (2) to 910c. Owned by the claimant session; two things ahead of the first byte: settle curl -C - byte-correct resume (one connection, in tmux on that host, 10 MB one-shot vs 4 MB + resume, then cmp) and re-check the rate at the hour of the start, since the FLOOR moved 5.1x while the ceiling held"
-    }
-   }
-  },
-  {
-   "goal": "CRSI v41-flash-decode: four-slot served decode C4 on the pinned 1019+128 Coder IQ2_XXS protocol reaches 17.5 tok/s, byte-identical",
-   "percent": 55,
-   "assessed": "2026-12-07",
-   "campaign": "v41-flash-decode",
-   "kpi": {
-    "name": "C4 tok/s",
-    "current": "best 9.619 (round 46, WIDENED_BUF, ABBA +10.7%/+16.2%, byte-identical). R43-44 CHAIN_B_DEVICE_IN default on (+5.0..+9.8%). Previous best 9.236 (round 41).",
-    "target": "17.5 tok/s",
-    "reader": "DS4_V41_EXPERT_CACHE=0 + config D + round-24 flags; python3 bench/v41_slots.py --slots 4 --json --dry-run --warmup (after python3 bench/v41_prewarm.py); quiet host incl. external-disk reads",
-    "percent_rule": "best measured C4 / 17.5"
-   },
-   "milestones": [
-    {
-     "done": true,
-     "what": "Served batching + per-slot submissions (direction A): trio config, C4 4.45 -> 6.24 (rows 204-209)"
-    },
-    {
-     "done": true,
-     "what": "Chain flags on the device route: 231 -> 119 submissions a token (rows 210/211)"
-    },
-    {
-     "done": true,
-     "what": "Reproducible served measurement: PIN_EXPERTS removes the expert-window stall; served prefill 144 s, C4 measured byte-identical (row 225)"
-    },
-    {
-     "done": true,
-     "what": "Served configs measured back to back on a reproducible path: serial D+PIN 5.868 (row 225), batched 5.952 (row 226); batching shares no work"
-    },
-    {
-     "done": false,
-     "what": "Fewer submissions: 876 -> 236 cbs a 4-slot step (rows 228-229); round 31 chain_a standalone 492->332 CBs; next: reduce remaining 332"
-    },
-    {
-     "done": false,
-     "what": "Direction B: shared projections + shared expert (rows 228-229); BATCH_ROUTED_MOE exhausted (rounds 27-28); next: kernel efficiency or host-GPU overlap"
-    }
-   ],
-   "status": "closed",
-   "closed": "2026-12-07",
-   "closed_reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo).",
-   "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
-  },
-  {
-   "goal": "CRSI v41-prefill: MXFP4 1019-token coder-round prefill, 324 ms/token saved off 556 (spec.json v3)",
-   "percent": 78.6,
-   "assessed": "2026-12-06",
-   "campaign": "v41-prefill",
-   "kpi": {
-    "name": "prefill ms/token saved off 556",
-    "current": "best 254.7 (round 18, flag on); latest 223.1 (round 20, 90 GB cache); 266.0 (session-A round 13 reproduction, contended device)",
-    "target": "324",
-    "reader": "./flashrsi/v41-prefill/kpi_prefill_ms.sh -v",
-    "percent_rule": "best saved / 324"
-   },
-   "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
-  }
- ],
- "note": "percent is the ACTIVE campaign's: inkling2-small, now 0.2/6.49 = 3.1% after round 44 MEASURED the KPI on this host. It was 0 on a 'not measurable here' verdict that round 44 refuted: mapped evictable pages load what allocated placements could not."
+  ],
+  "note": "percent is the ACTIVE campaign's: inkling2-small, now 0.2/6.49 = 3.1% after round 44 MEASURED the KPI on this host. It was 0 on a 'not measurable here' verdict that round 44 refuted: mapped evictable pages load what allocated placements could not."
 }

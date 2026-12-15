@@ -133,3 +133,35 @@ obstacle is that decode has already advanced the caches to position 1,263, so
 reuse needs a rollback to 1,135, which is the snapshot API again unless the
 state arrays can simply be truncated. Whether they can is the one thing left to
 check, and it decides whether this is an afternoon or a week.
+
+## The one thing left to check, checked: it is an afternoon
+
+`Inkling2DecodeSession` holds `states: Vec<SessionState>` and a `pos: usize`
+field (`inkling2_session.rs:228-281`); `SessionState` (61-68) holds exactly six
+`Vec<Vec<f32>>` - `k`, `v`, `k_hist`, `v_hist`, `a_hist`, `f_hist`. No GPU
+handles, no block snapshots. They split two ways:
+
+- **`k` and `v` are append-only.** `st.k.push` / `st.v.push` at 2030-2031 with no
+  `remove` anywhere; the sliding window is applied as a READ bound,
+  `kmin = pos.saturating_sub(window - 1)` at 2033-2034. A rollback to position N
+  is therefore exactly `truncate(N)`, which is the whole of the expensive-looking
+  part.
+- **The four `*_hist` are rolling windows of `kk - 1`**, trimmed with
+  `remove(0)` (k_hist 2004-2007, v_hist 2008-2011, a_hist 2048-2051, f_hist
+  2248-2251, and again on the decode path at 2359-2362, 2413-2416). Truncation
+  cannot recover them - the entries for the positions being rolled back to were
+  already dropped - so these must be CLONED at the boundary. At `kk - 1` rows a
+  layer they are the small part.
+
+Per-block snapshots need nothing: `blocks` is rebuilt per step from `inp_sa`
+inside the layer loop (2054) and from a LOCAL `snaps` in `prefill_batched`, so
+no block state persists on the session at all.
+
+So the rollback that prefix reuse needs is: `truncate(N)` on `k` and `v` for 48
+layers, a clone of four `(kk-1)`-row windows a layer taken at N, `pos = N`, and
+`last_logits`. That is an afternoon, not a week, and the per-request 1,074-1,604 s
+is what it buys back - three times a round, every round.
+
+One thing it does NOT buy: the KPI. `step(engine)` is per decode token and
+excludes prefill, so this is iteration rate, not score. It should be taken for
+that reason and recorded as a no-effect on the KPI if it lands.
