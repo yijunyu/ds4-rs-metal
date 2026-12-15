@@ -98,3 +98,63 @@ to stay on the GPU through the whole layer, including across the router's top-k
 readback. This round changes three adjacent pairs and leaves the other 835
 buffers alone, so that if the self-test or F2 fires, what failed is small and
 named.
+
+---
+
+## AMENDMENT, written before any code change
+
+Reading the helpers to implement the above found a smaller and safer change that
+the original plan would have missed, so the plan is replaced here rather than
+quietly diverged from.
+
+**`mix` already issues TWO command buffers of its own**, and they are dependent:
+`run_groups(pso.mixw, .., nq, 256)` writes `wb` and `ib`, then
+`run(pso.mixa, .., nq*d)` reads them. That is 2 buffers a call, 2 calls a layer,
+48 layers = **192 buffers**, which is exactly the table's `mix_weights` 96 plus
+`mix_apply` 96. The same audit confirms `conv_step` issues exactly 1 a call
+(4 x 48 = 192 = conv_taps 176 + conv_taps_dynamic 16) and `norm` exactly 1
+(2 x 48 + 2 = 98 = rms 98).
+
+So the dependent pair worth collapsing is INSIDE `mix`, not between `mix` and
+`norm`. Collapsing it needs no buffer-valued helpers, no change to `feed()` and
+no change to any signature, and it is the exact shape `run_chained` already
+serves for `attn_decode_merge`.
+
+`run_chained`'s own comment records a hazard already paid for: two separate
+ENCODERS were tried and are WRONG - over ten runs of fixed inputs the split/merge
+pair agreed with the single-kernel reference six times and diverged four times
+(relative max 1.0063, 0.5037, 0.0070), because the second encoder read partials
+the first had not finished writing. One command buffer, ONE encoder, and an
+explicit `memoryBarrierWithResources` on `[wb, ib]` is the correct form.
+
+### Revised predictions
+
+P1'. **The stat line reads 883 command buffers a token, not 979** - 96 removed,
+     not the 144 first predicted, because only `mix`'s internal pair is
+     collapsed. Kernels stay 2,340. Exact integer; no noise model needed.
+P2'. **`mix_weights` keeps its 96 buffers and `mix_apply` falls to 0**, or the
+     two merge into one row of 96, because `run_chained` charges the wait to
+     `pso_a`, exactly as its comment says `attn_decode_merge` never appears with
+     a count of its own. `rms` stays 98 and `conv_taps` stays 176 - unchanged,
+     and therefore usable as the machine-state control in the SAME run.
+P3'. **The summed wait of mix_weights + mix_apply falls by 96 x 128 x 0.219 ms =
+     2.7 s**, i.e. **21 ms of a ~1,040 ms token, 2.0%**. Judged on that sum, not
+     on the step.
+P4'. **KPI: no prediction, NOT LOAD BEARING.** Unchanged from P4.
+
+### Revised falsifiers
+
+F1'. The extended `batch_selftest` must compare the new one-buffer `mix` against
+     the retained two-command-buffer form on fixed pseudo-random inputs and panic
+     above 1e-6. If it fires the round is void, not a result. The retained form
+     is kept as the ORACLE, not as dead code.
+F2'. If the summed wait of the two mix rows does not fall by at least 1.35 s
+     (half of P3'), round 62's 0.219 ms a buffer does not generalise and
+     `169f440`'s 183 ms a token sizing is wrong at its root.
+F3'. Unchanged: if `rms` or `conv_taps` per-buffer ms moves more than 7%, the
+     comparison is not clean and the round is repeated, not interpreted. These
+     two rows are untouched by this change, which is what makes them a control.
+
+**Why this is better than the original plan:** it is one function, no call site
+moves, the hazard is pre-measured, and the two rows left alone become an
+in-run control. The original plan's 144 buffers remain available as round 67.
