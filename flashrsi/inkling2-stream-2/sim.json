@@ -6799,6 +6799,70 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 62 ended with 72.4 of 80.0 GB pinned against a 60.0 GB wire budget, so 12.4 GB of the expert tier sat outside mlock with 61.5% of its sampled pages off RAM on a host with 800 MB of swap free; the expert encoder was the largest row at 236 ms a token and 16.3 GB/s against the 36-38 GB/s the same shape measures offline",
+      "attempts": [
+        {
+          "action": "lowered INKLING_EXPERT_PIN_GB from 80 to 60 so the tier budget equals the wire budget, leaving INKLING_WIRE_GB=60, INKLING_EXPERT_CACHE=0, INKLING_EXPERT_STATS=1, INKLING_SITE_STATS=decode and eviction off (INKLING_PREFILL_PIN_GB unset) exactly as round 62 ran them; no code changed; ran the frozen reader at --runs 3 under a granted lease",
+          "rationale": "if every admitted entry is wired there is nothing left for the swap device to take, and the 17% of draws landing in the unwired 12.4 GB stop paying a swap read; this was meant to be a single-variable change against round 62",
+          "predicted": {
+            "basis": "round 62's run 3 ends with 72.4 of 80.0 GB pinned against a wire budget of 60.0 GB, so 12.4 GB of the tier is outside mlock, and its own residency clause reports 100.0% of 193,572 wired pages resident against 38.5% of 12,852 unwired - i.e. 61.5% of the unwired tier is not in RAM, on a host with 800 MB of swap free. Every expert draw landing there is served partly from the swap device, and the expert encoder is the largest row in the token: 3.849 GB read in 236 ms = 16.3 GB/s against 36-38 for the same eight-distinct-buffers shape in the bench",
+            "claim": "setting the tier budget equal to the wire budget (INKLING_EXPERT_PIN_GB=60, unchanged INKLING_WIRE_GB=60, eviction off, prefill off) makes every admitted entry wired and leaves nothing to swap: the stat line reports no unwired pages, the expert row falls from 236 to 130-200 ms a token, misses rise from 0 to 640-5,120 a run because the tier now covers about 78% of the 76.7 GB union, the warm runs land at 860-930 ms, and the KPI rises to 1.06-1.15",
+            "direction": "up",
+            "falsifiers": [
+              "F1 mlock failures above 0 or unwired pages still present - the 60 GB budget does not fit this host and the experiment is void",
+              "F2 expert misses above 60 a token - a first-seen 60 GB tier is a poor approximation of the hot set, the working set does not fit in RAM, and the thread is retired",
+              "F3 the expert row stays at or above 236 ms/token - residency was not the cause and 16.3 GB/s is the kernel's own shape"
+            ],
+            "magnitude": 0.08,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the frozen reader unchanged at --runs 3",
+              "the tier residency clause: wired vs unwired pages and their OS-resident percentages",
+              "the 'N hits, M misses (X% hit)' and '0 evictions' clauses, which separate a mapped-file read from an eviction",
+              "the per-kernel wait table's expert row"
+            ]
+          },
+          "observed": {
+            "F1": "second clause fired - no mlock failure, but unwired pages are still present",
+            "F2": "did not fire - 55.3 misses a token is below the 60 threshold by 4.7",
+            "F3": "FIRED - the expert row did not fall below 236 ms a token",
+            "P1": "unrealised - tier 60.0 of 60.0 GB wired with 0 mlock failures, but unwired sampled pages remained and grew 2124 -> 7920 -> 13716 across the three runs, resident 15.3% -> 31.2% -> 33.9%",
+            "P2": "unrealised - expert row 249 ms (run 1), 204 ms (run 2), 241 ms (run 3) against a predicted 130-200 and round 62's 236",
+            "P3": "refuted - 7075 misses over 49152 draws in run 1 = 55.3 a token against a predicted 5-40; runs 2 and 3 held 0 misses and 0 evictions",
+            "P4": "refuted - warm runs 752.06 and 1038.07 against a predicted 860-930; median 1038.07 against 870-940; KPI 0.963 against 1.06-1.15",
+            "median_ms": 1038.07,
+            "metric": "served_decode_tok_s",
+            "repeatability_that_buys": "two measurements of one configuration agree to 0.013% on the KPI median (1038.07 vs 1037.94) and to 16.7% on run 2 (752.06 vs 902.62); run 1, which fills the tier, differs by 83.6% (9295.48 vs 5061.58). This bounds drift on the median; with n=3 and a positional median it is one agreement, not a distribution",
+            "round62_for_comparison": {
+              "median_ms": 1037.94,
+              "steps_ms": [
+                5061.58,
+                902.62,
+                1037.94
+              ],
+              "value": 0.963
+            },
+            "steps_ms": [
+              9295.48,
+              752.06,
+              1038.07
+            ],
+            "value": 0.963,
+            "verdict": "no-effect",
+            "why_the_round_is_not_the_experiment_it_intended": "the stat line reads 74.0 of 60.0 GB pinned. INKLING_EXPERT_PIN_GB=60 was set and admission still took the tier to 74.0 GB, 14.0 GB over budget, where round 62 read 72.4 of 80.0 and was inside its budget so the defect was invisible. The wire ceiling is enforced, the pin ceiling is not. Rounds 62 and 63 therefore measured the SAME configuration twice"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 63
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
