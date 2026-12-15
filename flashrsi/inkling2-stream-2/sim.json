@@ -6552,6 +6552,122 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 60's per-kernel table prices every command buffer at round 59's measured 0.224 ms commit-to-wait: 1,236 buffers a token and 277 ms of a 967.91 ms step, while the decode attention block's three input norms (global layers), four projections and three clips are pairwise independent and each pays its own buffer",
+      "attempts": [
+        {
+          "action": "gave each group one command buffer, one encoder and one commit-to-wait through norm3, project4 and clip3, encoding the kernels exactly as run/project/clip encode them; turned tier eviction off unless INKLING_PREFILL_PIN_GB is set so the default path is round 60's; made a hit touch the eviction order so a future prefill gets LRU and not FIFO; and added a session-construction self-test that runs three rms norms as three encoders and again inside one, panicking above 1e-6",
+          "rationale": "if the commit latency is additive per dispatch then removing 306 of 1,236 commits is 68.5 ms a token for no change in arithmetic; the correctness fix and the self-test exist because round 61 showed the tier can be made worse by a change that looks like an optimisation, and because sharing an encoder is the one new thing done to the GPU",
+          "predicted": {
+            "basis": "run 60's per-kernel table prices every command buffer at the commit-to-wait latency round 59 measured: 1,236 buffers a token, 0.224 ms each, 277 ms of a 967.91 ms step. In round 60's decode attention block the three input norms (global layers), the four projections (q, k, v, rel) and the three clips (q, k, rel) are pairwise independent - distinct weights, distinct outputs - and each pays its own command buffer, commit and wait",
+            "claim": "giving each of those three groups one command buffer, one encoder and one commit-to-wait cuts 306 of 1,236 commits a token, which at 0.224 ms is 68.5 ms: command buffers fall to 925-935 with kernels unchanged at 2,340, the wait falls from 99.1 to 88-92 s per 128 tokens, the warm runs land at 815-900 and 895-965 ms, and the KPI rises to 1.04-1.14 with central 1.11",
+            "direction": "up",
+            "falsifiers": [
+              "F1 command buffers stay above 1,000 - the batching did not take and the measurement is void",
+              "F2 a warm run is slower than its round-60 counterpart - the three batched dispatches in one encoder cost more than the commits they save",
+              "F3 the self-test reports above 1e-6 or a run produces no profile - the batched encoder is wrong and nothing may be reported as a rate"
+            ],
+            "magnitude": 0.07,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the frozen reader unchanged at --runs 3",
+              "the 'N cmd buffers, M kernels' line, which separates the number of commits from the number of dispatches",
+              "the per-kernel wait table, which prices each row independently of the host side",
+              "the batch self-test at session construction, before the prefill"
+            ]
+          },
+          "observed": {
+            "F1": "did not fire - 980 < 1,000, so the batching took; only the magnitude of the saving was overstated",
+            "F2": "fired - both warm runs are slower than their round-60 counterparts, 902.62 against 885.58 and 1,037.94 against 967.91",
+            "F3": "did not fire",
+            "P1": "half - command buffers fell 1,236 -> 980 and kernels stayed 2,340, but the predicted band was 925-935: only 8 of 48 layers take the three-norm path, not the 33 the round assumed, so norm3 saved 16 commits rather than 66. The projection (144) and clip (96) savings matched the table exactly, 144 + 96 + 16 = 256",
+            "P2": "half - run 2's wait is 91.1 s, inside the predicted 88-92 s, and run 3's is 102.0 s, above it, against round 60's 99.1 s",
+            "P3": "refuted - the warm runs are 902.62 and 1,037.94 ms against a predicted 815-900 and 895-965, i.e. both slower than their round-60 counterparts",
+            "P4": "refuted - the KPI is 0.963, not 1.04-1.14",
+            "P5": "satisfied - the self-test printed worst relative 0.000e0, three encoders vs one are bit-identical on this GPU, and every run produced 128 tokens",
+            "confounds": [
+              "the memory regime shifted between rounds: run 1's LM head reads at 143.510 ms per buffer against 5.734 in round 60, i.e. the dense mmap weights are being re-faulted from the volume under the tier's read traffic, and this round's run 1 costs 690 ms more than round 60's for that reason alone",
+              "the expert encoder reads at 16.3 GB/s in run 3 (3.849 GB per token over 236 ms) against 18.2 in round 60 and 36-38 in the bench - it is the largest single row at 236 ms of a 797 ms wait, and it is running at half the measured bandwidth of the box",
+              "cross-round absolute rates are not comparable on this host, and the ledger already says so; what is comparable is the within-run row decomposition above"
+            ],
+            "delta": "-0.070",
+            "measured": {
+              "instrument": "the frozen reader unchanged, --runs 3, round 60's environment, no INKLING_PREFILL_PIN_GB, plus INKLING_BATCH_SELFTEST=1",
+              "median_ms": 1037.94,
+              "per_run": {
+                "run1": {
+                  "cb_wait_s": 258.6,
+                  "cmd_buffers_per_token": 980,
+                  "expert_encoder_ms": 4.826,
+                  "expert_hit": 0.859,
+                  "expert_misses": 6911,
+                  "kernels_per_token": 2340,
+                  "q6_head_ms": 143.51,
+                  "q6x8_ms": 8.005,
+                  "q8x8_ms": 9.334,
+                  "step_ms": 5061.58,
+                  "tier_evictions": 0,
+                  "tier_gb": 72.4
+                },
+                "run2": {
+                  "cb_wait_s": 91.1,
+                  "step_ms": 902.62
+                },
+                "run3": {
+                  "attn_s": 9.2,
+                  "cb_wait_s": 102.0,
+                  "clip_s": 3.0,
+                  "conv_s": 8.0,
+                  "expert_encoder_ms": 4.91,
+                  "expert_encoder_s": 30.2,
+                  "mix_apply_s": 4.1,
+                  "mix_weights_s": 5.6,
+                  "q6_head_ms": 19.091,
+                  "q6x8_ms": 1.172,
+                  "q6x8_s": 18.0,
+                  "q8x8_ms": 0.969,
+                  "q8x8_s": 3.0,
+                  "rms_s": 4.8,
+                  "router_s": 8.8,
+                  "step_ms": 1037.94,
+                  "tier_evictions": 0,
+                  "tier_gb": 72.4
+                },
+                "warmup_token": {
+                  "cmd_buffers_per_token": 980,
+                  "kernels_per_token": 2340,
+                  "step_ms": 9987.22
+                }
+              },
+              "round60_median_ms": 967.91,
+              "round60_steps_ms": [
+                4371.94,
+                885.58,
+                967.91
+              ],
+              "steps_ms": [
+                5061.58,
+                902.62,
+                1037.94
+              ]
+            },
+            "mechanism": "the round's own mechanism is confirmed where it can be isolated and is smaller than round 59's number implied. Per-dispatch overhead is about 0.16 ms, not 0.224, and it is not additive: removing 256 of 1,236 commits moved the wait by -8.6 s in the two rows where the batching landed (q8x8 8.7 -> 3.0 s, clip 5.9 -> 3.0 s) and the same run's unrelated rows grew by +12.0 s (expert 27.1 -> 30.2, q6x8 14.0 -> 18.0, router 7.6 -> 8.8, conv 7.1 -> 8.0, attn 8.6 -> 9.2, rms 4.8 -> 4.8, mix_weights 5.2 -> 5.6, mix_apply 3.7 -> 4.1), so the median moved down by 70 ms on a machine whose same-kernel rows move by more than that between rounds. Round 59's 0.224 ms was a single dispatch into an idle queue, not a per-dispatch cost in a saturated stream",
+            "metric": "served_decode_tok_s",
+            "value": 0.963,
+            "verdict": "regressed",
+            "verdict_note": "the KPI fell, so the verdict is regressed, but the fall is not attributable to the change: the two rows the change touched saved 8.6 s while untouched memory-bound rows lost 11.5 s in the same run. What the round settles is the size of the commit lever: 0.16 ms per dispatch, non-additive, so this thread is worth at most 40 ms/token and is now exhausted. The expert row at half bandwidth is worth 110 ms and is the next target"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 62
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
