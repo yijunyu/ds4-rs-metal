@@ -764,6 +764,36 @@ impl Inkling2DecodeRunner {
             worst < 1e-6,
             "round 62 batch selftest: one encoder does not reproduce three ({worst:.3e})"
         );
+
+        // Round 66: `mix`'s two dependent kernels now share one command buffer
+        // and one encoder with an explicit barrier. Check it against the
+        // two-command-buffer oracle, which is correct by construction because
+        // each buffer completes before the next is committed. `run_chained`'s
+        // comment records that two separate ENCODERS diverged on 4 of 10 runs
+        // here, so this is the one new thing being asked of the GPU.
+        let nq = 1usize;
+        let states: Vec<Vec<f32>> = (0..3).map(|i| mk(10 + i)).collect();
+        let cur = mk(20);
+        let query = mk(21);
+        let query = query[..nq * (states.len() + 1)].to_vec();
+        let chained = self.mix(&states, &cur, &query, nq);
+        let oracle = self.mix_two_buffers(&states, &cur, &query, nq);
+        assert_eq!(chained.len(), oracle.len());
+        let mut mworst = 0.0f64;
+        for k in 0..chained.len() {
+            let (a, b) = (oracle[k], chained[k]);
+            let rel = ((a - b).abs() as f64) / (a.abs().max(1e-6) as f64);
+            if rel > mworst {
+                mworst = rel;
+            }
+        }
+        eprintln!(
+            "ds4-server: batch selftest - mix chained vs two command buffers: worst relative {mworst:.3e}"
+        );
+        assert!(
+            mworst < 1e-6,
+            "round 66 batch selftest: one command buffer does not reproduce two ({mworst:.3e})"
+        );
     }
 
     /// (waits, seconds) accumulated over every dispatched command buffer.
@@ -1362,7 +1392,66 @@ impl Inkling2DecodeRunner {
         self.read(&ob, d)
     }
 
+    /// Round 66: `mixw` and `mixa` in ONE command buffer and ONE encoder, with
+    /// an explicit barrier on the two buffers `mixa` reads from `mixw`. They are
+    /// dependent, which is precisely what `run_chained` is for; two separate
+    /// ENCODERS are wrong here for the reason its comment records. This removes
+    /// one command buffer per call - 2 calls a layer x 48 layers = 96 a token -
+    /// and changes nothing about the arithmetic, which `batch_selftest` checks
+    /// against `mix_two_buffers` at 1e-6.
     fn mix(&self, states: &[Vec<f32>], cur: &[f32], query: &[f32], nq: usize) -> Vec<f32> {
+        let d = cur.len();
+        let ns = states.len() + 1;
+        let mut sf: Vec<f32> = Vec::with_capacity(ns * d);
+        for st in states {
+            sf.extend_from_slice(st);
+        }
+        sf.extend_from_slice(cur);
+        let sb = self.act_buf(&sf);
+        let qb = self.act_buf(query);
+        let wb = self.new_f32(nq * ns);
+        let ib = self.new_f32(nq);
+        let ob = self.new_f32(nq * d);
+        let mix_scale = 1.0f32 / (d as f32).sqrt();
+        self.run_chained(
+            &self.pso.mixw,
+            &|enc| {
+                enc.set_buffer(0, Some(&sb), 0);
+                enc.set_buffer(1, Some(&qb), 0);
+                enc.set_buffer(2, Some(&wb), 0);
+                enc.set_buffer(3, Some(&ib), 0);
+                enc.set_bytes(4, 4, &(ns as u32) as *const u32 as *const _);
+                enc.set_bytes(5, 4, &(nq as u32) as *const u32 as *const _);
+                enc.set_bytes(6, 4, &(d as u32) as *const u32 as *const _);
+                enc.set_bytes(7, 4, &1e-6f32 as *const f32 as *const _);
+                enc.set_bytes(8, 4, &mix_scale as *const f32 as *const _);
+            },
+            nq,
+            256,
+            &[&wb, &ib],
+            &self.pso.mixa,
+            &|enc| {
+                enc.set_buffer(0, Some(&sb), 0);
+                enc.set_buffer(1, Some(&wb), 0);
+                enc.set_buffer(2, Some(&ib), 0);
+                enc.set_buffer(3, Some(&ob), 0);
+                enc.set_bytes(4, 4, &(ns as u32) as *const u32 as *const _);
+                enc.set_bytes(5, 4, &(nq as u32) as *const u32 as *const _);
+                enc.set_bytes(6, 4, &(d as u32) as *const u32 as *const _);
+            },
+            (nq * d + 255) / 256,
+            256,
+        );
+        self.read(&ob, nq * d)
+    }
+
+    /// Round 66's ORACLE, retained on purpose: the two-command-buffer form
+    /// `mix` used through round 65. Each buffer completes before the next is
+    /// committed, so this is correct by construction and is what
+    /// `batch_selftest` measures the chained form against. Not dead code - a
+    /// reference path with no oracle is how round 44's dead experts went
+    /// unnoticed.
+    fn mix_two_buffers(&self, states: &[Vec<f32>], cur: &[f32], query: &[f32], nq: usize) -> Vec<f32> {
         let d = cur.len();
         let ns = states.len() + 1;
         let mut sf: Vec<f32> = Vec::with_capacity(ns * d);
