@@ -775,7 +775,12 @@ impl Inkling2DecodeRunner {
         let states: Vec<Vec<f32>> = (0..3).map(|i| mk(10 + i)).collect();
         let cur = mk(20);
         let query = mk(21);
-        let query = query[..nq * (states.len() + 1)].to_vec();
+        // Round 67: mix_weights reads nq*d floats per query row (qv = query +
+        // tgid*d, then c < d), and production checks attn_query is nq*d at
+        // weight load. Round 66's selftest sliced this to nq*(states.len()+1)
+        // = 4 floats, so both arms read 240 floats past a 16-byte buffer and
+        // the falsifier fired on the test's own input, not on the change.
+        let query = query[..nq * d].to_vec();
         let chained = self.mix(&states, &cur, &query, nq);
         let oracle = self.mix_two_buffers(&states, &cur, &query, nq);
         assert_eq!(chained.len(), oracle.len());
@@ -1401,6 +1406,16 @@ impl Inkling2DecodeRunner {
     /// against `mix_two_buffers` at 1e-6.
     fn mix(&self, states: &[Vec<f32>], cur: &[f32], query: &[f32], nq: usize) -> Vec<f32> {
         let d = cur.len();
+        // Round 67: the kernel reads nq*d query floats and d floats per state;
+        // assert it here so a malformed selftest or call site cannot reach the
+        // GPU as out-of-bounds reads again.
+        assert_eq!(
+            query.len(), nq * d,
+            "mix: query is {} floats, expected nq*d = {}", query.len(), nq * d
+        );
+        for st in states {
+            assert_eq!(st.len(), d, "mix: state is {} floats, expected d = {}", st.len(), d);
+        }
         let ns = states.len() + 1;
         let mut sf: Vec<f32> = Vec::with_capacity(ns * d);
         for st in states {
