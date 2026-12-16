@@ -6975,6 +6975,68 @@
           "scope": "domain"
         }
       ]
+    },
+    {
+      "root_cause": "round 65's per-kernel table accounts 192 of the token's 979 command buffers to mix_weights 96 plus mix_apply 96, which are the two dependent dispatches mix issues per call - run_groups(mixw) writes wb and ib, run(mixa) reads them - over 2 calls a layer x 48 layers, and each call paid its own commit-to-wait at round 62's measured 0.219 ms a buffer",
+      "attempts": [
+        {
+          "action": "collapsed mix's two command buffers into one run_chained with one encoder and an explicit memoryBarrierWithResources on [wb, ib] (commit 0cad81b), retained the two-command-buffer form as the oracle, extended batch_selftest to compare them at 1e-6, and ran the frozen reader at --runs 3 with INKLING_BATCH_SELFTEST=1",
+          "rationale": "if the round trip and not the kernel is the unit, 96 removed buffers a token should cut the summed wait of the two mix rows by 2.7 s over 128 tokens while rms (98) and conv_taps (176) stay exactly where round 65 left them as an in-run control; the selftest was the correctness gate because two separate encoders had already been measured wrong on this pair",
+          "predicted": {
+            "basis": "round 65 measured 979 command buffers a token and a per-kernel table in which mix_weights (96) and mix_apply (96) are exactly the two dependent command buffers `mix` issues per call - run_groups(mixw) writes wb and ib, then run(mixa) reads them - over 2 calls a layer x 48 layers. Round 53 measured t(n) = 0.2250 + 0.00339n for n dispatches in ONE buffer, so a dispatch costs 1/55 of a buffer and the round trip, not the kernel, is the unit being removed. The change is committed at 0cad81b: run_chained with one encoder and an explicit barrier on [wb, ib], the form run_chained's own comment records as correct because two separate ENCODERS diverged on 4 of 10 runs",
+            "claim": "the stat line reads 883 command buffers a token (979 - 96) with 2,340 kernels unchanged; mix_apply falls to 0 or merges into a 96-buffer mix_weights row while rms stays 98 and conv_taps stays 176, and the summed wait of the two mix rows falls by at least 1.35 s over the 128-token run, because 96 removed buffers x 128 tokens x 0.219 ms = 2.7 s. The KPI is recorded with its n and spread and decides nothing: a 2.0% effect cannot be seen by an instrument with a 20.3% pooled relative sd that resolves 41% at 2 sigma",
+            "direction": "flat",
+            "falsifiers": [
+              "F1' the extended batch_selftest fails - the chained mix must reproduce the retained two-command-buffer oracle above 1e-6 on fixed pseudo-random inputs; if it fires the round is void, not a result",
+              "F2' the summed wait of the two mix rows does not fall by at least 1.35 s (half of 2.7 s) - round 62's 0.219 ms a buffer does not generalise and 169f440's 183 ms a token sizing is wrong at its root",
+              "F3' rms or conv_taps per-buffer ms moves more than 7% from its round 65 value - the machine-state control moved, the comparison is not clean, and the round must be repeated rather than interpreted"
+            ],
+            "magnitude": 0.0,
+            "metric": "served_decode_tok_s",
+            "witnesses": [
+              "the frozen reader unchanged at --runs 3, same env as round 65 except INKLING_BATCH_SELFTEST=1",
+              "the 'N cmd buffers, M kernels' clause, an exact integer",
+              "the per-kernel table's buffer counts for mix_weights, mix_apply, rms and conv_taps",
+              "the batch selftest line 'mix chained vs two command buffers: worst relative ...'"
+            ]
+          },
+          "observed": {
+            "F1": "FIRED at session creation: 'mix chained vs two command buffers: worst relative 2.020e1' against the 1e-6 threshold; the round is void by its own rule",
+            "F2": "not decidable - no run",
+            "F3": "not decidable - no run",
+            "P1": "not decidable - the stat line was never produced; the server panicked in session creation",
+            "P2": "not decidable - no per-kernel table",
+            "P3": "not decidable - no per-kernel table",
+            "P4": "not decidable - no KPI",
+            "confounds": [],
+            "consequence": "the chained form is still UNVALIDATED: it was never compared on a legal input, and without INKLING_BATCH_SELFTEST=1 the server would have served tokens with it. No KPI run may be taken until the selftest passes on a query of nq*d",
+            "delta": "0.000",
+            "diagnosis": "the falsifier fired on the TEST, not on the change. The selftest slices the query to nq*(states.len()+1) = 4 floats, while mix_weights reads nq*d = 256 (qv = query + tgid*d, then c < d); f32_buf copies exactly the slice, so both arms read 240 floats past a 16-byte buffer, and the two arms allocate different buffers, so they read different memory. Production passes w.attn_query, whose length is checked to be nq*d at weight load (inkling2_session.rs:533), so the kernel contract is right and the test input is wrong",
+            "measured": {
+              "duration_s": 33,
+              "instrument": "the frozen reader at --runs 3 with INKLING_BATCH_SELFTEST=1; the server panicked during session creation, before the first run, so no profile line exists and the reader exited rc=3",
+              "lease": "2026-12-15T23:15:17Z to 2026-12-16T03:15:17Z; the failed run held it for 33 s",
+              "profiles": 0,
+              "reader_rc": 3,
+              "selftest": {
+                "mix_chained_vs_two_buffers_worst_relative": 20.2,
+                "rms_norms_worst_relative": 0.0
+              }
+            },
+            "metric": "served_decode_tok_s",
+            "value": null,
+            "verdict": "inconclusive"
+          },
+          "provenance": {
+            "domain": "inkling2-stream-2",
+            "benchmark": "v41 Coder single-slot protocol, frozen: the checked-in 1019-token prose fixture (crates/ds4_metal/tests/v41_ref/real_prose_400.txt, doubled), 128 greedy tokens, one warm-up discarded, three measured runs, median step(engine) from the server's own DS4_SERVER_PROFILE line, ctx 262144, m1u (M1 Ultra, 128 GB); model = Inkling-2-Small UD-IQ2_XXS, five shards, 190,584,243,104 B, at /Volumes/Data/models/inkling-2/Inkling-2-Small-UD-IQ2_XXS. The same instrument that measured 6.492 for DeepSeek-V4.1-Flash.",
+            "policy": "deepseek/deepseek-v4.1-flash-free",
+            "round": 66
+          },
+          "source": "prospective",
+          "scope": "domain"
+        }
+      ]
     }
   ]
 }
