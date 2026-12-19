@@ -111,3 +111,54 @@ P4. **KPI: not load bearing, and this round cannot make it so.** A 25 GB
 It cannot move the KPI, and with a 25 GB tenant on the host it cannot even read
 it cleanly. It exists to turn `prefill: non-finite logits` from a symptom with
 two explanations into one with a code, a site and a stage.
+
+---
+
+## Amendment, 2026-12-19, before the run: a named mechanism for B, read out of the source
+
+The window is still refused (another lane holds 25.9 GB; see
+`notes/round68-blocked-on-the-lease.md`), so the waiting time went into the
+source. Three things came out of it, and they sharpen P2 rather than replace
+it.
+
+**1. The `n_states > 16` early return is NOT the cause, and is eliminated.**
+`mix_weights` returns without writing `weights` or `invs` when
+`n_states > 16u`, and `mix_apply` would then read an uninitialised buffer -
+zeros on a fresh page, garbage on a recycled one, which would have explained
+"run 1 fine, run 2 NaN" exactly. It cannot happen here: the model's own
+metadata reads `inkling2.attn_res.block_size = 6` over
+`inkling2.block_count = 48`, so `(0..il).step_by(6)` yields at most 8 blocks
+and `ns = states.len() + 1` never exceeds **9**. Read from the GGUF header, no
+device needed.
+
+**2. The GPU reads the model file's pages directly, by default.**
+`BindPolicy::from_env` is `_ => Self::NoCopy`, and both the prefill
+(`inkling2_session.rs:2320`) and the decode expert path bind expert slices with
+`new_buffer_with_bytes_no_copy` **over the model mmap**. Nothing is copied: the
+command buffer dereferences file-backed pages.
+
+**3. That closes the chain for run 2.** Round 67's run 2 re-prefilled 1135
+tokens, binding ~133.9 GB of mmapped slices no-copy, while the tier held
+**80.0 GB wired** on a 131 GB box. The OS cannot keep those pages resident
+against an 80 GB wired floor, the GPU is handed buffers over them, and this
+crate already records what an errored command buffer leaves behind: zeros.
+Zeros into the next normalisation are the non-finite logits. Run 1 never saw
+it because the tier was 3.8 GB when its prefill ran - the log says so.
+
+### P2 is therefore sharpened to a site and a code
+
+P2'. **The first fault is at the `prefill expert encoder` site**, with NSError
+code **3 (PageFault)** or **8 (OutOfMemory)**, not at `run_groups`,
+`run_batch` or `run_chained`. Witness: the `COMMAND BUFFER FAULT #n at <site>
+(code=...)` line. If the first fault is at one of the three generic sites
+instead, the no-copy binding is not the carrier and the mechanism above is
+wrong.
+
+### And it names round 69's arm, which already exists
+
+`INKLING_EXPERT_BIND=copy` is in the code today (`bind_slice`'s `Copy` arm).
+It forces the host to page each slice in and hand the GPU an owned buffer, so
+if the mechanism holds, the fault disappears under it and the cost is the
+per-expert copy round 61 removed. That is a single-variable A/B on this build,
+and it is round 69's if P2' lands - not this round's, which still has to see
+the fault with an instrument attached.
