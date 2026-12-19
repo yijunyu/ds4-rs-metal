@@ -232,6 +232,14 @@ pub struct Inkling2DecodeRunner {
     /// command buffer had errored, so this counts them and keeps the first.
     cb_faults: std::cell::Cell<usize>,
     cb_first_fault: std::cell::RefCell<Option<String>>,
+    /// Round 68: Metal allocations on this path that came back SHORT. A
+    /// failed allocation returns nil, objc answers nil with zeros, and the
+    /// kernel then reads an unbound slot: the output is zeros, the same
+    /// symptom an errored command buffer leaves, and `cb_check` cannot see it
+    /// because no command buffer ever errored. One `length()` per allocation
+    /// against the bytes it covers.
+    alloc_fails: std::cell::Cell<usize>,
+    alloc_first: std::cell::RefCell<Option<String>>,
     /// Round 68: command buffers whose status was actually READ. This is the
     /// instrument's positive control: without it, `0 faults` cannot be told
     /// apart from a check that never ran. A round that reports zero faults
@@ -738,6 +746,8 @@ impl Inkling2DecodeRunner {
             cb_faults: std::cell::Cell::new(0),
             cb_first_fault: std::cell::RefCell::new(None),
             cb_checked: std::cell::Cell::new(0),
+            alloc_fails: std::cell::Cell::new(0),
+            alloc_first: std::cell::RefCell::new(None),
             mix_oracle: std::env::var("INKLING_MIX_ORACLE").ok().as_deref() == Some("1"),
         };
         if std::env::var("INKLING_BATCH_SELFTEST").ok().as_deref() == Some("1") {
@@ -851,10 +861,11 @@ impl Inkling2DecodeRunner {
             m3 < 1e-6,
             "round 68 batch selftest: the chained form does not reproduce two buffers at nq=3 ({m3:.3e})"
         );
-        let (nchk, nf, first) = self.cb_fault_stats();
+        let (nchk, nf, na, first) = self.cb_fault_stats();
         eprintln!(
-            "ds4-server: batch selftest - {nchk} command buffer status reads, {nf} fault(s){}",
-            first.map(|s| format!(", first at {s}")).unwrap_or_default()
+            "ds4-server: batch selftest - {nchk} command buffer status reads, {nf} fault(s), \
+             {na} refused allocation(s){}",
+            first.map(|s| format!(", first {s}")).unwrap_or_default()
         );
     }
 
@@ -1065,13 +1076,46 @@ impl Inkling2DecodeRunner {
         }
     }
 
-    /// Round 68: (status reads, faults, the first fault's site). The first
-    /// number is the control: it must track the command-buffer count.
-    pub fn cb_fault_stats(&self) -> (usize, usize, Option<String>) {
+    /// Round 68: did this allocation come back with the bytes it asked for?
+    /// A nil Metal object answers `length` with 0, so a short or zero length
+    /// is how a refused allocation shows itself from Rust.
+    fn alloc_check(&self, b: &metal::BufferRef, want: usize, what: &str) {
+        if b.length() as usize >= want && !b.contents().is_null() {
+            return;
+        }
+        let n = self.alloc_fails.get() + 1;
+        self.alloc_fails.set(n);
+        let msg = format!(
+            "{what}: asked {want} B, got {} B{}",
+            b.length(),
+            if b.contents().is_null() { ", contents null" } else { "" }
+        );
+        if self.alloc_first.borrow().is_none() {
+            eprintln!("ds4-server: inkling2 ALLOCATION REFUSED #{n} {msg}");
+            *self.alloc_first.borrow_mut() = Some(msg);
+        } else if n % 64 == 0 {
+            eprintln!("ds4-server: inkling2 allocations refused now {n}, latest {msg}");
+        }
+    }
+
+    /// Round 68: (status reads, command-buffer faults, refused allocations,
+    /// the first failure of either kind). The first number is the control: it
+    /// must track the command-buffer count, or a zero fault count means only
+    /// that nothing was checked.
+    pub fn cb_fault_stats(&self) -> (usize, usize, usize, Option<String>) {
+        let first = match (
+            self.cb_first_fault.borrow().clone(),
+            self.alloc_first.borrow().clone(),
+        ) {
+            (Some(c), _) => Some(format!("cb {c}")),
+            (None, Some(a)) => Some(format!("alloc {a}")),
+            (None, None) => None,
+        };
         (
             self.cb_checked.get(),
             self.cb_faults.get(),
-            self.cb_first_fault.borrow().clone(),
+            self.alloc_fails.get(),
+            first,
         )
     }
 
@@ -1407,6 +1451,7 @@ impl Inkling2DecodeRunner {
         }
         let t = std::time::Instant::now();
         let b = f32_buf(&self.device, w);
+        self.alloc_check(&b, w.len() * 4, "wbuf");
         self.weight_upload_s
             .set(self.weight_upload_s.get() + t.elapsed().as_secs_f64());
         self.weight_misses.set(self.weight_misses.get() + 1);
@@ -1419,6 +1464,7 @@ impl Inkling2DecodeRunner {
     fn act_buf(&self, v: &[f32]) -> Buffer {
         let t = std::time::Instant::now();
         let b = f32_buf(&self.device, v);
+        self.alloc_check(&b, v.len() * 4, "act_buf");
         self.act_upload_s
             .set(self.act_upload_s.get() + t.elapsed().as_secs_f64());
         self.act_upload_calls.set(self.act_upload_calls.get() + 1);
@@ -1426,8 +1472,11 @@ impl Inkling2DecodeRunner {
     }
 
     fn new_f32(&self, n: usize) -> Buffer {
-        self.device
-            .new_buffer((n * 4) as u64, metal::MTLResourceOptions::StorageModeShared)
+        let b = self
+            .device
+            .new_buffer((n * 4) as u64, metal::MTLResourceOptions::StorageModeShared);
+        self.alloc_check(&b, n * 4, "new_f32");
+        b
     }
 
     fn project(&self, w: &SessionProj, x: &[f32]) -> Vec<f32> {
@@ -2106,7 +2155,7 @@ impl<'r> Inkling2DecodeSession<'r> {
 
     /// Round 68: (status reads, faults, the first fault's site) for this
     /// session's runner.
-    pub fn runner_cb_fault_stats(&self) -> (usize, usize, Option<String>) {
+    pub fn runner_cb_fault_stats(&self) -> (usize, usize, usize, Option<String>) {
         self.runner.cb_fault_stats()
     }
 
@@ -2324,6 +2373,12 @@ impl<'r> Inkling2DecodeSession<'r> {
                         bind_slice(&r.device, db.as_ptr(), db.len(), bind),
                     ),
                 };
+                // Round 68: the prefill binds ~134 GB of these over the model
+                // mmap with no copy. A refusal here hands the kernel an
+                // unbound slot, whose zeros read exactly like an errored
+                // command buffer and are invisible to `cb_check`.
+                r.alloc_check(&gub, gb.len(), "prefill expert gate_up");
+                r.alloc_check(&dnb, db.len(), "prefill expert down");
                 self.prefill_bind_bytes += gb.len() + db.len();
                 loaded.push((e, gub, dnb, gt, dt));
             }
@@ -2477,13 +2532,14 @@ impl<'r> Inkling2DecodeSession<'r> {
             // a multi-second layer is free.
             let lastt = t_len - 1;
             if !x[lastt].iter().all(|v| v.is_finite()) {
-                let (nchk, nf, first) = r.cb_fault_stats();
+                let (nchk, nf, na, first) = r.cb_fault_stats();
                 let bad = x[lastt].iter().filter(|v| !v.is_finite()).count();
                 bail!(
                     "prefill: non-finite activation first seen after layer {il} \
                      ({bad} of {d} floats on the last prompt token), after {nf} \
-                     fault(s) over {nchk} command buffer status read(s){}",
-                    first.map(|s| format!("; first at {s}")).unwrap_or_default()
+                     fault(s) over {nchk} command buffer status read(s) and {na} \
+                     refused allocation(s){}",
+                    first.map(|s| format!("; first {s}")).unwrap_or_default()
                 );
             }
         }
@@ -2510,12 +2566,13 @@ impl<'r> Inkling2DecodeSession<'r> {
             None
         };
         if let Some(stage) = stage {
-            let (nchk, nf, first) = r.cb_fault_stats();
+            let (nchk, nf, na, first) = r.cb_fault_stats();
             bail!(
                 "prefill: non-finite logits, first at {stage} (blocks {}, after {nf} \
-                 fault(s) over {nchk} command buffer status read(s){})",
+                 fault(s) over {nchk} command buffer status read(s) and {na} refused \
+                 allocation(s){})",
                 blocks.len(),
-                first.map(|s| format!("; first at {s}")).unwrap_or_default()
+                first.map(|s| format!("; first {s}")).unwrap_or_default()
             );
         }
         self.last_logits = logits;
@@ -2810,6 +2867,8 @@ impl<'r> Inkling2DecodeSession<'r> {
                         }
                         let gub = bind_slice(&r.device, gb.as_ptr(), gb.len(), self.bind);
                         let dnb = bind_slice(&r.device, db.as_ptr(), db.len(), self.bind);
+                        r.alloc_check(&gub, gb.len(), "decode expert gate_up");
+                        r.alloc_check(&dnb, db.len(), "decode expert down");
                         // Round 40: cap 0 turns the LRU off (the pin tier
                         // serves every draw). The guard must test emptiness as
                         // well - `while len >= 0` with an empty order never

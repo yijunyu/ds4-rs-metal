@@ -162,3 +162,47 @@ if the mechanism holds, the fault disappears under it and the cost is the
 per-expert copy round 61 removed. That is a single-variable A/B on this build,
 and it is round 69's if P2' lands - not this round's, which still has to see
 the fault with an instrument attached.
+
+---
+
+## Second amendment, 2026-12-19: the branch `cb_check` could not see
+
+Still no window. Reading the instrument against the mechanism exposed a hole in
+the instrument itself.
+
+`cb_check` only sees a command buffer that **errored**. It cannot see a Metal
+allocation that was **refused**: a failed `newBufferWithLength:` returns nil,
+objc answers nil with zeros, the encoder binds an unbound slot, and the kernel
+reads zeros - the same symptom, with no command buffer in status `Error`
+anywhere. Under an 80 GB wired tier that is a live possibility at every
+`new_f32`, every activation upload and every one of the ~13,415 expert slices
+the prefill binds. Had round 68 run as first written, a refusal would have
+printed `0 command-buffer faults` and F2 would have been read as "the buffers
+were delivered intact" - the exact opposite of what happened.
+
+So `alloc_check` now tests every allocation on this path - `new_f32`,
+`act_buf`, `wbuf`, and both expert bind sites - against the bytes it asked
+for, and the counts go in the same places as the fault counts.
+
+**Its premise is verified, not assumed.**
+`tests/inkling2_alloc_refusal_shape.rs` asks this device for one byte past
+`maxBufferLength` and reads the answer: `maxBufferLength 86586540032 B; asking
+for 86586540033 B gives length 0 B, contents null = true`, while a healthy
+4 MB buffer passes the same test. A refusal is therefore visible from Rust as
+length 0 / null contents, which is what the guard tests. No command buffer, no
+kernel, no dispatch: the test cannot disturb the tenant holding the host.
+
+### P2 now has three outcomes, not two
+
+P2a. **A command buffer errored**: first fault at `prefill expert encoder`,
+     code 3 or 8 - the no-copy mmap binding is the carrier (the first
+     amendment).
+P2b. **An allocation was refused**: `N refused allocation(s)` with the site
+     and the byte counts, and zero command-buffer faults - the host would not
+     hand out the buffer, and the zeros came from an unbound slot.
+P2c. **Neither, with ~884 status reads a token**: the buffers were delivered
+     and read back intact, and the defect is arithmetic or session state.
+     Only this branch sends round 69 to `INKLING_MIX_ORACLE=1`.
+
+Round 67 could not have told these three apart. That is the whole of what this
+round buys, and it is now buyable with one window.
