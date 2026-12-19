@@ -206,3 +206,12 @@ P2c. **Neither, with ~884 status reads a token**: the buffers were delivered
 
 Round 67 could not have told these three apart. That is the whole of what this
 round buys, and it is now buyable with one window.
+
+---
+
+## NEVER MEASURED — the campaign was cancelled 2026-12-19
+
+The user cancelled this goal on 2026-12-19 while the round was still waiting for a
+device lease, so P1, P2a/P2b/P2c and P3 above were never evaluated against a run.
+Nothing in this file is credited or refuted. The attempt is in the SIM as
+inconclusive; see `../CLOSED.md`.
