@@ -1662,6 +1662,9 @@ where
         let (h, m) = session.expert_stats();
         let (cmds, secs) = session.runner_dispatch_stats();
         let kernels = session.runner_kernel_count();
+        // Round 68: the status-read count is the fault counter's positive
+        // control - zero faults over zero reads says nothing.
+        let (cb_reads, cb_faults, cb_first) = session.runner_cb_fault_stats();
         let draws = (h + m - dh0 - dm0).max(1);
         let (rs, rr) = session.expert_residency();
         let advises = session.expert_prefetch_calls();
@@ -1683,9 +1686,14 @@ where
             (sorted[0], sorted[sorted.len() / 2], sorted[sorted.len() - 1])
         };
         eprintln!(
-            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages, {} slice reads asked for, {} evictions, {:.1} of {:.1} GB pinned; prefill-pinned {:.1} of {:.1} GB, tier {:.1} GB, {} tier evictions; host weight uploads {:.3} s ({} hits / {} misses), activations {:.3} s over {} calls, readback {:.3} s over {} calls; tier {:.1} of {:.1} GB wired ({} mlock failures), tier pages OS-resident {:.1}% of {} wired and {:.1}% of {} unwired; per-token step min {} p50 {} max {} ms",
+            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {} status reads, {} command-buffer fault(s){}, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages, {} slice reads asked for, {} evictions, {:.1} of {:.1} GB pinned; prefill-pinned {:.1} of {:.1} GB, tier {:.1} GB, {} tier evictions; host weight uploads {:.3} s ({} hits / {} misses), activations {:.3} s over {} calls, readback {:.3} s over {} calls; tier {:.1} of {:.1} GB wired ({} mlock failures), tier pages OS-resident {:.1}% of {} wired and {:.1}% of {} unwired; per-token step min {} p50 {} max {} ms",
             cmds - dc0,
             kernels - dk0,
+            cb_reads,
+            cb_faults,
+            cb_first
+                .map(|s| format!(" [first at {s}]"))
+                .unwrap_or_default(),
             secs - ds0,
             sink.completion_tokens,
             t_step as f64 / 1e6,

@@ -232,6 +232,11 @@ pub struct Inkling2DecodeRunner {
     /// command buffer had errored, so this counts them and keeps the first.
     cb_faults: std::cell::Cell<usize>,
     cb_first_fault: std::cell::RefCell<Option<String>>,
+    /// Round 68: command buffers whose status was actually READ. This is the
+    /// instrument's positive control: without it, `0 faults` cannot be told
+    /// apart from a check that never ran. A round that reports zero faults
+    /// over 884 buffers a token must also report 884 status reads a token.
+    cb_checked: std::cell::Cell<usize>,
     /// Round 68: route `mix` through the retained two-command-buffer oracle in
     /// PRODUCTION, not just in the selftest (`INKLING_MIX_ORACLE=1`). The
     /// chained form is the one thing that changed between round 65 (three clean
@@ -732,6 +737,7 @@ impl Inkling2DecodeRunner {
                 .unwrap_or(1),
             cb_faults: std::cell::Cell::new(0),
             cb_first_fault: std::cell::RefCell::new(None),
+            cb_checked: std::cell::Cell::new(0),
             mix_oracle: std::env::var("INKLING_MIX_ORACLE").ok().as_deref() == Some("1"),
         };
         if std::env::var("INKLING_BATCH_SELFTEST").ok().as_deref() == Some("1") {
@@ -845,9 +851,9 @@ impl Inkling2DecodeRunner {
             m3 < 1e-6,
             "round 68 batch selftest: the chained form does not reproduce two buffers at nq=3 ({m3:.3e})"
         );
-        let (nf, first) = self.cb_fault_stats();
+        let (nchk, nf, first) = self.cb_fault_stats();
         eprintln!(
-            "ds4-server: batch selftest - command buffer faults during the selftest: {nf}{}",
+            "ds4-server: batch selftest - {nchk} command buffer status reads, {nf} fault(s){}",
             first.map(|s| format!(", first at {s}")).unwrap_or_default()
         );
     }
@@ -1038,6 +1044,7 @@ impl Inkling2DecodeRunner {
     /// 2 = Timeout, 3 = PageFault, 5 = InnocentVictim (another buffer's reset
     /// discarded this one), 8 = OutOfMemory.
     fn cb_check(&self, cmd: &metal::CommandBufferRef, site: &str) {
+        self.cb_checked.set(self.cb_checked.get() + 1);
         let st = cmd.status();
         if st == metal::MTLCommandBufferStatus::Completed {
             return;
@@ -1058,9 +1065,14 @@ impl Inkling2DecodeRunner {
         }
     }
 
-    /// Round 68: how many command buffers faulted, and the first one's site.
-    pub fn cb_fault_stats(&self) -> (usize, Option<String>) {
-        (self.cb_faults.get(), self.cb_first_fault.borrow().clone())
+    /// Round 68: (status reads, faults, the first fault's site). The first
+    /// number is the control: it must track the command-buffer count.
+    pub fn cb_fault_stats(&self) -> (usize, usize, Option<String>) {
+        (
+            self.cb_checked.get(),
+            self.cb_faults.get(),
+            self.cb_first_fault.borrow().clone(),
+        )
     }
 
     /// Attribute one command buffer's wait to the pipeline that was dispatched.
@@ -2092,6 +2104,12 @@ impl<'r> Inkling2DecodeSession<'r> {
         self.runner.kernel_count()
     }
 
+    /// Round 68: (status reads, faults, the first fault's site) for this
+    /// session's runner.
+    pub fn runner_cb_fault_stats(&self) -> (usize, usize, Option<String>) {
+        self.runner.cb_fault_stats()
+    }
+
     pub fn logits(&self) -> &[f32] {
         &self.last_logits
     }
@@ -2459,12 +2477,12 @@ impl<'r> Inkling2DecodeSession<'r> {
             // a multi-second layer is free.
             let lastt = t_len - 1;
             if !x[lastt].iter().all(|v| v.is_finite()) {
-                let (nf, first) = r.cb_fault_stats();
+                let (nchk, nf, first) = r.cb_fault_stats();
                 let bad = x[lastt].iter().filter(|v| !v.is_finite()).count();
                 bail!(
                     "prefill: non-finite activation first seen after layer {il} \
                      ({bad} of {d} floats on the last prompt token), after {nf} \
-                     command buffer fault(s){}",
+                     fault(s) over {nchk} command buffer status read(s){}",
                     first.map(|s| format!("; first at {s}")).unwrap_or_default()
                 );
             }
@@ -2492,10 +2510,10 @@ impl<'r> Inkling2DecodeSession<'r> {
             None
         };
         if let Some(stage) = stage {
-            let (nf, first) = r.cb_fault_stats();
+            let (nchk, nf, first) = r.cb_fault_stats();
             bail!(
                 "prefill: non-finite logits, first at {stage} (blocks {}, after {nf} \
-                 command buffer fault(s){})",
+                 fault(s) over {nchk} command buffer status read(s){})",
                 blocks.len(),
                 first.map(|s| format!("; first at {s}")).unwrap_or_default()
             );
