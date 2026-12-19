@@ -43,7 +43,7 @@ server already drives; the architecture `deepseek41` is dispatched in
   weight contract, the reference-kernel bridge, the decode step, and the
   servable runner.
 - `crates/ds4_metal/build.rs` — bakes the V4.1 bridge from
-  `benchmarks/ds4_msl/upstream_v41` (antirez/ds4 `8db1d1d`, MIT) and tile-rs's
+  `benchmarks/ds4_msl/upstream_v41` (antirez/ds4 `3ac9b79`, MIT; synced 2026-12-19 from `8db1d1d`) and tile-rs's
   emitted `benchmarks/ds4_msl/emitted_v41/v41.metal`.
 - `crates/ds4_metal/src/quantized_experts.rs` — the multi-span `pread` registry
   needed by a sharded export, plus IQ1_S expert dequant.
@@ -1912,3 +1912,37 @@ confirmed by any wall-clock reading taken in a window like this one. It must be
 confirmed by counting command buffers actually opened. No cause is claimed here
 for the 10x -- no thermal warning was recorded and load was comparable to the
 baseline window -- and the entry deliberately does not invent one.
+
+## Upstream V4.1 Metal catch-up (2026-12-19)
+
+The vendored `benchmarks/ds4_msl/upstream_v41` tree was synced from antirez/ds4
+`8db1d1d` to `3ac9b79` (2026-12-18): `ds4_metal.m` and all V4.1 `.metal` files
+were refreshed, including the new V4.1 kernels and the updated structs for
+`dsv41_candidates` (`mask_stride`), `dsv41_rope` (`round_all`), `dsv4_hc_expand`
+(`round_bf16`, `round_block_in`), and `dsv4_hc_weighted_sum` (`round_bf16`).
+Host-side Rust changes in `v41_bridge.rs`:
+
+- `RopeArgs`, `HcExpandArgs`, and `HcWeightedSumArgs` carry the new fields;
+  `hc_expand` and `hc_weighted_sum` now use the kernels' fused BF16 rounding
+  instead of a trailing separate BF16 dispatch.
+- The reference `slots6` pair kernel receives its new buffer-19 slot map and the
+  reference `slots6` Q2_K sum6 receives its carry buffer and `uint2` span
+  (`[0, 6)` for the resident path). The Ours arms keep their old bindings.
+- `kernel_dsv41_quantize` and `kernel_dsv41_rope` now carry upstream's exact FP4
+  divisions and `round_all` flag.
+
+Device-side tile-rs changes: `ds4_kernel_dsv41_candidate_blocks` and
+`ds4_kernel_dsv41_candidate_filter` now expose upstream's fifth scalar
+`mask_stride` (`filter` uses it for the row mask pitch). The emitter fixture and
+gate were updated in the tile-rs `v41-metal-catchup` branch and the generated
+`emitted_v41/v41.metal` was regenerated.
+
+Oracle compatibility: `crates/ds4_metal/tests/v41_ref` was recorded against
+`8db1d1d`. Upstream's later router softplus fix (`0719a0b`) changes
+`moe_route_probs` / `moe_route_weights` and downstream logits, so the
+affected router softplus kernels in `unary.metal` and `dsv4_misc.metal` keep the
+`8db1d1d` expression until the checked-in oracle is re-dumped against `3ac9b79`; all other synced V4.1
+kernels carry the newer bodies. Upstream's SSD progressive-dispatch host
+changes (`a804790`, `a6de644`) are not ported: ds4-rs has no asynchronous SSD
+expert pread pool to dispatch against.
+

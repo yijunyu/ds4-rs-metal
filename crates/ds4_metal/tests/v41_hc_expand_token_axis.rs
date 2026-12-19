@@ -89,6 +89,8 @@ fn expand(
         nb1: N_EMBD as u64 * 4,
         nb2: N_HC as u64 * N_EMBD as u64 * 4,
         has_add: 0,
+        round_bf16: 0,
+        round_block_in: 0,
     };
 
     let queue = device.new_command_queue();

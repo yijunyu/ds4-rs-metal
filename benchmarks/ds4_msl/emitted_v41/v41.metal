@@ -1540,6 +1540,7 @@ kernel void ds4_kernel_dsv41_candidate_blocks(
     constant uint& rows        [[ buffer(4) ]],
     constant uint& start       [[ buffer(5) ]],
     constant uint& ratio       [[ buffer(6) ]],
+    constant uint& mask_stride [[ buffer(7) ]],
     uint tid     [[ thread_position_in_threadgroup ]],
     uint row     [[ threadgroup_position_in_grid ]],
     uint tcount  [[ threads_per_threadgroup ]],
@@ -1572,6 +1573,7 @@ kernel void ds4_kernel_dsv41_candidate_filter(
     constant uint& rows        [[ buffer(4) ]],
     constant uint& start       [[ buffer(5) ]],
     constant uint& ratio       [[ buffer(6) ]],
+    constant uint& mask_stride [[ buffer(7) ]],
     uint tid     [[ thread_position_in_threadgroup ]],
     uint row     [[ threadgroup_position_in_grid ]],
     uint tcount  [[ threads_per_threadgroup ]],
@@ -1585,9 +1587,8 @@ kernel void ds4_kernel_dsv41_candidate_filter(
     const uint y = gid / width;
     if (y >= rows) return;
     const ulong offset = (ulong)y * (ulong)width + x;
-    const uint blocks = (width + 7u) / 8u;
     const uint visible = min(width, (start + y + 1u) / ratio);
-    p1[offset] = (x < visible && p2[(ulong)y * (ulong)blocks + x / 8u] == 0.0f)
+    p1[offset] = (x < visible && p2[(ulong)y * (ulong)mask_stride + x / 8u] == 0.0f)
         ? p0[offset] : -INFINITY;
 }
 
@@ -1779,4 +1780,3 @@ kernel void ds4_kernel_dsv41_indexer_pack(
     if (tid == 0u)
         fl[grp] = (valid[0] && valid[1] && valid[2] && valid[3]) ? 1u : 0u;
 }
-

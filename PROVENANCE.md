@@ -24,7 +24,7 @@ are unchanged antirez source.
   public release.
 - **V4.1 bridge (separate vendored copy):** `build.rs` `build_v41_bridge()`
   concatenates the same upstream layout from
-  `benchmarks/ds4_msl/upstream_v41` (antirez/ds4 commit **`8db1d1d`**), which
+  `benchmarks/ds4_msl/upstream_v41` (antirez/ds4 commit **`3ac9b79`** (V4.1 Metal catch-up, synced 2026-12-19)), which
   supplies `dsv41.metal` and the other V4.1-era shaders the older tree lacks.
   It is MIT, reproduced in `benchmarks/ds4_msl/upstream_v41/LICENSE`; the
   `REVISION` file records the pin and is what the build bakes into the parity

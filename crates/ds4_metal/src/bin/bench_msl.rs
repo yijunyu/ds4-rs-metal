@@ -310,3 +310,7 @@ kernel void bench_noop(
     if (gid == 0u) { out[0] = 1.0f; }
 }
 "#;
+
+// Cargo auto-discovers src/bin/*.rs as a binary; this file is a module imported
+// by expert_matvec_bench.rs, so give that accidental binary an empty main.
+fn main() {}

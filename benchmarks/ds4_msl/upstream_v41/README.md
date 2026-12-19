@@ -5,7 +5,7 @@ the ones `ds4_gpu_full_source` appends, in his order; `ds4_metal.m` supplies the
 prelude string.
 
 - Upstream: https://github.com/antirez/ds4
-- Revision: `8db1d1d155cb0400a86a86b9c62d0defb3a6148b`
+- Revision: `3ac9b79bea2dbd8375c47ddf347fe35535197038`
 - License: MIT (see `LICENSE`)
 
 `DS4_V41_UPSTREAM_DIR` overrides this directory at build time.

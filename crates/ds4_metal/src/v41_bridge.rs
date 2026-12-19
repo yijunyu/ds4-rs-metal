@@ -4317,6 +4317,8 @@ impl V41Bridge {
             nb1: n_embd as u64 * 4,
             nb2: n_hc as u64 * n_embd as u64 * 4,
             has_add: 0,
+            round_bf16: round as i32,
+            round_block_in: 0,
         };
         let pso = self.pipeline("kernel_dsv4_hc_expand4")?;
         // n_hc == 4 reduces the element count to one lane's worth, per token.
@@ -4344,9 +4346,6 @@ impl V41Bridge {
         enc.set_buffer(6, Some(obuf), 0);
         self.counted_dispatch(enc, MTLSize::new(n_tg, 1, 1), MTLSize::new(nth, 1, 1));
         enc.end_encoding();
-        if round {
-            self.encode_bf16(cb, obuf, (n_embd * n_hc * n_tokens) as u64)?;
-        }
         Ok(())
     }
 
@@ -5547,6 +5546,7 @@ pub struct HcWeightedSumArgs {
     pub nb_w1: u64,
     pub nb0: u64,
     pub nb1: u64,
+    pub round_bf16: u64,
 }
 
 impl V41Bridge {
@@ -5630,6 +5630,7 @@ impl V41Bridge {
             nb_w1: weight_row_stride,
             nb0: 4,
             nb1: n_embd as u64 * 4,
+            round_bf16: 1,
         };
         let sum_pso = self.pipeline("kernel_dsv4_hc_weighted_sum")?;
 
@@ -5664,9 +5665,6 @@ impl V41Bridge {
             self.counted_dispatch(enc, MTLSize::new(n_tg, 1, 1), MTLSize::new(nth, 1, 1));
             enc.end_encoding();
         }
-        // The weighted sum's own BF16 round, which `*_round` applies before the
-        // norm reads it. Dropping it would change the numbers.
-        self.encode_bf16(cb, &mid, out_len as u64)?;
         self.encode_rms_norm_mul(cb, &mid, &nwbuf, &obuf, n_embd, eps, true)?;
         cb.commit();
         self.wait_and_charge_gpu(&cb);
@@ -6107,6 +6105,7 @@ impl V41Bridge {
             nb_w1: weight_row_stride,
             nb0: 4,
             nb1: n_embd as u64 * 4,
+            round_bf16: 1,
         };
         let sum_pso = self.pipeline("kernel_dsv4_hc_weighted_sum")?;
 
@@ -6201,7 +6200,6 @@ impl V41Bridge {
             self.counted_dispatch(enc, MTLSize::new(n_tg, 1, 1), MTLSize::new(nth, 1, 1));
             enc.end_encoding();
         }
-        self.encode_bf16(cb, &mid, n_embd as u64)?;
         self.encode_rms_norm_mul(cb, &mid, &nwbuf, &obuf, n_embd, norm_eps, true)?;
         Ok((splitbuf, obuf))
     }
@@ -6284,6 +6282,7 @@ impl V41Bridge {
             nb_w1: weight_row_stride,
             nb0: 4,
             nb1: n_embd as u64 * 4,
+            round_bf16: round as u64,
         };
         let pso = self.pipeline("kernel_dsv4_hc_weighted_sum")?;
         let mk = |v: &[f32]| {
@@ -6317,9 +6316,6 @@ impl V41Bridge {
         enc.set_buffer(3, Some(&obuf), 0);
         self.counted_dispatch(enc, MTLSize::new(n_tg, 1, 1), MTLSize::new(nth, 1, 1));
         enc.end_encoding();
-        if round {
-            self.encode_bf16(cb, &obuf, out_len as u64)?;
-        }
         cb.commit();
         self.wait_and_charge_gpu(&cb);
         self.wait_deferred();
@@ -6521,6 +6517,7 @@ pub struct RopeArgs {
     pub inverse: u32,
     pub stride: u32,
     pub frequencies: [f32; 32],
+    pub round_all: u32,
 }
 
 /// His rope frequency table, computed the way `ds4_gpu_dsv41_rope_stride`
@@ -6585,6 +6582,7 @@ impl V41Bridge {
             inverse: inverse as u32,
             stride: 1,
             frequencies: rope_frequencies(compressed),
+            round_all: 0,
         };
         let buf = self.counted_buffer_with_data(
             x.as_ptr() as *const _,
@@ -6708,6 +6706,7 @@ impl V41Bridge {
             inverse: inverse as u32,
             stride: 1,
             frequencies: rope_frequencies(compressed),
+            round_all: 0,
         })
     }
 
@@ -9870,6 +9869,8 @@ pub struct HcExpandArgs {
     pub nb1: u64,
     pub nb2: u64,
     pub has_add: i32,
+    pub round_bf16: i32,
+    pub round_block_in: i32,
 }
 
 impl V41Bridge {
@@ -12363,6 +12364,10 @@ impl V41Bridge {
             enc.set_buffer(16, Some(&ubuf), 0);
             enc.set_buffer(17, Some(&mbuf), 0);
             enc.set_buffer(18, Some(&wbuf), 0);
+            if pair_src == KernelSource::Antirez {
+                let slot_map: [u8; 8] = [0, 1, 2, 3, 4, 5, 0, 0];
+                enc.set_bytes(19, 8, slot_map.as_ptr() as *const _);
+            }
             enc.set_threadgroup_memory_length(0, ROUTED_GATE_SMEM);
             // pair carries the token on `z`: `iid1 = tgpig.z / nei0` is the token
             // and `idx = tgpig.z % nei0` the expert slot, so z is the two
@@ -12386,6 +12391,11 @@ impl V41Bridge {
             }
             enc.set_buffer(7, Some(&mbuf), 0);
             enc.set_buffer(8, Some(&obuf), 0);
+            if sum6_src == KernelSource::Antirez {
+                let span: [u32; 2] = [0, 6];
+                enc.set_buffer(9, Some(&obuf), 0);
+                enc.set_bytes(10, 8, span.as_ptr() as *const _);
+            }
             // The down side asks for no threadgroup memory, and his encoder
             // skips the call entirely rather than passing zero.
             //

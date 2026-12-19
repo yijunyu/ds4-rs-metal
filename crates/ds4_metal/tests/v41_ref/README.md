@@ -11,7 +11,7 @@ bit-identical rather than a tolerance and any difference is the host.
     cd ~/work/ds4-main-8db1d1d   # the engine loads its metal sources from ./metal
     ./v41_ref_dump -m <V4.1 Q2 gguf> --prompt-file <f> --n 12 --ctx 4096 --out <dir>
 
-Pinned to `ds4-main-8db1d1d`, the same commit the bridge bakes. Upstream's
+Recorded against `ds4-main-8db1d1d`. The bridge was synced to `3ac9b79` on 2026-12-19; the router-softplus kernels are kept at the `8db1d1d` expression until this fixture is re-dumped. Upstream's
 `0719a0b` changed the Metal router softplus afterwards and V4.1's router takes
 that path, so a bit-identical gate has to name one commit.
 
