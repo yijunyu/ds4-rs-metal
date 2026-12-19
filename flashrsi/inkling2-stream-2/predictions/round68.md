@@ -1,0 +1,113 @@
+# Round 68 - name round 67's prefill fault, or stop calling it a fault
+
+Written 2026-12-19, before the run. Numbered 68: 67 is recorded (`d18c53d`).
+
+## What round 67 left
+
+Round 67 settled what it asked: both selftest arms read `0.000e0`, the stat
+line read `884 cmd buffers, 2,340 kernels` a token, and `mix_apply`'s 96
+buffers merged into `mix_weights`. But run 2 then faulted with
+
+```
+prefill: non-finite logits
+```
+
+and the server's four fresh-session retries all faulted the same way, 3,290 s
+of them, so no KPI was recorded. The fault appeared only after the tier had
+grown to **80.0 of 80.0 GB wired** during run 1's decode. Two explanations were
+left standing and the instrument could not separate them:
+
+* **A.** the chained `mix` is wrong in a state run 1 did not reach.
+* **B.** something underneath faulted - a GPU page fault, an OOM, a timeout -
+  and the engine never looked.
+
+## Why B has a named mechanism and nothing was watching for it
+
+`deferred.rs:75` already records this crate's own finding, from the 40-layer
+single-command-buffer case: an errored command buffer **leaves its output
+buffers zero**. `assert_cb_ok` and `cb_error_info` exist there for exactly that
+reason. The inkling2 path has **five** commit/wait sites - `run_groups`,
+`run_batch`, `run_chained`, and the two expert encoders - and through round 67
+every one of them called `wait_until_completed` and then read the buffer
+without ever reading `cmd.status()`.
+
+That closes the gap from a fault to this exact symptom: zeros in `wb`/`ib`
+reach `mixa`, which normalises by them, and the first `0/0` is a NaN that
+propagates to the head. A GPU fault and a wrong kernel produce the SAME
+message, and round 67 could not tell them apart.
+
+Second gap, in the selftest itself: both of its `mix` arms run at **nq=1**.
+Production calls `mix` with **nq=3** on every global layer
+(`let nq = if global { 3usize } else { 1usize }`), and nq is the one dimension
+the chained form's dispatch sizing depends on. The production shape has never
+been compared against the oracle.
+
+## The change - instrument only, no arithmetic
+
+1. `cb_check` after every one of the five waits: counts command buffers that
+   did not reach `Completed`, prints the first with its site and NSError code
+   (2 Timeout, 3 PageFault, 5 InnocentVictim, 8 OutOfMemory), and never panics,
+   so the run shows whether a fault is a one-off or every buffer thereafter.
+2. The prefill bails with the **layer** that first held a non-finite
+   activation, and at the head with the **stage** - mix, norm, or logits -
+   each carrying the fault count.
+3. A third selftest arm at **nq=3**, the production global-layer shape.
+4. `INKLING_MIX_ORACLE=1` routes production `mix` through the retained
+   two-command-buffer form, so round 69 can A/B the chained form on ONE build.
+
+No kernel, no dispatch size and no arithmetic changes. The chained form stays
+the default and stays what is measured.
+
+## Declared condition, not a control
+
+Another lane's `llama-server` (Inkling-2-Mini, port 8022, started 07:13) holds
+**25.3 GB** on this host and is not this campaign's to stop. Round 67 ran with
+no such tenant. So this round is **not** a clean A/B of machine state against
+rounds 65 and 67: every per-buffer ms and the KPI itself are confounded, and
+the round is not interpreted on them. Its load-bearing predictions are the
+ones a tenant cannot move: exact counts, selftest arms, fault codes, and which
+stage holds the first non-finite value.
+
+## Predictions, with the witness that decides each
+
+P1. **The nq=3 arm passes at or below 1e-6.** Witness: `mix chained vs two
+    command buffers, nq=3: worst relative`. This is the first time the chained
+    form is compared at the shape production uses.
+
+P2. **If the prefill faults again, at least one command buffer reports a
+    non-`Completed` status BEFORE the first non-finite value**, and the bail
+    names a layer or a head stage with a non-zero fault count. Witness: the
+    `COMMAND BUFFER FAULT #n at <site> (code=...)` line and the bail text.
+    This is explanation B, and the code names which of page fault, OOM and
+    timeout it is.
+
+P3. **The counts are unchanged by the instrument**: `884 cmd buffers, 2,340
+    kernels` a token. A status read is one `objc` message, no buffer and no
+    dispatch. Exact integers.
+
+P4. **KPI: not load bearing, and this round cannot make it so.** A 25 GB
+    tenant plus a 20.3% pooled relative sd (`ab57ffc`) leaves nothing to
+    resolve. Recorded with its n and spread if three runs complete; `null`
+    with the fault text if they do not.
+
+## Falsifiers
+
+- F1: **the nq=3 arm fires.** The chained form is wrong at the production
+  shape, round 66's lever retires, `mix` reverts to `mix_two_buffers` as the
+  default, and round 67's fault has its cause in explanation A.
+- F2: **the prefill faults again with ZERO command buffer faults**, and the
+  bail localises the first non-finite value to a layer or a head stage. Then
+  the output buffers were delivered intact and the defect is arithmetic or
+  session state, not a silent GPU fault; round 69 A/Bs `INKLING_MIX_ORACLE=1`
+  on this build.
+- F3: **three runs complete with no fault at all.** Round 67's fault was
+  machine state, not the engine; the KPI is recorded (confounded) and round 69
+  returns to the lever, carrying the instrument.
+- F4: **a fault fires in the SELFTEST**, before any prefill. Then the host is
+  refusing GPU work outright and the round is void, not interpreted.
+
+## What this round cannot do
+
+It cannot move the KPI, and with a 25 GB tenant on the host it cannot even read
+it cleanly. It exists to turn `prefill: non-finite logits` from a symptom with
+two explanations into one with a code, a site and a stage.

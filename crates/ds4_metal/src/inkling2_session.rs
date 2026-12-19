@@ -222,6 +222,22 @@ pub struct Inkling2DecodeRunner {
     /// `INKLING_ATTN_SPLIT`; 1 (the DEFAULT) is round 33's
     /// single-threadgroup-per-head kernel, so the split is opt-in.
     attn_split: usize,
+    /// Round 68: command buffers in this path that did NOT reach
+    /// `Completed`. Every `wait_until_completed` here ignored the status
+    /// through round 67, and `deferred::cb_error_info`'s own comment records
+    /// what that costs: an errored command buffer leaves its output buffers
+    /// ZERO, and the first consumer that normalises by that zero produces a
+    /// non-finite value. Round 67's run 2 faulted with `prefill: non-finite
+    /// logits` under a full 80 GB tier and no instrument could say whether a
+    /// command buffer had errored, so this counts them and keeps the first.
+    cb_faults: std::cell::Cell<usize>,
+    cb_first_fault: std::cell::RefCell<Option<String>>,
+    /// Round 68: route `mix` through the retained two-command-buffer oracle in
+    /// PRODUCTION, not just in the selftest (`INKLING_MIX_ORACLE=1`). The
+    /// chained form is the one thing that changed between round 65 (three clean
+    /// runs) and round 67 (run 2 faulted), so the A/B has to be one env var on
+    /// one build, not two builds.
+    mix_oracle: bool,
 }
 
 /// A fresh decode state: empty caches, position 0.
@@ -714,6 +730,9 @@ impl Inkling2DecodeRunner {
                 .and_then(|v| v.parse::<usize>().ok())
                 .filter(|v| *v >= 1 && *v <= 64)
                 .unwrap_or(1),
+            cb_faults: std::cell::Cell::new(0),
+            cb_first_fault: std::cell::RefCell::new(None),
+            mix_oracle: std::env::var("INKLING_MIX_ORACLE").ok().as_deref() == Some("1"),
         };
         if std::env::var("INKLING_BATCH_SELFTEST").ok().as_deref() == Some("1") {
             sess.batch_selftest();
@@ -798,6 +817,38 @@ impl Inkling2DecodeRunner {
         assert!(
             mworst < 1e-6,
             "round 66 batch selftest: one command buffer does not reproduce two ({mworst:.3e})"
+        );
+
+        // Round 68: the arm above is nq=1. PRODUCTION calls `mix` with nq=3 on
+        // every global layer (`let nq = if global { 3 } else { 1 }`), so the
+        // multi-row query - three threadgroups in `mixw`, three rows of `wb`
+        // and `ib` under one barrier - has never been compared against the
+        // oracle. nq is the one dimension the chained form's dispatch sizing
+        // depends on, so it is the arm that can distinguish it.
+        let nq3 = 3usize;
+        let q3: Vec<f32> = (0..nq3).flat_map(|i| mk(30 + i as u64)).collect();
+        let chained3 = self.mix(&states, &cur, &q3, nq3);
+        let oracle3 = self.mix_two_buffers(&states, &cur, &q3, nq3);
+        assert_eq!(chained3.len(), oracle3.len());
+        let mut m3 = 0.0f64;
+        for k in 0..chained3.len() {
+            let (a, b) = (oracle3[k], chained3[k]);
+            let rel = ((a - b).abs() as f64) / (a.abs().max(1e-6) as f64);
+            if rel > m3 {
+                m3 = rel;
+            }
+        }
+        eprintln!(
+            "ds4-server: batch selftest - mix chained vs two command buffers, nq=3: worst relative {m3:.3e}"
+        );
+        assert!(
+            m3 < 1e-6,
+            "round 68 batch selftest: the chained form does not reproduce two buffers at nq=3 ({m3:.3e})"
+        );
+        let (nf, first) = self.cb_fault_stats();
+        eprintln!(
+            "ds4-server: batch selftest - command buffer faults during the selftest: {nf}{}",
+            first.map(|s| format!(", first at {s}")).unwrap_or_default()
         );
     }
 
@@ -971,11 +1022,45 @@ impl Inkling2DecodeRunner {
         let t0 = std::time::Instant::now();
         cmd.commit();
         cmd.wait_until_completed();
+        self.cb_check(cmd, "run_groups");
         let dt = t0.elapsed().as_secs_f64();
         self.dispatch_s.set(self.dispatch_s.get() + dt);
         self.dispatches.set(self.dispatches.get() + 1);
         self.record_site(pso, dt);
         dt
+    }
+
+    /// Round 68: the status of a command buffer this path waited on. Call it
+    /// after EVERY `wait_until_completed`; it never panics, because a server
+    /// request that dies at the first fault cannot say whether the fault is a
+    /// one-off or every buffer from that point on. The first fault is kept
+    /// with its site and its NSError code, which is what names the cause:
+    /// 2 = Timeout, 3 = PageFault, 5 = InnocentVictim (another buffer's reset
+    /// discarded this one), 8 = OutOfMemory.
+    fn cb_check(&self, cmd: &metal::CommandBufferRef, site: &str) {
+        let st = cmd.status();
+        if st == metal::MTLCommandBufferStatus::Completed {
+            return;
+        }
+        let n = self.cb_faults.get() + 1;
+        self.cb_faults.set(n);
+        let detail = match crate::deferred::cb_error_info(cmd) {
+            Some((code, desc)) => format!("code={code}: {desc}"),
+            None => format!("status={st:?}, no NSError"),
+        };
+        let msg = format!("{site} ({detail})");
+        let first = self.cb_first_fault.borrow().is_some();
+        if !first {
+            eprintln!("ds4-server: inkling2 COMMAND BUFFER FAULT #{n} at {msg}");
+            *self.cb_first_fault.borrow_mut() = Some(msg);
+        } else if n % 64 == 0 {
+            eprintln!("ds4-server: inkling2 command buffer faults now {n}, latest at {msg}");
+        }
+    }
+
+    /// Round 68: how many command buffers faulted, and the first one's site.
+    pub fn cb_fault_stats(&self) -> (usize, Option<String>) {
+        (self.cb_faults.get(), self.cb_first_fault.borrow().clone())
     }
 
     /// Attribute one command buffer's wait to the pipeline that was dispatched.
@@ -1026,6 +1111,7 @@ impl Inkling2DecodeRunner {
         let t0 = std::time::Instant::now();
         cmd.commit();
         cmd.wait_until_completed();
+        self.cb_check(cmd, "run_batch");
         let dt = t0.elapsed().as_secs_f64();
         self.dispatch_s.set(self.dispatch_s.get() + dt);
         self.dispatches.set(self.dispatches.get() + 1);
@@ -1279,6 +1365,7 @@ impl Inkling2DecodeRunner {
         let t0 = std::time::Instant::now();
         cmd.commit();
         cmd.wait_until_completed();
+        self.cb_check(cmd, "run_chained");
         let dt = t0.elapsed().as_secs_f64();
         self.dispatch_s.set(self.dispatch_s.get() + dt);
         self.dispatches.set(self.dispatches.get() + 1);
@@ -1405,6 +1492,13 @@ impl Inkling2DecodeRunner {
     /// and changes nothing about the arithmetic, which `batch_selftest` checks
     /// against `mix_two_buffers` at 1e-6.
     fn mix(&self, states: &[Vec<f32>], cur: &[f32], query: &[f32], nq: usize) -> Vec<f32> {
+        // Round 68: `INKLING_MIX_ORACLE=1` serves with the two-command-buffer
+        // form, so round 67's fault can be A/B'd against the chained form on
+        // ONE build. Off by default: the chained form is what round 67
+        // measured and what this round is asking about.
+        if self.mix_oracle {
+            return self.mix_two_buffers(states, cur, query, nq);
+        }
         let d = cur.len();
         // Round 67: the kernel reads nq*d query floats and d floats per state;
         // assert it here so a malformed selftest or call site cannot reach the
@@ -2333,6 +2427,7 @@ impl<'r> Inkling2DecodeSession<'r> {
             let tw = std::time::Instant::now();
             cmd.commit();
             cmd.wait_until_completed();
+            r.cb_check(cmd, "prefill expert encoder");
             r.record_dispatch(tw.elapsed().as_secs_f64());
             let mut y_acc: Vec<Vec<f32>> = vec![vec![0.0f32; d]; t_len];
             for (e, y_buf, k) in &outs {
@@ -2357,6 +2452,22 @@ impl<'r> Inkling2DecodeSession<'r> {
                     x[t][i] = ffn_inp[t][i] + ffn_conv[i];
                 }
             }
+            // Round 68: localise a non-finite activation to the LAYER that
+            // produced it. Through round 67 the only witness was the final
+            // `prefill: non-finite logits`, which cannot distinguish a fault
+            // in layer 3 from one in the head. One d-float scan a layer against
+            // a multi-second layer is free.
+            let lastt = t_len - 1;
+            if !x[lastt].iter().all(|v| v.is_finite()) {
+                let (nf, first) = r.cb_fault_stats();
+                let bad = x[lastt].iter().filter(|v| !v.is_finite()).count();
+                bail!(
+                    "prefill: non-finite activation first seen after layer {il} \
+                     ({bad} of {d} floats on the last prompt token), after {nf} \
+                     command buffer fault(s){}",
+                    first.map(|s| format!("; first at {s}")).unwrap_or_default()
+                );
+            }
         }
         // ---- head on the last prompt token.
         let last = t_len - 1;
@@ -2365,9 +2476,30 @@ impl<'r> Inkling2DecodeSession<'r> {
             .filter(|&b| b < snaps.len() && !snaps[b].is_empty())
             .map(|b| snaps[b][last].clone())
             .collect();
-        let head_row = r.norm(&r.head_norm, &r.mix(&blocks, &x[last], &r.head_query, 1));
+        // Round 68: the head is three stages - mix, norm, logits - and the old
+        // check could only say that their composition was non-finite. Name the
+        // stage, and say how many command buffers faulted on the way here.
+        let head_mix = r.mix(&blocks, &x[last], &r.head_query, 1);
+        let head_row = r.norm(&r.head_norm, &head_mix);
         let logits = r.head_logits(&head_row);
-        ensure!(logits.iter().all(|v| v.is_finite()), "prefill: non-finite logits");
+        let stage = if !head_mix.iter().all(|v| v.is_finite()) {
+            Some("head mix")
+        } else if !head_row.iter().all(|v| v.is_finite()) {
+            Some("head norm")
+        } else if !logits.iter().all(|v| v.is_finite()) {
+            Some("head logits")
+        } else {
+            None
+        };
+        if let Some(stage) = stage {
+            let (nf, first) = r.cb_fault_stats();
+            bail!(
+                "prefill: non-finite logits, first at {stage} (blocks {}, after {nf} \
+                 command buffer fault(s){})",
+                blocks.len(),
+                first.map(|s| format!("; first at {s}")).unwrap_or_default()
+            );
+        }
         self.last_logits = logits;
         self.pos += t_len;
         Ok(())
@@ -2776,6 +2908,7 @@ impl<'r> Inkling2DecodeSession<'r> {
             let tw = std::time::Instant::now();
             cmd.commit();
             cmd.wait_until_completed();
+            r.cb_check(cmd, "decode expert encoder");
             r.record_dispatch(tw.elapsed().as_secs_f64());
             for (y_buf, wgt) in &outs {
                 let y = r.read(y_buf, d);
