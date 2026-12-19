@@ -1598,6 +1598,14 @@ where
     let (dh0, dm0) = session.expert_stats();
     let (dc0, ds0) = session.runner_dispatch_stats();
     let dk0 = session.runner_kernel_count();
+    // Round 68: the host counters and the round-68 instrument counters are
+    // LIFETIME totals on the runner, while `cmds`, `kernels` and the wait are
+    // per request. Printing them side by side without offsetting cost this
+    // campaign an hour of arithmetic that over-accounted a token's budget by
+    // 50 s, because the activation seconds carried the prefill's. Offset them
+    // here, so the decode line is one scope throughout.
+    let (_, _, dwu0, dau0, dac0, drd0, drc0) = session.host_stats();
+    let (dcr0, dcf0, dca0, _) = session.runner_cb_fault_stats();
     let da0 = session.expert_prefetch_calls();
     let de0 = session.expert_evictions();
 
@@ -1665,6 +1673,8 @@ where
         // Round 68: the status-read count is the fault counter's positive
         // control - zero faults over zero reads says nothing.
         let (cb_reads, cb_faults, cb_allocs, cb_first) = session.runner_cb_fault_stats();
+        let (cb_reads, cb_faults, cb_allocs) =
+            (cb_reads - dcr0, cb_faults - dcf0, cb_allocs - dca0);
         let draws = (h + m - dh0 - dm0).max(1);
         let (rs, rr) = session.expert_residency();
         let advises = session.expert_prefetch_calls();
@@ -1675,6 +1685,7 @@ where
         let (wire_bytes, wire_budget, wire_fails, ws, wr, ls, lr) = session.expert_tier_residency();
         // Round 60: where the host side of a token actually goes.
         let (wh, wm, wu, au, ac, rd, rc) = session.host_stats();
+        let (wu, au, ac, rd, rc) = (wu - dwu0, au - dau0, ac - dac0, rd - drd0, rc - drc0);
         // Round 61: how much of the tier the prefill filled and how much the
         // decode had to reclaim.
         let (pb, pbud, tb, tev) = session.tier_admission();
@@ -1686,7 +1697,7 @@ where
             (sorted[0], sorted[sorted.len() / 2], sorted[sorted.len() - 1])
         };
         eprintln!(
-            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {} status reads, {} command-buffer fault(s), {} refused allocation(s){}, {:.1} s command-buffer wait over {} tokens ({:.2} s/token decode wall); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages, {} slice reads asked for, {} evictions, {:.1} of {:.1} GB pinned; prefill-pinned {:.1} of {:.1} GB, tier {:.1} GB, {} tier evictions; host weight uploads {:.3} s ({} hits / {} misses), activations {:.3} s over {} calls, readback {:.3} s over {} calls; tier {:.1} of {:.1} GB wired ({} mlock failures), tier pages OS-resident {:.1}% of {} wired and {:.1}% of {} unwired; per-token step min {} p50 {} max {} ms",
+            "ds4-server: inkling2 decode: {} cmd buffers, {} kernels, {} status reads, {} command-buffer fault(s), {} refused allocation(s){}, {:.1} s command-buffer wait over {} tokens ({:.2} s decode wall, this request); expert cache {} hits, {} misses ({:.1}% hit) over {} draws, {:.1} GB cached, OS-resident {:.1}% of {} sampled slice pages, {} slice reads asked for, {} evictions, {:.1} of {:.1} GB pinned; prefill-pinned {:.1} of {:.1} GB, tier {:.1} GB, {} tier evictions; host weight uploads {:.3} s ({} hits / {} misses), activations {:.3} s over {} calls, readback {:.3} s over {} calls; tier {:.1} of {:.1} GB wired ({} mlock failures), tier pages OS-resident {:.1}% of {} wired and {:.1}% of {} unwired; per-token step min {} p50 {} max {} ms",
             cmds - dc0,
             kernels - dk0,
             cb_reads,
