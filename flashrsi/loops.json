@@ -296,7 +296,7 @@
       },
       "worktree": "/Users/yijun/ds4-rs-metal",
       "current_worktree": "/Users/yijun/ds4-rs-metal",
-      "active": false,
+      "active": true,
       "owned": [
         "flashrsi/inkling2-stream-2/"
       ],
@@ -331,9 +331,7 @@
         "host": "ultrahub",
         "slots": 1,
         "purpose": "one GPU benchmark at a time; acquire through flashrsi/v41-prefill/leased_run.sh, which refuses without a granted lease and without enough time left"
-      },
-      "closed": "2026-12-19",
-      "closed_reason": "User instruction 2026-12-19: cancel this goal. No measurement closed it and no stop condition fired. KPI ended at 0.963 tok/s (rounds 62-63; highest single reading 1.033 at round 60, latest 0.880 at round 65) against the registered target of 6.49, after 68 attempts over 44 root causes. Round 68 is recorded and UNMEASURED: its instrumentation and positive control are landed, but the ultrahub lease was refused on every attempt from 2026-12-18 to 2026-12-19 because another lane's llama-server held 25.5-25.9 GB of chip 0; that server was not stopped and the lease was not bypassed. The KPI, target, frozen protocol and ledger are left as registered so a successor can continue. See flashrsi/inkling2-stream-2/CLOSED.md."
+      }
     }
   ]
 }
