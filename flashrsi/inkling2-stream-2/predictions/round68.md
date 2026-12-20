@@ -215,3 +215,41 @@ The user cancelled this goal on 2026-12-19 while the round was still waiting for
 device lease, so P1, P2a/P2b/P2c and P3 above were never evaluated against a run.
 Nothing in this file is credited or refuted. The attempt is in the SIM as
 inconclusive; see `../CLOSED.md`.
+
+---
+
+## REOPENED 2026-12-20 by user instruction — third amendment, before the run
+
+The campaign was reopened (`2720743`). The round is run as written: P1, P2a/P2b/P2c
+and P3 stand unchanged. Two declared conditions have MOVED since the round was
+written, and both are recorded here before the run rather than read off it after.
+
+**1. The tenant is gone; the lease is granted.** `crsi device acquire
+inkling2-stream-2 --host ultrahub --slots 1` succeeded at 07:25Z, the first time
+since 2026-12-18. `top -o mem` shows no `llama-server` and no model-sized process
+on this host: the largest tenant is `apfsd` at 147 MB, wired pages 120,587 x 16 KiB
+= 1.84 GB, swap total 0.00 M. The 25.3-25.9 GB tenant the round declared is not
+present. So the confound the round declared itself unable to interpret around is
+ABSENT — but that does not promote P4, because of condition 2.
+
+**2. The page cache is COLD, and this is a NEW condition no earlier round ran under.**
+The host rebooted 5 h 38 m ago and `/Volumes/Data` was NOT MOUNTED when this session
+started — it was mounted by hand at 07:23Z, so not one byte of the 190,584,243,104 B
+shard set has been read since boot. Every measured reading in this campaign
+(0.184 through 1.033) was taken over a page cache warmed by hours of prior reads;
+the campaign's own finding is that the drive's cold ceiling is ~0.154 tok/s. A KPI
+read here therefore measures the drive, not the engine, and P4 stays NOT LOAD
+BEARING for a second and different reason. **If a number comes back it is recorded
+as cold-cache and is not comparable to rounds 60-65.** It must not be entered as a
+new best or a regression.
+
+Shard set verified before the run: five files, 190,584,243,104 B total, exact match
+to the registered figure.
+
+**What cold cache does to the load-bearing predictions.** P1 and P3 are counts from
+the selftest and the stat line and cannot move. P2' is if anything made MORE likely
+to fire, not less: the no-copy binding hands the GPU buffers over file-backed pages
+that are now guaranteed non-resident, which is the mechanism's own precondition.
+A fault here is therefore weaker evidence that an 80 GB wired tier is what refuses
+them, and the round will say so if P2a lands — the carrier would be named, the
+80 GB clause would not be.
