@@ -106,9 +106,9 @@
      "move_the_weights": "APPROVED -- path (2) to 910c. Owned by the claimant session; two things ahead of the first byte: settle curl -C - byte-correct resume (one connection, in tmux on that host, 10 MB one-shot vs 4 MB + resume, then cmp) and re-check the rate at the hour of the start, since the FLOOR moved 5.1x while the ceiling held"
     }
    },
-   "status": "closed",
-   "closed": "2026-12-19",
-   "closed_reason": "User instruction 2026-12-19: cancel this goal. Cancelled, not met and not refuted - no stop condition fired. Final KPI 0.963 tok/s of the registered 6.49 (14.8%); highest single reading 1.033 (round 60), latest 0.880 (round 65). 68 attempts over 44 root causes. Round 68 is recorded and unmeasured: the ultrahub lease was refused throughout 2026-12-18/19 by another lane's 25.5 GB llama-server, which was not stopped. See flashrsi/inkling2-stream-2/CLOSED.md."
+   "status": "open",
+   "reopened": "2026-12-20",
+   "reopened_reason": "User instruction 2026-12-20: resume. The 2026-12-19 cancellation is lifted (loops.json active=true, wait.json removed, commit 2720743). Round 68 is still open and unmeasured; the ultrahub lease that was refused on every attempt 2026-12-18/19 was GRANTED at 07:25Z on 2026-12-20 - the host rebooted, the 25.5-25.9 GB llama-server tenant is gone, and /Volumes/Data was remounted by hand to restore the shard set (190,584,243,104 B, exact). The page cache is cold, so any rate read now measures the drive, not the engine."
   },
   {
    "goal": "CRSI v41-flash-decode: four-slot served decode C4 on the pinned 1019+128 Coder IQ2_XXS protocol reaches 17.5 tok/s, byte-identical",
@@ -168,5 +168,5 @@
    "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
   }
  ],
- "note": "No CRSI campaign is active in this repository as of 2026-12-19: inkling2-stream-2 was cancelled by the user that day and every other loop is closed, except inkling2-stream, which loops.json still carries as active but which was STOPPED at round 24 (9 consecutive unrealised rounds) and superseded by inkling2-stream-2 - do not treat it as the live goal without the user saying so. The percent below is inkling2-stream-2's at close, kept for history: best measured 0.963 / 6.49 = 14.8%."
+ "note": "CRSI inkling2-stream-2 is ACTIVE again as of 2026-12-20 (reopened by user instruction; the 2026-12-19 cancellation is lifted). Round 68 is open and running under a granted ultrahub lease. Every other loop is closed, except inkling2-stream, which loops.json still carries as active but which was STOPPED at round 24 (9 consecutive unrealised rounds) and superseded by inkling2-stream-2 - do not treat it as the live goal without the user saying so. The percent is inkling2-stream-2's best measured 0.963 / 6.49 = 14.8%, unchanged until round 68 reports."
 }
