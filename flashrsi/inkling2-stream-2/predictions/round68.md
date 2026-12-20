@@ -253,3 +253,20 @@ that are now guaranteed non-resident, which is the mechanism's own precondition.
 A fault here is therefore weaker evidence that an 80 GB wired tier is what refuses
 them, and the round will say so if P2a lands — the carrier would be named, the
 80 GB clause would not be.
+
+---
+
+## STOPPED 2026-12-20, STILL UNMEASURED
+
+The reopened round ran for about one second. The lease was granted (07:25Z), the
+shard set verified, the server loaded the model and printed its first
+`ds4-kvstats prompt=1135 prev=0 common=0` line — then the user stopped the campaign
+to work on pi-agent / qwen4-37b-a3b-mlxfast, and the run was terminated during run 1's
+prefill, before the expert tier grew past baseline.
+
+Nothing above is credited or refuted. P1, P2a/P2b/P2c and P3 remain unevaluated, for
+the second time and for a different reason: round 68 was blocked by a device lease on
+2026-12-18/19 and by a change of priority on 2026-12-20.
+
+Host left clean: wired back to 1.88 GB, swap 0.00 M, a 2048x2048 Metal matmul passes,
+`crsi device status --host ultrahub` probes chip 0 at 0/131072 MB, lease released.

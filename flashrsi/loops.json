@@ -296,7 +296,7 @@
       },
       "worktree": "/Users/yijun/ds4-rs-metal",
       "current_worktree": "/Users/yijun/ds4-rs-metal",
-      "active": true,
+      "active": false,
       "owned": [
         "flashrsi/inkling2-stream-2/"
       ],
@@ -331,7 +331,9 @@
         "host": "ultrahub",
         "slots": 1,
         "purpose": "one GPU benchmark at a time; acquire through flashrsi/v41-prefill/leased_run.sh, which refuses without a granted lease and without enough time left"
-      }
+      },
+      "stopped": "2026-12-20",
+      "stopped_reason": "User instruction 2026-12-20: stop this campaign; the session moves to configuring pi-agent with qwen4-37b-a3b-mlxfast. Round 68 was running under a granted ultrahub lease and was stopped ~1 s into run 1's prefill, before the expert tier grew past baseline (wired returned to 1.88 GB, swap 0, a 2048x2048 Metal matmul passes, chip 0 probes 0/131072 MB). The lease is RELEASED. Round 68 is STILL UNMEASURED: P1, P2a/P2b/P2c and P3 are unevaluated and nothing in predictions/round68.md is credited or refuted. KPI unchanged at best 0.963 / 6.49 = 14.8%. The reopen of 2026-12-20 and the three amendments stand, so a successor needs only a lease and the command in CLOSED.md."
     }
   ]
 }

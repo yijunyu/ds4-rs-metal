@@ -106,9 +106,11 @@
      "move_the_weights": "APPROVED -- path (2) to 910c. Owned by the claimant session; two things ahead of the first byte: settle curl -C - byte-correct resume (one connection, in tmux on that host, 10 MB one-shot vs 4 MB + resume, then cmp) and re-check the rate at the hour of the start, since the FLOOR moved 5.1x while the ceiling held"
     }
    },
-   "status": "open",
+   "status": "stopped",
    "reopened": "2026-12-20",
-   "reopened_reason": "User instruction 2026-12-20: resume. The 2026-12-19 cancellation is lifted (loops.json active=true, wait.json removed, commit 2720743). Round 68 is still open and unmeasured; the ultrahub lease that was refused on every attempt 2026-12-18/19 was GRANTED at 07:25Z on 2026-12-20 - the host rebooted, the 25.5-25.9 GB llama-server tenant is gone, and /Volumes/Data was remounted by hand to restore the shard set (190,584,243,104 B, exact). The page cache is cold, so any rate read now measures the drive, not the engine."
+   "reopened_reason": "User instruction 2026-12-20: resume. The 2026-12-19 cancellation is lifted (loops.json active=true, wait.json removed, commit 2720743). Round 68 is still open and unmeasured; the ultrahub lease that was refused on every attempt 2026-12-18/19 was GRANTED at 07:25Z on 2026-12-20 - the host rebooted, the 25.5-25.9 GB llama-server tenant is gone, and /Volumes/Data was remounted by hand to restore the shard set (190,584,243,104 B, exact). The page cache is cold, so any rate read now measures the drive, not the engine.",
+   "stopped_by_user": "2026-12-20",
+   "stopped_reason": "User instruction 2026-12-20: stop inkling2-stream-2 and work on pi-agent with qwen4-37b-a3b-mlxfast instead. Round 68's run was interrupted ~1 s into prefill and remains UNMEASURED; the ultrahub lease is released and the chip verified idle. KPI unchanged: best 0.963 / 6.49 = 14.8%."
   },
   {
    "goal": "CRSI v41-flash-decode: four-slot served decode C4 on the pinned 1019+128 Coder IQ2_XXS protocol reaches 17.5 tok/s, byte-identical",
@@ -168,5 +170,5 @@
    "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
   }
  ],
- "note": "CRSI inkling2-stream-2 is ACTIVE again as of 2026-12-20 (reopened by user instruction; the 2026-12-19 cancellation is lifted). Round 68 is open and running under a granted ultrahub lease. Every other loop is closed, except inkling2-stream, which loops.json still carries as active but which was STOPPED at round 24 (9 consecutive unrealised rounds) and superseded by inkling2-stream-2 - do not treat it as the live goal without the user saying so. The percent is inkling2-stream-2's best measured 0.963 / 6.49 = 14.8%, unchanged until round 68 reports."
+ "note": "CRSI inkling2-stream-2 was reopened on 2026-12-20 and STOPPED the same day by user instruction, before round 68 could be measured; the session moved to pi-agent / qwen4-37b-a3b-mlxfast. No CRSI campaign is active in this repository. Round 68 is landed, amended three times and unmeasured - a successor needs a lease and the command in flashrsi/inkling2-stream-2/CLOSED.md. The percent is the KPI at stop: best measured 0.963 / 6.49 = 14.8%."
 }
