@@ -64,3 +64,24 @@ Carry forward, verified in the source:
   judge unrealised.
 - `crsi go` reported `latest 259.9 (round 23)` to the end — 44 rounds stale, because
   `latest_kpi` matches the metric string exactly.
+
+---
+
+## Closing KPI, added 2026-12-24 (round 68, bookkeeping)
+
+This document was written at the round-67 boundary without a closing KPI the
+contract could read. `FINAL-KPI.md` supplies it from the readings already in
+`sim.json`; no new measurement was taken.
+
+**260.19 ms/token saved, n = 10 (rounds 50 and 58 pooled, same configuration),
+se 7.06.** Against the re-based marker of 261: **t = −0.11, indistinguishable**.
+Against the contract's own stop target of 324: **t = −9.03, NOT MET**.
+
+Nothing above is retracted. Two things above are refined:
+
+- "best 291.1 (round 58)" is the largest **single** reading of five; the
+  round's recorded value is the mean, 273.7, and three five-run suite means
+  exist — 236.2 (cold), 246.7, 273.7.
+- "target met at round 34 (261.2)" stands, and is the contract's own wording.
+  A later draft challenged it and was wrong; the challenge is withdrawn in
+  `FINAL-KPI.md`.
