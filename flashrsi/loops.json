@@ -248,7 +248,7 @@
       "session": "inkling2-stream",
       "worktree": "/Users/yijun/ds4-rs-metal",
       "current_worktree": "/Users/yijun/ds4-rs-metal",
-      "active": true,
+      "active": false,
       "owned": [
         "flashrsi/inkling2-stream/"
       ],
@@ -283,7 +283,9 @@
         "host": "ultrahub",
         "slots": 1,
         "purpose": "one GPU benchmark at a time; acquire through flashrsi/v41-prefill/leased_run.sh, which refuses without a granted lease and without enough time left"
-      }
+      },
+      "stopped": "2026-12-11",
+      "stopped_reason": "Bookkeeping, 2026-12-24: the active flag is set to match a stop the repository already recorded elsewhere. NO CLAIM IS MADE and no review was taken, because nothing is asserted beyond the existing record. The contract's own stop rule fired on 9 consecutive rounds with no realised prediction (rounds 16-24), and its residue successor inkling2-stream-2 was opened on 2026-12-11 citing exactly that in its own charter text. Only this flag disagreed. inkling2-stream-2 was itself stopped 2026-12-20 by user instruction with round 68 unmeasured, so neither this campaign nor its successor is taking rounds. Its 24-attempt ledger is untouched; the cell state is unchanged; a successor needs the lease and the command in flashrsi/inkling2-stream-2/CLOSED.md."
     },
     {
       "campaign": "inkling2-stream-2",

@@ -1,174 +1,491 @@
 {
- "percent": 14.8,
- "goals": [
-  {
-   "goal": "CRSI inkling2-small: establish, by measurement, whether Inkling-2 matches the retired DeepSeek-V4.1-Flash -- registered KPI 6.49 tok/s single-stream decode on Inkling-2-Small",
-   "percent": 14.8,
-   "assessed": "2026-12-15",
-   "campaign": "inkling2-stream-2 (continues inkling2-small; same registered KPI 6.49)",
-   "kpi": {
-    "name": "single-stream decode tok/s, Inkling-2-Small UD-IQ2_XXS on m1u",
-    "current": "best 0.963 (rounds 62 and 63, medians 1,037.94 and 1,038.07 ms, 0.013% apart). Latest 0.880 (round 65, steps [4171.05, 880.84, 1136.61], median 1136.61) - LOWER as a reading but not a regression: three light kernels put round 65 run 3 at a 10.2% slower machine state, and normalised the step is 0.993 of round 63 while the expert row is 0.808",
-    "target": "6.49 tok/s",
-    "reader": "python3 flashrsi/inkling2-stream-2/kpi_decode_tps.py",
-    "percent_rule": "best measured median / 6.49 = 0.963/6.49 = 14.8%. Best, not latest, because round 63 measured a 1.3-1.5x machine-state factor between runs of ONE configuration, which exceeds any per-round effect so far",
-    "superseded_verdict": "NOT MEASURABLE ON THIS HOST (rounds 2, 4, 5): 190.6 GB of weights on a 128 GB machine, every llama.cpp placement closed by arithmetic, smallest quant UD-IQ1_S still 171.7 GB. The KPI is kept as registered rather than replaced by an easier one."
-   },
-   "secondary_axis": {
-    "name": "capability on the Inkling-2 that DOES run here (Inkling-2-Mini, a DIFFERENT model), fixed 20-task set, deterministic checkers, temp 0",
-    "measured": "UD-IQ2_XXS mainline 19 pass / 1 fail (rc4) / 0 errors at ctx 8192, repeated row-for-row identical (rounds 7, 8a); Uncensored AD-IQ2_M 19 pass / 0 fail / 1 LOOP error (fp1) at ctx 8192 (round 8b, 9). Same context, so comparable: equal totals, different behaviour on two tasks.",
-    "not_claimed": "that Mini answers the Small question, or that either arm is as capable as the retired model -- the DeepSeek arm has never been run"
-   },
-   "milestones": [
+  "percent": 0.0,
+  "goals": [
     {
-     "done": true,
-     "what": "Capability set and 20 checkers fixed and verified before any model ran (sha256 a3d7808f...)"
+      "goal": "CRSI idle-latency: a coding agent's turn against the mlx.fast Qwen4 service should not pay 7.4 s before its first token",
+      "percent": 0.0,
+      "assessed": "2026-12-24",
+      "campaign": "idle-latency (declared in /Users/yijun/mlxfast-serve/flashrsi/loops.json)",
+      "kpi": {
+        "name": "seconds of post-idle engine begin time saved off the 7.40 s baseline, median of idle-gated, prompt-keyed cycles on 127.0.0.1:8022",
+        "current": "+4.655 as the reader would print it on a quiet box (round 3 incumbent arm, median begin 2.745 s, n=6, median 1-min load 3.09) - still NOT a win and still not booked: the harness has not changed since the round 1 revert. The campaign now has n=57 readings between load 1.9 and 4.2 whose median begin is 2.3-3.7 s, against a 7.40 s baseline pinned at load 8.5-20.1 and never once reproduced below load 8. Warm path on the same box: 0.57-0.64 s. Round 4 adds the shape: the penalty is a step at about 1 s of idle, flat below (0.700 s) and flat above out to 20 s, so what is being paid for is a timer firing, not a quantity decaying.",
+        "target": "6.0 (post-idle begin 1.40 s, within 2x of the 0.71 s the warm path already achieves on identical work)",
+        "reader": "python3 flashrsi/idle-latency/kpi_idle_begin.py --saved, run from /Users/yijun/mlxfast-serve",
+        "percent_rule": "max(0, best saved) / 6.0, SUSPENDED: the 7.40 baseline was taken at load 8.5-20.1 and the KPI tracks load, so the ratio scores the weather. Held at 0 until the operator re-pins the baseline in band (flashrsi/idle-latency/CHARTER-PROPOSAL.md).",
+        "floor": "1.0 s, declared in the charter; the candidate's five samples span 0.20 s, so an effect this size is resolvable"
+      },
+      "milestones": [
+        {
+          "done": true,
+          "what": "The service stopped crash-looping: os_workgroup_interval_finish traps on the engine's idle-kick path, 5 identical reports on 2026-12-20, fixed for serving by DARKBLOOM_CBV2_ENGINE_WORK_INTERVAL=0 (mlxfast-serve 8d54fd9). Six idle-gated cycles and every round since have run on one worker"
+        },
+        {
+          "done": true,
+          "what": "The post-idle cost is measured and separated from the prompt, the shim and decode: 7.4 s post-idle against 0.71 s warm, at 23, 30 and 37 prompt tokens alike, one output token, shim 0.00 s"
+        },
+        {
+          "done": true,
+          "what": "Round 1: the cost is NOT the KV reservation. 36 GiB -> 9 GiB moved it -0.060 s on a 1.0 s floor; cell kv-reservation exhausted, the edit reverted, 512K kept"
+        },
+        {
+          "done": true,
+          "what": "Greedy output is byte-identical across a four-fold change in the reservation (sha256 78ce86fa0d7b202d)"
+        },
+        {
+          "done": false,
+          "what": "Round 3 candidate, NOT residency: DARKBLOOM_QWEN4_CPU_PRERAMP, whose own documentation names 'the first step after the engine idles runs its single-threaded graph build and encode on a CPU that has dropped its performance state'. It claims +8 to +21 ms; the measurement says the idle-specific cost is 1.7-6.7 s and multiplies with CPU contention, so the mechanism is named right and the magnitude is not, and that is the thing to test"
+        },
+        {
+          "done": false,
+          "what": "OPERATOR: the incumbent decodes at 17.43 tok/s against this service's own README figure of 98-99 for the same 512-token shape, and the catalogue's 142.9 from benchd. It predates round 1 and is not attributable to host load without a quiet window. For an agent turn it is the bigger number: 57 s for a 1000-token answer against 10 s at the record"
+        },
+        {
+          "done": true,
+          "what": "Round 2: the KPI is load-dominated, not idle-dominated. Reader now gates on the median per-sample 1-minute load (band 4.0) and prints the loads beside the samples; recorded no-effect with a zero delta so the +3.670 is not booked as a win"
+        },
+        {
+          "done": true,
+          "what": "The idle-specific component is real and separable: the warm path moved -15% with load while the post-idle path moved -68%, so about +1.7 s quiet and +6.7 s loaded. A single-threaded host phase, not the GPU and not I/O"
+        },
+        {
+          "done": false,
+          "what": "OPERATOR: re-pin the baseline and target in band, or reject the band. flashrsi/idle-latency/CHARTER-PROPOSAL.md gives both options and why the post-idle/warm ratio does NOT cancel the load either (3.9x quiet, 10.8x loaded)"
+        },
+        {
+          "done": true,
+          "what": "Round 3: the CPU performance-state cause is REFUTED, and not by the measurement. DARKBLOOM_QWEN4_CPU_PRERAMP is documented 'off (opt-in)' but Qwen4ExpCPUPreramp.mode() returns .first for qwen4_moe; the served worker logs 'enabled mode=first' and 'spun 59 ms' on every post-idle request, saturating a 60 ms cap that is <=2.2% of the 2.745 s phase. The cell is exhausted on that receipt"
+        },
+        {
+          "done": true,
+          "what": "Round 3 recorded inconclusive after review struck the drafted 'regressed'. An external 4-process ramp made the post-idle begin 1.115 s WORSE (Welch t 3.15, p 0.012), but the round had pre-registered that a B loss is uninterpretable because the ramp injects exactly the contention round 2 showed the KPI tracks. Four standing P1s; the delta is in the record as a measurement, not as an effect"
+        },
+        {
+          "done": true,
+          "what": "decode_tps 19.37 tok/s measured on a QUIET box (load 2.96), so the 5x shortfall against this service's README 98-99 and the catalogue's 142.9 is NOT host load. Answered and handed to the serving build's owner; it predates round 1 and is outside this campaign's KPI"
+        },
+        {
+          "done": false,
+          "what": "OPERATOR, second item: the reader measures 30 prompt tokens at a 20 s idle gate while the charter's benchmark text says 23 tokens and 45 s. Three rounds have been measured against a benchmark the charter does not describe. Re-cut the text or restore the reader; it should not survive a fourth"
+        },
+        {
+          "done": true,
+          "what": "Round 4: the penalty is a STEP at about 1 s of engine idle, not a ramp. Gap sweep, randomised, gap measured from the engine's own release line: 0.5 s -> 0.700 0.700 0.700; 1.0 s -> cheap in one sweep and fully expensive in the other; 2 s and above -> 2.06-4.34 s flat out to 20 s. A threshold rules out by shape every cause chased so far"
+        },
+        {
+          "done": true,
+          "what": "Round 4 P3: host memory eviction is NOT the cause - max 3874 page-ins in one cycle (typical 4-13), max RSS change 0.0 MB over 36 cycles, 56 GB free, 2.1 GB wired. But a Metal residency set is neither RSS nor a page-in, so the residency cell stays OPEN and is now the leading one"
+        },
+        {
+          "done": true,
+          "what": "Round 5: DARKBLOOM_QWEN4_IDLE_WAKE_LONG_BACKOFF=0 REFUTED as predicted. With the flag off at load 2.75-3.97 the step is unchanged: 0.690 s at a 0.5 s gap, 2.630 s at a 2 s gap, ratio 3.81 against the 2.5 the prediction named for refutation. Edit reverted, service back on the incumbent (ready 527.1 s, health 200)"
+        },
+        {
+          "done": false,
+          "what": "OPERATOR, third item: a SECOND silent worker death, 19:06:06, no crash report at all (newest bench-worker .ips is 12:35:51, the work-interval trap fixed this morning). First was 13:10:47. Both follow a multi-hundred-token generation; the 1-token KPI traffic has never triggered it. 470-530 s to recover each time"
+        },
+        {
+          "done": false,
+          "what": "OPERATOR, fourth item and now the campaign's only lead: EngineV2.setIdleResidencyHeartbeat is the SOLE surviving mechanism on the measured 1 s threshold. Off on this service, no production caller, no env knob in the shipped binary, and its own comment says the driver drops residency sets after ~1.8-2.5 s of queue idle. Reaching it needs consent to touch mlxfast-qwen4-serve-wt, which the charter marks read_only"
+        },
+        {
+          "done": true,
+          "what": "Round 5 side finding: decode_tps is FLAT against host load (17.05 at load 2.47 and 17.40 at load 14.13 in the same ten minutes) while post-idle begin moves threefold over that range. Decode does not respond to contention the way the begin phase does, which argues against the work interval as the explanation for the served throughput shortfall"
+        },
+        {
+          "done": true,
+          "what": "Round 6: the ENGINE accounts for 1% of the post-idle second. CBV2_STEP_PROFILE=1 gives one per-phase table per request on this shim. begin 0.800 s short vs 5.820 s long, and every timed phase is flat: step.wall +18.1 ms, mtp.build +7.5, layer.submit +4.8, readback.wait DOWN 3.4. All positive differences sum to 50.2 ms against 5,020 ms"
+        },
+        {
+          "done": true,
+          "what": "Round 6 P1 refuted: the residency hypothesis predicted a GPU-side wait and there is none. P3 failed (step.wall 1.354 s vs begin 5.820 s) and its clause said void; recorded inconclusive instead and flagged in the record as the round's one deviation from pre-registration"
+        },
+        {
+          "done": true,
+          "what": "Round 6 located the cost by elimination: the short arm's accounting CLOSES (step.wall 1.335 s = begin 0.800 + generate 0.55) and the long arm's fails to close by 4.5 s, so the time is between serve.py's t_begin and the engine's step loop - protocol round trip, worker handling, or free_decode_begin's session setup"
+        },
+        {
+          "done": true,
+          "what": "THIRD silent worker death 22:44:44, no crash report, during the guard's 512-token generation. All three today (13:10:47, 19:06:06, 22:44:44) share that shape; none on one-token KPI traffic. The guard script killed the worker on two of its last four runs, so decode_tps costs a coin flip on a 500 s reload"
+        },
+        {
+          "done": true,
+          "what": "Round 7: nothing is reclaimed during the gap. phys_footprint is flat across the step - both arms shed the same ~0.2 GB (long +0.208, short +0.190) and r(drop, begin seconds) = 0.101 over n=9. The allocator-cache hypothesis is dead; whatever costs two seconds does not cost memory"
+        },
+        {
+          "done": true,
+          "what": "Round 7 counter correction: ps -o rss reads 9.184 GB on this worker against a real 56.763 GB (vmmap agrees). It misses 47.6 GB of unified-memory Metal allocation, so the 'RSS drop 0.0 MB' of rounds 4 and 5 ruled out nothing. proc_pid_rusage ri_phys_footprint costs 0.2 ms against 33 s for vmmap --summary"
+        },
+        {
+          "done": true,
+          "what": "Round 7 corrects round 6: residency was called refuted on the strength of no GPU wait in readback.wait, but round 6 timed only phases INSIDE the step loop and makeEngine runs before any step. The residency cell is exhausted for host memory and allocator caching ONLY; GPU binding at engine construction travels with the rebuild"
+        },
+        {
+          "done": true,
+          "what": "Round 8: the keep-warm WORKS and the charter cannot measure it. A bounded keep-warm in serve.py holds the post-idle begin on its floor - ON n=11 median 0.720 s against OFF n=9 median 2.630 s, interleaved in one window - but its 48% engine duty cycle puts the load at 6-8 against a band of 4.0, so the reader returned MISSING on three of four arms. Recorded inconclusive, +0"
+        },
+        {
+          "done": true,
+          "what": "Round 8 refuted its own P3: the queue wait the keep-warm adds reaches 3.91 s against a predicted 1.5 s bound. The reader measures the begin line, which starts AFTER the engine lock, so that wait is invisible to it - the single engine is the constraint, and latency removed from begin comes back in part as queue wait"
+        },
+        {
+          "done": false,
+          "what": "OPERATOR, new from round 8: the charter load band and any keep-warm are incompatible by construction. Deciding this candidate needs (a) a KPI measuring ARRIVAL TO FIRST TOKEN rather than the begin line, and (b) a declared position on idle occupancy, which no current guard prices. Both are charter edits, in CHARTER-PROPOSAL.md"
+        },
+        {
+          "done": true,
+          "what": "Round 9: prefill is 0.85 ms/token (about 1,180 tok/s), so round 8's 0.17-against-0.70 s gap is NOT a per-token rate; and begin is BIMODAL at one length and one gap, quantum about 0.70 s. Recorded inconclusive, +0"
+        },
+        {
+          "done": true,
+          "what": "Round 9's real finding: the ~2 s post-idle plateau DID NOT APPEAR in thirty clean requests at load 2.02-2.69 (cold minus warm +0.61 -0.04 +0.11 +0.26 +0.40 +0.02 across six seed lengths), then reproduced on the SAME worker ten minutes later under round 4's own instrument. The campaign's phenomenon was absent when looked for in its cleanest window"
+        },
+        {
+          "done": false,
+          "what": "NEXT, before any further candidate: the pre-registered three-arm re-run in one quiet window - arm 1 identical 30-token prompts, arm 2 all-distinct 30-token prompts, arm 3 arm 1 plus a 1773-token request every fourth cycle. Separates prefix caching from the long requests from the possibility that the plateau is INTERMITTENT on a timescale of minutes, which would mean six measured rounds each sampled it by luck"
+        },
+        {
+          "done": false,
+          "what": "OPERATOR: another agent session is issuing its own requests to :8022 and audiomxd/configd/herdr took the box to load 8-13 at 06:48. Measurement windows on this campaign need the service to itself"
+        },
+        {
+          "done": true,
+          "what": "Round 10: an observational claim that the penalty is the preceding TEARDOWN rather than idleness (r 0.449 against 0.070, n=328) was WITHDRAWN IN FULL after an independent fable-5.2 review raised four standing P1s - the drain threshold is a period variable (within-period r -0.11 and 0.13), idleness does cost, the gap definition contained the outcome because serve.py writes the begin line after the begin returns, and begin moves before drain at every period boundary. Recorded inconclusive, +0"
+        },
+        {
+          "done": true,
+          "what": "Round 10 survivors: the premise is an INTERACTION - idleness is the switch, host/worker state sets the amplitude (~0.7 s healthy against 2-7.5 s degraded). Round 9's absent plateau is explained as two periods, not two instruments. Round 8's keep-warm (-1.910 s, same window) is still the campaign's only interventional evidence. Every one of 332 drains overruns the configured 0.5 s cap, minimum 0.52"
+        },
+        {
+          "done": true,
+          "what": "Round 11: the 2x2 FAILED ITS MANIPULATION CHECK (+0.135 s against a 0.20 s threshold) and cannot be built out of this handle - generating 128 tokens to lengthen the drain is nine seconds of work, so arm and load are confounded by construction (arm-128 fired at load 6.8/6.3, arm-1 at 2.6). P2 void by pre-registration. Recorded inconclusive, +0"
+        },
+        {
+          "done": true,
+          "what": "Round 11's solid result is P4, the campaign's premise: pooled 0.5 s idle 0.700 s against 5.0 s idle 6.210 s, +5.510 s, idle timed by the probe's own clock. Idleness survives the one measurement built to break it"
+        },
+        {
+          "done": true,
+          "what": "Round 12: the drain handle WORKS - CBV2_SHUTDOWN_TIMEOUT 0.5 -> 2.0 moved the drain median 0.750 -> 2.600 s with no work and no diff (run.sh reads it from the environment). Recorded VOID: arms A1 and A2 are the same configuration and differed by 3.650 s at matched idle against a 0.5 s tolerance"
+        },
+        {
+          "done": false,
+          "what": "OPERATOR, flagged not claimed: decode_tps 14.1 tok/s at load 2.3 and 5.7 at load 23.0 within one hour on 2026-12-21, where round 5 recorded it FLAT against load (17.05 at 2.47, 17.40 at 14.13). Two readings are not a refutation of five, but round 5 used that flatness to argue against the engine work interval as the cause of the 5x throughput shortfall"
+        },
+        {
+          "done": true,
+          "what": "Round 12: P4 held in all three arms (+3.315, +0.405, +6.880 s), so the campaign's premise survives a fourth consecutive test across a sixfold range of host load"
+        },
+        {
+          "done": false,
+          "what": "BLOCKING, operator: this host cannot support the campaign's protocol. Three arms at loads 3.3-7.1, 11.4-17.6 and 16.4-19.2, all above the 3.5 gate; 12 of 36 cycles lost to foreign requests in round 12 and 16 of 32 in round 11; another agent session issues its own requests to :8022. Any knob read at worker spawn needs a cross-window comparison and ~45 quiet minutes, which the box has not had today. Needs an exclusive window, a second worker on another port to pair against, or a decision to stop taking rounds that need one"
+        },
+        {
+          "done": true,
+          "what": "2026-12-21 16:10: campaign set to WAITING (crsi wait) on an exclusive quiet window - one-minute load <= 3.5, five-minute <= 5.0, no request for 180 s, health 200 - with check_quiet_window.py as the --check, so go clears it by itself. No round was taken rather than a thirteenth attempt at a comparison this host cannot carry"
+        },
+        {
+          "done": true,
+          "what": "The second-worker way out is CLOSED by arithmetic: 128 GB RAM, 56.8 GB phys_footprint per worker, 17.0 GB free, 429.75 MB swap used, a Virtualization VM and a Lean toolchain resident. Two workers would swap. This host has room for exactly one"
+        },
+        {
+          "done": false,
+          "what": "The protocol that DOES work here is round 8's: make the serve.py change togglable from a file, pay one restart, interleave both arms in one window. Measurable: anything in serve.py written to toggle per request. Unmeasurable here: anything read at worker spawn, i.e. every engine environment variable including CBV2_SHUTDOWN_TIMEOUT"
+        },
+        {
+          "done": true,
+          "what": "Round 13 recorded no-effect. With mind-router stopped and a neighbouring Lean build paused by operator consent, arms A1 (cap 0.5) and B (cap 2.0) both ran INSIDE the declared gate - the first in-band arms this campaign has taken. Tripling the drain (0.695 -> 2.290 s median) moved the post-idle begin +0.175 s between windows and +0.120 s on the drift-robust within-arm estimator, against predictions that named 0.5 s and a floor of 1.0."
+        },
+        {
+          "done": true,
+          "what": "Round 14 took the owed drift arm. P1 FAILED: 4.250 s against A1's 2.725 s at the 5.0 s idle, a drift of +1.525 s, nine times the 0.175 s round 13 measured between the two caps. The arm's load ramped 2.23 -> 7.26 when the paused neighbour's build was resumed as promised."
+        },
+        {
+          "done": false,
+          "what": "OWED: mind-router is still down. restore_mind_router.sh gives it back; nothing routed through :8015, including other hosts, has a local model while it is."
+        },
+        {
+          "done": false,
+          "what": "FLAGGED, now worse rather than settled: decode_tps read 8.3 at load 2.64, where round 5 read 14.1 at load 2.3. The quiet-load reading was supposed to settle whether decode is flat or monotone against load, and it supports neither - something has taken decode down that is not the load average."
+        },
+        {
+          "done": true,
+          "what": "PRE-REGISTERED CONSEQUENCE APPLIED: the campaign stops taking rounds whose answer depends on comparing two worker configurations measured in different windows. Rounds 12, 13 and 14 each tried with a better instrument and each was defeated by host movement - 3.650 s, then an arm that could not be taken, then 1.525 s inside an enforced gate. The cell session-lifecycle stays OPEN and the residue family is NOT closed; what is closed is the method."
+        },
+        {
+          "done": false,
+          "what": "NEXT: the only protocol that has worked here is round 8's - a serve.py change toggled from a file, one restart paid once, both arms interleaved inside a single window. That is the open cell shim-and-template, and deciding its candidate needs charter items 8 and 9: a KPI measuring arrival to first token rather than the begin: line, and a declared position on idle occupancy."
+        },
+        {
+          "done": false,
+          "what": "CHARTER ITEM 11 added: a per-cycle gate instead of a per-arm gate. Measured and only half a fix - restricted to cycles at load <= 3.5 the drift narrows 1.525 -> 0.840 s on four cycles instead of six, still above the 0.5 s threshold."
+        },
+        {
+          "done": true,
+          "what": "Round 15 recorded no-effect. The MLX buffer cache is 139.3 MB at BOTH idle conditions - difference 0.0 MB against a 1 GB threshold, and the whole cache is 139 MB, so a complete reclaim every cycle could not produce the predicted effect. Active memory 60.277 vs 60.235 GB does not drop during idle either, while the begin that follows differs 11.5x. The engine's memory state going into a 0.21 s begin and a 2.42 s begin is the same to within 0.1%: the rebuild's two seconds are not allocation."
+        },
+        {
+          "done": true,
+          "what": "The residency family is closed at the engine's level as it already was at the host's, this time with an instrument that could have detected the thing. Round 7 had used host phys_footprint, which structurally cannot see unified memory freed into MLX's own cache."
+        },
+        {
+          "done": false,
+          "what": "STRUCTURAL: four consecutive aborts at the post-restart gate (22:40, 23:48, 00:10, 01:10). Every round that edits serve.py needs a restart, a restart puts the load past 25, decay takes 15-25 min, and another tenant arrives inside that interval more often than not. An instrumented round is unavailable on this host for the same reason round 14 found two-configuration rounds unavailable. The campaign's remaining questions are mostly latency questions, and latency is what this host will not let it measure."
+        },
+        {
+          "done": true,
+          "what": "CLOSED by operator instruction 2026-12-22. KPI 0.0 s saved of 6.0, never moved in fifteen rounds."
+        },
+        {
+          "done": true,
+          "what": "The first closing draft drew NINE standing P1 from an independent reviewer (fable-5.2, independence family) and was withdrawn in full. All nine accepted, none contested; the rewrite quotes them so the correction is in the record."
+        },
+        {
+          "done": true,
+          "what": "WITHDRAWN: the decode shortfall reported in rounds 13, 14 and 15 is an instrument artefact. probe_drain_2x2.py with R11_ARMS=1 issues SINGLE-token requests, so its 'decode_tps' samples are reciprocals of request wall times (0.12 s -> 8.3). The guard changed instrument three times (512-token, 128-token, 1-token reciprocal) and the readings were compared across the changes. qwen4-served-gap must NOT be opened on this basis."
+        },
+        {
+          "done": true,
+          "what": "SETTLED: mind-router was restored 2026-12-22 (pid 68143) and again 2026-12-23 15:52 (pid 4080) after round 17's window. round17_window.sh restores it on every exit path, including a kill."
+        },
+        {
+          "done": true,
+          "what": "2026-12-23: operator consented to edit mlxfast-qwen4-serve-wt. It moves from read_only to owned in the charter; the TRUNK stays read-only. The campaign reopened on that consent alone, with session-lifecycle and shim-and-template still open from the close."
+        },
+        {
+          "done": true,
+          "what": "Round 17: the post-idle begin cost finally has a NAME. EngineV2.init is 645.5 ms after 45 s of idle against 2.0 ms after 1 s. Six long cycles 620.8-650.4 ms, six short 2.3-2.5 ms, zero overlap, factor 260. Every other phase of begin is flat; the drain moves 13.8 ms."
+        },
+        {
+          "done": true,
+          "what": "Round 17 P2 REFUTED: the 36 GiB paged KV pool costs 0.1 ms to construct, 0.0% of the engine assembly, in both conditions. The predicted cause was wrong, and it resolves round 1's -0.060 s from a 4x reservation cut WITHOUT calling either measurement wrong."
+        },
+        {
+          "done": false,
+          "what": "Round 18 bisects EngineV2.init before anything is changed. Candidates inside it that could touch the GPU: sampler.enableParallelArgMax, enableTopKFirstDraw, CBv2MTPRoundDriver.build. The campaign has spent fifteen rounds acting on unattributed causes."
+        },
+        {
+          "done": false,
+          "what": "STILL OWED: the decode_tps guard instrument. Withdrawn 2026-12-22 as an artefact (single-token wall times inverted). The charter's 512-token definition is sound; the reader is not. No round may report the guard until it generates more than one token."
+        },
+        {
+          "done": false,
+          "what": "STILL OWED and now louder: the 7.40 s baseline was taken at load 8.5-20.1 and has never been reproduced below load 8. Round 17's window measured 0.753 s post-idle at load 2.99-3.59, so the reader would print +6.647 saved, above target. It is NOT booked. The contract needs a baseline taken at a load the service actually runs at."
+        },
+        {
+          "done": true,
+          "what": "Round 18: nine-segment bisection of EngineV2.init. Segment s9 (lines 1123-1251) holds 99.7%. The predicted segment s4, containing Memory.allocationFootprintPolicy(), cost 0.2 ms - the second named cause in two rounds to be refuted at a fraction of a millisecond."
+        },
+        {
+          "done": true,
+          "what": "Round 19: s9 split five ways. The cost is cbv2WarmCertifiedTokens(), 698.5 ms of a 699.0 ms constructor against 1.4 ms warm, zero overlap over six cycles each. Its own comment says it builds and compiles at load. freeDecodeBegin constructs an engine per request, so every post-idle agent turn re-pays that compile. FIRST named cause in nineteen rounds to survive its own measurement."
+        },
+        {
+          "done": false,
+          "what": "OPERATOR DECISION OWED (charter, not a round's to make): the KPI is seconds saved off 7.40, and 7.40 was taken at load 8.5-20.1 and has never been reproduced below load 8. Post-idle begin is now measured at 0.75-0.81 s at load 2.1-3.6, so the reader prints about +6.6 and crsi go will report AT TARGET on a baseline that does not reproduce. Three rounds have refused to book it. A real win from round 21 cannot be booked either until the baseline is re-taken at a load the service runs at."
+        },
+        {
+          "done": false,
+          "what": "OPERATOR DECISION OWED (semantics): DARKBLOOM_CERTIFIED_TOKENS=0 would remove the 0.70 s, but certified tokens is a live serving feature - DefaultSamplerV2 builds a plan per decode step - so the knob changes the sampling path, not just the timing. The alternative with no semantic change is reusing the built engine across begins instead of rebuilding it."
+        },
+        {
+          "done": false,
+          "what": "Round 20: rebuild the decode_tps guard instrument BEFORE any behaviour change. Round 21's candidate touches the decode path and the charter forbids an improved verdict with a guard worse; the guard that would catch it has been withdrawn since 2026-12-22 and cannot be left withdrawn through a claim."
+        },
+        {
+          "done": true,
+          "what": "Round 20: decode_tps guard REBUILT as a slope - same prompt at 64 and 512 tokens, decode_tps = (512-64)/(wall_long-wall_short), so engine construction, prefill, HTTP and shim cancel. 169.56 tok/s, reproducible to 0.65%, 0 worker restarts, cross-checked against serve.py's independent engine-time figure of 163 tok/s. The campaign has a reportable decode number again."
+        },
+        {
+          "done": true,
+          "what": "Round 20 also refuted its own band: predicted 15-45 tok/s, measured 169.56. The band came from round 5's 17.05/17.40, which were taken in the SAME regime as the 7.40 s baseline."
+        },
+        {
+          "done": false,
+          "what": "BLOCKING, operator's to decide: the 7.40 s baseline. 2026-12-20 22:40 the worker was ready in 473.4 s and begin read 7.68/7.77 s with 512-token decode at 17.9 tok/s; 2026-12-23/24 ready in 70 s, begin 0.75-0.81 s, decode 163 tok/s. Same binary source, same weights, same mtp depth 3. All three line up with page-cache residency of the weights. It is correlational, not a controlled arm - but if it holds, 'seconds saved off 7.40' has been measuring the page cache since round 1."
+        },
+        {
+          "done": true,
+          "what": "Round 21 closing: 4 P1 from independent review, all accepted. (1) the 0.8 s headline is a 30-token probe, withdrawn. (2) the page-cache explanation is refuted by counter-examples in the same log, withdrawn in full - 12-19 loaded in 40-45 s with 0.8 s begins BEFORE the slow regime, and a cold-loaded worker reached 0.96 s without restarting. (3) round 19's attribution to cbv2WarmCertifiedTokens downgraded: cycle 1 has make_engine conserved at 694.6 while 93 ms moves into the KV pool, so it is a fixed wait, not that call's work. (4) the rewrite re-asserted exclusions the 2026-12-22 closing had already withdrawn - same overstatement, second time."
+        },
+        {
+          "done": true,
+          "what": "The correction that made it worse: agent-scale begins in the SLOW regime were 11296 tokens/81.09 s, 15428/115.55 s, 20539/155.09 s, 54803/401.40 s. The KPI measured a 23-token probe against 7.40 s for twenty rounds and never looked at these once."
+        },
+        {
+          "done": false,
+          "what": "LEFT ON THE MACHINE, operator's call: the service runs c93ca38 with BENCH_WORKER_BEGIN_PROFILE=1 while the charter names ca4809f. Log-only; revert is one rebuild from the preserved bench-worker.incumbent-ca4809f."
+        }
+      ],
+      "status": "CLOSED 2026-12-24 at round 21 by operator instruction. KPI 0.0 of 6.0, never moved in twenty rounds. Two independent review passes (fable-5.2, family) raised 4 P1; all four accepted, none contested, each fixed by narrowing the claim. Cells session-lifecycle and shim-and-template left OPEN: closed by instruction, not exhaustion. The ~0.70 s post-idle wait inside the per-request engine construction is located and NOT fixed; its cause is not established."
     },
     {
-     "done": true,
-     "what": "Small closed on this host by arithmetic over every placement, not by trial and error"
+      "goal": "CRSI inkling2-small: establish, by measurement, whether Inkling-2 matches the retired DeepSeek-V4.1-Flash -- registered KPI 6.49 tok/s single-stream decode on Inkling-2-Small",
+      "percent": 14.8,
+      "assessed": "2026-12-15",
+      "campaign": "inkling2-stream-2 (continues inkling2-small; same registered KPI 6.49)",
+      "kpi": {
+        "name": "single-stream decode tok/s, Inkling-2-Small UD-IQ2_XXS on m1u",
+        "current": "best 0.963 (rounds 62 and 63, medians 1,037.94 and 1,038.07 ms, 0.013% apart). Latest 0.880 (round 65, steps [4171.05, 880.84, 1136.61], median 1136.61) - LOWER as a reading but not a regression: three light kernels put round 65 run 3 at a 10.2% slower machine state, and normalised the step is 0.993 of round 63 while the expert row is 0.808",
+        "target": "6.49 tok/s",
+        "reader": "python3 flashrsi/inkling2-stream-2/kpi_decode_tps.py",
+        "percent_rule": "best measured median / 6.49 = 0.963/6.49 = 14.8%. Best, not latest, because round 63 measured a 1.3-1.5x machine-state factor between runs of ONE configuration, which exceeds any per-round effect so far",
+        "superseded_verdict": "NOT MEASURABLE ON THIS HOST (rounds 2, 4, 5): 190.6 GB of weights on a 128 GB machine, every llama.cpp placement closed by arithmetic, smallest quant UD-IQ1_S still 171.7 GB. The KPI is kept as registered rather than replaced by an easier one."
+      },
+      "secondary_axis": {
+        "name": "capability on the Inkling-2 that DOES run here (Inkling-2-Mini, a DIFFERENT model), fixed 20-task set, deterministic checkers, temp 0",
+        "measured": "UD-IQ2_XXS mainline 19 pass / 1 fail (rc4) / 0 errors at ctx 8192, repeated row-for-row identical (rounds 7, 8a); Uncensored AD-IQ2_M 19 pass / 0 fail / 1 LOOP error (fp1) at ctx 8192 (round 8b, 9). Same context, so comparable: equal totals, different behaviour on two tasks.",
+        "not_claimed": "that Mini answers the Small question, or that either arm is as capable as the retired model -- the DeepSeek arm has never been run"
+      },
+      "milestones": [
+        {
+          "done": true,
+          "what": "Capability set and 20 checkers fixed and verified before any model ran (sha256 a3d7808f...)"
+        },
+        {
+          "done": true,
+          "what": "Small closed on this host by arithmetic over every placement, not by trial and error"
+        },
+        {
+          "done": true,
+          "what": "Round 7: the UD-IQ2_XXS arm's total failure traced to the engine's default context, not contention; 19/20 at ctx 8192"
+        },
+        {
+          "done": true,
+          "what": "Round 8: the capability count is reproducible (row-for-row identical repeat, n=2) and both arms measured at one context: 19/20 each, disagreeing on two tasks in opposite directions"
+        },
+        {
+          "done": true,
+          "what": "Round 9: AD-IQ2_M's fp1 error is a LOOP, not a token appetite; the budget's old justification retracted and a measured loop test added"
+        },
+        {
+          "done": true,
+          "what": "Re-run the AD-IQ2_M arm at ctx 8192 so the two arms are one measurement"
+        },
+        {
+          "done": false,
+          "what": "The DeepSeek-V4.1-Flash arm of the capability comparison: needs ds4_server and the chip"
+        },
+        {
+          "done": false,
+          "what": "Decide whether a Mini decode-rate axis is opened (one 23.8 tok/s reading exists, unclaimed; a rate needs five repeats and a band)"
+        },
+        {
+          "done": true,
+          "what": "Round 10: the 9.9-day price of path (2) was wrong by an order of magnitude -- 910c HAS egress (the old figure came from one blocked endpoint) and pulls at a measured 4.93 MB/s on 8 streams, so ~1 day for both models, 11.9 h for Inkling alone; the recommendation to the operator inverts, marginally, with the DS4 repo's mirror presence UNCONFIRMED"
+        },
+        {
+          "done": true,
+          "what": "Round 11: read the tensor table path (1) was priced on. Streaming working set is 9.688 GB (5.839 resident + 3.849 per-token slices), NOT the 42.8 GB predicted -- 11.9x headroom, fits to ctx 262144. Per-expert slices are contiguous whole quant blocks, so the GLM-5 no-copy machinery transfers. But round 5's decomposition was wrong in BOTH terms with compensating errors, inkling2 carries operators GLM-5 lacks (sinks, relative position, QK-clip, four 4-wide convs with decode state), and 8 of 48 blocks are structurally different, so the engine needs two block variants"
+        },
+        {
+          "done": true,
+          "what": "Round 12: measured the drive instead of assuming it. 0.2223 GB/s at 10 MB random cold reads on the external USB volume (predicted 0.75, refuted). Decode ceiling 0.154 tok/s, 42x short of 6.49. 6.49 would need 99.11 percent of each token's expert bytes already resident while at most 62.5 percent of the pool can be resident at all. The first instrument, F_NOCACHE, failed its own registered self-check and was replaced by a per-sample double-read classifier separating 44-234x"
+        },
+        {
+          "done": false,
+          "what": "OPERATOR: path (1) as chosen cannot reach the KPI on this host -- the wall is the drive, not the engine. The remaining options are a faster store for 190.6 GB (internal has 69 GiB free of 926), a quantisation that fits RAM, or measuring the expert routing distribution somewhere Small can actually load (910c, where round 10 priced the transfer at ~12 hours)"
+        },
+        {
+          "done": true,
+          "what": "Round 44 (owning session) refuted the clause the stop cited: Small LOADS and generates here with mapped evictable pages, 0.2 tok/s -- so the stop rests on speed (32x short), not on loadability"
+        },
+        {
+          "done": true,
+          "what": "Rounds 10-12 (this session): 910c egress exists; rates ENDPOINT-SPECIFIC and 47x apart -- ModelScope 4.93 MB/s on 8 streams (Inkling 10.7-11.9 h) but hf-mirror only 0.105 MB/s (Inkling 21.1 d); drive measured at 0.2182 GB/s at 10 MB with F_NOCACHE shown NOT to bypass the cache; per-token expert figure corrected 3.66 -> 3.849 GB"
+        },
+        {
+          "done": true,
+          "what": "Duplicate-round incident closed: my redundant round parked at 9013 outside the live sequence after both 13 and 47 collided, and crsi shown to silently drop hand-added fields in typed positions"
+        },
+        {
+          "done": true,
+          "what": "CLOSED by lookup: ModelScope carries unsloth/Inkling-2-Small-GGUF byte-identically (190,584,243,104 B, ratio 1.000000, file API, control unsloth/DeepSeek-V4.1-Flash-1017-GGUF), so presence and rate are on ONE endpoint at last. Price for the 190.6 GB transfer: 10.7 h at 4.93 MB/s on 8 ranged streams, 50.4 h = 2.10 d single-stream floor on the same endpoint; hf-mirror's 21.0 d stands as that endpoint's figure. Still a PRICE, not a measurement -- 4.93 MB/s is a ~300 s sample and nobody has sustained it across 190 GB. The earlier 10.7 h was INVALID AS STATED even though the number came back unchanged: what makes it legitimate is the lookup, not the arithmetic."
+        }
+      ],
+      "stopped": {
+        "stop_condition_met": "clause 3 of the registered rule: the model proves unloadable on this host for a reason not fixable here (190.6 GB on a 128 GB unified-memory machine, every placement closed by arithmetic)",
+        "see": "flashrsi/inkling2-small/00-READ-FIRST.md then CLOSING-ANSWER.md",
+        "note": "crsi go still prints READY for this campaign; it does not read spec.json's stop_condition_met. Recorded in meta as claim_tally_inert."
+      },
+      "operator_decision_open": {
+        "question": "which path makes the retirement judgement checkable",
+        "path_1": "implement inkling2 in the streaming ds4_metal engine -- ~5,000-6,000 lines by the GLM-5 precedent; the risky streaming machinery is already solved and measured",
+        "path_2": "pull the weights onto 910c (2010 GB RAM, 718 G free) from ModelScope at 4.93 MB/s -- about 1 day for both models, 11.9 hours for Inkling-2-Small alone; blocked only on whether DeepSeek-V4.1-Flash is on a domestic mirror, which is unconfirmed",
+        "recommendation": "path 2, which round 10 inverted -- but it spends a shared 320-core box and the margin against the declared under-a-day threshold is 0.4%",
+        "chosen": "path 1 (2026-12-07): implement inkling2 in the streaming ds4_metal engine",
+        "coordination": "RESOLVED 2026-12-08 12:20Z. The campaign is CLAIMED by the session writing from /Users/yijun/convergence-wt (loops.json claimant block, a74f3ba); it recorded rounds 13-49. This session records no further rounds on it. The collision's cause was that loops.json's worktree field said /Users/yijun/ds4-rs-metal and named no claimant, so only git log could have revealed an outside writer.",
+        "two_operator_decisions": "What remains on this campaign is not measurement. (1) The capability set needs ~2 h with m1u to itself; ~92.6 GB of 137 GB is held by four long-lived servers from other lanes (none belonging to either session on this campaign) and a converged run needs 91.6 GB. (2) spec.json records that the threshold for 'as capable as the retired DeepSeek-V4.1-Flash' was NEVER DEFINED -- no run can supply a definition. Both are the operator's. (3) Path (2), moving the weights to 910c, is the ONLY option that could move the rate KPI rather than re-measure the wall -- 910c is the only machine that can hold them resident, and residency is not subject to the page-cache ceiling every measured rate was taken under. Price now settled as a range on one endpoint: about half a day if the rate holds, 2.1 days as the single-stream floor. Cost of being wrong each way: approving and finding the rate does not hold wastes unattended hours on a host nobody else is using; not approving leaves the rate KPI answered only where the page cache starves the model, which measures this machine rather than the model.",
+        "operator_answered_2026-12-08": {
+          "push_site_commits": "both -- RESOLVED 2026-12-15: git push origin HEAD:main succeeded from this session (e9cfef1..1eda73f, four commits). The 2026-12-08 BLOCKED note described one session permission classifier, not the repository or the remote; do not carry it forward as a standing block. The two commits it named, 3903856 and 25dfe90, are ancestors of the pushed head",
+          "seppia_one_kernel_probe": "yes -- port the moe gather-indexed expert matvec to the tile DSL, emit msl, compare against llama.cpp Metal on a model that FITS (Qwen4-35B-A3B); timed comparison needs the freed host, so it is sequenced after the capability run",
+          "unwire_the_host": "yes -- BLOCKED: permission classifier refused `kill -TERM`. The only real holder is the RETIRED Coder service on :8017 (26.6 GB RSS, 0 established connections); the Qwen4 and MiniCPM servers have already released to 15 MB and 10 MB so stopping them frees nothing; glm53_token (25 GB, started 13:32:06) is a live Metal measurement and must not be killed mid-dispatch",
+          "as_capable_threshold": "operator said NOT SURE -- three candidate definitions drafted in NOTE-TO-THE-OTHER-SESSION.md; recommended form is a per-task floor on the frozen 20-task set with a one-task exception budget and the two measured disagreeing tasks named, written BEFORE the set is re-run",
+          "move_the_weights": "APPROVED -- path (2) to 910c. Owned by the claimant session; two things ahead of the first byte: settle curl -C - byte-correct resume (one connection, in tmux on that host, 10 MB one-shot vs 4 MB + resume, then cmp) and re-check the rate at the hour of the start, since the FLOOR moved 5.1x while the ceiling held"
+        }
+      },
+      "status": "stopped",
+      "reopened": "2026-12-20",
+      "reopened_reason": "User instruction 2026-12-20: resume. The 2026-12-19 cancellation is lifted (loops.json active=true, wait.json removed, commit 2720743). Round 68 is still open and unmeasured; the ultrahub lease that was refused on every attempt 2026-12-18/19 was GRANTED at 07:25Z on 2026-12-20 - the host rebooted, the 25.5-25.9 GB llama-server tenant is gone, and /Volumes/Data was remounted by hand to restore the shard set (190,584,243,104 B, exact). The page cache is cold, so any rate read now measures the drive, not the engine.",
+      "stopped_by_user": "2026-12-20",
+      "stopped_reason": "User instruction 2026-12-20: stop inkling2-stream-2 and work on pi-agent with qwen4-37b-a3b-mlxfast instead. Round 68's run was interrupted ~1 s into prefill and remains UNMEASURED; the ultrahub lease is released and the chip verified idle. KPI unchanged: best 0.963 / 6.49 = 14.8%."
     },
     {
-     "done": true,
-     "what": "Round 7: the UD-IQ2_XXS arm's total failure traced to the engine's default context, not contention; 19/20 at ctx 8192"
+      "goal": "CRSI v41-flash-decode: four-slot served decode C4 on the pinned 1019+128 Coder IQ2_XXS protocol reaches 17.5 tok/s, byte-identical",
+      "percent": 55,
+      "assessed": "2026-12-07",
+      "campaign": "v41-flash-decode",
+      "kpi": {
+        "name": "C4 tok/s",
+        "current": "best 9.619 (round 46, WIDENED_BUF, ABBA +10.7%/+16.2%, byte-identical). R43-44 CHAIN_B_DEVICE_IN default on (+5.0..+9.8%). Previous best 9.236 (round 41).",
+        "target": "17.5 tok/s",
+        "reader": "DS4_V41_EXPERT_CACHE=0 + config D + round-24 flags; python3 bench/v41_slots.py --slots 4 --json --dry-run --warmup (after python3 bench/v41_prewarm.py); quiet host incl. external-disk reads",
+        "percent_rule": "best measured C4 / 17.5"
+      },
+      "milestones": [
+        {
+          "done": true,
+          "what": "Served batching + per-slot submissions (direction A): trio config, C4 4.45 -> 6.24 (rows 204-209)"
+        },
+        {
+          "done": true,
+          "what": "Chain flags on the device route: 231 -> 119 submissions a token (rows 210/211)"
+        },
+        {
+          "done": true,
+          "what": "Reproducible served measurement: PIN_EXPERTS removes the expert-window stall; served prefill 144 s, C4 measured byte-identical (row 225)"
+        },
+        {
+          "done": true,
+          "what": "Served configs measured back to back on a reproducible path: serial D+PIN 5.868 (row 225), batched 5.952 (row 226); batching shares no work"
+        },
+        {
+          "done": false,
+          "what": "Fewer submissions: 876 -> 236 cbs a 4-slot step (rows 228-229); round 31 chain_a standalone 492->332 CBs; next: reduce remaining 332"
+        },
+        {
+          "done": false,
+          "what": "Direction B: shared projections + shared expert (rows 228-229); BATCH_ROUTED_MOE exhausted (rounds 27-28); next: kernel efficiency or host-GPU overlap"
+        }
+      ],
+      "status": "closed",
+      "closed": "2026-12-07",
+      "closed_reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo).",
+      "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
     },
     {
-     "done": true,
-     "what": "Round 8: the capability count is reproducible (row-for-row identical repeat, n=2) and both arms measured at one context: 19/20 each, disagreeing on two tasks in opposite directions"
-    },
-    {
-     "done": true,
-     "what": "Round 9: AD-IQ2_M's fp1 error is a LOOP, not a token appetite; the budget's old justification retracted and a measured loop test added"
-    },
-    {
-     "done": true,
-     "what": "Re-run the AD-IQ2_M arm at ctx 8192 so the two arms are one measurement"
-    },
-    {
-     "done": false,
-     "what": "The DeepSeek-V4.1-Flash arm of the capability comparison: needs ds4_server and the chip"
-    },
-    {
-     "done": false,
-     "what": "Decide whether a Mini decode-rate axis is opened (one 23.8 tok/s reading exists, unclaimed; a rate needs five repeats and a band)"
-    },
-    {
-     "done": true,
-     "what": "Round 10: the 9.9-day price of path (2) was wrong by an order of magnitude -- 910c HAS egress (the old figure came from one blocked endpoint) and pulls at a measured 4.93 MB/s on 8 streams, so ~1 day for both models, 11.9 h for Inkling alone; the recommendation to the operator inverts, marginally, with the DS4 repo's mirror presence UNCONFIRMED"
-    },
-    {
-     "done": true,
-     "what": "Round 11: read the tensor table path (1) was priced on. Streaming working set is 9.688 GB (5.839 resident + 3.849 per-token slices), NOT the 42.8 GB predicted -- 11.9x headroom, fits to ctx 262144. Per-expert slices are contiguous whole quant blocks, so the GLM-5 no-copy machinery transfers. But round 5's decomposition was wrong in BOTH terms with compensating errors, inkling2 carries operators GLM-5 lacks (sinks, relative position, QK-clip, four 4-wide convs with decode state), and 8 of 48 blocks are structurally different, so the engine needs two block variants"
-    },
-    {
-     "done": true,
-     "what": "Round 12: measured the drive instead of assuming it. 0.2223 GB/s at 10 MB random cold reads on the external USB volume (predicted 0.75, refuted). Decode ceiling 0.154 tok/s, 42x short of 6.49. 6.49 would need 99.11 percent of each token's expert bytes already resident while at most 62.5 percent of the pool can be resident at all. The first instrument, F_NOCACHE, failed its own registered self-check and was replaced by a per-sample double-read classifier separating 44-234x"
-    },
-    {
-     "done": false,
-     "what": "OPERATOR: path (1) as chosen cannot reach the KPI on this host -- the wall is the drive, not the engine. The remaining options are a faster store for 190.6 GB (internal has 69 GiB free of 926), a quantisation that fits RAM, or measuring the expert routing distribution somewhere Small can actually load (910c, where round 10 priced the transfer at ~12 hours)"
-    },
-    {
-     "done": true,
-     "what": "Round 44 (owning session) refuted the clause the stop cited: Small LOADS and generates here with mapped evictable pages, 0.2 tok/s -- so the stop rests on speed (32x short), not on loadability"
-    },
-    {
-     "done": true,
-     "what": "Rounds 10-12 (this session): 910c egress exists; rates ENDPOINT-SPECIFIC and 47x apart -- ModelScope 4.93 MB/s on 8 streams (Inkling 10.7-11.9 h) but hf-mirror only 0.105 MB/s (Inkling 21.1 d); drive measured at 0.2182 GB/s at 10 MB with F_NOCACHE shown NOT to bypass the cache; per-token expert figure corrected 3.66 -> 3.849 GB"
-    },
-    {
-     "done": true,
-     "what": "Duplicate-round incident closed: my redundant round parked at 9013 outside the live sequence after both 13 and 47 collided, and crsi shown to silently drop hand-added fields in typed positions"
-    },
-    {
-     "done": true,
-     "what": "CLOSED by lookup: ModelScope carries unsloth/Inkling-2-Small-GGUF byte-identically (190,584,243,104 B, ratio 1.000000, file API, control unsloth/DeepSeek-V4.1-Flash-1017-GGUF), so presence and rate are on ONE endpoint at last. Price for the 190.6 GB transfer: 10.7 h at 4.93 MB/s on 8 ranged streams, 50.4 h = 2.10 d single-stream floor on the same endpoint; hf-mirror's 21.0 d stands as that endpoint's figure. Still a PRICE, not a measurement -- 4.93 MB/s is a ~300 s sample and nobody has sustained it across 190 GB. The earlier 10.7 h was INVALID AS STATED even though the number came back unchanged: what makes it legitimate is the lookup, not the arithmetic."
+      "goal": "CRSI v41-prefill: MXFP4 1019-token coder-round prefill, 324 ms/token saved off 556 (spec.json v3)",
+      "percent": 78.6,
+      "assessed": "2026-12-06",
+      "campaign": "v41-prefill",
+      "kpi": {
+        "name": "prefill ms/token saved off 556",
+        "current": "best 254.7 (round 18, flag on); latest 223.1 (round 20, 90 GB cache); 266.0 (session-A round 13 reproduction, contended device)",
+        "target": "324",
+        "reader": "./flashrsi/v41-prefill/kpi_prefill_ms.sh -v",
+        "percent_rule": "best saved / 324"
+      },
+      "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
     }
-   ],
-   "stopped": {
-    "stop_condition_met": "clause 3 of the registered rule: the model proves unloadable on this host for a reason not fixable here (190.6 GB on a 128 GB unified-memory machine, every placement closed by arithmetic)",
-    "see": "flashrsi/inkling2-small/00-READ-FIRST.md then CLOSING-ANSWER.md",
-    "note": "crsi go still prints READY for this campaign; it does not read spec.json's stop_condition_met. Recorded in meta as claim_tally_inert."
-   },
-   "operator_decision_open": {
-    "question": "which path makes the retirement judgement checkable",
-    "path_1": "implement inkling2 in the streaming ds4_metal engine -- ~5,000-6,000 lines by the GLM-5 precedent; the risky streaming machinery is already solved and measured",
-    "path_2": "pull the weights onto 910c (2010 GB RAM, 718 G free) from ModelScope at 4.93 MB/s -- about 1 day for both models, 11.9 hours for Inkling-2-Small alone; blocked only on whether DeepSeek-V4.1-Flash is on a domestic mirror, which is unconfirmed",
-    "recommendation": "path 2, which round 10 inverted -- but it spends a shared 320-core box and the margin against the declared under-a-day threshold is 0.4%",
-    "chosen": "path 1 (2026-12-07): implement inkling2 in the streaming ds4_metal engine",
-    "coordination": "RESOLVED 2026-12-08 12:20Z. The campaign is CLAIMED by the session writing from /Users/yijun/convergence-wt (loops.json claimant block, a74f3ba); it recorded rounds 13-49. This session records no further rounds on it. The collision's cause was that loops.json's worktree field said /Users/yijun/ds4-rs-metal and named no claimant, so only git log could have revealed an outside writer.",
-    "two_operator_decisions": "What remains on this campaign is not measurement. (1) The capability set needs ~2 h with m1u to itself; ~92.6 GB of 137 GB is held by four long-lived servers from other lanes (none belonging to either session on this campaign) and a converged run needs 91.6 GB. (2) spec.json records that the threshold for 'as capable as the retired DeepSeek-V4.1-Flash' was NEVER DEFINED -- no run can supply a definition. Both are the operator's. (3) Path (2), moving the weights to 910c, is the ONLY option that could move the rate KPI rather than re-measure the wall -- 910c is the only machine that can hold them resident, and residency is not subject to the page-cache ceiling every measured rate was taken under. Price now settled as a range on one endpoint: about half a day if the rate holds, 2.1 days as the single-stream floor. Cost of being wrong each way: approving and finding the rate does not hold wastes unattended hours on a host nobody else is using; not approving leaves the rate KPI answered only where the page cache starves the model, which measures this machine rather than the model.",
-    "operator_answered_2026-12-08": {
-     "push_site_commits": "both -- RESOLVED 2026-12-15: git push origin HEAD:main succeeded from this session (e9cfef1..1eda73f, four commits). The 2026-12-08 BLOCKED note described one session permission classifier, not the repository or the remote; do not carry it forward as a standing block. The two commits it named, 3903856 and 25dfe90, are ancestors of the pushed head",
-     "seppia_one_kernel_probe": "yes -- port the moe gather-indexed expert matvec to the tile DSL, emit msl, compare against llama.cpp Metal on a model that FITS (Qwen4-35B-A3B); timed comparison needs the freed host, so it is sequenced after the capability run",
-     "unwire_the_host": "yes -- BLOCKED: permission classifier refused `kill -TERM`. The only real holder is the RETIRED Coder service on :8017 (26.6 GB RSS, 0 established connections); the Qwen4 and MiniCPM servers have already released to 15 MB and 10 MB so stopping them frees nothing; glm53_token (25 GB, started 13:32:06) is a live Metal measurement and must not be killed mid-dispatch",
-     "as_capable_threshold": "operator said NOT SURE -- three candidate definitions drafted in NOTE-TO-THE-OTHER-SESSION.md; recommended form is a per-task floor on the frozen 20-task set with a one-task exception budget and the two measured disagreeing tasks named, written BEFORE the set is re-run",
-     "move_the_weights": "APPROVED -- path (2) to 910c. Owned by the claimant session; two things ahead of the first byte: settle curl -C - byte-correct resume (one connection, in tmux on that host, 10 MB one-shot vs 4 MB + resume, then cmp) and re-check the rate at the hour of the start, since the FLOOR moved 5.1x while the ceiling held"
-    }
-   },
-   "status": "stopped",
-   "reopened": "2026-12-20",
-   "reopened_reason": "User instruction 2026-12-20: resume. The 2026-12-19 cancellation is lifted (loops.json active=true, wait.json removed, commit 2720743). Round 68 is still open and unmeasured; the ultrahub lease that was refused on every attempt 2026-12-18/19 was GRANTED at 07:25Z on 2026-12-20 - the host rebooted, the 25.5-25.9 GB llama-server tenant is gone, and /Volumes/Data was remounted by hand to restore the shard set (190,584,243,104 B, exact). The page cache is cold, so any rate read now measures the drive, not the engine.",
-   "stopped_by_user": "2026-12-20",
-   "stopped_reason": "User instruction 2026-12-20: stop inkling2-stream-2 and work on pi-agent with qwen4-37b-a3b-mlxfast instead. Round 68's run was interrupted ~1 s into prefill and remains UNMEASURED; the ultrahub lease is released and the chip verified idle. KPI unchanged: best 0.963 / 6.49 = 14.8%."
-  },
-  {
-   "goal": "CRSI v41-flash-decode: four-slot served decode C4 on the pinned 1019+128 Coder IQ2_XXS protocol reaches 17.5 tok/s, byte-identical",
-   "percent": 55,
-   "assessed": "2026-12-07",
-   "campaign": "v41-flash-decode",
-   "kpi": {
-    "name": "C4 tok/s",
-    "current": "best 9.619 (round 46, WIDENED_BUF, ABBA +10.7%/+16.2%, byte-identical). R43-44 CHAIN_B_DEVICE_IN default on (+5.0..+9.8%). Previous best 9.236 (round 41).",
-    "target": "17.5 tok/s",
-    "reader": "DS4_V41_EXPERT_CACHE=0 + config D + round-24 flags; python3 bench/v41_slots.py --slots 4 --json --dry-run --warmup (after python3 bench/v41_prewarm.py); quiet host incl. external-disk reads",
-    "percent_rule": "best measured C4 / 17.5"
-   },
-   "milestones": [
-    {
-     "done": true,
-     "what": "Served batching + per-slot submissions (direction A): trio config, C4 4.45 -> 6.24 (rows 204-209)"
-    },
-    {
-     "done": true,
-     "what": "Chain flags on the device route: 231 -> 119 submissions a token (rows 210/211)"
-    },
-    {
-     "done": true,
-     "what": "Reproducible served measurement: PIN_EXPERTS removes the expert-window stall; served prefill 144 s, C4 measured byte-identical (row 225)"
-    },
-    {
-     "done": true,
-     "what": "Served configs measured back to back on a reproducible path: serial D+PIN 5.868 (row 225), batched 5.952 (row 226); batching shares no work"
-    },
-    {
-     "done": false,
-     "what": "Fewer submissions: 876 -> 236 cbs a 4-slot step (rows 228-229); round 31 chain_a standalone 492->332 CBs; next: reduce remaining 332"
-    },
-    {
-     "done": false,
-     "what": "Direction B: shared projections + shared expert (rows 228-229); BATCH_ROUTED_MOE exhausted (rounds 27-28); next: kernel efficiency or host-GPU overlap"
-    }
-   ],
-   "status": "closed",
-   "closed": "2026-12-07",
-   "closed_reason": "User decision 2026-12-07: retire DeepSeek-V4.1-Flash; Inkling-2-Small is expected to be as capable (user judgement, not a measurement in this repo).",
-   "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
-  },
-  {
-   "goal": "CRSI v41-prefill: MXFP4 1019-token coder-round prefill, 324 ms/token saved off 556 (spec.json v3)",
-   "percent": 78.6,
-   "assessed": "2026-12-06",
-   "campaign": "v41-prefill",
-   "kpi": {
-    "name": "prefill ms/token saved off 556",
-    "current": "best 254.7 (round 18, flag on); latest 223.1 (round 20, 90 GB cache); 266.0 (session-A round 13 reproduction, contended device)",
-    "target": "324",
-    "reader": "./flashrsi/v41-prefill/kpi_prefill_ms.sh -v",
-    "percent_rule": "best saved / 324"
-   },
-   "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
-  }
- ],
- "note": "CRSI inkling2-stream-2 was reopened on 2026-12-20 and STOPPED the same day by user instruction, before round 68 could be measured; the session moved to pi-agent / qwen4-37b-a3b-mlxfast. No CRSI campaign is active in this repository. Round 68 is landed, amended three times and unmeasured - a successor needs a lease and the command in flashrsi/inkling2-stream-2/CLOSED.md. The percent is the KPI at stop: best measured 0.963 / 6.49 = 14.8%."
+  ],
+  "note": "CRSI inkling2-stream-2 was reopened on 2026-12-20 and STOPPED the same day by user instruction; no ds4-rs-metal campaign is active. The ACTIVE campaign since 2026-12-20 is idle-latency, declared in ~/mlxfast-serve (flashrsi/loops.json there, not here): goals are local to a repository, and that is where the harness is. Its percent leads this file."
 }
