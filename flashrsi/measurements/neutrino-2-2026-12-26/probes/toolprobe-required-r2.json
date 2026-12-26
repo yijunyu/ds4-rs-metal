@@ -1,0 +1,70 @@
+{
+ "date": "2026-12-26 12:38:16 +0000",
+ "url": "http://127.0.0.1:8137",
+ "model": "neutrino-2",
+ "seed": 42,
+ "check_17x23": {
+  "pass": true,
+  "answer": "391",
+  "reasoning_present": false,
+  "finish_reason": "stop",
+  "model": "neutrino-2",
+  "id": "chatcmpl-e1bb0a88556e4654a2ad5f3d",
+  "system_fingerprint": null,
+  "usage": {
+   "prompt_tokens": 47,
+   "completion_tokens": 2,
+   "total_tokens": 49,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ "tool_call": {
+  "pass": true,
+  "calls": [
+   {
+    "name": "get_weather",
+    "arguments": "{\"city\": \"Paris\"}",
+    "parsed": {
+     "city": "Paris"
+    },
+    "valid": true
+   }
+  ],
+  "content": "",
+  "model": "neutrino-2",
+  "finish_reason": "tool_calls",
+  "system_fingerprint": null,
+  "usage": {
+   "prompt_tokens": 174,
+   "completion_tokens": 11,
+   "total_tokens": 185,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  },
+  "raw_tail": [
+   "data: {\"id\": \"chatcmpl-fe77d0bf9ba4478c93ab7c48\", \"object\": \"chat.completion.chunk\", \"created\": 1798288695, \"model\": \"neutrino-2\", \"system_fingerprint\": null, \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"logprobs\": null, \"finish_reason\": null}]}",
+   "data: {\"id\": \"chatcmpl-fe77d0bf9ba4478c93ab7c48\", \"object\": \"chat.completion.chunk\", \"created\": 1798288695, \"model\": \"neutrino-2\", \"system_fingerprint\": null, \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_c8904e0c744b44399e84dd19\", \"type\": \"function\", \"function\": {\"name\"",
+   "data: {\"id\": \"chatcmpl-fe77d0bf9ba4478c93ab7c48\", \"object\": \"chat.completion.chunk\", \"created\": 1798288695, \"model\": \"neutrino-2\", \"system_fingerprint\": null, \"choices\": [{\"index\": 0, \"delta\": {}, \"logprobs\": null, \"finish_reason\": \"tool_calls\"}], \"usage\": {\"prompt_tokens\": 174, \"completion_tokens\":",
+   "data: [DONE]"
+  ]
+ },
+ "check_17x23_seconds": 0.45,
+ "tool_call_seconds": 0.83,
+ "seconds": 1.27,
+ "host_before": {
+  "load1": 3.59
+ },
+ "host_after": {
+  "load1": 3.3
+ },
+ "note": "repeat, tool_choice=required"
+}

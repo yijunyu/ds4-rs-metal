@@ -1,0 +1,18 @@
+{
+ "short_64": {
+  "max_tokens": 64,
+  "completion_tokens": 64,
+  "prompt_tokens": 53,
+  "wall_s": 1.85,
+  "finish": "length"
+ },
+ "short_512": {
+  "max_tokens": 512,
+  "completion_tokens": 512,
+  "prompt_tokens": 53,
+  "wall_s": 16.29,
+  "finish": "length"
+ },
+ "decode_tps_slope": 31.02,
+ "naive_512_tps": 31.43
+}

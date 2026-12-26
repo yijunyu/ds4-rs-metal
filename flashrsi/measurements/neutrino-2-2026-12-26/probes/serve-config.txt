@@ -1,0 +1,4 @@
+/private/tmp/claude-502/s/704710454313/scratchpad/nv2env/serve.log:[Fermion Studio] Loaded Neutrino-2 + speculative decoding (phys=0.66 GB, res=5.47 GB, KV=Fermion-KV (Balanced) 303.3 MB, ctx=32768) in 0.03s
+/private/tmp/claude-502/s/704710454313/scratchpad/nv2env/serve.log:[fermion] Neutrino-2 ready · Fermion-KV (Balanced) · 32K ctx · draft head (tree)
+/private/tmp/claude-502/s/704710454313/scratchpad/nv2env/serve-131k.log:[Fermion Studio] Loaded Neutrino-2 + speculative decoding (phys=0.56 GB, res=6.01 GB, KV=Fermion-KV (Compact) 813.7 MB, ctx=131072) in 0.02s
+/private/tmp/claude-502/s/704710454313/scratchpad/nv2env/serve-131k.log:[fermion] Neutrino-2 ready · Fermion-KV (Compact) · 131K ctx · draft head (tree)

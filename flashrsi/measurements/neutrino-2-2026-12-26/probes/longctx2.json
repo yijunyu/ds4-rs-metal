@@ -1,0 +1,42 @@
+[
+ {
+  "label": "~63k mid",
+  "ok": true,
+  "answer": "QX-7741-ZEBRA",
+  "prompt_tokens": 63301,
+  "completion_tokens": 54,
+  "finish_reason": "stop",
+  "wall_s": 197.8,
+  "chars": 288155
+ },
+ {
+  "label": "~96k mid",
+  "ok": true,
+  "answer": "QX-7741-ZEBRA",
+  "prompt_tokens": 96131,
+  "completion_tokens": 55,
+  "finish_reason": "stop",
+  "wall_s": 355.6,
+  "chars": 437772
+ },
+ {
+  "label": "~124k mid",
+  "ok": true,
+  "answer": "QX-7741-ZEBRA",
+  "prompt_tokens": 123877,
+  "completion_tokens": 54,
+  "finish_reason": "stop",
+  "wall_s": 519.2,
+  "chars": 564227
+ },
+ {
+  "label": "~124k deep",
+  "ok": true,
+  "answer": "QX-7741-ZEBRA",
+  "prompt_tokens": 123781,
+  "completion_tokens": 54,
+  "finish_reason": "stop",
+  "wall_s": 520.8,
+  "chars": 564090
+ }
+]

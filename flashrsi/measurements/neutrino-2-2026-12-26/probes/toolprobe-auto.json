@@ -1,0 +1,73 @@
+{
+ "date": "2026-12-26 12:37:59 +0000",
+ "url": "http://127.0.0.1:8137",
+ "model": "neutrino-2",
+ "seed": 42,
+ "check_17x23": {
+  "pass": true,
+  "answer": "391",
+  "reasoning_present": false,
+  "finish_reason": "stop",
+  "model": "neutrino-2",
+  "id": "chatcmpl-c4c774c4a6e44f27880ede41",
+  "system_fingerprint": null,
+  "usage": {
+   "prompt_tokens": 47,
+   "completion_tokens": 2,
+   "total_tokens": 49,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ "tool_call": {
+  "pass": true,
+  "calls": [
+   {
+    "name": "get_weather",
+    "arguments": "{\"city\": \"Paris\"}",
+    "parsed": {
+     "city": "Paris"
+    },
+    "valid": true
+   }
+  ],
+  "content": "",
+  "model": "neutrino-2",
+  "finish_reason": "tool_calls",
+  "system_fingerprint": null,
+  "usage": {
+   "prompt_tokens": 143,
+   "completion_tokens": 39,
+   "total_tokens": 182,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 3
+   }
+  },
+  "raw_tail": [
+   "data: {\"id\": \"chatcmpl-4828675c4d4e46598276651f\", \"object\": \"chat.completion.chunk\", \"created\": 1798288678, \"model\": \"neutrino-2\", \"system_fingerprint\": null, \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"logprobs\": null, \"finish_reason\": null}]}",
+   "data: {\"id\": \"chatcmpl-4828675c4d4e46598276651f\", \"object\": \"chat.completion.chunk\", \"created\": 1798288678, \"model\": \"neutrino-2\", \"system_fingerprint\": null, \"choices\": [{\"index\": 0, \"delta\": {\"reasoning_content\": \"The\"}, \"logprobs\": null, \"finish_reason\": null}]}",
+   "data: {\"id\": \"chatcmpl-4828675c4d4e46598276651f\", \"object\": \"chat.completion.chunk\", \"created\": 1798288678, \"model\": \"neutrino-2\", \"system_fingerprint\": null, \"choices\": [{\"index\": 0, \"delta\": {\"reasoning_content\": \" user\"}, \"logprobs\": null, \"finish_reason\": null}]}",
+   "data: {\"id\": \"chatcmpl-4828675c4d4e46598276651f\", \"object\": \"chat.completion.chunk\", \"created\": 1798288678, \"model\": \"neutrino-2\", \"system_fingerprint\": null, \"choices\": [{\"index\": 0, \"delta\": {\"reasoning_content\": \" explicitly\"}, \"logprobs\": null, \"finish_reason\": null}]}",
+   "data: {\"id\": \"chatcmpl-4828675c4d4e46598276651f\", \"object\": \"chat.completion.chunk\", \"created\": 1798288678, \"model\": \"neutrino-2\", \"system_fingerprint\": null, \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_470ecfbb58624e509f86f620\", \"type\": \"function\", \"function\": {\"name\"",
+   "data: {\"id\": \"chatcmpl-4828675c4d4e46598276651f\", \"object\": \"chat.completion.chunk\", \"created\": 1798288678, \"model\": \"neutrino-2\", \"system_fingerprint\": null, \"choices\": [{\"index\": 0, \"delta\": {}, \"logprobs\": null, \"finish_reason\": \"tool_calls\"}], \"usage\": {\"prompt_tokens\": 143, \"completion_tokens\":",
+   "data: [DONE]"
+  ]
+ },
+ "check_17x23_seconds": 0.55,
+ "tool_call_seconds": 1.12,
+ "seconds": 1.67,
+ "host_before": {
+  "load1": 3.57
+ },
+ "host_after": {
+  "load1": 3.57
+ },
+ "note": "Neutrino-2 on m1u, fermion 0.3.37 serve, default tool-profile, default ctx 32768, port 8137"
+}

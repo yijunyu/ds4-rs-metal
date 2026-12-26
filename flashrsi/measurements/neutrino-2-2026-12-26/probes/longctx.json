@@ -1,0 +1,33 @@
+[
+ {
+  "label": "~16k mid",
+  "ok": true,
+  "answer": "QX-7741-ZEBRA",
+  "prompt_tokens": 60770,
+  "completion_tokens": 55,
+  "finish_reason": "stop",
+  "wall_s": 186.6,
+  "chars": 276648
+ },
+ {
+  "label": "~64k mid",
+  "ok": false,
+  "http": 400,
+  "body": "{\"error\": {\"message\": \"This model's maximum context length is 131072 tokens. However, your messages resulted in 262923 tokens. Please reduce the length of the messages.\", \"type\": \"invalid_request_error\", \"param\": \"messages\", \"code\": \"context_length_exceeded\"}}",
+  "wall_s": 0.3
+ },
+ {
+  "label": "~120k mid",
+  "ok": false,
+  "http": 400,
+  "body": "{\"error\": {\"message\": \"This model's maximum context length is 131072 tokens. However, your messages resulted in 485171 tokens. Please reduce the length of the messages.\", \"type\": \"invalid_request_error\", \"param\": \"messages\", \"code\": \"context_length_exceeded\"}}",
+  "wall_s": 0.6
+ },
+ {
+  "label": "~120k deep",
+  "ok": false,
+  "http": 400,
+  "body": "{\"error\": {\"message\": \"This model's maximum context length is 131072 tokens. However, your messages resulted in 485179 tokens. Please reduce the length of the messages.\", \"type\": \"invalid_request_error\", \"param\": \"messages\", \"code\": \"context_length_exceeded\"}}",
+  "wall_s": 0.6
+ }
+]
