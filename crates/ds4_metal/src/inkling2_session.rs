@@ -150,6 +150,102 @@ struct PinTier {
     map: std::collections::HashMap<(usize, usize), (Buffer, Buffer, GgmlType, GgmlType, bool)>,
 }
 
+/// Round 69: the phases of one decode `feed`, contiguous in program order so
+/// their walls cover the token and their nested counter deltas reconcile with
+/// the server's decode line.
+#[derive(Clone, Copy)]
+#[repr(usize)]
+enum HostPhase {
+    Embed = 0,
+    AttnMix,
+    AttnNorm,
+    AttnProj4,
+    AttnKvPrep,
+    AttnClip3,
+    AttnVnorm,
+    AttnTau,
+    AttnKvCache,
+    AttnSink,
+    AttnDecode,
+    AttnGate,
+    AttnSigmul,
+    AttnOut,
+    AttnPost,
+    Residual,
+    FfnMixNorm,
+    FfnRouter,
+    ExpertPrep,
+    ExpertDraw,
+    ExpertEncode,
+    ExpertSubmit,
+    FfnPost,
+    Head,
+}
+
+const HOST_PHASE_NAMES: [&str; 24] = [
+    "embed",
+    "attn_mix",
+    "attn_norm",
+    "attn_proj4",
+    "attn_kv_prep",
+    "attn_clip3",
+    "attn_vnorm",
+    "attn_tau",
+    "attn_kv_cache",
+    "attn_sink",
+    "attn_decode",
+    "attn_gate",
+    "attn_sigmul",
+    "attn_out",
+    "attn_post",
+    "residual",
+    "ffn_mix_norm",
+    "ffn_router",
+    "expert_prep",
+    "expert_draw",
+    "expert_encode",
+    "expert_submit",
+    "ffn_post",
+    "head",
+];
+
+#[derive(Clone, Default)]
+struct PhaseStat {
+    calls: usize,
+    wall_s: f64,
+    wait_s: f64,
+    act_s: f64,
+    read_s: f64,
+    wup_s: f64,
+}
+
+struct PhaseMark {
+    t0: std::time::Instant,
+    wait_s: f64,
+    act_s: f64,
+    read_s: f64,
+    wup_s: f64,
+}
+
+/// One row of the round-69 host phase table, sorted by its caller.
+#[derive(Clone)]
+pub struct HostPhaseRow {
+    pub name: &'static str,
+    pub calls: usize,
+    pub wall_s: f64,
+    pub wait_s: f64,
+    pub act_s: f64,
+    pub read_s: f64,
+    pub wup_s: f64,
+}
+
+impl HostPhaseRow {
+    /// Wall left after the nested upload, wait and readback counters.
+    pub fn rest_s(&self) -> f64 {
+        self.wall_s - self.wait_s - self.act_s - self.read_s - self.wup_s
+    }
+}
+
 /// Everything a session needs that does not change per token: the model, the
 /// device, the compiled kernels, the quantised projections bound once per layer,
 /// and the head.
@@ -214,6 +310,10 @@ pub struct Inkling2DecodeRunner {
     /// must run on an unperturbed path.
     site_stats: std::cell::RefCell<std::collections::HashMap<usize, (usize, f64)>>,
     site_stats_on: bool,
+    /// Round 69: opt-in per-phase host accounting around `feed`, with nested
+    /// deltas of the existing wait/upload/readback counters. OFF by default.
+    host_stats_on: bool,
+    phase_stats: std::cell::RefCell<Vec<PhaseStat>>,
     /// Round 46: route `project`/`densify` through the eight-way row split.
     /// `INKLING_DENSE_SPLIT=0` keeps round 44's one-thread-per-row path as the
     /// A/B; ON by default because the round's prediction is about the split.
@@ -731,6 +831,10 @@ impl Inkling2DecodeRunner {
                 std::env::var("INKLING_SITE_STATS").ok().as_deref(),
                 Some("1") | Some("decode")
             ),
+            host_stats_on: std::env::var("INKLING_HOST_STATS").ok().as_deref() == Some("1"),
+            phase_stats: std::cell::RefCell::new(
+                (0..HOST_PHASE_NAMES.len()).map(|_| PhaseStat::default()).collect(),
+            ),
             dense_split: std::env::var("INKLING_DENSE_SPLIT").as_deref() != Ok("0"),
             // Default 1 = OFF = `attn_decode`, round 33's measured path. Round
             // 35's prediction named 8 as the default; it is 1 instead because a
@@ -872,6 +976,66 @@ impl Inkling2DecodeRunner {
     /// (waits, seconds) accumulated over every dispatched command buffer.
     pub fn dispatch_stats(&self) -> (usize, f64) {
         (self.dispatches.get(), self.dispatch_s.get())
+    }
+
+    fn phase_begin(&self) -> Option<PhaseMark> {
+        if !self.host_stats_on {
+            return None;
+        }
+        Some(PhaseMark {
+            t0: std::time::Instant::now(),
+            wait_s: self.dispatch_s.get(),
+            act_s: self.act_upload_s.get(),
+            read_s: self.read_s.get(),
+            wup_s: self.weight_upload_s.get(),
+        })
+    }
+
+    fn phase_end(&self, phase: HostPhase, mark: Option<PhaseMark>) {
+        let Some(m) = mark else { return };
+        let wall_s = m.t0.elapsed().as_secs_f64();
+        let wait_s = self.dispatch_s.get() - m.wait_s;
+        let act_s = self.act_upload_s.get() - m.act_s;
+        let read_s = self.read_s.get() - m.read_s;
+        let wup_s = self.weight_upload_s.get() - m.wup_s;
+        let mut table = self.phase_stats.borrow_mut();
+        let e = &mut table[phase as usize];
+        e.calls += 1;
+        e.wall_s += wall_s;
+        e.wait_s += wait_s;
+        e.act_s += act_s;
+        e.read_s += read_s;
+        e.wup_s += wup_s;
+    }
+
+    pub fn reset_host_phases(&self) {
+        if !self.host_stats_on {
+            return;
+        }
+        for e in self.phase_stats.borrow_mut().iter_mut() {
+            *e = PhaseStat::default();
+        }
+    }
+
+    pub fn host_phases_enabled(&self) -> bool {
+        self.host_stats_on
+    }
+
+    pub fn host_phases(&self) -> Vec<HostPhaseRow> {
+        self.phase_stats
+            .borrow()
+            .iter()
+            .enumerate()
+            .map(|(i, e)| HostPhaseRow {
+                name: HOST_PHASE_NAMES[i],
+                calls: e.calls,
+                wall_s: e.wall_s,
+                wait_s: e.wait_s,
+                act_s: e.act_s,
+                read_s: e.read_s,
+                wup_s: e.wup_s,
+            })
+            .collect()
     }
 
     /// GPU dispatches encoded (kernels), independent of how many command
@@ -2135,6 +2299,19 @@ impl<'r> Inkling2DecodeSession<'r> {
         self.runner.reset_sites();
     }
 
+    /// Round 69: clear the per-phase host table for this request's decode.
+    pub fn reset_host_phases(&self) {
+        self.runner.reset_host_phases();
+    }
+
+    pub fn host_phases_enabled(&self) -> bool {
+        self.runner.host_phases_enabled()
+    }
+
+    pub fn host_phases(&self) -> Vec<HostPhaseRow> {
+        self.runner.host_phases()
+    }
+
     /// (waits, seconds) of command-buffer synchronisation on the runner.
     pub fn runner_dispatch_stats(&self) -> (usize, f64) {
         self.runner.dispatch_stats()
@@ -2611,10 +2788,13 @@ impl<'r> Inkling2DecodeSession<'r> {
         let lb = s.situ_linear_beta;
         let pos = self.pos;
 
+        let phase = r.phase_begin();
         let mut cur = r.embed_norm(tok as u32)?;
         let mut blocks: Vec<Vec<f32>> = Vec::new();
+        r.phase_end(HostPhase::Embed, phase);
 
         for il in 0..n_layer {
+            let phase = r.phase_begin();
             let global = s.is_global(il);
             let w = r.layer_weights(il);
             let st = &mut self.states[il];
@@ -2634,6 +2814,9 @@ impl<'r> Inkling2DecodeSession<'r> {
                     (mixed.clone(), mixed.clone(), mixed)
                 }
             };
+            r.phase_end(HostPhase::AttnMix, phase);
+
+            let phase = r.phase_begin();
             if global {
                 // Round 62: the three input norms are independent, so they share
                 // one command buffer and one commit-to-wait.
@@ -2653,6 +2836,9 @@ impl<'r> Inkling2DecodeSession<'r> {
                 in_k = in_q.clone();
                 in_v = in_q.clone();
             }
+            r.phase_end(HostPhase::AttnNorm, phase);
+
+            let phase = r.phase_begin();
             // Round 62: four independent projections, one command buffer.
             let [q0, k0, v0, rel0] =
                 r.project4([&w.q, &w.k, &w.v, &w.rel], [&in_q, &in_k, &in_v, &in_q]);
@@ -2664,6 +2850,9 @@ impl<'r> Inkling2DecodeSession<'r> {
             } else {
                 (None, None)
             };
+            r.phase_end(HostPhase::AttnProj4, phase);
+
+            let phase = r.phase_begin();
             let kk = s.shortconv_kernel as usize;
             let mut k = r.conv_step(&k0, &w.kconv, dkv, kdyn.as_deref(), &st.k_hist);
             let v = r.conv_step(&v0, &w.vconv, dkv, vdyn.as_deref(), &st.v_hist);
@@ -2675,6 +2864,9 @@ impl<'r> Inkling2DecodeSession<'r> {
             if st.v_hist.len() > kk - 1 {
                 st.v_hist.remove(0);
             }
+            r.phase_end(HostPhase::AttnKvPrep, phase);
+
+            let phase = r.phase_begin();
             let ones = vec![1.0f32; dkv];
             // Round 62: the three clips are independent, so they share one
             // command buffer. `ones` is a per-token vector, never memoised.
@@ -2690,7 +2882,13 @@ impl<'r> Inkling2DecodeSession<'r> {
                     s.rel_clip_threshold,
                 ],
             );
+            r.phase_end(HostPhase::AttnClip3, phase);
+
+            let phase = r.phase_begin();
             let vn = r.vnorm(&v);
+            r.phase_end(HostPhase::AttnVnorm, phase);
+
+            let phase = r.phase_begin();
             let mut q = qcl;
             let mut rel = rcl;
             if global {
@@ -2706,6 +2904,9 @@ impl<'r> Inkling2DecodeSession<'r> {
             }
             st.k.push(kcl);
             st.v.push(vn);
+            r.phase_end(HostPhase::AttnTau, phase);
+
+            let phase = r.phase_begin();
             ensure!(st.k.len() == pos + 1, "layer {il} cache {} != pos+1 {}", st.k.len(), pos + 1);
             let kmin = if s.sliding_window_pattern[il] {
                 pos.saturating_sub(window - 1)
@@ -2716,16 +2917,37 @@ impl<'r> Inkling2DecodeSession<'r> {
             ensure!(n_vis <= 2048, "layer {il} visible rows {n_vis} > 2048");
             let kc: Vec<f32> = st.k[kmin..=pos].concat();
             let vc: Vec<f32> = st.v[kmin..=pos].concat();
+            r.phase_end(HostPhase::AttnKvCache, phase);
+
+            let phase = r.phase_begin();
             let sink = r.densify(&w.sink, n_head, d, &in_q);
+            r.phase_end(HostPhase::AttnSink, phase);
+
+            let phase = r.phase_begin();
             let attn = r.attn_decode(&q, &rel, &kc, &vc, &w.rel_bias, &sink, n_vis);
+            r.phase_end(HostPhase::AttnDecode, phase);
+
+            let phase = r.phase_begin();
             let gate = r.project(&w.gate, &in_q);
+            r.phase_end(HostPhase::AttnGate, phase);
+
+            let phase = r.phase_begin();
             let gated = r.sigmul(&attn, &gate);
+            r.phase_end(HostPhase::AttnSigmul, phase);
+
+            let phase = r.phase_begin();
             let wo = r.project(&w.out, &gated);
+            r.phase_end(HostPhase::AttnOut, phase);
+
+            let phase = r.phase_begin();
             let a = r.conv_step(&wo, &w.attn_post, d, None, &st.a_hist);
             st.a_hist.push(wo);
             if st.a_hist.len() > kk - 1 {
                 st.a_hist.remove(0);
             }
+            r.phase_end(HostPhase::AttnPost, phase);
+
+            let phase = r.phase_begin();
             cur = a;
             if il % block_size == 0 {
                 blocks.push(inp_sa);
@@ -2734,9 +2956,15 @@ impl<'r> Inkling2DecodeSession<'r> {
                     cur[i] += inp_sa[i];
                 }
             }
+            r.phase_end(HostPhase::Residual, phase);
+
+            let phase = r.phase_begin();
             let ffn_inp = cur.clone();
             let mixed_f = r.mix(&blocks, &cur, &w.ffn_query, 1);
             let ffn_row = r.norm(&w.ffn_norm, &mixed_f);
+            r.phase_end(HostPhase::FfnMixNorm, phase);
+
+            let phase = r.phase_begin();
             let router_logits = r.densify(&w.router, ne, d, &ffn_row);
             let probs: Vec<f32> = router_logits.iter().map(|v| 1.0 / (1.0 + (-v).exp())).collect();
             let mut sel: Vec<usize> = (0..ne).collect();
@@ -2755,6 +2983,9 @@ impl<'r> Inkling2DecodeSession<'r> {
             }
             let sum: f32 = sel.iter().map(|&e| probs[e]).sum();
             let wscale = s.expert_weights_scale / (sum + 1e-20);
+            r.phase_end(HostPhase::FfnRouter, phase);
+
+            let phase = r.phase_begin();
             let mut y_acc = vec![0.0f32; d];
             let gu_name = format!("blk.{il}.ffn_gate_up_exps.weight");
             let dn_name = format!("blk.{il}.ffn_down_exps.weight");
@@ -2770,7 +3001,10 @@ impl<'r> Inkling2DecodeSession<'r> {
             let enc = cmd.new_compute_command_encoder();
             let mut keep: Vec<Buffer> = Vec::with_capacity(2 * sel.len());
             let mut outs: Vec<(Buffer, f32)> = Vec::with_capacity(sel.len());
+            r.phase_end(HostPhase::ExpertPrep, phase);
+
             for &e in &sel {
+                let phase = r.phase_begin();
                 // Residency sample before the cache lookup: what the OS page
                 // cache happened to hold for the slice we are about to draw.
                 self.draws += 1;
@@ -2895,6 +3129,9 @@ impl<'r> Inkling2DecodeSession<'r> {
                         }
                     }
                 };
+                r.phase_end(HostPhase::ExpertDraw, phase);
+
+                let phase = r.phase_begin();
                 let g_buf = r.new_f32(2 * dexp);
                 let h_buf = r.new_f32(dexp);
                 let y_buf = r.new_f32(d);
@@ -2980,7 +3217,9 @@ impl<'r> Inkling2DecodeSession<'r> {
                 keep.push(g_buf);
                 keep.push(h_buf);
                 outs.push((y_buf, probs[e] * wscale));
+                r.phase_end(HostPhase::ExpertEncode, phase);
             }
+            let phase = r.phase_begin();
             enc.end_encoding();
             let tw = std::time::Instant::now();
             cmd.commit();
@@ -2993,6 +3232,9 @@ impl<'r> Inkling2DecodeSession<'r> {
                     y_acc[i] += wgt * y[i];
                 }
             }
+            r.phase_end(HostPhase::ExpertSubmit, phase);
+
+            let phase = r.phase_begin();
             let ffn_conv = r.conv_step(&y_acc, &w.ffn_post, d, None, &st.f_hist);
             st.f_hist.push(y_acc);
             if st.f_hist.len() > kk - 1 {
@@ -3001,12 +3243,15 @@ impl<'r> Inkling2DecodeSession<'r> {
             for i in 0..d {
                 cur[i] = ffn_inp[i] + ffn_conv[i];
             }
+            r.phase_end(HostPhase::FfnPost, phase);
         }
+        let phase = r.phase_begin();
         let head_row = r.norm(&r.head_norm, &r.mix(&blocks, &cur, &r.head_query, 1));
         let logits = r.head_logits(&head_row);
         ensure!(logits.iter().all(|v| v.is_finite()), "pos {pos}: non-finite logits");
         self.last_logits = logits;
         self.pos += 1;
+        r.phase_end(HostPhase::Head, phase);
         Ok(())
     }
 }

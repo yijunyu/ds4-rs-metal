@@ -1576,6 +1576,8 @@ where
     if site_mode == "decode" {
         session.reset_runner_sites();
     }
+    // Round 69: the host phase table is likewise this request's decode only.
+    session.reset_host_phases();
     if std::env::var("INKLING_EXPERT_STATS").is_ok() {
         let (h, m) = session.expert_stats();
         eprintln!(
@@ -1742,6 +1744,62 @@ where
             sp50 / 1000,
             smax / 1000
         );
+    }
+
+    // Round 69: per-phase host table for this request's decode, sorted by host
+    // residual, with the sums that must reconcile against the decode line.
+    if session.host_phases_enabled() {
+        let ntok = sink.completion_tokens.max(1) as f64;
+        let mut rows = session.host_phases();
+        let sum_wall: f64 = rows.iter().map(|r| r.wall_s).sum();
+        let sum_wait: f64 = rows.iter().map(|r| r.wait_s).sum();
+        let sum_act: f64 = rows.iter().map(|r| r.act_s).sum();
+        let sum_read: f64 = rows.iter().map(|r| r.read_s).sum();
+        let sum_wup: f64 = rows.iter().map(|r| r.wup_s).sum();
+        let sum_rest: f64 = rows.iter().map(|r| r.rest_s()).sum();
+        eprintln!(
+            "ds4-server: inkling2 host phases ({} tokens, sum wall {:.3} s = {:.2} ms/token, wait {:.3} s, act {:.3} s, read {:.3} s, weight uploads {:.3} s, rest {:.3} s = {:.2} ms/token):",
+            sink.completion_tokens,
+            sum_wall,
+            sum_wall * 1e3 / ntok,
+            sum_wait,
+            sum_act,
+            sum_read,
+            sum_wup,
+            sum_rest,
+            sum_rest * 1e3 / ntok
+        );
+        rows.sort_by(|a, b| {
+            b.rest_s()
+                .partial_cmp(&a.rest_s())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for row in &rows {
+            let wall_ms = row.wall_s * 1e3 / ntok;
+            let rest_ms = row.rest_s() * 1e3 / ntok;
+            eprintln!(
+                "ds4-server: inkling2 host phase: {} - {} calls ({:.1}/token), wall {:.2} ms/token, wait {:.2}, act {:.2}, read {:.2}, wup {:.2}, rest {:.2} ms/token ({:.1}% of rest, {:.1}% of wall)",
+                row.name,
+                row.calls,
+                row.calls as f64 / ntok,
+                wall_ms,
+                row.wait_s * 1e3 / ntok,
+                row.act_s * 1e3 / ntok,
+                row.read_s * 1e3 / ntok,
+                row.wup_s * 1e3 / ntok,
+                rest_ms,
+                if sum_rest > 0.0 {
+                    100.0 * row.rest_s() / sum_rest
+                } else {
+                    0.0
+                },
+                if row.wall_s > 0.0 {
+                    100.0 * row.rest_s() / row.wall_s
+                } else {
+                    0.0
+                }
+            );
+        }
     }
 
     // Which of the token's ~1,236 round trips the wait actually sits in.
