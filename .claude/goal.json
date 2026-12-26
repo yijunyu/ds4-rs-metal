@@ -321,14 +321,14 @@
     {
       "goal": "CRSI inkling2-small: establish, by measurement, whether Inkling-2 matches the retired DeepSeek-V4.1-Flash -- registered KPI 6.49 tok/s single-stream decode on Inkling-2-Small",
       "percent": 14.8,
-      "assessed": "2026-12-15",
+      "assessed": "2026-12-26",
       "campaign": "inkling2-stream-2 (continues inkling2-small; same registered KPI 6.49)",
       "kpi": {
         "name": "single-stream decode tok/s, Inkling-2-Small UD-IQ2_XXS on m1u",
-        "current": "best 0.963 (rounds 62 and 63, medians 1,037.94 and 1,038.07 ms, 0.013% apart). Latest 0.880 (round 65, steps [4171.05, 880.84, 1136.61], median 1136.61) - LOWER as a reading but not a regression: three light kernels put round 65 run 3 at a 10.2% slower machine state, and normalised the step is 0.993 of round 63 while the expert row is 0.808",
+        "current": "best 0.963 (rounds 62 and 63, medians 1,037.94 and 1,038.07 ms, 0.013% apart). Latest recorded 1.206 (round 68, steps [5326.42, 813.04, 829.16], median 829.16 ms, n=3) - NOT load-bearing and not a new best or regression: run 1 was cold cache and P4 declared the KPI not entered as a new best or regression (20.3% pooled relative sd). Last loaded reading 0.880 (round 65, a 10.2% slower machine state on run 3, not a regression)",
         "target": "6.49 tok/s",
         "reader": "python3 flashrsi/inkling2-stream-2/kpi_decode_tps.py",
-        "percent_rule": "best measured median / 6.49 = 0.963/6.49 = 14.8%. Best, not latest, because round 63 measured a 1.3-1.5x machine-state factor between runs of ONE configuration, which exceeds any per-round effect so far",
+        "percent_rule": "best measured median / 6.49 = 0.963/6.49 = 14.8%. Best, not latest, because round 63 measured a 1.3-1.5x machine-state factor between runs of ONE configuration, which exceeds any per-round effect so far; round 68's 1.206 is recorded with n=3/spread but declared not load-bearing and not entered as a new best",
         "superseded_verdict": "NOT MEASURABLE ON THIS HOST (rounds 2, 4, 5): 190.6 GB of weights on a 128 GB machine, every llama.cpp placement closed by arithmetic, smallest quant UD-IQ1_S still 171.7 GB. The KPI is kept as registered rather than replaced by an easier one."
       },
       "secondary_axis": {
@@ -427,7 +427,7 @@
       "reopened": "2026-12-20",
       "reopened_reason": "User instruction 2026-12-20: resume. The 2026-12-19 cancellation is lifted (loops.json active=true, wait.json removed, commit 2720743). Round 68 is still open and unmeasured; the ultrahub lease that was refused on every attempt 2026-12-18/19 was GRANTED at 07:25Z on 2026-12-20 - the host rebooted, the 25.5-25.9 GB llama-server tenant is gone, and /Volumes/Data was remounted by hand to restore the shard set (190,584,243,104 B, exact). The page cache is cold, so any rate read now measures the drive, not the engine.",
       "stopped_by_user": "2026-12-20",
-      "stopped_reason": "User instruction 2026-12-20: stop inkling2-stream-2 and work on pi-agent with qwen4-37b-a3b-mlxfast instead. Round 68's run was interrupted ~1 s into prefill and remains UNMEASURED; the ultrahub lease is released and the chip verified idle. KPI unchanged: best 0.963 / 6.49 = 14.8%."
+      "stopped_reason": "User instruction 2026-12-20: stop inkling2-stream-2 and work on pi-agent with qwen4-37b-a3b-mlxfast instead. Round 68 was later measured 2026-12-25/26 under the user's explicit instruction to continue: three measured runs completed, reader exit 0, steps [5326.42, 813.04, 829.16] ms, median 829.16 ms = 1.206 tok/s, n=3; 0 command-buffer faults, 0 refused allocations, 0 mlock failures, tier 72.4 of 80.0 GB, 884 cmd buffers / 2,340 kernels / 884 status reads a token. The KPI is NOT load-bearing (cold run 1, P4 amendment) and is not entered as a new best or regression. Best remains 0.963 / 6.49 = 14.8%; crsi go reports STOP (rounds 62, 63, 68) and the ultrahub lease is released."
     },
     {
       "goal": "CRSI v41-flash-decode: four-slot served decode C4 on the pinned 1019+128 Coder IQ2_XXS protocol reaches 17.5 tok/s, byte-identical",
@@ -487,5 +487,5 @@
       "retired": "user decision 2026-12-07: DeepSeek-V4.1-Flash retired; kept for history"
     }
   ],
-  "note": "CRSI inkling2-stream-2 was reopened on 2026-12-20 and STOPPED the same day by user instruction; no ds4-rs-metal campaign is active. The ACTIVE campaign since 2026-12-20 is idle-latency, declared in ~/mlxfast-serve (flashrsi/loops.json there, not here): goals are local to a repository, and that is where the harness is. Its percent leads this file."
+  "note": "CRSI inkling2-stream-2 stopped 2026-12-20 by user instruction; no ds4-rs-metal campaign is active. Round 68 was measured 2026-12-25/26 under the user's explicit instruction to continue: three runs completed with 0 faults/0 refused allocations, KPI 1.206 recorded with n=3/spread but NOT load-bearing and not a new best/regression (best 0.963 / 6.49 = 14.8%); crsi go reports STOP (rounds 62, 63, 68) and the lease is released. The ACTIVE campaign since 2026-12-20 is idle-latency, declared in ~/mlxfast-serve (flashrsi/loops.json there, not here): goals are local to a repository, and that is where the harness is. Its percent leads this file."
 }

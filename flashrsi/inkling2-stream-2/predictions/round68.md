@@ -270,3 +270,43 @@ the second time and for a different reason: round 68 was blocked by a device lea
 
 Host left clean: wired back to 1.88 GB, swap 0.00 M, a 2048x2048 Metal matmul passes,
 `crsi device status --host ultrahub` probes chip 0 at 0/131072 MB, lease released.
+
+---
+
+## MEASURED 2026-12-25/26 — continued by user instruction, three runs complete, no fault
+
+After the 2026-12-20 stop, the user instructed a continuation on 2026-12-25. The round ran on
+the frozen protocol and reader (`--runs 3`) under a granted ultrahub lease; the shard set
+verified (190,584,243,104 B, five shards), and the charter, target and reader were unchanged.
+All three measured runs completed with reader exit 0:
+
+| run | step(engine) ms | tok/s | state |
+|---|---:|---:|---|
+| 1 | 5326.42 | 0.188 | cold; 42,241 expert cache hits / 6,911 misses (85.9%) |
+| 2 | 813.04 | 1.230 | warm; 49,152 hits / 0 misses (100.0%) |
+| 3 | 829.16 | 1.206 | warm; 49,152 hits / 0 misses (100.0%) |
+
+Median step 829.16 ms = **1.206 tok/s** (KPI reader printed 1.206, exit 0), n=3. The tier
+peaked at **72.4 of 80.0 GB pinned and wired** (0 mlock failures) and never reached the
+80.0 GB state of round 67. Every run/token read **884 command buffers, 2,340 kernels and
+884 status reads** exact (113,152 / 299,520 / 113,152 per 128-token run), with **0
+command-buffer faults and 0 refused allocations** across the selftest, warm-up and all three
+measured runs. Selftest: 3 rms norms `0.000e0`; mix chained vs two command buffers `0.000e0`;
+mix chained vs two command buffers, nq=3 `0.000e0`; 10 command-buffer status reads, 0
+fault(s), 0 refused allocation(s).
+
+- **P1 REALISED**: the nq=3 selftest arm read worst relative `0.000e0` <= 1e-6.
+- **P2a/P2b did not occur**: 0 command-buffer faults and 0 refused allocations. **P2c's
+  count clause held** exactly (884 status reads a token). **F3 fired**: all three measured
+  runs completed with no fault at all, so round 67's `prefill: non-finite logits` did not
+  reproduce. Because the fault-conditioned defect branch was not reached, round 69's declared
+  `INKLING_MIX_ORACLE=1` route did not trigger.
+- **P3 REALISED**: 884 command buffers, 2,340 kernels and 884 status reads a token, exact.
+- **P4 HELD as declared**: the KPI is recorded with n=3 and spread but is NOT load-bearing
+  and is not entered as a new best or regression (cold run 1; cold-cache amendment and the
+  20.3% pooled relative sd). The 80.0 GB no-copy-binding state was not reached (72.4 GB
+  peak), and `INKLING_MIX_ORACLE=1` was not run.
+
+Recorded in the SIM as attempt 1 of the round 68 entry (`5af7bd6`). `crsi go` reports the
+contract's STOP state (rounds 62, 63, 68 counted as no realised prediction); the campaign is
+not active.
